@@ -406,7 +406,7 @@ fn clerk_detail_body(view: &ClerkProjectDetailView) -> Element {
             div { class: "page-head",
                 div {
                     h1 { "{project.name}" }
-                    p { "Supervised by {project.lawyer_dri} (licensed lawyer DRI). A clerk sees facts and logistics only." }
+                    p { "Supervised by {project.lawyer_dri} (lead attorney). A clerk sees facts and logistics only." }
                 }
             }
             {crate::sections::page::tab_strip(&view.page_tabs, &current)}
@@ -482,7 +482,7 @@ mod tests {
         let html = dioxus_ssr::render_element(clerk_detail_body(&view));
         assert!(html.contains("<h1>Acme v. Roe</h1>"), "{html}");
         assert!(
-            html.contains("Supervised by Nicholas Shook (licensed lawyer DRI)"),
+            html.contains("Supervised by Nicholas Shook (lead attorney)"),
             "{html}"
         );
         assert!(

@@ -1170,6 +1170,9 @@ async fn accepted_plan_notices_open_one_pitch_per_provider_case() {
         firms::ensure_membership(&source, &firms::NewPersonFirmRole {
             person_id: lawyer.id, firm_id: firm, membership: firms::FirmMembership::Lawyer, is_dri: false,
         }).await.unwrap();
+        // Plan intake is the firm's intake: the lawyer needs a firm admin's grant (security review S9).
+        assert!(plan_intake::review_firm(&source, lawyer.id, &brand).await.is_err());
+        crate::firm_membership_records::grant_intake_for_test(lawyer.id, firm, true).await;
         let outsider = persons::create(&source, &persons::NewPerson::with_role(
             "Synthetic Outside Lawyer", "outside-lawyer@example.invalid", persons::Role::Lawyer,
         )).await.unwrap();

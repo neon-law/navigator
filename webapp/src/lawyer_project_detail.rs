@@ -71,6 +71,9 @@ pub struct MatterQuery {
     pub through: Option<chrono::NaiveDate>,
     #[serde(default)]
     pub review: Option<String>,
+    /// Billing's "Record expense" for one receipt filed in Costs: the drawer opens filled from it.
+    #[serde(default)]
+    pub receipt: Option<uuid::Uuid>,
 }
 
 pub use crate::sections::page::MatterTab;
@@ -344,6 +347,9 @@ pub struct LawyerDetailView {
     /// participants, since the store refuses an assignee off the matter.
     #[serde(default)]
     pub task_assignees: Vec<AssigneeChoice>,
+    /// A lawyer turned this matter's tasks off its Google Calendar (they show there by default).
+    #[serde(default)]
+    pub tasks_off_calendar: bool,
     /// The matter's stage — where it sits in the Firm's workflow. Not a
     /// lifecycle status (`project.status`) and not a court case's status
     /// (`case.status`); the copy keeps the three apart. Empty when the
@@ -721,6 +727,12 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         Some(pg) => crate::project_tasks::read_rows(&application_store, pg, id).await?,
         None => Vec::new(),
     };
+    let tasks_off_calendar = match pg.as_ref() {
+        Some(pg) if active_tab == MatterTab::Tasks => store::task_calendar::opted_out(pg, id)
+            .await
+            .unwrap_or(false),
+        _ => false,
+    };
 
     let matter_contacts = if active_tab == MatterTab::Contacts && role.is_lawyer_tier() {
         crate::workspace_contacts::matter_tab_data(&application_store, id, &project.code).await?
@@ -814,6 +826,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // The Billing dashboard's new-entry drawer, set to this matter, for an attorney on a financial tab.
     let billing_entry = match (pg.as_ref(), person_id) {
         (Some(_), Some(person_id)) if active_tab.is_financial() => {
+            let principal_of = crate::billing_entry::principal_firms(Some(person_id)).await;
             let name = store::persons::find_by_ids(&application_store, &[person_id])
                 .await
                 .map_err(server_error)?
@@ -829,11 +842,22 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                     code: project.code.clone(),
                     name: project.name.clone(),
                     rate_cents: billing_rate_cents,
+                    priceable: project
+                        .firm_id
+                        .is_some_and(|firm| principal_of.contains(&firm)),
                 }],
                 return_to: format!("/app/projects/{}/finances", project.code),
             })
         }
         _ => None,
+    };
+    // The receipts filed on the matter that no expense names yet: Billing lists them, and the Documents tab offers
+    // "Record expense" on each.
+    let pending_receipts = match pg.as_ref() {
+        Some(pg) if active_tab.is_financial() || active_tab == MatterTab::Documents => {
+            pending_receipts(&application_store, pg, id).await?
+        }
+        _ => Vec::new(),
     };
     // Billing's New expense drawer, beside it: the same attorney, the same matter.
     let billing_expense =
@@ -845,6 +869,10 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 day: entry.day,
                 matters: entry.matters.clone(),
                 return_to: entry.return_to.clone(),
+                receipt: query
+                    .receipt
+                    .and_then(|id| pending_receipts.iter().find(|r| r.id == id).cloned()),
+                pending: pending_receipts.clone(),
             });
 
     // The two DRIs — a read failure is a 500, never a silently-blank DRI on an
@@ -920,6 +948,9 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .collect();
             let path = group.current.documents_path();
             LawyerDocRow {
+                record_expense: pending_receipts
+                    .iter()
+                    .any(|receipt| receipt.id == group.current.id),
                 date: crate::workspace_documents::asset_date(&group.current),
                 id: group.current.id.to_string(),
                 move_from: viewer
@@ -1190,6 +1221,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         pending_handoffs,
         matter_contacts,
         task_assignees,
+        tasks_off_calendar,
         stage,
         billing_entries,
         billing_claims,
@@ -1224,6 +1256,50 @@ async fn dashboard_postgres(
         return Ok(None);
     }
     store::postgres::PostgresDb::from_env().await.map(Some)
+}
+
+/// The receipts filed on a matter, in Costs or filed as receipts, that no expense names yet, oldest first.
+#[cfg(feature = "server")]
+async fn pending_receipts(
+    application_store: &store::application_store::ApplicationStore,
+    pg: &store::postgres::PostgresDb,
+    project_id: uuid::Uuid,
+) -> Result<Vec<crate::billing_expenses::FiledReceipt>, ServerFnError> {
+    let costed: std::collections::HashSet<uuid::Uuid> =
+        store::project_costs::list_for_project(pg, project_id)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|cost| cost.receipt_document_id)
+            .collect();
+    let mut receipts: Vec<crate::billing_expenses::FiledReceipt> =
+        store::assets::grouped_for_project(application_store, project_id)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|group| group.current)
+            .filter(|doc| {
+                (doc.kind.as_deref() == Some("receipt")
+                    || store::project_costs::slug_in_costs(doc.slug.as_deref()))
+                    && !costed.contains(&doc.id)
+            })
+            .map(|doc| {
+                let (_, name) = crate::workspace_documents::split_path(&doc.documents_path());
+                let (amount, payee, category) =
+                    store::project_costs::saved_receipt_details(doc.metadata.as_ref())
+                        .unwrap_or_default();
+                crate::billing_expenses::FiledReceipt {
+                    id: doc.id,
+                    day: crate::billing_expenses::file_name_day(&name),
+                    amount,
+                    payee,
+                    category,
+                    name,
+                }
+            })
+            .collect();
+    receipts.sort_by(|a, b| a.day.cmp(&b.day).then_with(|| a.name.cmp(&b.name)));
+    Ok(receipts)
 }
 
 /// Commit a `500` and wrap a query error — an unavailable workbench is a server
@@ -1360,7 +1436,7 @@ pub fn LawyerProjectDetail() -> Element {
                             }
                         } else {
                             if let DeadlineTabView::Timeline { sort, dir } = &view.deadline_view {
-                                p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the Project Calendar without guest invitations." }
+                                p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the matter calendar without guest invitations." }
                                 a { class: "nav-link", href: "{current_page}", "Back to Deadlines" }
                                 crate::project_calendar::ProjectCalendar {
                                     section_class: "lawyer-detail__section project-calendar".to_string(),
@@ -1387,6 +1463,7 @@ pub fn LawyerProjectDetail() -> Element {
                             tasks: view.tasks.clone(),
                             today: view.today.clone(),
                             assignees: view.task_assignees.clone(),
+                            off_calendar: view.tasks_off_calendar,
                             error: view.error.clone(),
                         }
                     },
@@ -1419,7 +1496,7 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Fields => rsx! {
                         h2 { "Answers" }
                         if view.matter_answers.is_empty() {
-                            p { "No questionnaire answers recorded for this Project." }
+                            p { "No questionnaire answers recorded for this matter." }
                         }
                         for group in view.matter_answers.chunk_by(|a, b| a.notation_id == b.notation_id) {
                             h3 { "{group[0].notation}" }
@@ -1572,15 +1649,15 @@ fn overview_extras(view: &LawyerDetailView, is_admin: bool, has_stage: bool) -> 
         // button here. Every firm participant reads where to ask.
         if matches!(view.status.as_str(), "active" | "pitch") {
             section { class: "lawyer-detail__section project-close",
-                p { class: "nav-muted", "To close this project, email the lawyer DRI or support@neonlaw.com." }
+                p { class: "nav-muted", "To close this matter, email the lead attorney or support@neonlaw.com." }
                 // A matter always has at least one lawyer DRI; an empty set is a gap to fill.
                 if view.lawyer_dris.is_empty() && view.role.is_lawyer_tier() {
                     p { class: "nav-form-error", role: "alert",
-                        "This project has no lawyer DRI. "
+                        "This matter has no lead attorney. "
                         if is_admin {
                             a { class: "nav-link", href: "/app/projects/{view.code}/people/new", "Designate the accountable lawyer" }
                         } else {
-                            "Use Make DRI on a lawyer already assigned to this project"
+                            "Use Make lead attorney on an attorney already on this matter"
                         }
                         "."
                     }

@@ -1593,6 +1593,19 @@ mod tests {
             ("20261206020200_credit_top_up.sql", include_str!("../postgres/migrations/20261206020200_credit_top_up.sql")),
             ("20261206160000_claim_member_birth_date.sql", include_str!("../postgres/migrations/20261206160000_claim_member_birth_date.sql")),
             ("20261206160100_restricted_legal_plan_claim_draft.sql", include_str!("../postgres/migrations/20261206160100_restricted_legal_plan_claim_draft.sql")),
+            ("20261206161000_time_entry_deleted.sql", include_str!("../postgres/migrations/20261206161000_time_entry_deleted.sql")),
+            ("20261206162000_time_zero_no_charge.sql", include_str!("../postgres/migrations/20261206162000_time_zero_no_charge.sql")),
+            ("20261206163000_participation_role_label.sql", include_str!("../postgres/migrations/20261206163000_participation_role_label.sql")),
+            ("20261206164000_deadline_history.sql", include_str!("../postgres/migrations/20261206164000_deadline_history.sql")),
+            ("20261206165000_task_calendar_opt_out.sql", include_str!("../postgres/migrations/20261206165000_task_calendar_opt_out.sql")),
+            ("20261206170000_item_reminders.sql", include_str!("../postgres/migrations/20261206170000_item_reminders.sql")),
+            ("20261206171000_task_event_source.sql", include_str!("../postgres/migrations/20261206171000_task_event_source.sql")),
+            ("20261206172000_calendar_watch_channels.sql", include_str!("../postgres/migrations/20261206172000_calendar_watch_channels.sql")),
+            ("20261206173000_deadline_history_effort.sql", include_str!("../postgres/migrations/20261206173000_deadline_history_effort.sql")),
+            ("20261206174000_firm_principals.sql", include_str!("../postgres/migrations/20261206174000_firm_principals.sql")),
+            ("20261206175000_firm_membership_record.sql", include_str!("../postgres/migrations/20261206175000_firm_membership_record.sql")),
+            ("20261206180000_admin_principals.sql", include_str!("../postgres/migrations/20261206180000_admin_principals.sql")),
+            ("20261206181000_person_calendar_matter_invites.sql", include_str!("../postgres/migrations/20261206181000_person_calendar_matter_invites.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

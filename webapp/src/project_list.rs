@@ -944,7 +944,7 @@ fn matters_body(view: &ProjectListView) -> Element {
         div { class: "page-head",
             div {
                 h1 { "Matters" }
-                p { "{active} active · {pitches} pitches shown · each one is a Navigator Project" }
+                p { "{active} active · {pitches} pitches shown" }
             }
             div { class: "actions",
                 a { class: "btn primary", href: "/app/projects/new", {crate::redesign::ic("plus")} "New matter" }

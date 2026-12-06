@@ -30,6 +30,8 @@ pub(crate) struct ExpenseFields {
     pub description: String,
     /// The receipt's bytes, content type and filename.
     pub receipt: Option<(Vec<u8>, String, String)>,
+    /// "Record expense": the receipt already filed on the matter, in place of an attached file.
+    pub receipt_document: String,
 }
 
 /// A checked entry, ready to post.
@@ -42,6 +44,7 @@ pub(crate) struct Expense {
     pub payee: String,
     pub category: ExpenseCategory,
     pub description: String,
+    pub receipt_document: Option<Uuid>,
 }
 
 /// Dollars as a lawyer types them: `270`, `270.5`, `$1,270.00`.
@@ -86,10 +89,18 @@ pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense,
     .ok()
     .filter(|c| *c != ExpenseCategory::AiModelUsage)
     .ok_or("Choose a category.")?;
-    if fields
-        .receipt
-        .as_ref()
-        .is_none_or(|(bytes, _, _)| bytes.is_empty())
+    let receipt_document = match fields.receipt_document.trim() {
+        "" => None,
+        id => Some(
+            id.parse::<Uuid>()
+                .map_err(|_| "The receipt was not found. Open Record expense again.")?,
+        ),
+    };
+    if receipt_document.is_none()
+        && fields
+            .receipt
+            .as_ref()
+            .is_none_or(|(bytes, _, _)| bytes.is_empty())
     {
         return Err("Attach the receipt.");
     }
@@ -101,6 +112,7 @@ pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense,
         payee: payee.to_string(),
         category,
         description: description.to_string(),
+        receipt_document,
     })
 }
 
@@ -144,6 +156,7 @@ async fn read_fields(multipart: &mut Multipart) -> Result<ExpenseFields, StatusC
             "payee" => fields.payee = value,
             "category" => fields.category = value,
             "description" => fields.description = value,
+            "receipt_document" => fields.receipt_document = value,
             _ => {}
         }
     }
@@ -151,11 +164,56 @@ async fn read_fields(multipart: &mut Multipart) -> Result<ExpenseFields, StatusC
 }
 
 /// `POST /app/portal/expenses`.
+/// Record an expense from a receipt already filed in the matter's Costs folder.
+async fn record_filed(
+    state: &AdminState,
+    pg: &store::postgres::PostgresDb,
+    project: &store::projects::Project,
+    actor: Uuid,
+    expense: &Expense,
+    receipt_document_id: Uuid,
+    back: &str,
+) -> Response {
+    use crate::project_billing_forms::back_to_page;
+    let filed = store::project_costs::FiledReceiptExpense {
+        receipt_document_id,
+        occurred_on: expense.day,
+        payee: &expense.payee,
+        category: expense.category,
+        description: &expense.description,
+        amount_cents: expense.amount_cents,
+    };
+    match store::project_costs::record_from_filed_receipt(
+        &state.application_store,
+        pg,
+        project.id,
+        actor,
+        &filed,
+    )
+    .await
+    {
+        Ok(_) => back_to_page(back, Some("Recorded the expense"), None),
+        Err(store::project_costs::ProjectCostError::ReceiptTaken) => back_to_page(
+            back,
+            None,
+            Some("That receipt already supports an expense with different details."),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, project = %project.code, "expense from a filed receipt was refused");
+            back_to_page(
+                back,
+                None,
+                Some("The expense was not recorded. Check the receipt and amount, then try again."),
+            )
+        }
+    }
+}
+
 pub(crate) async fn create(
     State(state): State<AdminState>,
     cookies: Cookies,
     session: Option<Extension<SessionData>>,
-    brand: Option<Extension<views::brand::BrandKey>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
     mut multipart: Multipart,
 ) -> Response {
     use crate::project_billing_forms::back_to_page;
@@ -181,12 +239,10 @@ pub(crate) async fn create(
         Ok(expense) => expense,
         Err(message) => return back_to_page(&back, None, Some(message)),
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
+    let Ok(projects) = store::access::billing_projects_for_lawyer(
         &state.application_store,
         Some(actor),
         session.role,
-        brand.as_str(),
     )
     .await
     else {
@@ -198,6 +254,18 @@ pub(crate) async fn create(
     let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if let Some(receipt_document_id) = expense.receipt_document {
+        return record_filed(
+            &state,
+            &pg,
+            project,
+            actor,
+            &expense,
+            receipt_document_id,
+            &back,
+        )
+        .await;
+    }
     let Some((bytes, content_type, filename)) = fields.receipt.as_ref() else {
         return back_to_page(&back, None, Some("Attach the receipt."));
     };
@@ -249,7 +317,26 @@ mod tests {
             category: "court_filing_fee".into(),
             description: "Filing fee for the answer".into(),
             receipt: Some((b"%PDF".to_vec(), "application/pdf".into(), "r.pdf".into())),
+            receipt_document: String::new(),
         }
+    }
+
+    #[test]
+    fn a_receipt_filed_in_costs_stands_in_for_the_attachment() {
+        let id = Uuid::from_u128(9);
+        let fields = ExpenseFields {
+            receipt: None,
+            receipt_document: id.to_string(),
+            ..filled()
+        };
+        assert_eq!(check(&fields, today()).unwrap().receipt_document, Some(id));
+        let garbled = ExpenseFields {
+            receipt: None,
+            receipt_document: "not-a-receipt".into(),
+            ..filled()
+        };
+        assert!(check(&garbled, today()).is_err());
+        assert_eq!(check(&filled(), today()).unwrap().receipt_document, None);
     }
 
     fn today() -> NaiveDate {

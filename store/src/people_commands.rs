@@ -114,7 +114,17 @@ pub async fn create_person_for_actor(
     project_id: Option<Uuid>,
 ) -> Result<Person, PeopleCommandError> {
     input.firm_id = authorize_creation(db, &input, actor_role, actor_person_id, project_id).await?;
-    create_person(db, &input).await
+    let person = create_person(db, &input).await?;
+    // Firm membership is deliberate and visible: the member list names who added them. Best-effort, like the grant's
+    // own default: the person exists either way.
+    if let Some(actor) = actor_person_id {
+        if let Err(error) =
+            crate::firm_membership_records::record_new_person_added_by(person.id, actor).await
+        {
+            tracing::warn!(%error, person_id = %person.id, "recording who added a firm member failed");
+        }
+    }
+    Ok(person)
 }
 
 /// Create a client contact for the authenticated Firm, without granting participation.
@@ -268,6 +278,34 @@ pub struct UpdateContext<'a> {
     /// When false, a submitted role is ignored and the existing role is
     /// preserved.
     pub may_change_roles: bool,
+    /// The caller's Person id. Below Admin, a caller may edit only
+    /// themselves or someone they share a matter with, and may not change
+    /// anyone's email (security review S3). `None` is a trusted internal
+    /// caller (bootstrap seeding), which only Owner/Admin contexts use.
+    pub actor_person_id: Option<Uuid>,
+    /// The caller already confirmed the target is on the one matter its
+    /// session is scoped to (a project-scoped seed import), which stands in
+    /// for the shared-matter check.
+    pub target_on_scoped_matter: bool,
+}
+
+/// Whether two people hold participations on at least one common matter.
+pub(crate) async fn share_a_matter(
+    db: &ApplicationStore,
+    actor_id: Uuid,
+    target_id: Uuid,
+) -> Result<bool, PeopleCommandError> {
+    let actor = crate::projects::participations_for_person(db, actor_id)
+        .await
+        .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?;
+    let target = crate::projects::participations_for_person(db, target_id)
+        .await
+        .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?;
+    Ok(actor.iter().any(|mine| {
+        target
+            .iter()
+            .any(|theirs| theirs.project_id == mine.project_id)
+    }))
 }
 
 #[derive(Debug)]
@@ -479,6 +517,37 @@ pub async fn create_person(
     Ok(created)
 }
 
+/// Below Admin, a person is edited only on the actor's own matters (or themself), and never their email.
+async fn require_reach_below_admin(
+    db: &ApplicationStore,
+    ctx: &UpdateContext<'_>,
+    id: Uuid,
+    existing_email: &str,
+    email: &str,
+) -> Result<(), PeopleCommandError> {
+    if ctx.actor_role.authority_rank() >= Role::Admin.authority_rank() {
+        return Ok(());
+    }
+    if !ctx.target_on_scoped_matter {
+        let Some(actor_id) = ctx.actor_person_id else {
+            return Err(PeopleCommandError::Blocked(
+                "You can edit only people on your matters.",
+            ));
+        };
+        if actor_id != id && !share_a_matter(db, actor_id, id).await? {
+            return Err(PeopleCommandError::Blocked(
+                "You can edit only people on your matters.",
+            ));
+        }
+    }
+    if !email.eq_ignore_ascii_case(existing_email) {
+        return Err(PeopleCommandError::Blocked(
+            "Only an Admin can change a person's email.",
+        ));
+    }
+    Ok(())
+}
+
 /// Update one Person by id. Every field is a partial update: an absent
 /// `name` or `email` leaves the column unchanged, and a present-but-blank
 /// one is refused (a person cannot go nameless, and an email must contain
@@ -533,6 +602,7 @@ pub async fn update_person(
             "You cannot edit a person with a higher system role.",
         ));
     }
+    require_reach_below_admin(db, ctx, id, &existing.email, &email).await?;
 
     let new_role = if is_bootstrap {
         Role::Owner
@@ -902,5 +972,79 @@ mod tests {
         let error =
             serde_json::from_str::<UpdatePersonCommand>(r#"{"bogus_field": true}"#).unwrap_err();
         assert!(error.to_string().contains("bogus_field"), "{error}");
+    }
+
+    /// Security review S3: below Admin, a person edits only themselves or
+    /// someone on a shared matter, and never changes anyone's email.
+    #[tokio::test]
+    async fn lawyer_edits_only_people_on_their_matters_and_never_emails() {
+        use super::{update_person, PeopleCommandError, UpdateContext};
+        use crate::persons::{NewPerson, Role};
+        use uuid::Uuid;
+
+        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+            let person = |name: &str, role| {
+                let db = db.clone();
+                let email = format!("{name}-{}@s3.test", Uuid::now_v7());
+                let name = name.to_owned();
+                async move {
+                    crate::persons::create(&db, &NewPerson::with_role(name, email, role))
+                        .await
+                        .unwrap()
+                }
+            };
+            let lawyer = person("lawyer", Role::Lawyer).await;
+            let client = person("client", Role::Client).await;
+            let stranger = person("stranger", Role::Client).await;
+            let matter = crate::test_support::seed_project(&db, "s3 matter").await;
+            crate::projects::add_participation(&db, matter.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            crate::projects::add_participation(&db, matter.id, client.id, "client")
+                .await
+                .unwrap();
+            let ctx = UpdateContext {
+                bootstrap_owner_email: None,
+                actor_role: Role::Lawyer,
+                may_change_roles: false,
+                actor_person_id: Some(lawyer.id),
+                target_on_scoped_matter: false,
+            };
+            let rename = UpdatePersonCommand {
+                name: Some("Renamed".into()),
+                ..UpdatePersonCommand::default()
+            };
+
+            let refused = update_person(&db, stranger.id, &rename, &ctx).await;
+            assert!(
+                matches!(refused, Err(PeopleCommandError::Blocked(_))),
+                "a stranger off every shared matter is refused: {refused:?}"
+            );
+            let renamed = update_person(&db, client.id, &rename, &ctx)
+                .await
+                .expect("a client on the lawyer's matter can be renamed");
+            assert_eq!(renamed.name, "Renamed");
+
+            let new_email = UpdatePersonCommand {
+                email: Some(format!("hijack-{}@s3.test", Uuid::now_v7())),
+                ..UpdatePersonCommand::default()
+            };
+            let refused = update_person(&db, client.id, &new_email, &ctx).await;
+            assert!(
+                matches!(refused, Err(PeopleCommandError::Blocked(_))),
+                "a lawyer cannot change an email: {refused:?}"
+            );
+
+            let admin = UpdateContext {
+                actor_role: Role::Admin,
+                may_change_roles: true,
+                actor_person_id: None,
+                ..ctx
+            };
+            update_person(&db, stranger.id, &new_email, &admin)
+                .await
+                .expect("an Admin may change an email");
+        })
+        .await;
     }
 }

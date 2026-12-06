@@ -286,6 +286,15 @@ pub fn same_day_preview_router() -> Router {
 ///
 /// Only the HTML render response is rewritten; the wasm/glue assets pass
 /// through untouched.
+/// The prototype's Inter for every signed-in page, whatever the brand (Waleed, 2026-12-05).
+fn signed_in_type(path: &str) -> &'static str {
+    if path == "/app" || path.starts_with("/app/") {
+        webapp::redesign::SIGNED_IN_TYPE
+    } else {
+        ""
+    }
+}
+
 pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // Navigator publishes one language. The `PageLayout` set `<html lang>`
     // and the Dioxus port has no `PageLayout`, so it is stamped onto the SSR
@@ -361,7 +370,11 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     };
     let html = html
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
-        .replacen("</head>", &format!("{viewport}{brand_assets}</head>"), 1);
+        .replacen(
+            "</head>",
+            &format!("{viewport}{brand_assets}{}</head>", signed_in_type(&path)),
+            1,
+        );
     let html = if *SAMPLE_MATTERS {
         open_with_banner(&html, &SAMPLE_MATTERS_BANNER)
     } else {
@@ -1165,17 +1178,27 @@ fn title_for_path_with_firm(path: &str, firm_name: &str) -> String {
         return format!("{firm_name} | Home");
     };
 
-    let mut parts = if first == "app" {
+    let in_app = first == "app";
+    let mut parts = if in_app {
         vec!["Navigator".to_string()]
     } else {
         vec![firm_name.to_string(), title_segment(first)]
     };
     // A record's ID names nothing a reader recognises; the tab keeps the
-    // collection it belongs to instead.
+    // collection it belongs to instead. Inside Navigator a route keeps its
+    // internal name but the tab uses the word the page shows: a Project is a
+    // matter, and its finances and the portal are Billing.
     parts.extend(
         segments
             .filter(|segment| segment.parse::<uuid::Uuid>().is_err())
-            .map(title_segment),
+            // "view" is routing, not a place: a notation's tab reads "Notations | <its code>".
+            .filter(|segment| !(in_app && *segment == "view"))
+            .map(|segment| match (in_app, segment) {
+                (true, "projects") => "Matters".to_string(),
+                (true, "finances" | "portal") => "Billing".to_string(),
+                (true, "forms") => "Notations".to_string(),
+                _ => title_segment(segment),
+            }),
     );
     parts.join(" | ")
 }
@@ -1508,11 +1531,13 @@ pub const APP_FORMS_PATH: &str = "/app/forms";
 /// a clone of a handful of short strings.
 pub fn app_forms_router(
     application_store: store::application_store::ApplicationStore,
+    storage: std::sync::Arc<dyn cloud::StorageService>,
     forms_registry: &[forms::FormMeta],
     sessions: crate::session::SessionStore,
     policy: crate::policy::PolicyClient,
     auth: crate::auth::AuthConfig,
 ) -> Router {
+    let show_store = application_store.clone();
     let cfg = ServeConfig::new().context_providers(std::sync::Arc::new(vec![
         // A server fn can only reach what this list provides — a route
         // that renders a person and forgets it 500s at `consume_context`,
@@ -1520,6 +1545,27 @@ pub fn app_forms_router(
         Box::new(move || Box::new(application_store.clone()) as Box<dyn std::any::Any>)
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
+    // One notation's page reads its template's text from object storage.
+    let show_cfg = ServeConfig::new().context_providers(std::sync::Arc::new(vec![
+        Box::new(move || Box::new(show_store.clone()) as Box<dyn std::any::Any>)
+            as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
+        Box::new(move || Box::new(storage.clone()) as Box<dyn std::any::Any>)
+            as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
+    ]));
+    let show = Router::<FullstackState>::new()
+        .route(
+            webapp::notation_show::PATH,
+            get(render_handler)
+                .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_app_brand_mark))
+                .layer(from_fn(dioxus_document_head)),
+        )
+        .with_state(fullstack_state(
+            show_cfg,
+            webapp::notation_show::NotationShow,
+        ));
 
     let rows: Vec<webapp::gov_forms::GovFormRow> = forms_registry
         .iter()
@@ -1544,6 +1590,7 @@ pub fn app_forms_router(
         )
         .with_state(fullstack_state(cfg, webapp::gov_forms::GovForms))
         .layer(axum::Extension(rows))
+        .merge(show)
         .route_layer(from_fn_with_state(
             (sessions, policy),
             crate::policy::require_policy,
@@ -6377,6 +6424,15 @@ mod tests {
             !public_html.contains(navigator_favicon_fragment(views::brand::brand_key())),
             "public pages keep their firm-branded favicon: {public_html}"
         );
+        // Every signed-in page reads in the prototype's Inter, whatever the brand; a brand's public site keeps its face.
+        assert!(
+            portal_html.contains(webapp::redesign::SIGNED_IN_TYPE),
+            "the portal page pins the brand font variables to Inter: {portal_html}"
+        );
+        assert!(
+            !public_html.contains("data-navigator-type"),
+            "a public page keeps its brand's typeface: {public_html}"
+        );
     }
 
     /// Analytics widen `script-src` and `connect-src` to Plausible alone.
@@ -6732,16 +6788,20 @@ mod tests {
             ("/navigator", "Neon Law | Navigator"),
             ("/lawyers", "Neon Law | Lawyers"),
             ("/app", "Navigator"),
+            (
+                "/app/forms/view/basic_will",
+                "Navigator | Notations | Basic Will",
+            ),
             ("/app/team", "Navigator | Team"),
-            ("/app/projects", "Navigator | Projects"),
+            ("/app/projects", "Navigator | Matters"),
             (
                 "/app/projects/sample-litigation",
-                "Navigator | Projects | Sample Litigation",
+                "Navigator | Matters | Sample Litigation",
             ),
             ("/app/admin", "Navigator | Admin"),
             (
                 "/app/projects/sample-litigation/documents/01a23ed1-aa25-756f-9f19-d69a53f05799",
-                "Navigator | Projects | Sample Litigation | Documents",
+                "Navigator | Matters | Sample Litigation | Documents",
             ),
             ("/app/admin/people", "Navigator | Admin | People"),
             (
@@ -6790,7 +6850,7 @@ mod tests {
         let stamped = stamp_document_title(html, "/app/projects", "Neon Law");
         assert_eq!(
             stamped,
-            "<html><head><meta charset=\"UTF-8\"><title>Navigator | Projects</title>\
+            "<html><head><meta charset=\"UTF-8\"><title>Navigator | Matters</title>\
              <meta name=\"description\" content=\"x\"></head><body></body></html>"
         );
 

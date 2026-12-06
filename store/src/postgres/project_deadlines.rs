@@ -326,11 +326,12 @@ pub(crate) async fn persist(
     requested_id: Uuid,
     project: Uuid,
     stored: &StoredDeadline<'_>,
+    reviewed: bool,
     actor: Option<Uuid>,
 ) -> Result<Deadline, DeadlineError> {
     use crate::postgres::matter::MatterAuthorityError as PgError;
     let mut tx = pg.pool().begin().await.map_err(PgError::from)?;
-    let result = persist_on(&mut tx, requested_id, project, stored, false).await?;
+    let result = persist_on(&mut tx, requested_id, project, stored, reviewed).await?;
     if actor.is_some() && result.category.as_deref() == Some("deposition") {
         if let Some(prep) = stored
             .normalized
@@ -735,7 +736,7 @@ mod tests {
             .await
             .unwrap();
         let mut row = stored(&deposition, Some(owner));
-        let created = persist(&pg, Uuid::now_v7(), project_id, &row, Some(owner))
+        let created = persist(&pg, Uuid::now_v7(), project_id, &row, false, Some(owner))
             .await
             .unwrap();
         assert_eq!(created.calendar_sequence, Some(0));
@@ -754,11 +755,11 @@ mod tests {
         let audit = crate::tasks::list_events(&pg, prep[0].id).await.unwrap();
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].actor_person_id, owner);
-        let replayed = persist(&pg, created.id, project_id, &row, Some(owner))
+        let replayed = persist(&pg, created.id, project_id, &row, false, Some(owner))
             .await
             .unwrap();
         assert_eq!(replayed.calendar_sequence, Some(0));
-        let unchanged = persist(&pg, created.id, project_id, &row, None)
+        let unchanged = persist(&pg, created.id, project_id, &row, false, None)
             .await
             .unwrap();
         assert_eq!(unchanged, created);
@@ -780,7 +781,7 @@ mod tests {
         let negative = normalized(start, Some("internal"), Some(-1), None);
         let negative_row = stored(&negative, None);
         assert_eq!(
-            persist(&pg, Uuid::now_v7(), project_id, &negative_row, None)
+            persist(&pg, Uuid::now_v7(), project_id, &negative_row, false, None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -788,20 +789,20 @@ mod tests {
         );
         let discovery = normalized("2026-11-03T17:00:00+00:00", Some("discovery"), None, None);
         let discovery_row = stored(&discovery, None);
-        let discovered = persist(&pg, Uuid::now_v7(), project_id, &discovery_row, None)
+        let discovered = persist(&pg, Uuid::now_v7(), project_id, &discovery_row, false, None)
             .await
             .unwrap();
         assert_eq!(discovered.effort_minutes, 45);
         let blank_input = normalized("2026-11-04T17:00:00+00:00", None, None, None);
         let blank_row = stored(&blank_input, None);
-        let blank = persist(&pg, Uuid::now_v7(), project_id, &blank_row, None)
+        let blank = persist(&pg, Uuid::now_v7(), project_id, &blank_row, false, None)
             .await
             .unwrap();
         assert_eq!(blank.effort_minutes, 0);
         let unknown = normalized("2026-11-05T17:00:00+00:00", Some("nope"), None, None);
         let unknown_row = stored(&unknown, None);
         assert!(matches!(
-            persist(&pg, Uuid::now_v7(), project_id, &unknown_row, None).await,
+            persist(&pg, Uuid::now_v7(), project_id, &unknown_row, false, None).await,
             Err(DeadlineError::Postgres(_))
         ));
 
@@ -812,11 +813,13 @@ mod tests {
             .unwrap();
         let reopened = blank_normalized();
         let reopened_row = stored(&reopened, None);
-        assert!(persist(&pg, blank.id, project_id, &reopened_row, None)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("reopened"));
+        assert!(
+            persist(&pg, blank.id, project_id, &reopened_row, false, None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("reopened")
+        );
 
         sqlx::query("UPDATE project_deadlines SET calendar_sequence=NULL WHERE id=$1")
             .bind(discovered.id)
@@ -827,7 +830,7 @@ mod tests {
         renamed.title = Some("Discovery moved".into());
         let sequenced = {
             let renamed_row = stored(&renamed, None);
-            persist(&pg, discovered.id, project_id, &renamed_row, None)
+            persist(&pg, discovered.id, project_id, &renamed_row, false, None)
                 .await
                 .unwrap()
         };
@@ -841,7 +844,7 @@ mod tests {
         renamed.title = Some("Discovery exhausted".into());
         let exhausted_row = stored(&renamed, None);
         assert_eq!(
-            persist(&pg, discovered.id, project_id, &exhausted_row, None)
+            persist(&pg, discovered.id, project_id, &exhausted_row, false, None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -849,20 +852,20 @@ mod tests {
         );
         row.expected_updated_at = Some("2000-01-01T00:00:00+00:00");
         assert!(matches!(
-            persist(&pg, created.id, project_id, &row, Some(owner)).await,
+            persist(&pg, created.id, project_id, &row, false, Some(owner)).await,
             Err(DeadlineError::Conflict)
         ));
         row.expected_updated_at = None;
         row.expected_status = Some("open");
         assert!(matches!(
-            persist(&pg, Uuid::now_v7(), project_id, &row, Some(owner)).await,
+            persist(&pg, Uuid::now_v7(), project_id, &row, false, Some(owner)).await,
             Err(DeadlineError::Conflict)
         ));
 
         let unparsed = normalized("2026-11-02 17:00:00+00", Some("call"), None, None);
         let unparsed_row = stored(&unparsed, Some(owner));
         assert_eq!(
-            persist(&pg, Uuid::now_v7(), project_id, &unparsed_row, None)
+            persist(&pg, Uuid::now_v7(), project_id, &unparsed_row, false, None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -875,14 +878,14 @@ mod tests {
             let mut call = normalized(due_at, Some("call"), Some(0), None);
             call.title = Some(title.into());
             let call_row = stored(&call, Some(owner));
-            persist(&pg, Uuid::now_v7(), project_id, &call_row, None)
+            persist(&pg, Uuid::now_v7(), project_id, &call_row, false, None)
                 .await
                 .unwrap();
         }
         let mut middle = normalized("2028-07-12T18:20:00+00:00", Some("call"), Some(0), None);
         middle.title = Some("Overlapping call".into());
         let middle_row = stored(&middle, Some(owner));
-        let overlap = persist(&pg, Uuid::now_v7(), project_id, &middle_row, None)
+        let overlap = persist(&pg, Uuid::now_v7(), project_id, &middle_row, false, None)
             .await
             .unwrap_err()
             .to_string();

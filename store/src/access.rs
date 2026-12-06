@@ -340,6 +340,17 @@ pub fn filter_workspace_projects(projects: &mut Vec<Project>, firm: Option<Uuid>
     }
 }
 
+/// Every matter a lawyer works on, whatever Brand it is billed under: the billing pages (time, expenses, rates,
+/// invoices) show all of a lawyer's matters on every Brand's host (Waleed, 2026-12-05). The matter's own Brand still
+/// decides its letterhead and invoices.
+pub async fn billing_projects_for_lawyer(
+    db: &ApplicationStore,
+    person_id: Option<Uuid>,
+    role: Role,
+) -> Result<Vec<Project>, String> {
+    visible_projects_as_lawyer(db, person_id, role).await
+}
+
 /// Participating Projects billed on the current host's Brand and Firm.
 pub async fn visible_lawyer_projects_for_brand(
     db: &ApplicationStore,
@@ -366,8 +377,8 @@ pub async fn time_review_projects_for_brand(
     role: Role,
     host_brand: &str,
 ) -> Result<Vec<Project>, String> {
-    let mut projects =
-        visible_lawyer_projects_for_brand(db, Some(person_id), role, host_brand).await?;
+    let _ = host_brand;
+    let mut projects = billing_projects_for_lawyer(db, Some(person_id), role).await?;
     if !role.is_lawyer_tier() {
         return Ok(projects);
     }
@@ -377,47 +388,37 @@ pub async fn time_review_projects_for_brand(
     if admin_firms.is_empty() {
         return Ok(projects);
     }
-    let host_firm = crate::firms::firm_id_for_brand_key(db, host_brand)
-        .await
-        .map_err(|error| error.to_string())?;
     let all = crate::projects::all(db)
         .await
         .map_err(|error| error.to_string())?;
-    let firm_matters = firm_admin_matters(all, &projects, &admin_firms, host_firm, host_brand);
+    let firm_matters = firm_admin_matters(all, &projects, &admin_firms);
     projects.extend(firm_matters);
     Ok(projects)
 }
 
-/// Of `all` matters, those a Firm admin reviews beyond the ones already `visible`: the host Firm's own matters on the
-/// host Brand, and only when the person is an admin of that Firm.
+/// Of `all` matters, those a Firm admin reviews beyond the ones already `visible`: every matter of a Firm where the
+/// person is an admin, on any Brand.
 fn firm_admin_matters(
     all: Vec<Project>,
     visible: &[Project],
     admin_firms: &std::collections::HashSet<Uuid>,
-    host_firm: Option<Uuid>,
-    host_brand: &str,
 ) -> Vec<Project> {
     let seen: std::collections::HashSet<Uuid> = visible.iter().map(|p| p.id).collect();
     all.into_iter()
-        .filter(|p| {
-            !seen.contains(&p.id) && reviews_as_firm_admin(p, admin_firms, host_firm, host_brand)
-        })
+        .filter(|p| !seen.contains(&p.id) && reviews_as_firm_admin(p, admin_firms))
         .collect()
 }
 
-/// Whether a Firm admin reviews `project`'s time from this host: the matter is the host Firm's, on the host Brand,
-/// and the person is an admin of that Firm. Never another Firm's matter, and never from another Brand's host.
+/// Whether a Firm admin reviews `project`'s time: the matter is a Firm's where the person is an admin, from any
+/// Brand's host (Waleed, 2026-12-05). Never another Firm's matter.
 #[must_use]
 pub fn reviews_as_firm_admin<S: std::hash::BuildHasher>(
     project: &Project,
     admin_firms: &std::collections::HashSet<Uuid, S>,
-    host_firm: Option<Uuid>,
-    host_brand: &str,
 ) -> bool {
-    project.brand == host_brand
-        && project
-            .firm_id
-            .is_some_and(|firm| Some(firm) == host_firm && admin_firms.contains(&firm))
+    project
+        .firm_id
+        .is_some_and(|firm| admin_firms.contains(&firm))
 }
 
 /// Open client Projects with a current, unambiguous questionnaire respondent.
@@ -731,11 +732,13 @@ mod tests {
         };
         let participating = matter(Some(ours), "neon");
         let outside = matter(Some(ours), "neon");
+        let other_brand = matter(Some(ours), "guiebshook");
         let other_firm = matter(Some(theirs), "neon");
         let no_firm = matter(None, "neon");
         let all = vec![
             participating.clone(),
             outside.clone(),
+            other_brand.clone(),
             other_firm.clone(),
             no_firm,
         ];
@@ -745,21 +748,23 @@ mod tests {
             all.clone(),
             std::slice::from_ref(&participating),
             &admin_of(&[ours]),
-            Some(ours),
-            "neon",
         );
         assert_eq!(
             reviewed.iter().map(|p| p.id).collect::<Vec<_>>(),
-            vec![outside.id]
+            vec![outside.id, other_brand.id],
+            "every matter of their firm, on any brand"
         );
 
-        assert!(
-            firm_admin_matters(all.clone(), &[], &admin_of(&[theirs]), Some(ours), "neon")
-                .is_empty(),
+        assert_eq!(
+            firm_admin_matters(all.clone(), &[], &admin_of(&[theirs]))
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            vec![other_firm.id],
             "an admin of another firm sees none of this firm's matters"
         );
         assert!(
-            firm_admin_matters(all, &[], &admin_of(&[]), Some(ours), "neon").is_empty(),
+            firm_admin_matters(all, &[], &admin_of(&[])).is_empty(),
             "a lawyer who is not a firm admin gains nothing"
         );
     }

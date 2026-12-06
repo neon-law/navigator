@@ -1,0 +1,844 @@
+//! The deadline and task drawer's routes (Waleed, 2026-12-05). `GET /app/items/{deadline|task}/{id}` answers the
+//! drawer as an HTML fragment ([`webapp::item_drawer`]); `POST .../edit` saves the title, description and date (all
+//! day or at a time) and `POST .../delete` deletes the item. A deadline's change reaches its matter's Google Calendar
+//! at once through the same mirror every deadline write uses; a deleted deadline is cancelled, so it leaves every view
+//! and Google, and keeps its history. Each route answers 404 for a matter the lawyer cannot see.
+use axum::extract::{Path, RawForm, State};
+use axum::http::{header, HeaderMap};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use chrono::{NaiveDate, NaiveTime, TimeZone as _};
+use uuid::Uuid;
+use webapp::item_drawer::{Action, ItemDrawerView};
+
+use crate::api::{ApiError, ApiState, LawyerSession};
+
+/// The drawer's routes, merged into the API router so they share its session, CSRF, policy and audit layers.
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/app/items/{kind}/{id}", get(show))
+        .route("/app/items/{kind}/{id}/edit", post(edit))
+        .route("/app/items/{kind}/{id}/delete", post(delete))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Deadline,
+    Task,
+}
+
+fn kind(raw: &str) -> Result<Kind, ApiError> {
+    match raw {
+        "deadline" => Ok(Kind::Deadline),
+        "task" => Ok(Kind::Task),
+        _ => Err(ApiError::NotFound),
+    }
+}
+
+pub(crate) async fn visible(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    project_id: Uuid,
+) -> Result<(), ApiError> {
+    let allowed = store::access::can_see_project(
+        &state.application_store,
+        session.person_id,
+        session.role,
+        project_id,
+    )
+    .await
+    .map_err(ApiError::Db)?;
+    allowed.then_some(()).ok_or(ApiError::NotFound)
+}
+
+pub(crate) async fn pg() -> Result<store::postgres::PostgresDb, ApiError> {
+    store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))
+}
+
+pub(crate) fn db_error(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Db(error.to_string())
+}
+
+pub(crate) async fn project(
+    state: &ApiState,
+    id: Uuid,
+) -> Result<store::projects::Project, ApiError> {
+    store::projects::find_by_id(&state.application_store, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(ApiError::NotFound)
+}
+
+async fn person_name(state: &ApiState, id: Option<Uuid>) -> Option<String> {
+    let id = id?;
+    store::persons::find_by_id(&state.application_store, id)
+        .await
+        .ok()
+        .flatten()
+        .map(|person| person.name)
+}
+
+fn google_href(calendar_id: Option<&str>, date: Option<NaiveDate>) -> Option<String> {
+    use chrono::Datelike as _;
+    let calendar = calendar_id?;
+    let path = date.map_or_else(
+        || "https://calendar.google.com/calendar/r".to_string(),
+        |d| {
+            format!(
+                "https://calendar.google.com/calendar/r/day/{}/{}/{}",
+                d.year(),
+                d.month(),
+                d.day()
+            )
+        },
+    );
+    let mut link = url::Url::parse(&path).ok()?;
+    link.query_pairs_mut().append_pair("cid", calendar);
+    Some(link.into())
+}
+
+fn stamp(at: chrono::DateTime<chrono::Utc>, zone: chrono_tz::Tz) -> String {
+    at.with_timezone(&zone)
+        .format("%b %-d, %Y, %-I:%M %p")
+        .to_string()
+}
+
+fn effort(minutes: i32) -> Option<String> {
+    match minutes {
+        m if m <= 0 => None,
+        m if m % 60 == 0 => Some(format!("{} h", m / 60)),
+        m if m < 60 => Some(format!("{m} min")),
+        m => Some(format!("{} h {} min", m / 60, m % 60)),
+    }
+}
+
+/// Effort in hours for the edit form: whole hours bare, otherwise up to two decimals.
+fn effort_hours(minutes: i32) -> String {
+    let minutes = minutes.max(0);
+    if minutes % 60 == 0 {
+        return (minutes / 60).to_string();
+    }
+    let text = format!("{:.2}", f64::from(minutes) / 60.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The effort posted from the drawer, in minutes: hours from 0 to 240, to the nearest minute. Blank leaves it as is.
+fn posted_effort(raw: Option<&str>) -> Result<Option<i32>, ApiError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    let hours: f64 = raw
+        .parse()
+        .ok()
+        .filter(|hours: &f64| hours.is_finite() && (0.0..=240.0).contains(hours))
+        .ok_or_else(|| {
+            ApiError::DeadlineInvalid("Effort must be a number of hours from 0 to 240.".into())
+        })?;
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(Some((hours * 60.0).round() as i32))
+}
+
+/// The deadline's date, time and wording, as the drawer reads them, in the matter's zone.
+fn deadline_when(
+    row: &store::project_deadlines::Deadline,
+    zone: chrono_tz::Tz,
+) -> (Option<NaiveDate>, bool, Option<NaiveTime>, String) {
+    if let Some(day) = &row.due_on {
+        let when = match day.cutoff {
+            Some(time) => format!(
+                "{} · {}",
+                day.date.format("%A, %B %-d, %Y"),
+                time.format("%-I:%M %p")
+            ),
+            None => format!("{} · All day", day.date.format("%A, %B %-d, %Y")),
+        };
+        return (Some(day.date), day.cutoff.is_none(), day.cutoff, when);
+    }
+    match chrono::DateTime::parse_from_rfc3339(&row.due_at) {
+        Ok(at) => {
+            let local = at.with_timezone(&zone);
+            let mut when = format!(
+                "{} · {}",
+                local.format("%A, %B %-d, %Y"),
+                local.format("%-I:%M %p")
+            );
+            // An appearance holds a slot on the calendar; show when it ends, as the calendar draws it.
+            if store::project_deadlines::is_appearance_role(
+                &row.calendar_role,
+                row.category.as_deref(),
+            ) {
+                let minutes = row
+                    .hearing
+                    .as_ref()
+                    .and_then(|hearing| hearing.duration_minutes)
+                    .map_or(90, std::num::NonZeroU32::get);
+                let end = local + chrono::Duration::minutes(i64::from(minutes));
+                when.push_str(" – ");
+                when.push_str(&end.format("%-I:%M %p").to_string());
+            }
+            (Some(local.date_naive()), false, Some(local.time()), when)
+        }
+        Err(_) => (None, true, None, row.due_at.clone()),
+    }
+}
+
+/// The title the drawer shows: the deadline's own, else its description, else its authority.
+fn shown_title(row: &store::project_deadlines::Deadline) -> String {
+    row.title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| row.description.clone())
+        .unwrap_or_else(|| row.authority.clone())
+}
+
+async fn deadline_view(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    id: Uuid,
+) -> Result<ItemDrawerView, ApiError> {
+    let row = store::project_deadlines::find_by_id(&state.application_store, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(ApiError::NotFound)?;
+    visible(state, session, row.project_id).await?;
+    let project = project(state, row.project_id).await?;
+    let zone = store::projects::calendar_timezone(&state.application_store, &project)
+        .await
+        .unwrap_or(chrono_tz::America::Los_Angeles);
+    let (date, all_day, time, when) = deadline_when(&row, zone);
+    let history = store::project_deadlines::history(&state.application_store, id)
+        .await
+        .map_err(db_error)?;
+    let mut lines = Vec::new();
+    for event in history {
+        let who = person_name(state, event.actor_person_id).await;
+        let from = match (event.source.as_deref(), who) {
+            (Some("google"), _) => " · in Google Calendar".to_string(),
+            (_, Some(name)) => format!(" · {name}"),
+            _ => String::new(),
+        };
+        lines.push((
+            stamp(event.occurred_at, zone),
+            format!("{}{from}", event.changes.join(", ")),
+        ));
+    }
+    let tone = store::deadline_calendar::ItemKind::of_deadline(
+        row.category.as_deref(),
+        &row.authority_kind,
+    );
+    let base = format!("/app/api/projects/{}/deadlines/{}", row.project_id, row.id);
+    let defaults = model::project_deadlines::default_reminders(
+        store::project_deadlines::STATUS_OPEN,
+        row.category.as_deref().and_then(|c| c.parse().ok()),
+        &row.authority_kind,
+        row.internal_lead_days,
+    )
+    .unwrap_or_default();
+    let own = store::reminders::for_deadline(row.id).await.unwrap_or(None);
+    let current = own.clone().unwrap_or_else(|| defaults.clone());
+    Ok(ItemDrawerView {
+        needs_time: row.hearing.is_some()
+            || model::project_deadlines::is_appearance(
+                &row.calendar_role,
+                row.category.as_deref().and_then(|c| c.parse().ok()),
+            ),
+        reminders_text: store::reminders::text(&current),
+        reminder_choices: store::reminders::choices(&current, &defaults),
+        default_reminders_text: Some(store::reminders::text(&defaults)),
+        own_reminders: own.is_some(),
+        kind: "deadline".into(),
+        id: row.id.to_string(),
+        title: shown_title(&row),
+        description: row.description.clone(),
+        tone: tone.slug().into(),
+        kind_label: row
+            .category
+            .as_deref()
+            .map_or("Deadline", webapp::project_deadlines::category_label)
+            .into(),
+        date,
+        all_day,
+        time: time.map(|t| t.format("%H:%M").to_string()),
+        when,
+        matter_code: project.code.clone(),
+        matter_name: project.name.clone(),
+        owner: person_name(state, row.owner_person_id).await,
+        effort: effort(row.effort_minutes),
+        effort_hours: Some(effort_hours(row.effort_minutes)),
+        authority: (!row.authority.trim().is_empty()).then(|| {
+            format!(
+                "{} · {}",
+                webapp::project_deadlines::authority_kind_label(&row.authority_kind),
+                row.authority
+            )
+        }),
+        source_href: row
+            .source_document_id
+            .map(|doc| format!("/app/projects/{}/documents/{doc}/download", project.code)),
+        done: row.status == store::project_deadlines::STATUS_COMPLETE,
+        deleted: row.status == store::project_deadlines::STATUS_CANCELLED,
+        complete: Some(Action {
+            href: format!("{base}/complete"),
+            fields: Vec::new(),
+        }),
+        reopen: Some(Action {
+            href: format!("{base}/reopen"),
+            fields: Vec::new(),
+        }),
+        google_href: google_href(project.calendar_id.as_deref(), date),
+        history: lines,
+        csrf: String::new(),
+    })
+}
+
+async fn task_view(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    id: Uuid,
+) -> Result<ItemDrawerView, ApiError> {
+    let pg = pg().await?;
+    let task = store::tasks::find_by_id(&pg, id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    visible(state, session, task.project_id).await?;
+    let project = project(state, task.project_id).await?;
+    let zone = store::projects::calendar_timezone(&state.application_store, &project)
+        .await
+        .unwrap_or(chrono_tz::America::Los_Angeles);
+    let events = store::tasks::list_events(&pg, id).await.unwrap_or_default();
+    let mut history = Vec::new();
+    for event in events {
+        let what = match event.event_kind.as_str() {
+            "created" => "Created",
+            "assignee_changed" => "Assignee changed",
+            "state_changed" => match event
+                .after_state
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("done") => "Marked done",
+                Some("in_progress") => "Started",
+                _ => "Reopened",
+            },
+            "details_changed" => "Details changed",
+            "deleted" => "Deleted",
+            _ => "Changed",
+        };
+        let what = if event.source.as_deref() == Some("google") {
+            format!("{what} · in Google Calendar")
+        } else {
+            let who = person_name(state, Some(event.actor_person_id)).await;
+            who.map_or_else(|| what.to_string(), |name| format!("{what} · {name}"))
+        };
+        history.push((stamp(event.occurred_at, zone), what));
+    }
+    let base = format!("/app/projects/{}/tasks/{}", project.code, task.id);
+    let reminders = store::reminders::for_task(&pg, task.id)
+        .await
+        .unwrap_or_default();
+    Ok(ItemDrawerView {
+        reminders_text: store::reminders::text(&reminders),
+        reminder_choices: store::reminders::choices(&reminders, &[]),
+        kind: "task".into(),
+        id: task.id.to_string(),
+        title: task.title.clone(),
+        description: task.body.clone(),
+        tone: "task".into(),
+        kind_label: "Task".into(),
+        date: task.due_on,
+        all_day: true,
+        time: None,
+        when: task.due_on.map_or_else(
+            || "No date".into(),
+            |d| d.format("%A, %B %-d, %Y").to_string(),
+        ),
+        matter_code: project.code.clone(),
+        matter_name: project.name.clone(),
+        owner: person_name(state, task.assignee_id).await,
+        done: task.state == store::tasks::TaskState::Done,
+        complete: Some(Action {
+            href: format!("{base}/transition"),
+            fields: vec![
+                ("next_state".into(), "done".into()),
+                ("finish".into(), "1".into()),
+            ],
+        }),
+        reopen: Some(Action {
+            href: format!("{base}/undo"),
+            fields: Vec::new(),
+        }),
+        google_href: google_href(project.calendar_id.as_deref(), task.due_on),
+        history,
+        ..ItemDrawerView::default()
+    })
+}
+
+/// `GET /app/items/{kind}/{id}`: the drawer, as an HTML fragment.
+async fn show(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((kind_raw, id)): Path<(String, Uuid)>,
+) -> Result<Response, ApiError> {
+    let mut view = match kind(&kind_raw)? {
+        Kind::Deadline => deadline_view(&state, &session, id).await?,
+        Kind::Task => task_view(&state, &session, id).await?,
+    };
+    view.csrf.clone_from(&session.csrf_token);
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(webapp::item_drawer::render(&view)),
+    )
+        .into_response())
+}
+
+/// The drawer's edit form. It is read from the raw body, since its reminder picks repeat one key.
+#[derive(Debug, Default)]
+pub(crate) struct EditForm {
+    title: String,
+    description: String,
+    date: String,
+    time: String,
+    all_day: Option<String>,
+    effort_hours: Option<String>,
+}
+
+impl EditForm {
+    fn read(raw: &[u8]) -> Self {
+        let mut form = Self::default();
+        for (key, value) in url::form_urlencoded::parse(raw) {
+            let value = value.into_owned();
+            match key.as_ref() {
+                "title" => form.title = value,
+                "description" => form.description = value,
+                "date" => form.date = value,
+                "time" => form.time = value,
+                "all_day" => form.all_day = Some(value),
+                "effort_hours" => form.effort_hours = Some(value),
+                _ => {}
+            }
+        }
+        form
+    }
+}
+
+/// Back to the page the drawer was opened on, its `?item=` included, so the drawer reopens with the saved item.
+fn back(headers: &HeaderMap) -> Response {
+    let to = headers
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<axum::http::Uri>().ok())
+        .and_then(|uri| uri.path_and_query().map(ToString::to_string))
+        .filter(|path| path.starts_with("/app/"))
+        .unwrap_or_else(|| "/app/home".into());
+    Redirect::to(&to).into_response()
+}
+
+/// `POST /app/items/{kind}/{id}/edit`: save the title, description and date.
+async fn edit(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((kind_raw, id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    RawForm(raw): RawForm,
+) -> Result<Response, ApiError> {
+    let form = EditForm::read(&raw);
+    let picked = picked_reminders(&raw)?;
+    let title = form.title.trim().to_string();
+    if title.is_empty() {
+        return Err(ApiError::DeadlineInvalid("A title is required.".into()));
+    }
+    let description = form.description.trim().to_string();
+    let date = if form.date.trim().is_empty() {
+        None
+    } else {
+        Some(
+            NaiveDate::parse_from_str(form.date.trim(), "%Y-%m-%d")
+                .map_err(|_| ApiError::DeadlineInvalid("That date could not be read.".into()))?,
+        )
+    };
+    match kind(&kind_raw)? {
+        Kind::Deadline => {
+            let row = store::project_deadlines::find_by_id(&state.application_store, id)
+                .await
+                .map_err(db_error)?
+                .ok_or(ApiError::NotFound)?;
+            visible(&state, &session, row.project_id).await?;
+            let date =
+                date.ok_or_else(|| ApiError::DeadlineInvalid("A deadline needs a date.".into()))?;
+            let time = if form.all_day.is_some() || form.time.trim().is_empty() {
+                None
+            } else {
+                Some(
+                    NaiveTime::parse_from_str(form.time.trim(), "%H:%M").map_err(|_| {
+                        ApiError::DeadlineInvalid("That time could not be read.".into())
+                    })?,
+                )
+            };
+            let (due_at, due_on) = deadline_due(&state, &row, date, time).await?;
+            let effort_minutes = posted_effort(form.effort_hours.as_deref())?
+                .filter(|minutes| *minutes != row.effort_minutes);
+            let row = store::project_deadlines::update_by_lawyer(
+                &state.application_store,
+                row.project_id,
+                id,
+                &store::project_deadlines::DeadlinePatch {
+                    // The drawer shows an untitled deadline under its description or authority; posting that back
+                    // unchanged leaves it untitled.
+                    title: (row.title.is_some() || title != shown_title(&row))
+                        .then_some(Some(title)),
+                    description: Some((!description.is_empty()).then_some(description)),
+                    due_at: Some(due_at),
+                    due_on,
+                    effort_minutes,
+                    ..store::project_deadlines::DeadlinePatch::default()
+                },
+            )
+            .await
+            .map_err(crate::deadlines_api::map_deadline)?;
+            crate::deadlines_api::stamp_history(&state, id, session.person_id).await;
+            if let Some(picked) = picked {
+                save_deadline_reminders(&row, picked, session.person_id).await?;
+            }
+            crate::deadlines_api::mirror_after_write(&state, row.project_id).await;
+            // The owner's focus blocks follow a new effort or date at once.
+            crate::deadlines_api::apply_calendar_schedule(&state, &row, session.person_id).await;
+        }
+        Kind::Task => {
+            let pg = pg().await?;
+            let task = store::tasks::find_by_id(&pg, id)
+                .await
+                .map_err(|_| ApiError::NotFound)?;
+            visible(&state, &session, task.project_id).await?;
+            let actor = session.person_id.ok_or(ApiError::Forbidden)?;
+            store::tasks::update(
+                &pg,
+                task.project_id,
+                id,
+                actor,
+                &store::tasks::TaskUpdate {
+                    title: Some(title),
+                    body: Some(description),
+                    due_on: date,
+                },
+            )
+            .await
+            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+            if let Some(picked) = picked {
+                let list = picked.list;
+                if store::reminders::for_task(&pg, id)
+                    .await
+                    .unwrap_or_default()
+                    != list
+                {
+                    store::reminders::set_for_task(&pg, id, &list, Some(actor))
+                        .await
+                        .map_err(ApiError::DeadlineInvalid)?;
+                }
+            }
+            crate::deadlines_api::mirror_after_write(&state, task.project_id).await;
+        }
+    }
+    Ok(back(&headers))
+}
+
+/// The reminders the edit form chose: its checked picks plus a custom amount, or a return to the default.
+#[derive(Debug, PartialEq, Eq)]
+struct PickedReminders {
+    list: Vec<i64>,
+    reset: bool,
+}
+
+/// `None` when the form carried no reminder controls, so an older form leaves reminders alone.
+fn picked_reminders(raw: &[u8]) -> Result<Option<PickedReminders>, ApiError> {
+    let invalid = |reason: &str| ApiError::DeadlineInvalid(reason.to_string());
+    let mut shown = false;
+    let mut reset = false;
+    let mut list = Vec::new();
+    let mut amount = String::new();
+    let mut unit = String::new();
+    for (key, value) in url::form_urlencoded::parse(raw) {
+        match key.as_ref() {
+            "reminders_shown" => shown = true,
+            "reminders_reset" => reset = true,
+            "reminder" => list.push(
+                value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| invalid("That reminder could not be read."))?,
+            ),
+            "reminder_amount" => amount = value.trim().to_string(),
+            "reminder_unit" => unit = value.trim().to_string(),
+            _ => {}
+        }
+    }
+    if !shown {
+        return Ok(None);
+    }
+    if !amount.is_empty() {
+        let n = amount
+            .parse::<i64>()
+            .map_err(|_| invalid("That reminder could not be read."))?;
+        list.push(
+            store::reminders::from_amount(n, &unit)
+                .ok_or_else(|| invalid("That reminder could not be read."))?,
+        );
+    }
+    let list = store::reminders::clean(&list)
+        .map_err(|reason| invalid(&format!("Reminders: {reason}.")))?;
+    Ok(Some(PickedReminders { list, reset }))
+}
+
+/// A deadline keeps its kind's default until the lawyer picks something else; going back to the default clears its
+/// own list.
+async fn save_deadline_reminders(
+    row: &store::project_deadlines::Deadline,
+    picked: PickedReminders,
+    actor: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let own = store::reminders::for_deadline(row.id)
+        .await
+        .map_err(db_error)?;
+    if picked.reset {
+        if own.is_some() {
+            store::reminders::set_for_deadline(row.id, None, actor)
+                .await
+                .map_err(crate::deadlines_api::map_deadline)?;
+        }
+        return Ok(());
+    }
+    let defaults = model::project_deadlines::default_reminders(
+        store::project_deadlines::STATUS_OPEN,
+        row.category.as_deref().and_then(|c| c.parse().ok()),
+        &row.authority_kind,
+        row.internal_lead_days,
+    )
+    .unwrap_or_default();
+    let current = own.clone().unwrap_or_else(|| defaults.clone());
+    if store::reminders::clean(&current).is_ok_and(|current| current == picked.list) {
+        return Ok(());
+    }
+    store::reminders::set_for_deadline(row.id, Some(&picked.list), actor)
+        .await
+        .map_err(crate::deadlines_api::map_deadline)
+}
+
+/// The stored due fields for a new date and optional time. A hearing keeps an instant in the matter's zone; any other
+/// deadline is a day, all day or with a cutoff time.
+async fn deadline_due(
+    state: &ApiState,
+    row: &store::project_deadlines::Deadline,
+    date: NaiveDate,
+    time: Option<NaiveTime>,
+) -> Result<(String, Option<store::project_deadlines::DueOn>), ApiError> {
+    // An appearance is read the way the store reads it: by its role or category, with or without hearing details.
+    let appearance = row.hearing.is_some()
+        || store::project_deadlines::is_appearance_role(
+            &row.calendar_role,
+            row.category.as_deref(),
+        );
+    due_on_matter(
+        state,
+        row.project_id,
+        store::project_deadlines::DeadlineIdentity::Id(row.id),
+        appearance,
+        date,
+        time,
+    )
+    .await
+}
+
+/// A deadline's date as the drawer and calendar post it, on its matter: an appearance at its time in the matter's
+/// zone; anything else all day, or at its time as a cutoff.
+pub(crate) async fn due_on_matter(
+    state: &ApiState,
+    project_id: Uuid,
+    identity: store::project_deadlines::DeadlineIdentity<'_>,
+    appearance: bool,
+    date: NaiveDate,
+    time: Option<NaiveTime>,
+) -> Result<(String, Option<store::project_deadlines::DueOn>), ApiError> {
+    use store::project_deadlines::DueOnInput;
+    let (at, on) = match (appearance, time) {
+        (true, None) => {
+            return Err(ApiError::DeadlineInvalid(
+                "A hearing or other appearance needs a time.".into(),
+            ))
+        }
+        (true, Some(time)) => {
+            let project = project(state, project_id).await?;
+            let zone = store::projects::calendar_timezone(&state.application_store, &project)
+                .await
+                .map_err(db_error)?;
+            let at = zone
+                .from_local_datetime(&date.and_time(time))
+                .earliest()
+                .ok_or_else(|| {
+                    ApiError::DeadlineInvalid("That time does not exist on that day.".into())
+                })?;
+            (Some(at.to_rfc3339()), None)
+        }
+        (_, cutoff) => (
+            None,
+            Some(DueOnInput {
+                date,
+                timezone: None,
+                cutoff,
+            }),
+        ),
+    };
+    store::project_deadlines::resolve_due(
+        &state.application_store,
+        project_id,
+        identity,
+        at.as_deref(),
+        on,
+    )
+    .await
+    .map_err(crate::deadlines_api::map_deadline)
+}
+
+/// `POST /app/items/{kind}/{id}/delete`: delete the item. A deadline is cancelled, so it leaves every view and its
+/// matter's Google Calendar; a task is soft-deleted. Both keep their history.
+async fn delete(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((kind_raw, id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    match kind(&kind_raw)? {
+        Kind::Deadline => {
+            let row = store::project_deadlines::find_by_id(&state.application_store, id)
+                .await
+                .map_err(db_error)?
+                .ok_or(ApiError::NotFound)?;
+            visible(&state, &session, row.project_id).await?;
+            if row.status != store::project_deadlines::STATUS_CANCELLED {
+                store::project_deadlines::cancel(&state.application_store, row.project_id, id)
+                    .await
+                    .map_err(crate::deadlines_api::map_deadline)?;
+                crate::deadlines_api::stamp_history(&state, id, session.person_id).await;
+            }
+            crate::deadlines_api::mirror_after_write(&state, row.project_id).await;
+        }
+        Kind::Task => {
+            let pg = pg().await?;
+            let task = store::tasks::find_by_id(&pg, id)
+                .await
+                .map_err(|_| ApiError::NotFound)?;
+            visible(&state, &session, task.project_id).await?;
+            let actor = session.person_id.ok_or(ApiError::Forbidden)?;
+            store::tasks::delete(&pg, task.project_id, id, actor)
+                .await
+                .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+            crate::deadlines_api::mirror_after_write(&state, task.project_id).await;
+        }
+    }
+    // The drawer closes: back to the page without its `?item=`.
+    let mut response = back(&headers);
+    if let Some(location) = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        let mut url = url::Url::parse(&format!("http://x{location}")).map_err(db_error)?;
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| k != "item")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        url.query_pairs_mut().clear().extend_pairs(kept);
+        let mut path = url.path().to_string();
+        if let Some(query) = url.query().filter(|q| !q.is_empty()) {
+            path = format!("{path}?{query}");
+        }
+        response = Redirect::to(&path).into_response();
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_reads_in_hours_and_minutes() {
+        assert_eq!(effort(0), None);
+        assert_eq!(effort(30), Some("30 min".into()));
+        assert_eq!(effort(120), Some("2 h".into()));
+        assert_eq!(effort(90), Some("1 h 30 min".into()));
+    }
+
+    #[test]
+    fn the_google_link_opens_the_matter_calendar_on_the_day() {
+        assert_eq!(
+            google_href(Some("c_abc@calendar.example.test"), NaiveDate::from_ymd_opt(2026, 11, 5)).as_deref(),
+            Some("https://calendar.google.com/calendar/r/day/2026/11/5?cid=c_abc%40calendar.example.test")
+        );
+        assert_eq!(google_href(None, None), None);
+    }
+
+    #[test]
+    fn only_deadlines_and_tasks_have_drawers() {
+        assert_eq!(kind("deadline").ok(), Some(Kind::Deadline));
+        assert_eq!(kind("task").ok(), Some(Kind::Task));
+        assert!(kind("invoice").is_err());
+    }
+}
+
+#[cfg(test)]
+mod reminder_form_tests {
+    use super::*;
+
+    #[test]
+    fn effort_is_edited_in_hours_and_saved_in_minutes() {
+        assert_eq!(effort_hours(240), "4");
+        assert_eq!(effort_hours(30), "0.5");
+        assert_eq!(effort_hours(75), "1.25");
+        assert_eq!(effort_hours(0), "0");
+        assert_eq!(posted_effort(Some("4")).unwrap(), Some(240));
+        assert_eq!(posted_effort(Some(" 1.25 ")).unwrap(), Some(75));
+        assert_eq!(posted_effort(Some("0")).unwrap(), Some(0));
+        assert_eq!(posted_effort(Some("")).unwrap(), None);
+        assert_eq!(posted_effort(None).unwrap(), None);
+        for bad in ["-1", "241", "four", "NaN", "inf"] {
+            assert!(posted_effort(Some(bad)).is_err(), "{bad}");
+        }
+        let form = EditForm::read(b"title=Answer&effort_hours=2.5");
+        assert_eq!(form.effort_hours.as_deref(), Some("2.5"));
+    }
+
+    #[test]
+    fn the_edit_form_reads_its_reminder_picks_and_custom_time() {
+        let raw = b"title=Answer&reminders_shown=1&reminder=10080&reminder=1440&reminder_amount=2&reminder_unit=hours";
+        assert_eq!(
+            picked_reminders(raw).unwrap(),
+            Some(PickedReminders {
+                list: vec![10_080, 1_440, 120],
+                reset: false
+            })
+        );
+        assert_eq!(EditForm::read(raw).title, "Answer");
+        assert_eq!(
+            picked_reminders(b"title=Answer").unwrap(),
+            None,
+            "an older form leaves reminders alone"
+        );
+        assert_eq!(
+            picked_reminders(b"reminders_shown=1&reminders_reset=1").unwrap(),
+            Some(PickedReminders {
+                list: Vec::new(),
+                reset: true
+            })
+        );
+        assert!(
+            picked_reminders(b"reminders_shown=1&reminder_amount=5&reminder_unit=weeks").is_err()
+        );
+        assert!(picked_reminders(
+            b"reminders_shown=1&reminder=1&reminder=2&reminder=3&reminder=4&reminder=5&reminder=6"
+        )
+        .is_err());
+    }
+}

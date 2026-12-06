@@ -88,6 +88,9 @@ pub struct ProjectTaskEvent {
     pub id: Uuid,
     pub actor_person_id: Uuid,
     pub event_kind: String,
+    /// "google" for a change made on the task's event in Google Calendar.
+    #[serde(default)]
+    pub source: Option<String>,
     pub before_state: Option<serde_json::Value>,
     pub after_state: serde_json::Value,
     pub occurred_at: chrono::DateTime<Utc>,
@@ -407,7 +410,49 @@ pub async fn update(
     actor_id: Uuid,
     patch: &TaskUpdate,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    update_from(pg, project_id, id, actor_id, patch, None).await
+}
+
+/// A date or title a lawyer changed on the task's event in Google Calendar (Waleed, 2026-12-05). The history names the
+/// task's assignee, or else whoever created it, and says the change came from Google.
+///
+/// # Errors
+/// As [`update`].
+pub async fn update_from_google(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    patch: &TaskUpdate,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let task = find_by_id(pg, id).await?;
+    let creator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT actor_person_id FROM project_task_events WHERE project_task_id=$1 AND event_kind='created' LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&pg.0)
+    .await?;
+    let actor = task
+        .assignee_id
+        .or(creator)
+        .ok_or(ProjectTaskError::NotFound)?;
+    update_from(pg, project_id, id, actor, patch, Some("google")).await
+}
+
+async fn update_from(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    actor_id: Uuid,
+    patch: &TaskUpdate,
+    source: Option<&str>,
+) -> Result<ProjectTask, ProjectTaskError> {
     let mut tx = pg.0.begin().await?;
+    if let Some(source) = source {
+        sqlx::query("SELECT set_config('navigator.project_task_source',$1,true)")
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+    }
     let before = fetch_for_update(&mut tx, id).await?;
     if before.project_id != project_id {
         return Err(ProjectTaskError::NotFound);
@@ -500,7 +545,7 @@ pub async fn list_events(
     id: Uuid,
 ) -> Result<Vec<ProjectTaskEvent>, ProjectTaskError> {
     let rows = sqlx::query(
-        "SELECT id,actor_person_id,event_kind,before_state,after_state,occurred_at \
+        "SELECT id,actor_person_id,event_kind,before_state,after_state,occurred_at,source \
          FROM project_task_events WHERE project_task_id=$1 ORDER BY occurred_at,id",
     )
     .bind(id)
@@ -512,6 +557,7 @@ pub async fn list_events(
                 id: row.try_get("id")?,
                 actor_person_id: row.try_get("actor_person_id")?,
                 event_kind: row.try_get("event_kind")?,
+                source: row.try_get("source")?,
                 before_state: row
                     .try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>("before_state")?
                     .map(|json| json.0),

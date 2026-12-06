@@ -73,6 +73,9 @@ struct Matter {
     /// The signed-in person's hourly rate on this matter today, for the entry forms' amount.
     #[serde(default)]
     rate: Option<i32>,
+    /// A principal of the matter's firm may type a rate for one entry.
+    #[serde(default)]
+    priceable: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -152,12 +155,10 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
     if clerk {
         return Ok(view);
     }
-    let brand = crate::app_chrome::request_brand().await;
-    let mut projects = store::access::visible_lawyer_projects_for_brand(
+    let mut projects = store::access::billing_projects_for_lawyer(
         &db,
         actor,
         crate::lawyer_dashboard::store_role(role),
-        brand.as_str(),
     )
     .await
     .map_err(server_error)?;
@@ -305,10 +306,12 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
             .map_err(server_error)?,
         None => std::collections::HashMap::new(),
     };
+    let principal_of = crate::billing_entry::principal_firms(actor).await;
     view.projects = projects
         .into_iter()
         .map(|p| Matter {
             rate: rates.get(&p.id).copied(),
+            priceable: p.firm_id.is_some_and(|firm| principal_of.contains(&firm)),
             minutes: totals.remove(&p.id).unwrap_or_default(),
             name: p.name,
             code: p.code,
@@ -322,8 +325,8 @@ pub fn BillingNavigation(matter: Option<String>) -> Element {
     rsx! {
         nav { class: "billing-dashboard-nav", aria_label: "Firm workspace",
             a { href: PATH, aria_current: matter.is_none().then_some("page"), "Billing dashboard" }
-            if let Some(ref matter) = matter { span { aria_current: "page", "{matter} · Finances" } }
-            a { href: "/app/projects", "Projects" }
+            if let Some(ref matter) = matter { span { aria_current: "page", "{matter} · Billing" } }
+            a { href: "/app/projects", "Matters" }
             a { href: "/app/inbox", "Inbox" }
             a { href: "/app/team", "Team" }
         }
@@ -362,6 +365,7 @@ impl Dashboard {
                     code: m.code.clone(),
                     name: m.name.clone(),
                     rate_cents: m.rate,
+                    priceable: m.priceable,
                 })
                 .collect(),
             return_to: PATH.into(),
@@ -408,8 +412,8 @@ fn dashboard_body(view: &Dashboard) -> Element {
     let yesterday = view.day.pred_opt().unwrap_or(view.day);
     rsx! {
         document::Title { "Billing · Navigator" }
-        document::Stylesheet { href: "/public/css/billing-redesign.css" }
-        document::Script { src: "/public/js/billing-redesign.js", defer: true }
+        document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
+        document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
         crate::redesign::Shell {
             destinations: crate::app_chrome::app_destinations(view.role),
             active: "Billing",
@@ -634,6 +638,7 @@ mod tests {
                 code: "example".into(),
                 minutes: 18,
                 rate: None,
+                priceable: false,
             }],
             person: None,
             row_ids: vec![uuid::Uuid::nil(); 12],
@@ -694,6 +699,7 @@ mod tests {
                 code: "example".into(),
                 minutes: 125,
                 rate: None,
+                priceable: false,
             }],
             person: None,
             row_ids: vec![uuid::Uuid::nil(); 12],
@@ -745,7 +751,7 @@ mod tests {
         let matter = dioxus_ssr::render_element(rsx! {
             BillingNavigation { matter: Some("Example matter".into()) }
         });
-        assert!(matter.contains("Example matter · Finances"));
+        assert!(matter.contains("Example matter · Billing"));
         assert!(matter.contains("href=\"/app/inbox\""));
         assert!(matter.contains("href=\"/app/team\""));
     }

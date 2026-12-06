@@ -101,6 +101,50 @@ pub(crate) async fn prepared_store(
     postgres(operation, project_id, task_id).await
 }
 
+/// Split a task body into its fields and its optional `reminder_minutes` (minutes before, at most five, up to four
+/// weeks; an empty list removes them), checked before anything is written (Waleed, 2026-12-05).
+fn with_reminders<T: serde::de::DeserializeOwned>(
+    mut body: serde_json::Value,
+) -> Result<(T, Option<Vec<i64>>), ApiError> {
+    let invalid = |reason: String| ApiError::DeadlineInvalid(reason);
+    let reminders = match body
+        .as_object_mut()
+        .and_then(|o| o.remove("reminder_minutes"))
+    {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let list: Vec<i64> = serde_json::from_value(value)
+                .map_err(|_| invalid("reminder_minutes is a list of whole minutes".into()))?;
+            Some(
+                store::reminders::clean(&list)
+                    .map_err(|reason| invalid(format!("reminder_minutes: {reason}")))?,
+            )
+        }
+    };
+    let input = serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
+    Ok((input, reminders))
+}
+
+/// Save the task's reminders and answer the row with them.
+async fn saved_with_reminders(
+    pg: &store::postgres::PostgresDb,
+    row: tasks::ProjectTask,
+    reminders: Option<Vec<i64>>,
+    actor: Uuid,
+) -> Result<serde_json::Value, ApiError> {
+    if let Some(list) = &reminders {
+        store::reminders::set_for_task(pg, row.id, list, Some(actor))
+            .await
+            .map_err(ApiError::DeadlineInvalid)?;
+    }
+    let reminders = store::reminders::for_task(pg, row.id)
+        .await
+        .unwrap_or_default();
+    let mut value = serde_json::to_value(&row).map_err(|error| ApiError::Db(error.to_string()))?;
+    value["reminder_minutes"] = serde_json::json!(reminders);
+    Ok(value)
+}
+
 /// `GET /app/api/projects/{id}/tasks` — the matter's Tasks tab rows.
 pub(crate) async fn list(
     State(state): State<ApiState>,
@@ -123,8 +167,9 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path(project_id): Path<Uuid>,
-    Json(input): Json<tasks::NewProjectTask>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
+    let (input, reminders): (tasks::NewProjectTask, _) = with_reminders(body)?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(&state.application_store, "create", project_id, None).await {
@@ -132,7 +177,11 @@ pub(crate) async fn create(
         Err(response) => return Ok(response),
     };
     match tasks::create(&pg, project_id, actor_id, &input).await {
-        Ok(row) => Ok((StatusCode::CREATED, Json(row)).into_response()),
+        Ok(row) => {
+            let row = saved_with_reminders(&pg, row, reminders, actor_id).await?;
+            crate::deadlines_api::mirror_soon(project_id);
+            Ok((StatusCode::CREATED, Json(row)).into_response())
+        }
         Err(e) => Ok(error(&e, "create", project_id, None)),
     }
 }
@@ -160,8 +209,9 @@ pub(crate) async fn update(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path((project_id, task_id)): Path<(Uuid, Uuid)>,
-    Json(input): Json<tasks::TaskUpdate>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
+    let (input, reminders): (tasks::TaskUpdate, _) = with_reminders(body)?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(
@@ -176,7 +226,11 @@ pub(crate) async fn update(
         Err(response) => return Ok(response),
     };
     match tasks::update(&pg, project_id, task_id, actor_id, &input).await {
-        Ok(row) => Ok(Json(row).into_response()),
+        Ok(row) => {
+            let row = saved_with_reminders(&pg, row, reminders, actor_id).await?;
+            crate::deadlines_api::mirror_soon(project_id);
+            Ok(Json(row).into_response())
+        }
         Err(e) => Ok(error(&e, "update", project_id, Some(task_id))),
     }
 }
@@ -201,7 +255,10 @@ pub(crate) async fn delete(
         Err(response) => return Ok(response),
     };
     match tasks::delete(&pg, project_id, task_id, actor_id).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Ok(()) => {
+            crate::deadlines_api::mirror_soon(project_id);
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
         Err(e) => Ok(error(&e, "delete", project_id, Some(task_id))),
     }
 }
@@ -298,7 +355,10 @@ pub(crate) async fn transition(
     };
     Ok(
         match tasks::transition(&pg, task_id, actor_id, next).await {
-            Ok(row) => Json(row).into_response(),
+            Ok(row) => {
+                crate::deadlines_api::mirror_soon(project_id);
+                Json(row).into_response()
+            }
             Err(e) => error(&e, "transition", project_id, Some(task_id)),
         },
     )

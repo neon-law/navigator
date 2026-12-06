@@ -161,7 +161,7 @@ async fn collect_time_and_claims(
     }
     let has_completed_work = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM time_entry
-         WHERE project_id=$1 AND performed_on<=$2 AND billing_status<>'written_off')",
+         WHERE project_id=$1 AND performed_on<=$2 AND billing_status NOT IN ('written_off','deleted'))",
     )
     .bind(project.id)
     .bind(on)

@@ -198,7 +198,7 @@ pub fn AdminUnassignedProjectDetail() -> Element {
     let entity_disp = dash(&view.entity_name);
 
     rsx! {
-        document::Title { "{view.firm_name} | Project | {view.name}" }
+        document::Title { "{view.firm_name} | Matter | {view.name}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,

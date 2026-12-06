@@ -2769,6 +2769,10 @@ pub enum DeadlineCmd {
         /// Whole days. Requires an internal lead.
         #[arg(long)]
         client_lead_days: Option<i64>,
+        /// Reminders on its Google Calendar event, comma-separated: `1w,4d,1d,5h,30m`, `none`, or (on update)
+        /// `default` for its kind's default. Omitted keeps the kind's default.
+        #[arg(long)]
+        reminders: Option<String>,
         /// Updates the same row when a workflow replays this key.
         #[arg(long)]
         replay_key: Option<String>,
@@ -2836,6 +2840,10 @@ pub enum DeadlineCmd {
         internal_lead_days: Option<i64>,
         #[arg(long)]
         client_lead_days: Option<i64>,
+        /// Reminders on its Google Calendar event, comma-separated: `1w,4d,1d,5h,30m`, `none`, or (on update)
+        /// `default` for its kind's default. Omitted keeps the kind's default.
+        #[arg(long)]
+        reminders: Option<String>,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -3847,6 +3855,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 category,
                 internal_lead_days,
                 client_lead_days,
+                reminders,
                 replay_key,
             } => {
                 projects::deadline::create(
@@ -3878,6 +3887,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     category,
                     internal_lead_days,
                     client_lead_days,
+                    reminders,
                     replay_key,
                     ics.as_deref(),
                     location.as_deref(),
@@ -3909,6 +3919,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 category,
                 internal_lead_days,
                 client_lead_days,
+                reminders,
             } => {
                 projects::deadline::update(
                     host.host.as_deref(),
@@ -3934,6 +3945,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     category,
                     internal_lead_days,
                     client_lead_days,
+                    reminders,
                     ics.as_deref(),
                     location.as_deref(),
                 )

@@ -25,6 +25,9 @@ pub struct ParticipationRow {
     /// answers for the matter, and any of them may close it.
     pub is_lawyer_dri: bool,
     pub is_client_dri: bool,
+    /// The firm's own name for this person's role on the matter, when it typed one.
+    #[serde(default)]
+    pub role_label: Option<String>,
     /// A same-origin avatar route when the person has an image; the stored
     /// object key never crosses the server/client view boundary.
     pub avatar_url: Option<String>,
@@ -51,6 +54,7 @@ pub(crate) fn to_participation_rows(
                 participation: row.participation.clone(),
                 is_lawyer_dri: row.is_lawyer_dri,
                 is_client_dri: row.is_client_dri,
+                role_label: row.role_label.clone(),
                 avatar_url: p
                     .profile_image_url
                     .as_ref()
@@ -123,25 +127,29 @@ pub fn ParticipationTable(
     may_govern_lawyer_side: bool,
     may_govern_client_side: bool,
 ) -> Element {
+    let clients = participations
+        .iter()
+        .filter(|row| row.person_role == "client")
+        .count();
     rsx! {
         section { class: "lawyer-detail__section project-participations",
             div { class: "lawyer-detail__section-head",
-                h2 { "Project people" }
+                h2 { "Matter people" }
                 if is_admin {
                     a { class: "nav-btn nav-btn--primary", href: "/app/projects/{code}/people/new", "Add person" }
                 }
             }
-            p { class: "nav-muted", "Participation records who is assigned to this project and follows each person's system tier. Adding or removing someone here does not change that tier." }
+            p { class: "nav-muted", "Who is on this matter and what each person can reach. A role names the person on this matter only; access follows their account and does not change here." }
             if participations.is_empty() {
-                p { class: "projects-empty", "No people are assigned to this project yet." }
+                p { class: "projects-empty", "No one is on this matter yet." }
             } else {
                 div { class: "nav-table-wrap",
                     table { class: "nav-table",
                         thead {
                             tr {
                                 th { scope: "col", "Person" }
-                                th { scope: "col", "System tier" }
-                                th { scope: "col", "Participation" }
+                                th { scope: "col", "Role" }
+                                th { scope: "col", "Access" }
                                 th { scope: "col", "Accountability" }
                                 if is_admin {
                                     th { scope: "col", class: "nav-table__end", "" }
@@ -156,8 +164,15 @@ pub fn ParticipationTable(
                                         " "
                                         span { class: "nav-muted", "<" "{row.person_email}" ">" }
                                     }
-                                    td { span { class: "status-chip", "{row.person_role}" } }
-                                    td { code { "{row.participation}" } }
+                                    td { {crate::matter_redesign::role_label(&crate::matter_redesign::RoleOnMatter {
+                                        lead: row.is_lawyer_dri,
+                                        primary: row.is_client_dri,
+                                        participation: &row.participation,
+                                        tier: &row.person_role,
+                                        label: row.role_label.as_deref(),
+                                        clients,
+                                    })} }
+                                    td { span { class: "status-chip", {crate::matter_redesign::access_label(&row.person_role)} } }
                                     // The accountability marker rides the
                                     // participation row, so the ledger is
                                     // where it belongs on the page — and so
@@ -166,9 +181,9 @@ pub fn ParticipationTable(
                                     // removes rather than reassigning.
                                     td { class: "matter-dri-cell",
                                         if row.is_lawyer_dri {
-                                            span { class: "status-chip", "Lawyer DRI" }
+                                            span { class: "status-chip", "Lead attorney" }
                                         } else if row.is_client_dri {
-                                            span { class: "status-chip", "Client DRI" }
+                                            span { class: "status-chip", "Primary client" }
                                         } else {
                                             span { class: "nav-muted", "—" }
                                         }
@@ -195,7 +210,12 @@ pub fn ParticipationTable(
                                                         button {
                                                             class: "nav-btn nav-btn--secondary matter-dri-toggle",
                                                             r#type: "submit",
-                                                            if holds { "Remove DRI" } else { "Make DRI" }
+                                                            match (holds, firm_side) {
+                                                                (true, true) => "Remove as lead attorney",
+                                                                (false, true) => "Make lead attorney",
+                                                                (true, false) => "Remove as primary client",
+                                                                (false, false) => "Make primary client",
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -242,6 +262,7 @@ mod tests {
             participation: "lawyer".to_string(),
             is_lawyer_dri: lawyer_dri,
             is_client_dri: false,
+            role_label: None,
             avatar_url: None,
         }
     }
@@ -284,7 +305,7 @@ mod tests {
             true,
             false,
         );
-        assert!(html.contains("Make DRI"), "{html}");
+        assert!(html.contains("Make lead attorney"), "{html}");
         assert!(
             html.contains(
                 r#"action="/app/projects/sample-litigation/people/00000000-0000-0000-0000-0000000000aa/dri""#
@@ -304,14 +325,14 @@ mod tests {
             true,
             false,
         );
-        assert!(html.contains("Remove DRI"), "{html}");
+        assert!(html.contains("Remove as lead attorney"), "{html}");
         assert!(
             html.contains(
                 r#"action="/app/projects/sample-litigation/people/00000000-0000-0000-0000-0000000000aa/dri/remove""#
             ),
             "{html}"
         );
-        assert!(html.contains(">Lawyer DRI<"), "{html}");
+        assert!(html.contains(">Lead attorney<"), "{html}");
     }
 
     #[test]
@@ -321,9 +342,9 @@ mod tests {
             false,
             false,
         );
-        assert!(html.contains(">Lawyer DRI<"), "{html}");
-        assert!(!html.contains("Make DRI"), "{html}");
-        assert!(!html.contains("Remove DRI"), "{html}");
+        assert!(html.contains(">Lead attorney<"), "{html}");
+        assert!(!html.contains("Make lead attorney"), "{html}");
+        assert!(!html.contains("Remove as lead attorney"), "{html}");
     }
 
     #[test]
@@ -358,6 +379,7 @@ mod tests {
             participation: "lawyer".to_string(),
             is_lawyer_dri: true,
             is_client_dri: false,
+            role_label: None,
             inserted_at: "2026-09-25T00:00:00Z".to_string(),
             updated_at: "2026-09-25T00:00:00Z".to_string(),
         };

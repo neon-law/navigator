@@ -16,6 +16,16 @@ The table is `project_deadlines`. Deadline is the storage and CLI term. Event is
 Calendar](project-calendar.md). Use the specific name, such as Hearing or Filing deadline, when it tells the reader what
 to expect.
 
+**History and reminders.** Every change to a Deadline, in Navigator or in Google Calendar, is recorded with who made it
+and where.
+
+The table is `project_deadline_events`.
+
+A Deadline carries its kind's default reminders until a lawyer chooses its own: up to five, at most four weeks before.
+They are written to its Google Calendar event, and a change a lawyer makes there is adopted back.
+
+The table is `project_deadline_reminders`.
+
 **Title.** `title` is an optional short name for what is due — an answer, a reply brief — of at most 200 characters. A
 row recorded without one reads back with no title. The matter page, the `deadline_board`, and the Project's ICS calendar
 show the title when a row has one. Clearing it returns the row to untitled.

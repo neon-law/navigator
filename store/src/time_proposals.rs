@@ -171,8 +171,8 @@ fn validate(
     narrative: &str,
     today: NaiveDate,
 ) -> Result<(), ProposalError> {
-    if !(1..=MAX_MINUTES_PER_DAY).contains(&minutes) {
-        return Err(ProposalError::Invalid("minutes must be between 1 and 1440"));
+    if !(0..=MAX_MINUTES_PER_DAY).contains(&minutes) {
+        return Err(ProposalError::Invalid("minutes must be between 0 and 1440"));
     }
     let narrative = narrative.trim();
     if narrative.is_empty() || narrative.len() > 2000 {
@@ -495,6 +495,11 @@ pub async fn approve(
     if approval.minutes.is_some() {
         return Err(ProposalError::Invalid(
             "edit the proposal's minutes before approving it",
+        ));
+    }
+    if current.minutes == 0 && !matches!(approval.decision, Decision::NoCharge) {
+        return Err(ProposalError::Invalid(
+            "0 hours is only for no-charge time; billable time needs at least 0.1 hours",
         ));
     }
     let narrative = approval

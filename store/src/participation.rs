@@ -666,6 +666,7 @@ mod tests {
             participation: participation.to_string(),
             is_lawyer_dri: false,
             is_client_dri: false,
+            role_label: None,
             inserted_at: "2026-08-04T00:00:00Z".to_string(),
             updated_at: "2026-08-04T00:00:00Z".to_string(),
         }

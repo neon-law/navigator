@@ -1,0 +1,220 @@
+//! Google Calendar push notifications for matter calendars (Waleed, 2026-12-05: a date, title or reminder changed in
+//! Google reaches Navigator at once). The mirror opens one channel per matter calendar and renews it before it expires;
+//! Google posts here naming the channel and its token, and the matter is reconciled a few seconds later. The post
+//! carries no event data, so a forged one could at most cause a reconcile, and an unknown or mismatched token gets
+//! nothing.
+
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock, Mutex},
+};
+
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
+use chrono::Utc;
+use store::{calendar_watch, postgres::PostgresDb};
+use uuid::Uuid;
+use workflows::dbos_engine::deadline_mirror::MirrorSource;
+
+use crate::AppState;
+
+/// Where Google posts a matter calendar's change notifications.
+pub(crate) const PATH: &str = "/webhook/google-calendar";
+
+/// How long a notification waits, so a burst of changes is reconciled once.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+static PENDING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// `POST /webhook/google-calendar`: Google's notice that a matter calendar changed.
+pub(crate) async fn webhook(State(state): State<AppState>, headers: HeaderMap) -> StatusCode {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let (Some(id), Some(token)) = (
+        header("x-goog-channel-id").and_then(|value| value.parse::<Uuid>().ok()),
+        header("x-goog-channel-token"),
+    ) else {
+        return StatusCode::NOT_FOUND;
+    };
+    let Ok(pg) = PostgresDb::from_env().await else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let channel = match calendar_watch::verify(&pg, id, token, Utc::now()).await {
+        Ok(Some(channel)) => channel,
+        Ok(None) => return StatusCode::NOT_FOUND,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+    };
+    // Google's first post only confirms the channel.
+    if header("x-goog-resource-state") != Some("sync") {
+        schedule(&state, channel.project_id);
+    }
+    StatusCode::OK
+}
+
+/// Reconcile a matter shortly, once however many notifications arrive meanwhile.
+fn schedule(state: &AppState, project_id: Uuid) {
+    if !PENDING
+        .lock()
+        .is_ok_and(|mut pending| pending.insert(project_id))
+    {
+        return;
+    }
+    let mirror = crate::calendar_mirror::ScheduledMirror {
+        application_store: state.application_store.clone(),
+        providers: Arc::clone(&state.integration_providers),
+        base_url: state.canonical_host.host().map(str::to_string),
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(SETTLE).await;
+        if let Ok(mut pending) = PENDING.lock() {
+            pending.remove(&project_id);
+        }
+        if let Err(error) = mirror.reconcile(project_id, false, Utc::now()).await {
+            tracing::warn!(%project_id, %error, "Google Calendar change notification: reconcile failed");
+        }
+    });
+}
+
+/// Open a push channel on a matter's calendar when it has none, or its channel is on another calendar or expiring
+/// soon, and stop the channels it replaces. A deployment with no HTTPS canonical host opens none.
+///
+/// # Errors
+/// Reading the matter or its channels, or opening a channel, fails.
+pub(crate) async fn ensure_channel(
+    application_store: &store::application_store::ApplicationStore,
+    calendar: &dyn cloud::CalendarService,
+    project_id: Uuid,
+    base_url: Option<&str>,
+) -> Result<(), String> {
+    let Some(address) = base_url.and_then(|base| calendar_watch::webhook_address(base, PATH))
+    else {
+        return Ok(());
+    };
+    let Some(calendar_id) = store::projects::find_by_id(application_store, project_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .and_then(|project| project.calendar_id)
+    else {
+        return Ok(());
+    };
+    let pg = PostgresDb::from_env()
+        .await
+        .map_err(|error| error.to_string())?;
+    let channels = calendar_watch::for_project(&pg, project_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let now = Utc::now();
+    let stale = if calendar_watch::needs_channel(channels.first(), &calendar_id, now) {
+        let token = calendar_watch::new_token();
+        let id = Uuid::now_v7();
+        let watched = calendar
+            .watch_events(&calendar_id, &id.to_string(), &address, &token)
+            .await
+            .map_err(|error| error.to_string())?;
+        let channel = calendar_watch::Channel {
+            id,
+            project_id,
+            calendar_id,
+            resource_id: watched.resource_id,
+            expires_at: watched.expires_at,
+        };
+        calendar_watch::record(&pg, &channel, &token)
+            .await
+            .map_err(|error| error.to_string())?;
+        &channels[..]
+    } else {
+        &channels[1..]
+    };
+    for old in stale {
+        // An expired channel is already gone at Google; forget it either way.
+        if let Err(error) = calendar
+            .stop_channel(&old.id.to_string(), &old.resource_id)
+            .await
+        {
+            tracing::info!(channel = %old.id, %error, "stopping a replaced Google Calendar channel");
+        }
+        calendar_watch::forget(&pg, old.id)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cloud::{calendar::FakeCalendar, CalendarService};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_mirror_keeps_one_live_channel_per_matter_calendar() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project_id, _) = store::test_support::seed_calendar_project().await;
+            let pg = PostgresDb::application().await.unwrap();
+            let calendar = FakeCalendar::default();
+            let base = Some("navigator.example.com");
+            // No calendar recorded yet, or no HTTPS host: nothing to watch.
+            ensure_channel(&db, &calendar, project_id, base)
+                .await
+                .unwrap();
+            assert!(calendar.channels().is_empty());
+            let calendar_id = calendar
+                .create_calendar("calendar-test", "UTC")
+                .await
+                .unwrap()
+                .id;
+            sqlx::query("UPDATE project SET calendar_id=$1 WHERE id=$2")
+                .bind(&calendar_id)
+                .bind(project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            ensure_channel(&db, &calendar, project_id, None)
+                .await
+                .unwrap();
+            assert!(calendar.channels().is_empty());
+
+            ensure_channel(&db, &calendar, project_id, base)
+                .await
+                .unwrap();
+            let open = calendar.channels();
+            let (id, channel) = open.iter().next().unwrap();
+            assert_eq!(
+                channel.address,
+                "https://navigator.example.com/webhook/google-calendar"
+            );
+            assert_eq!(channel.calendar_id, calendar_id);
+            let id: Uuid = id.parse().unwrap();
+            assert!(calendar_watch::verify(&pg, id, &channel.token, Utc::now())
+                .await
+                .unwrap()
+                .is_some());
+            // A live channel is kept.
+            ensure_channel(&db, &calendar, project_id, base)
+                .await
+                .unwrap();
+            assert_eq!(calendar.channels(), open);
+            // One expiring soon is replaced and stopped.
+            sqlx::query("UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            ensure_channel(&db, &calendar, project_id, base)
+                .await
+                .unwrap();
+            let renewed = calendar.channels();
+            assert_eq!(renewed.len(), 1);
+            assert_ne!(renewed.keys().next(), open.keys().next());
+            assert_eq!(
+                calendar_watch::for_project(&pg, project_id)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        })
+        .await;
+    }
+}

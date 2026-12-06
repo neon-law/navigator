@@ -108,7 +108,7 @@ struct Destination {
 fn destinations_for(role: ViewerRole) -> Vec<Destination> {
     let mut cards = vec![Destination {
         id: "team-card-projects",
-        title: "Projects",
+        title: "Matters",
         description: "Every project you can see, in one list.",
         href: APP_PROJECTS_HREF,
         download: None,

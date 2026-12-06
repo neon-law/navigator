@@ -13,6 +13,9 @@ use crate::people::ViewerRole;
 /// scoped to their own Firm too — the fine-grained check is
 /// `store::firm_capability::FirmCapability::ViewDirectory`, not the route.
 pub const FIRM_SHOW_PATH: &str = "/app/admin/firms";
+/// The Admin page's Firm tile: redirects an Admin to the firm they administer (the Owner to the firm list), since the
+/// Firm page's address carries the firm's id (Waleed, 2026-12-06: an Admin had no way to reach it).
+pub const MY_FIRM_PATH: &str = "/app/admin/firm";
 
 /// The `?secret_error=`/`secret_saved=`/`secret_revoked=` flash the
 /// create/replace/revoke doors in `portal::admin` redirect back with.
@@ -92,6 +95,42 @@ pub struct MemberRow {
     /// The Admin-DRI marker — read-only here; only
     /// `store::firms::appoint_admin_dri` writes it (ENG-499).
     pub is_dri: bool,
+    /// When they joined, and who added them when that was recorded: "Dec 5, 2026 by Waleed Amer".
+    #[serde(default)]
+    pub added: String,
+    /// Their last browser sign-in, or "None recorded".
+    #[serde(default)]
+    pub last_sign_in: String,
+    /// Whether they reach the firm's intake inbox, and why: "Admin", "Principal", "Granted" or "No".
+    #[serde(default)]
+    pub intake: String,
+    /// `Some(granted)` for a lawyer or clerk who is not a principal, whose intake a firm admin grants or removes.
+    #[serde(default)]
+    pub intake_grant: Option<bool>,
+}
+
+/// Whether a member reaches the firm's intake inbox, and why.
+#[cfg(feature = "server")]
+fn member_intake(record: &store::firm_membership_records::MembershipRecord) -> &'static str {
+    if record.membership == "admin" {
+        "Admin"
+    } else if record.principal {
+        "Principal"
+    } else if record.intake_access {
+        "Granted"
+    } else {
+        "No"
+    }
+}
+
+/// "Dec 5, 2026 by Waleed Amer", or the date alone when no one was recorded as adding them.
+#[cfg(feature = "server")]
+fn member_added(record: &store::firm_membership_records::MembershipRecord) -> String {
+    let day = record.added_at.format("%b %-d, %Y");
+    match &record.added_by {
+        Some(name) => format!("{day} by {name}"),
+        None => day.to_string(),
+    }
 }
 
 /// Everything the Firm detail view renders.
@@ -250,12 +289,18 @@ fn secret_kind_choices() -> Vec<Choice> {
 #[cfg(feature = "server")]
 fn admin_dri_problem_text(problem: &store::firms::AdminDriProblem) -> String {
     match problem {
-        store::firms::AdminDriProblem::Missing => "No Admin DRI is designated.".to_string(),
+        store::firms::AdminDriProblem::Missing => {
+            "No firm administrator is designated.".to_string()
+        }
         store::firms::AdminDriProblem::Multiple(ids) => {
-            format!("{} people hold the Admin DRI designation.", ids.len())
+            format!(
+                "{} people hold the firm administrator designation.",
+                ids.len()
+            )
         }
         store::firms::AdminDriProblem::Ineligible(_) => {
-            "The designated Admin DRI no longer holds an eligible admin membership.".to_string()
+            "The designated firm administrator no longer holds an eligible admin membership."
+                .to_string()
         }
     }
 }
@@ -396,10 +441,14 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     let former = store::persons::deactivated_among(&application_store, &ids)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
+    let records = store::firm_membership_records::for_firm(firm.id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
     for row in rows
         .into_iter()
         .filter(|row| !former.contains(&row.person_id))
     {
+        let record = records.get(&row.person_id);
         let Some(person) = store::persons::find_by_id(&application_store, row.person_id)
             .await
             .map_err(|error| ServerFnError::new(error.to_string()))?
@@ -415,6 +464,17 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             email: person.email,
             membership: row.membership.as_str().to_string(),
             is_dri: row.is_dri,
+            added: record.map(member_added).unwrap_or_default(),
+            last_sign_in: record
+                .and_then(|record| record.last_signed_in_at)
+                .map_or_else(
+                    || "None recorded".into(),
+                    |at| at.format("%b %-d, %Y").to_string(),
+                ),
+            intake: record.map(member_intake).unwrap_or_default().into(),
+            intake_grant: record
+                .filter(|record| record.membership != "admin" && !record.principal)
+                .map(|record| record.intake_access),
         });
     }
 
@@ -509,7 +569,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
         for (key, label, kind) in [
             (
                 "project_updates",
-                "Nightly Project updates",
+                "Nightly matter updates",
                 SlackNotification::ProjectUpdates,
             ),
             (
@@ -858,7 +918,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                 {crate::owner_home::brand_table(&fields.brand_keys)}
             }
             section { id: "firm-admin-dri",
-                h2 { "Admin DRI" }
+                h2 { "Firm administrator" }
                 match (&fields.admin_dri, &fields.admin_dri_problem) {
                     (Some((name, email)), None) => rsx! {
                         p { "{name} ({email})" }
@@ -867,7 +927,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                         p { class: "nav-form-error", role: "alert", "{problem}" }
                     },
                     (None, None) => rsx! {
-                        p { "No Admin DRI is designated." }
+                        p { "No firm administrator is designated." }
                     },
                 }
             }
@@ -889,7 +949,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
             if fields.can_view_secrets && !fields.docusign_review.is_empty() {
                 section { id: "docusign-review",
                     h2 { "DocuSign completion review" }
-                    p { "Use the envelope ID to verify the Project in DocuSign, then adopt the envelope from that Project." }
+                    p { "Use the envelope ID to verify the matter in DocuSign, then adopt the envelope from that matter." }
                     ul {
                         for (envelope, reason) in fields.docusign_review.iter() {
                             li { key: "{envelope}", "{envelope} · {reason}" }
@@ -986,7 +1046,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
             if fields.can_manage_summary_approvals {
                 section { id: "firm-summary-approvals",
                     h2 { "Email summary approvals" }
-                    p { class: "nav-muted", "Only a current, email-confirmed Client DRI on one of this Firm’s Projects can be approved for the configured provider account. Every change is audited." }
+                    p { class: "nav-muted", "Only a current, email-confirmed primary client on one of this Firm’s matters can be approved for the configured provider account. Every change is audited." }
                     if let Some(error) = fields.summary_error.as_ref() { p { class: "nav-form-error", role: "alert", "{error}" } }
                     if let Some(email) = fields.summary_saved.as_ref() { p { role: "status", "Approved {email}." } }
                     if let Some(email) = fields.summary_revoked.as_ref() { p { role: "status", "Revoked {email}." } }
@@ -1019,7 +1079,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                         csrf_token: Some(fields.csrf_token.clone()),
                         fields: vec![
                             Field::input("Provider account", "provider_account", "", "text").required(),
-                            Field::select("Project Client DRI", "project_sender", fields.summary_dri_choices.iter().map(|(value, label)| Choice::new(value.clone(), label.clone())).collect(), None),
+                            Field::select("Primary client", "project_sender", fields.summary_dri_choices.iter().map(|(value, label)| Choice::new(value.clone(), label.clone())).collect(), None),
                         ],
                     }
                 }
@@ -1039,7 +1099,10 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                     th { "Name" }
                                     th { "Email" }
                                     th { "Membership" }
-                                    th { "Admin DRI" }
+                                    th { "Firm administrator" }
+                                    th { "Added" }
+                                    th { "Last sign-in" }
+                                    th { "Intake" }
                                     if fields.can_edit || fields.can_remove_admin {
                                         th { "" }
                                     }
@@ -1052,8 +1115,25 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                         td { "{member.email}" }
                                         td { "{member.membership}" }
                                         td { if member.is_dri { "Yes" } else { "" } }
+                                        td { "{member.added}" }
+                                        td { "{member.last_sign_in}" }
+                                        td { "{member.intake}" }
                                         if fields.can_edit || fields.can_remove_admin {
                                             td {
+                                                if let (true, Some(granted)) = (fields.can_edit, member.intake_grant) {
+                                                    form {
+                                                        class: "nav-form",
+                                                        method: "post",
+                                                        action: "/app/admin/firms/{view.id}/members/intake",
+                                                        "aria-label": if granted { "Remove intake access from {member.name}" } else { "Grant intake access to {member.name}" },
+                                                        input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
+                                                        input { r#type: "hidden", name: "person_id", value: "{member.person_id}" }
+                                                        input { r#type: "hidden", name: "grant", value: if granted { "false" } else { "true" } }
+                                                        button { class: "nav-btn nav-btn--secondary", r#type: "submit",
+                                                            if granted { "Remove intake" } else { "Grant intake" }
+                                                        }
+                                                    }
+                                                }
                                                 if member.membership == "admin" && !member.is_dri && fields.can_remove_admin {
                                                     form {
                                                         class: "nav-form",
@@ -1191,7 +1271,7 @@ fn firm_integrations(view: &FirmShowView, fields: &FirmFields) -> Element {
     let can_edit = fields.can_edit;
     let status = |provider: &str| {
         if !fields.can_view_secrets {
-            return "Ask the Firm’s Admin DRI about setup.";
+            return "Ask the Firm’s administrator about setup.";
         }
         if fields
             .secrets
@@ -1337,14 +1417,14 @@ mod tests {
             slack_notifications: vec![
                 (
                     "project_updates".into(),
-                    "Nightly Project updates".into(),
+                    "Nightly matter updates".into(),
                     true,
                 ),
                 ("profit_digest".into(), "Profit digest".into(), false),
             ],
             ..Default::default()
         }));
-        assert!(connected.contains("Turn off Nightly Project updates"));
+        assert!(connected.contains("Turn off Nightly matter updates"));
         assert!(connected.contains("Turn on Profit digest"));
         assert!(!connected.contains("Notation reset report"));
     }
@@ -1396,6 +1476,10 @@ mod tests {
                     email: "nick@neonlaw.com".to_string(),
                     membership: "admin".to_string(),
                     is_dri: true,
+                    added: "Nov 1, 2026".to_string(),
+                    last_sign_in: "Dec 6, 2026".to_string(),
+                    intake: "Admin".to_string(),
+                    intake_grant: None,
                 },
                 MemberRow {
                     person_id: "p-2".to_string(),
@@ -1403,12 +1487,29 @@ mod tests {
                     email: "pat@example.com".to_string(),
                     membership: "lawyer".to_string(),
                     is_dri: false,
+                    added: "Dec 5, 2026 by Nick Shook".to_string(),
+                    last_sign_in: "None recorded".to_string(),
+                    intake: "No".to_string(),
+                    intake_grant: Some(false),
                 },
             ],
             can_edit: true,
             ..Default::default()
         }));
         assert!(html.contains("Nick Shook (nick@neonlaw.com)"), "{html}");
+        for text in [
+            "Added",
+            "Last sign-in",
+            "Dec 5, 2026 by Nick Shook",
+            "None recorded",
+            "Dec 6, 2026",
+            "Intake",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+        // A firm admin grants a lawyer intake; an admin reaches it already, so has no grant control.
+        assert_eq!(html.matches(">Grant intake<").count(), 1, "{html}");
+        assert!(html.contains("/members/intake"), "{html}");
         assert!(html.contains(r#"href="https://www.neonlaw.com""#), "{html}");
         assert!(html.contains("Pat Lawyer"), "{html}");
         // Only a non-DRI admin gets the demotion button.
@@ -1470,6 +1571,10 @@ mod tests {
                 email: "dana@example.com".to_string(),
                 membership: "admin".to_string(),
                 is_dri: false,
+                added: String::new(),
+                last_sign_in: String::new(),
+                intake: String::new(),
+                intake_grant: None,
             }],
             can_edit: true,
             can_remove_admin: true,
@@ -1495,6 +1600,10 @@ mod tests {
             email: format!("{id}@example.com"),
             membership: membership.to_string(),
             is_dri,
+            added: String::new(),
+            last_sign_in: String::new(),
+            intake: String::new(),
+            intake_grant: None,
         };
         let mut fields = FirmFields {
             members: vec![
@@ -1556,12 +1665,15 @@ mod tests {
             entity_name: "Orphaned Entity".to_string(),
             brand_keys: Vec::new(),
             admin_dri: None,
-            admin_dri_problem: Some("No Admin DRI is designated.".to_string()),
+            admin_dri_problem: Some("No firm administrator is designated.".to_string()),
             members: Vec::new(),
             can_edit: false,
             ..Default::default()
         }));
-        assert!(html.contains("No Admin DRI is designated."), "{html}");
+        assert!(
+            html.contains("No firm administrator is designated."),
+            "{html}"
+        );
         assert!(html.contains("No house brands attached."), "{html}");
     }
 
@@ -1784,10 +1896,10 @@ mod tests {
             entity_name: "Managed Entity".into(),
             can_manage_summary_approvals: true,
             csrf_token: "CSRF-TOKEN".into(),
-            summary_error: Some("That sender is not a Client DRI.".into()),
+            summary_error: Some("That sender is not a primary client.".into()),
             summary_saved: Some("client@example.com".into()),
             summary_revoked: Some("old@example.com".into()),
-            summary_dri_choices: vec![("proj:person".into(), "Client DRI".into())],
+            summary_dri_choices: vec![("proj:person".into(), "Primary client".into())],
             summary_approvals: vec![SummaryApprovalRow {
                 id: "approval-1".into(),
                 project_id: Some("project-1".into()),
@@ -1809,7 +1921,7 @@ mod tests {
         for expected in [
             r#"id="firm-summary-approvals""#,
             "Email summary approvals",
-            "That sender is not a Client DRI.",
+            "That sender is not a primary client.",
             "Approved client@example.com.",
             "Revoked old@example.com.",
             "summaries@example.com",

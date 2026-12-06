@@ -392,6 +392,50 @@ pub(crate) async fn write_off(
     }
 }
 
+/// `POST /app/api/projects/{id}/time-entries/{entry_id}/delete` — delete time
+/// recorded by mistake before it is billed (Waleed, 2026-12-05). The attorney
+/// who did the work, or an Owner or Admin, may delete it; the entry leaves
+/// every list and invoice, and its history keeps it. Invoiced, written-off or
+/// batched time answers 422.
+pub(crate) async fn delete(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, entry_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match postgres("delete_time_entry", Some(project_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    let entry = match time_entries::find_by_id(&pg, entry_id).await {
+        Ok(row) => row,
+        Err(e) => {
+            return Ok(entry_error(
+                &e,
+                "delete_time_entry",
+                project_id,
+                Some(entry_id),
+            ))
+        }
+    };
+    if entry.project_id != project_id {
+        return Err(ApiError::NotFound);
+    }
+    if entry.attorney_id != actor_id && !session.role.is_admin_tier() {
+        return Err(ApiError::Forbidden);
+    }
+    match time_entries::delete(&pg, entry_id, actor_id).await {
+        Ok(()) => Ok(Json(serde_json::json!({ "id": entry_id, "deleted": true })).into_response()),
+        Err(e) => Ok(entry_error(
+            &e,
+            "delete_time_entry",
+            project_id,
+            Some(entry_id),
+        )),
+    }
+}
+
 /// The calling attorney's open Timer when it runs on this matter. A Timer
 /// running on another matter is not named here — the caller stops or discards
 /// it from its own matter, and this door discloses nothing about it.
@@ -590,6 +634,26 @@ pub(crate) struct NewRateInput {
     effective_on: NaiveDate,
 }
 
+/// Only a principal of the firm (its owners or managing members) sets or changes a rate for the firm's people, their own
+/// included (Waleed, 2026-12-05).
+pub(crate) async fn ensure_rate_principal(
+    actor: Option<Uuid>,
+    person: Uuid,
+    project: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let Some(actor) = actor else {
+        return Err(ApiError::Forbidden);
+    };
+    if store::firm_principals::may_set_rate(actor, person, project)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
 /// `POST /app/api/attorney-rates` — record an attorney's hourly rate, either
 /// the firm default (`project_id: null`) or a matter override. Rows are
 /// effective-dated and insert-only; a duplicate scope and effective date is
@@ -619,12 +683,8 @@ pub(crate) async fn create_rate(
             return Err(ApiError::NotFound);
         }
         ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
-    } else {
-        if !session.role.is_admin_tier() {
-            return Err(ApiError::Forbidden);
-        }
-        ensure_firm_rate_admin(&state, &session).await?;
     }
+    ensure_rate_principal(session.person_id, input.person_id, input.project_id).await?;
     let pg = match postgres("create_rate", input.project_id).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),

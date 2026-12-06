@@ -106,11 +106,15 @@ pub fn recorded_folder(kind: &str, folder: MatterFolder) -> Option<MatterFolder>
 }
 
 /// Give a fresh checkout the default document tree and a Blob directory.
-/// Once `documents/` exists, leave its folder choices to the owner.
+/// Once `documents/` exists, leave its folder choices to the owner, except
+/// that every matter holds `Costs`: the complete accounting of its receipts
+/// and expenses (Waleed, 2026-12-05).
 pub fn ensure_tree(root: &Path) -> Result<()> {
     let documents = root.join(DOCUMENT_DIRECTORY);
     let mut folders = vec![root.join(POINTER_DIRECTORY)];
-    if !documents.exists() {
+    if documents.exists() {
+        folders.push(documents.join(MatterFolder::Costs.as_str()));
+    } else {
         folders.extend(
             MatterFolder::TREE
                 .into_iter()
@@ -119,6 +123,7 @@ pub fn ensure_tree(root: &Path) -> Result<()> {
                         folder,
                         MatterFolder::ClientProduction
                             | MatterFolder::CorrespondenceServed
+                            | MatterFolder::Costs
                             | MatterFolder::DocketFilings
                             | MatterFolder::Engagement
                             | MatterFolder::WorkProduct
@@ -594,6 +599,25 @@ mod tests {
                 PathBuf::from("img.png"),
                 Some(MatterFolder::ClientProductionScreenshots)
             )
+        );
+    }
+
+    /// Every matter holds Costs: a fresh checkout gets it with the standard tree, and an existing one gains it
+    /// without any other folder being added.
+    #[test]
+    fn every_checkout_holds_costs() {
+        let fresh = tempfile::tempdir().unwrap();
+        ensure_tree(fresh.path()).unwrap();
+        assert!(fresh.path().join("documents/Costs").is_dir());
+        assert!(fresh.path().join("documents/Work Product").is_dir());
+
+        let existing = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(existing.path().join("documents/Work Product")).unwrap();
+        ensure_tree(existing.path()).unwrap();
+        assert!(existing.path().join("documents/Costs").is_dir());
+        assert!(
+            !existing.path().join("documents/Engagement").exists(),
+            "the owner's other folder choices stay"
         );
     }
 

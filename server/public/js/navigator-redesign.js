@@ -245,4 +245,287 @@
     const name = h1.dataset.greetName;
     h1.textContent = name ? part + ", " + name : part;
   }
+
+  // The deadline and task drawer (Waleed, 2026-12-05). A deadline or task clicked on Home, Calendar, Deadlines, Tasks or
+  // a matter's tabs opens over the page, with its own ?item= address: Back closes it and a link opens it. The drawer is
+  // served whole by /app/items/{deadline|task}/{id}; its forms post and the page reloads with the saved item, so every
+  // count and list stays right. Without this script the same rows open the item on its matter.
+  const ITEM = /^(deadline|task)[:-]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  let drawerOpener = null;
+  function itemKeyOf(target) {
+    // A link or row whose address names the item: /app/projects/{code}/deadlines#deadline-{id}.
+    const linked = target.closest("a[href*='#deadline-'], a[href*='#task-'], [data-href*='#deadline-'], [data-href*='#task-']");
+    if (linked) {
+      const raw = linked.getAttribute("href") || linked.dataset.href || "";
+      const m = ITEM.exec(raw.split("#")[1] || "");
+      if (m) return m[1].toLowerCase() + ":" + m[2].toLowerCase();
+    }
+    // A row on a matter's Deadlines or Tasks tab, named by its id.
+    const row = target.closest(".tl-row[id], .item[id], tr[id], li[id], .project-deadlines__row[id]");
+    if (row && !target.closest("#item-drawer")) {
+      const m = ITEM.exec(row.id);
+      if (m) return m[1].toLowerCase() + ":" + m[2].toLowerCase();
+    }
+    return null;
+  }
+  function drawerHost() {
+    let host = document.getElementById("item-drawer-host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "item-drawer-host";
+      document.body.appendChild(host);
+    }
+    return host;
+  }
+  function withItem(key) {
+    const url = new URL(location.href);
+    if (key) url.searchParams.set("item", key); else url.searchParams.delete("item");
+    return url.pathname + url.search + url.hash;
+  }
+  async function openDrawer(key, push) {
+    const m = ITEM.exec(key || "");
+    if (!m) return;
+    if (await showDrawer("/app/items/" + m[1] + "/" + m[2]) && push) history.pushState({ drawer: key }, "", withItem(key));
+  }
+  // Fetch a drawer and show it over the page; false when it could not be opened.
+  async function showDrawer(address) {
+    let html = "";
+    try {
+      const response = await fetch(address, { credentials: "same-origin", headers: { Accept: "text/html" } });
+      if (!response.ok) { toast(response.status === 404 ? "That item isn’t available." : "That item couldn’t be opened."); return false; }
+      html = await response.text();
+    } catch (_) { toast("That item couldn’t be opened."); return false; }
+    const host = drawerHost();
+    host.innerHTML = '<div class="item-drawer-scrim" data-drawer-close="true"></div>' + html;
+    document.body.classList.add("drawer-open");
+    (host.querySelector("[autofocus]") || host.querySelector("[data-drawer-close].x"))?.focus();
+    syncAllDay(host);
+    syncNewKind(host);
+    return true;
+  }
+  // The new-item drawer shows the date-and-kind fields only for a deadline; a task is all day.
+  function syncNewKind(root) {
+    const form = root.matches?.("form[data-drawer-create]") ? root : root.querySelector("form[data-drawer-create]");
+    if (!form) return;
+    const task = form.querySelector("[data-new-kind][value=task]")?.checked;
+    form.querySelectorAll("[data-deadline-only]").forEach((el) => {
+      el.hidden = !!task;
+      el.querySelectorAll("input, select").forEach((field) => (field.disabled = !!task));
+    });
+    if (!task) syncAllDay(form);
+  }
+  function closeDrawer(fromHistory) {
+    const host = document.getElementById("item-drawer-host");
+    if (!host || !host.firstChild) return;
+    host.innerHTML = "";
+    document.body.classList.remove("drawer-open");
+    if (!fromHistory) {
+      if (history.state && history.state.drawer) history.back();
+      else history.replaceState(null, "", withItem(null));
+    }
+    drawerOpener?.focus?.();
+    drawerOpener = null;
+  }
+  function syncAllDay(root) {
+    root.querySelectorAll("[data-all-day]").forEach((box) => {
+      const time = box.form?.querySelector("[data-all-day-time]");
+      if (time) time.disabled = box.checked;
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const inDrawer = event.target.closest("#item-drawer-host");
+    if (inDrawer) {
+      if (event.target.closest("[data-drawer-close]")) { event.preventDefault(); closeDrawer(false); return; }
+      const ask = event.target.closest("[data-drawer-confirm]");
+      if (ask) { ask.hidden = true; ask.parentElement.querySelector(".item-drawer__confirm").hidden = false; return; }
+      const keep = event.target.closest("[data-drawer-keep]");
+      if (keep) { const box = keep.closest(".item-drawer__confirm"); box.hidden = true; box.parentElement.querySelector("[data-drawer-confirm]").hidden = false; }
+      return;
+    }
+    // A check circle, a form, or any control other than the item's own link keeps its own job.
+    const control = event.target.closest("button, form, input, select, textarea, details, summary, label");
+    if (control) return;
+    const key = itemKeyOf(event.target);
+    if (!key) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    drawerOpener = event.target.closest("a, [data-href], [id]");
+    openDrawer(key, true);
+  }, true);
+  document.addEventListener("change", (event) => {
+    if (event.target.matches?.("#item-drawer [data-all-day]")) syncAllDay(event.target.form);
+    if (event.target.matches?.("#item-drawer [data-new-kind]")) syncNewKind(event.target.form);
+  });
+  document.addEventListener("submit", async (event) => {
+    const form = event.target.closest("#item-drawer form[data-drawer-action]");
+    if (!form) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    form.querySelectorAll("button[type=submit]").forEach((b) => (b.disabled = true));
+    let ok = false;
+    let landed = null;
+    let reason = "That couldn’t be saved. Try again.";
+    try {
+      const response = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), credentials: "same-origin" });
+      ok = response.ok && !new URL(response.url).searchParams.has("error");
+      landed = response.url;
+      if (!ok) reason = (await response.json().catch(() => null))?.message || reason;
+    } catch (_) { ok = false; }
+    if (!ok) {
+      form.querySelectorAll("button[type=submit]").forEach((b) => (b.disabled = false));
+      toast(reason);
+      return;
+    }
+    // A deleted item leaves the page; a new one opens in its drawer; anything else reopens saved, with the lists and
+    // counts brought up to date.
+    if (form.hasAttribute("data-drawer-delete")) location.replace(withItem(null));
+    else if (form.hasAttribute("data-drawer-create") && landed) location.replace(landed);
+    else location.reload();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.getElementById("item-drawer")) { event.preventDefault(); closeDrawer(false); }
+  });
+  window.addEventListener("popstate", () => {
+    const key = new URL(location.href).searchParams.get("item");
+    if (key) openDrawer(key, false); else closeDrawer(true);
+  });
+  const opening = new URL(location.href).searchParams.get("item");
+  if (opening) openDrawer(opening, false);
+
+  // The Calendar works like a small Google Calendar (Waleed, 2026-12-05). Drag a deadline or task to another day, or to
+  // a time on the week or day grid; drop it on the all-day row to make it all day; drag an appearance's bottom edge to
+  // change its length; click an empty slot to create something there. Each change posts at once to
+  // /app/items/{kind}/{id}/move and the page reloads with it saved. A touch screen scrolls instead of dragging; tapping
+  // an item still opens it. Without this script the calendar is still a full set of links.
+  const card = document.querySelector("[data-calendar]");
+  if (card) {
+    const csrf = card.dataset.csrf || "";
+    const firstHour = Number(card.dataset.firstHour) || 7;
+    const hourPx = Number(card.dataset.hourPx) || 52;
+    const SNAP = 15;
+    const toMinutes = (t) => { const [h, m] = (t || "").split(":").map(Number); return Number.isFinite(h) ? h * 60 + (m || 0) : null; };
+    const hhmm = (m) => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+    const label = (m) => { const h = Math.floor(m / 60), mm = m % 60; return (h % 12 || 12) + (mm ? ":" + String(mm).padStart(2, "0") : "") + (h < 12 ? " AM" : " PM"); };
+    const minutesAt = (col, y) => {
+      const raw = (y - col.getBoundingClientRect().top) / hourPx * 60 + firstHour * 60;
+      return Math.max(0, Math.min(Math.round(raw / SNAP) * SNAP, 24 * 60 - SNAP));
+    };
+    const slotAt = (x, y) => document.elementFromPoint(x, y)?.closest("[data-calendar] .col[data-day], [data-calendar] .allday[data-day], [data-calendar] .cell[data-day]");
+    const dayLabel = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    let drag = null;
+    let swallowClick = false;
+    let hint = null;
+    function showHint(text, x, y) {
+      if (!hint) { hint = document.createElement("div"); hint.className = "cal-drag-hint"; document.body.appendChild(hint); }
+      hint.textContent = text;
+      hint.style.left = x + 14 + "px";
+      hint.style.top = y + 14 + "px";
+    }
+    function mark(slot) {
+      card.querySelectorAll(".drop-target").forEach((el) => el !== slot && el.classList.remove("drop-target"));
+      slot?.classList.add("drop-target");
+    }
+    function endDrag() {
+      drag?.ev.classList.remove("dragging");
+      document.body.classList.remove("cal-dragging");
+      mark(null);
+      hint?.remove();
+      hint = null;
+      drag = null;
+    }
+    async function post(item, fields) {
+      const [kind, id] = item.split(":");
+      const body = new URLSearchParams({ _csrf: csrf, ...fields });
+      try {
+        const response = await fetch("/app/items/" + kind + "/" + id + "/move", { method: "POST", body, credentials: "same-origin" });
+        if (response.ok) { location.reload(); return; }
+        toast((await response.json().catch(() => null))?.message || "That couldn’t be moved. Try again.");
+      } catch (_) { toast("That couldn’t be moved. Try again."); }
+      location.reload();
+    }
+    card.addEventListener("dragstart", (event) => { if (event.target.closest?.("[data-move]")) event.preventDefault(); });
+    card.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      const ev = event.target.closest("[data-move]");
+      if (!ev) return;
+      // Keep the browser from starting its own link drag, which would cancel this one.
+      event.preventDefault();
+      const rect = ev.getBoundingClientRect();
+      drag = {
+        ev, x: event.clientX, y: event.clientY, moved: false,
+        resize: !!event.target.closest("[data-resize]"),
+        start: toMinutes(ev.dataset.time),
+        grab: ev.closest(".col") ? event.clientY - rect.top : 0,
+        needsTime: ev.dataset.needsTime === "true",
+      };
+    });
+    document.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      if (!drag.moved) { drag.moved = true; drag.ev.classList.add("dragging"); document.body.classList.add("cal-dragging"); }
+      event.preventDefault();
+      if (drag.resize) {
+        const col = drag.ev.closest(".col");
+        const length = Math.max(SNAP, minutesAt(col, event.clientY) - drag.start);
+        drag.minutes = length;
+        drag.ev.style.height = Math.max(24, length * hourPx / 60 - 3) + "px";
+        showHint(label(drag.start) + " – " + label(drag.start + length), event.clientX, event.clientY);
+        return;
+      }
+      const slot = slotAt(event.clientX, event.clientY);
+      mark(slot);
+      drag.slot = slot;
+      if (!slot) { showHint("Drop on a day", event.clientX, event.clientY); return; }
+      if (slot.classList.contains("col") && !drag.needsTime) {
+        // A deadline is all day on Google Calendar; a drop on the grid moves its day and keeps its cutoff.
+        drag.time = null;
+        showHint(dayLabel(slot.dataset.day), event.clientX, event.clientY);
+      } else if (slot.classList.contains("col")) {
+        drag.time = hhmm(minutesAt(slot, event.clientY - drag.grab));
+        showHint(dayLabel(slot.dataset.day) + " · " + label(toMinutes(drag.time)), event.clientX, event.clientY);
+      } else if (slot.classList.contains("allday")) {
+        drag.time = "";
+        showHint(drag.needsTime ? "A hearing needs a time" : dayLabel(slot.dataset.day) + " · All day", event.clientX, event.clientY);
+      } else {
+        // A month cell keeps the item's own time.
+        drag.time = drag.ev.dataset.time || null;
+        showHint(dayLabel(slot.dataset.day), event.clientX, event.clientY);
+      }
+    });
+    document.addEventListener("pointerup", () => {
+      if (!drag) return;
+      const done = drag;
+      endDrag();
+      if (!done.moved) return;
+      swallowClick = true;
+      setTimeout(() => (swallowClick = false), 0);
+      const item = done.ev.dataset.move;
+      if (done.resize) {
+        if (done.minutes) post(item, { date: done.ev.closest(".col").dataset.day, time: hhmm(done.start), minutes: String(done.minutes) });
+        return;
+      }
+      if (!done.slot) return;
+      if (done.time === "" && done.needsTime) { toast("A hearing or other appearance needs a time."); return; }
+      // A month drop keeps the item as it was: its time if it has one, otherwise all day.
+      const fields = { date: done.slot.dataset.day };
+      if (done.time) fields.time = done.time;
+      post(item, fields);
+    });
+    document.addEventListener("pointercancel", () => { if (drag) { const moved = drag.moved; endDrag(); if (moved) location.reload(); } });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && drag) { endDrag(); location.reload(); } });
+    // A drag ends without opening the item; a click on an empty slot opens a new one there.
+    window.addEventListener("click", (event) => {
+      if (swallowClick) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+      if (event.button !== 0 || event.target.closest("a, button, form, input, select, label, #item-drawer-host")) return;
+      const slot = event.target.closest("[data-calendar] .col[data-day], [data-calendar] .allday[data-day], [data-calendar] .cell[data-day]");
+      if (!slot) return;
+      event.preventDefault();
+      const query = new URLSearchParams({ date: slot.dataset.day });
+      if (slot.classList.contains("col")) query.set("time", hhmm(minutesAt(slot, event.clientY)));
+      if (card.dataset.matter) query.set("matter", card.dataset.matter);
+      drawerOpener = slot;
+      showDrawer("/app/items/new?" + query);
+    }, true);
+  }
 })();

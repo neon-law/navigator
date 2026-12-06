@@ -18,12 +18,17 @@
   --accent-ink: #0b5249;
   --focus: rgba(15, 118, 110, 0.28);
 
-  /* Event types: one colour each, used on the calendar, agenda and chips. */
-  --t-deadline: #b9332c;  --t-deadline-bg: #fdecea;
-  --t-hearing: #7048e8;   --t-hearing-bg: #f0ebff;
-  --t-meeting: #1a5fd0;   --t-meeting-bg: #e8f0fe;
-  --t-task: #8f5c0f;      --t-task-bg: #fdf3e1;
-  --t-sol: #9f1239;       --t-sol-bg: #fde7ee;
+  /* Event kinds: one colour each, the same as the Google Calendar event colour (Waleed, 2026-12-05). Filing
+     deadline Tomato, other court deadline Tangerine, hearing Grape, discovery Basil, meeting Peacock, task Graphite.
+     The text shades are darkened enough to read on the pale backgrounds. */
+  --t-deadline: #c41a1a;  --t-deadline-bg: #fdeaea;
+  --t-filing: var(--t-deadline); --t-filing-bg: var(--t-deadline-bg);
+  --t-court: #c2410c;     --t-court-bg: #fff0e6;
+  --t-hearing: #8e24aa;   --t-hearing-bg: #f6e9f9;
+  --t-discovery: #0b7a3e; --t-discovery-bg: #e3f4ea;
+  --t-meeting: #016aa8;   --t-meeting-bg: #e3f3fc;
+  --t-task: #5f6368;      --t-task-bg: #eef0f2;
+  --t-sol: var(--t-court); --t-sol-bg: var(--t-court-bg);
 
   --green: #13753a; --green-bg: #e7f6ec;
   --amber: #8f5a06; --amber-bg: #fdf4dc;
@@ -256,6 +261,9 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .tag.meeting { background: var(--t-meeting-bg); color: var(--t-meeting); }
 .tag.task { background: var(--t-task-bg); color: var(--t-task); }
 .tag.sol { background: var(--t-sol-bg); color: var(--t-sol); }
+.tag.filing { background: var(--t-filing-bg); color: var(--t-filing); }
+.tag.court { background: var(--t-court-bg); color: var(--t-court); }
+.tag.discovery { background: var(--t-discovery-bg); color: var(--t-discovery); }
 .tag.green { background: var(--green-bg); color: var(--green); }
 .tag.amber { background: var(--amber-bg); color: var(--amber); }
 .tag.red { background: var(--red-bg); color: var(--red); }
@@ -353,6 +361,9 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .ev.hearing { background: var(--t-hearing-bg); color: var(--t-hearing); }
 .ev.meeting { background: var(--t-meeting-bg); color: var(--t-meeting); }
 .ev.task { background: var(--t-task-bg); color: var(--t-task); }
+.ev.filing { background: var(--t-filing-bg); color: var(--t-filing); }
+.ev.court { background: var(--t-court-bg); color: var(--t-court); }
+.ev.discovery { background: var(--t-discovery-bg); color: var(--t-discovery); }
 .ev.sol { background: var(--t-sol-bg); color: var(--t-sol); }
 .ev.done { background: var(--surface-2); color: var(--ink-3); text-decoration: line-through; }
 .ev:hover { filter: brightness(.96); }
@@ -506,7 +517,8 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
   :root { --topbar: 54px; }
   .shell { grid-template-columns: 1fr; }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: auto; width: 272px; transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow-2); }
-  .shell.nav-open .sidebar { transform: none; }
+  /* Above #overlay (z-index 50), so a tap in the open menu reaches its links instead of closing it. */
+  .shell.nav-open .sidebar { transform: none; z-index: 60; }
   .menu-btn { display: grid; }
   .topbar { padding: 0 12px; gap: 6px; }
   .search span, .search kbd { display: none; }

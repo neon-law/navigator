@@ -39,6 +39,11 @@ pub enum Disclosure {
     /// conflict check to the checker's own caseload, which is the failure the
     /// rule exists to prevent. Do not "fix" these for consistency.
     ConflictGraph,
+    /// A deployment-wide directory of personal data that belongs to no one
+    /// matter (every address, every mailroom). Owner and Admin only through
+    /// [`require_admin`]; a lawyer reads a client's address on the matter
+    /// itself (security review S5).
+    AdminOnly,
 }
 
 /// Every lawyer-tier listing, its route, and the single class it belongs to.
@@ -60,12 +65,12 @@ pub const LAWYER_LISTINGS: &[(&str, &str, Disclosure)] = &[
     (
         "list_addresses",
         "/app/admin/addresses",
-        Disclosure::Reference,
+        Disclosure::AdminOnly,
     ),
     (
         "list_mailrooms",
         "/app/admin/mailrooms",
-        Disclosure::Reference,
+        Disclosure::AdminOnly,
     ),
     (
         "list_templates",
@@ -77,18 +82,19 @@ pub const LAWYER_LISTINGS: &[(&str, &str, Disclosure)] = &[
         "/app/admin/questions",
         Disclosure::Reference,
     ),
-    // Who is on which matter is the ledger itself, not a matter's content.
+    // Who is on which matter, scoped to the caller's own matters
+    // (security review S7).
     (
         "list_person_project_roles",
         "/app/lawyer/person-project-roles",
-        Disclosure::Reference,
+        Disclosure::MatterContent,
     ),
-    // A notation names its matter but discloses only template/person/state —
-    // no client answer, no document, no prose.
+    // A notation names its matter and its person, so it is scoped to the
+    // caller's own matters (security review S12).
     (
         "list_notations",
         "/app/lawyer/notations",
-        Disclosure::Reference,
+        Disclosure::MatterContent,
     ),
     // Matter content, scoped to the caller's participation ledger.
     (

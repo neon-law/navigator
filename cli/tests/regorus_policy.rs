@@ -553,13 +553,21 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Counsel block reads admit lawyers and deny clients.
     // Posting a month's Matter Workspace usage requires the lawyer tier.
     // Retiring a draft Notation requires the lawyer tier.
-    // Assistant Chat admits interactive sessions and denies CI and DRI previews.
+    // Assistant Chat admits interactive sessions and denies CI sessions.
     // Reconciling a retainer requires the lawyer tier.
     // Auditing Project Calendar access for a participant requires a Firm administrator.
     // Outbound call previews and mailing proof deny CI and require participating lawyers.
+    // Security review S2, S4 and S5: the people export, addresses, mailrooms
+    // and entity edits leave the lawyer tier (two new decision tests).
+    // Security review S10: the entities export leaves the lawyer tier too
+    // (asserted inside the S2/S5 test, so no new decision test).
+    // Editing and deleting an unbilled time entry from the Billing drawer
+    // requires the lawyer tier.
+    // Billing's own pages (Matters, Expenses, Invoices, Reports, Settings, Rates) admit every lawyer, not only
+    // Owners and Admins through the bypass; clerks and clients stay out (three new decision tests).
     assert_eq!(
         test_names.len(),
-        756,
+        765,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

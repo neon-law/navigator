@@ -182,6 +182,8 @@ pub struct Project {
 }
 
 mod timezone;
+/// A matter calendar's time zone, as [`calendar_timezone`] resolves it.
+pub use chrono_tz::Tz as CalendarZone;
 pub use timezone::calendar_timezone;
 
 /// Errors from the Project and participation seams.
@@ -357,6 +359,8 @@ pub struct PersonProjectRole {
     pub participation: String,
     pub is_lawyer_dri: bool,
     pub is_client_dri: bool,
+    /// The firm's own name for this person's role on the matter ("Paralegal", "Co-counsel"); display only.
+    pub role_label: Option<String>,
     pub inserted_at: String,
     pub updated_at: String,
 }
@@ -502,6 +506,36 @@ pub async fn update_participation(
     .await
     .map_err(|error| pg_participation_error(error, Uuid::nil(), person_id))?;
     Ok(role)
+}
+
+/// The role label as the firm typed it: trimmed, `None` when blank, refused past 60 characters.
+///
+/// # Errors
+/// The message to show when the label is longer than 60 characters.
+pub fn clean_role_label(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let label = raw.map(str::trim).filter(|label| !label.is_empty());
+    match label {
+        Some(label) if label.chars().count() > 60 => {
+            Err("A role on a matter fits in 60 characters.")
+        }
+        label => Ok(label.map(str::to_string)),
+    }
+}
+
+/// Set or clear the firm's own name for a person's role on a matter ("Paralegal", "Co-counsel"). The label is display
+/// only: what the person reaches still follows their tier and participation, so any words are allowed, "staff"
+/// included.
+pub async fn set_role_label(
+    _application_store: &ApplicationStore,
+    role_id: Uuid,
+    label: Option<&str>,
+) -> Result<Option<PersonProjectRole>, ProjectStoreError> {
+    let pg = authority().await?;
+    Box::pin(crate::postgres::participation::set_role_label_on(
+        &pg, role_id, label,
+    ))
+    .await
+    .map_err(|error| pg_participation_error(error, Uuid::nil(), Uuid::nil()))
 }
 
 /// Remove one participation row. The caller checks the lawyer-DRI invariant
@@ -4029,6 +4063,28 @@ mod drive_folder_input_tests {
         ] {
             assert_eq!(drive_folder_id_from_input(input), None, "{input}");
         }
+    }
+}
+
+#[cfg(test)]
+mod role_label_tests {
+    use super::clean_role_label;
+
+    /// Any words the firm types are kept, "staff" included; blank clears; over 60 characters is refused.
+    #[test]
+    fn a_role_label_is_trimmed_and_capped_but_never_screened() {
+        assert_eq!(
+            clean_role_label(Some("  Paralegal ")),
+            Ok(Some("Paralegal".into()))
+        );
+        assert_eq!(clean_role_label(Some("staff")), Ok(Some("staff".into())));
+        assert_eq!(clean_role_label(Some("   ")), Ok(None));
+        assert_eq!(clean_role_label(None), Ok(None));
+        assert!(clean_role_label(Some(&"x".repeat(61))).is_err());
+        assert_eq!(
+            clean_role_label(Some(&"é".repeat(60))).map(|l| l.map(|l| l.chars().count())),
+            Ok(Some(60))
+        );
     }
 }
 

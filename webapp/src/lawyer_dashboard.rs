@@ -52,7 +52,7 @@ const CRUD_PAGES: &[(&str, &str)] = &[
     // audience does not all reach. A lawyer's Person commands go through
     // `POST /app/api/people`.
     ("/app/admin/entities", "Entities"),
-    ("/app/projects", "Projects"),
+    ("/app/projects", "Matters"),
 ];
 
 /// Read-only listings — every remaining domain table.
@@ -750,7 +750,7 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
             section { id: "lawyer-inbox-card", class: "team-home__cards", aria_label: "Messages",
                 article { class: "team-home__card",
                     h2 { class: "team-home__card-title", "Inbox" }
-                    p { class: "team-home__card-desc", "See incoming conversations across your Firm’s Brands, check where each message came from, and reply on your assigned Projects." }
+                    p { class: "team-home__card-desc", "See incoming conversations across your Firm’s Brands, check where each message came from, and reply on your assigned matters." }
                     a { class: "nav-btn nav-btn--primary", href: crate::inbox::INBOX_PATH, "Open Inbox" }
                 }
             }
@@ -758,7 +758,7 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
             section { id: "onboarding-agreements", aria_labelledby: "retainer-heading",
                 h2 { id: "retainer-heading", "Onboarding retainers" }
                 if view.retainers.is_empty() {
-                    p { "No participating Projects." }
+                    p { "No participating matters." }
                 } else {
                     for (signed, label) in [(false, "No signed retainer recorded"), (true, "Signed retainer recorded")] {
                         { retainer_group(&view.retainers, signed, label) }
@@ -805,7 +805,7 @@ fn retainer_group(rows: &[RetainerRow], signed: bool, label: &str) -> Element {
         details { class: "nav-table-wrap",
             summary { "{label} ({projects.len()})" }
             if projects.is_empty() {
-                p { "No Projects in this group." }
+                p { "No matters in this group." }
             } else {
                 table { class: "nav-table", aria_label: label,
                     thead { tr { th { scope: "col", "Project" } th { scope: "col", "Retainer" } } }
@@ -871,7 +871,7 @@ fn ProjectKpiOverview(view: DashboardView) -> Element {
     rsx! {
         div { class: "project-kpi-overview",
             section { class: "project-kpi-chart-col",
-                h2 { "Project KPIs" }
+                h2 { "Matter KPIs" }
                 div { class: "nav-card project-kpi-chart",
                     div { class: "nav-card__body project-kpi-chart__body",
                         div {
@@ -914,7 +914,7 @@ fn ProjectKpiOverview(view: DashboardView) -> Element {
                 }
             }
             section { class: "project-kpi-list-col",
-                h2 { "Projects" }
+                h2 { "Matters" }
                 ProjectKpiList { view }
             }
         }
@@ -956,7 +956,7 @@ fn ProjectKpiList(view: DashboardView) -> Element {
     rsx! {
         div { class: "nav-card project-kpi-list",
             div { class: "nav-card__body",
-                nav { class: "nav-tabs", aria_label: "Project status",
+                nav { class: "nav-tabs", aria_label: "Matter status",
                     a { class: "{pitch_class}", href: "{pitch_href}", "Pitches" }
                     a { class: "{open_class}", href: "{open_href}", "Active" }
                     a { class: "{closed_class}", href: "{closed_href}", "Closed" }

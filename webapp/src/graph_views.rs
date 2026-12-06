@@ -460,7 +460,7 @@ pub fn GraphLegend() -> Element {
         ul { class: "graph-legend", "aria-label": "Graph legend",
             li { span { class: "graph-legend__chip graph-legend__chip--person", "" } "Person" }
             li { span { class: "graph-legend__chip graph-legend__chip--entity", "" } "Entity" }
-            li { span { class: "graph-legend__chip graph-legend__chip--project", "" } "Project" }
+            li { span { class: "graph-legend__chip graph-legend__chip--project", "" } "Matter" }
             li { span { class: "graph-legend__chip graph-legend__chip--firm", "" } "Firm" }
             li { class: "graph-legend__note",
                 "Red edges are adverse; an edge's weight is its confidence. Hover for detail, click a node to focus it."

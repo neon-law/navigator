@@ -450,6 +450,15 @@ async fn case_rows(
     fixture: &CaseFixture,
 ) -> anyhow::Result<()> {
     for ahead in fixture.deadlines {
+        // The fixture only adds a sample Deadline. Once it exists, a lawyer may move or retitle it on the calendar,
+        // and the next boot must neither undo that nor stop on the court-date guard.
+        let replay_key = format!("{}:{}", project.code, ahead.key);
+        if crate::project_deadlines::find_replay(application_store, project.id, &replay_key)
+            .await?
+            .is_some()
+        {
+            continue;
+        }
         crate::project_deadlines::create(
             application_store,
             &crate::project_deadlines::NewDeadline {
@@ -469,7 +478,7 @@ async fn case_rows(
                 category: Some(ahead.category.to_string()),
                 internal_lead_days: Some(ahead.client_lead_days + 7),
                 client_lead_days: Some(ahead.client_lead_days),
-                replay_key: Some(format!("{}:{}", project.code, ahead.key)),
+                replay_key: Some(replay_key),
             },
         )
         .await?;
@@ -1050,6 +1059,53 @@ mod tests {
                     .expect("pages")
                     .is_empty()
             );
+        })
+        .await;
+    }
+
+    /// A lawyer moves a sample court date on the calendar. The next boot keeps the move and does not stop on the
+    /// court-date guard.
+    #[tokio::test]
+    async fn a_sample_deadline_a_lawyer_moved_stays_moved_on_the_next_boot() {
+        crate::test_support::with_postgres(async {
+            let (application_store, litigation, _estate, _divorce, _blobs) = seeded().await;
+            let rows = crate::project_deadlines::list(&application_store, litigation.id)
+                .await
+                .expect("deadlines");
+            let court = rows
+                .iter()
+                .find(|row| {
+                    row.replay_key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with(SAMPLE_LITIGATION_CODE))
+                })
+                .expect("a sample deadline");
+            let moved = crate::project_deadlines::update_by_lawyer(
+                &application_store,
+                litigation.id,
+                court.id,
+                &crate::project_deadlines::DeadlinePatch {
+                    due_at: Some("2026-12-30T17:00:00+00:00".into()),
+                    due_on: None,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("the lawyer moves it");
+            let nevada = crate::jurisdictions::find_by_name(&application_store, "Nevada")
+                .await
+                .expect("lookup")
+                .expect("Nevada");
+            case_rows(&application_store, &litigation, nevada.id, &CRULLER)
+                .await
+                .expect("the next boot seeds");
+            let after = crate::project_deadlines::list(&application_store, litigation.id)
+                .await
+                .expect("deadlines");
+            assert_eq!(after.len(), rows.len());
+            let kept = after.iter().find(|row| row.id == court.id).expect("kept");
+            assert_eq!(kept.due_at, moved.due_at);
+            assert_eq!(kept.due_on, moved.due_on);
         })
         .await;
     }

@@ -86,6 +86,7 @@ pub fn subnav(current: &str) -> Vec<(String, String, bool)> {
         ("Matters", crate::billing_pages::MATTERS_PATH),
         ("Invoices", crate::billing_pages::INVOICES_PATH),
         ("Reports", crate::billing_pages::REPORTS_PATH),
+        ("Rates", crate::billing_pages::RATES_PATH),
         ("Settings", crate::billing_pages::SETTINGS_PATH),
     ]
     .into_iter()
@@ -136,9 +137,10 @@ pub fn edit_drawer(csrf: &str, return_to: &str) -> Element {
                     span { class: "track" }
                     "Billable"
                 }
-                div { class: "help", "The entry keeps the rate it was saved at. Its history keeps the earlier version, and once it is on an invoice it can no longer be edited." }
+                div { class: "help", "The entry keeps the rate it was saved at. Its history keeps the earlier version, and once it is on an invoice it can no longer be edited or deleted." }
             }
             div { class: "drawer-foot",
+                button { class: "btn danger", id: "e-delete", r#type: "submit", form: "edit-form", formnovalidate: true, "data-delete-entry": "true", "Delete entry" }
                 span { class: "grow" }
                 button { class: "btn", r#type: "button", "data-close-drawer": "true", "Cancel" }
                 button { class: "btn primary", r#type: "submit", form: "edit-form", "Save changes" }
@@ -147,12 +149,38 @@ pub fn edit_drawer(csrf: &str, return_to: &str) -> Element {
     }
 }
 
+/// The billing pages' stylesheet and script, versioned by release so a deploy reaches browsers at once instead of after
+/// the hour `/public` assets are cached.
+pub const STYLESHEET_HREF: &str = concat!(
+    "/public/css/billing-redesign.css?v=",
+    env!("CARGO_PKG_VERSION")
+);
+pub const SCRIPT_SRC: &str = concat!(
+    "/public/js/billing-redesign.js?v=",
+    env!("CARGO_PKG_VERSION")
+);
+
 /// A matter the person can record time on, with their hourly rate there today.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryMatter {
     pub code: String,
     pub name: String,
     pub rate_cents: Option<i32>,
+    /// Whether the signed-in person may type a rate on one entry here: only a principal of the matter's firm
+    /// (Waleed, 2026-12-05).
+    #[serde(default)]
+    pub priceable: bool,
+}
+
+/// The firms where the signed-in person is a principal, so the entry forms offer a rate for one entry on their matters.
+#[cfg(feature = "server")]
+pub async fn principal_firms(actor: Option<uuid::Uuid>) -> std::collections::HashSet<uuid::Uuid> {
+    match actor {
+        Some(actor) => store::firm_principals::principal_firm_ids(actor)
+            .await
+            .unwrap_or_default(),
+        None => std::collections::HashSet::new(),
+    }
 }
 
 /// What the new-entry drawers need.
@@ -168,11 +196,19 @@ pub struct EntryForm {
     pub return_to: String,
 }
 
+impl EntryForm {
+    /// Whether the person may type a rate for one entry on any of these matters.
+    #[must_use]
+    pub fn priceable(&self) -> bool {
+        self.matters.iter().any(|m| m.priceable)
+    }
+}
+
 fn matter_options(form: &EntryForm) -> Element {
     rsx! {
         option { value: "", "Choose a matter" }
         for m in &form.matters {
-            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), selected: form.matters.len() == 1, "{m.name}" }
+            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), "data-priceable": m.priceable.then_some("true"), selected: form.matters.len() == 1, "{m.name}" }
         }
     }
 }
@@ -193,6 +229,10 @@ fn bulk_row(form: &EntryForm, i: usize, id: uuid::Uuid) -> Element {
                 input { r#type: "hidden", name: "billable", value: "no" }
                 input { r#type: "checkbox", name: "billable", value: "yes", checked: true, "aria-label": "Billable, row {n}" }
                 span { "Bill" }
+            }
+            // Only a principal of the firm types a rate for one entry; everyone else's entries take the rate that applies.
+            if form.priceable() {
+                input { class: "field num bulk-rate", name: "rate", inputmode: "decimal", placeholder: "Rate", maxlength: 12, "aria-label": "Rate for this entry, row {n}" }
             }
             span { class: "bulk-amt num", "data-amt": "true" }
         }
@@ -271,15 +311,15 @@ pub fn drawers(form: &EntryForm) -> Element {
                     }
                     span { class: "muted", id: "f-rate", style: "font-size:12.5px", "at your rate for this matter" }
                 }
-                div {
+                if form.priceable() { div {
                     label { class: "lbl", r#for: "f-entry-rate", "Rate for this entry (optional)" }
                     div { style: "display:flex;align-items:center;gap:6px;max-width:240px",
                         span { class: "muted", "$" }
                         input { class: "field num", id: "f-entry-rate", style: "width:120px;flex:none", name: "rate", inputmode: "decimal", placeholder: "Matter rate", maxlength: 12 }
                         span { class: "muted", style: "white-space:nowrap", "/ hr" }
                     }
-                    div { class: "help", "Leave blank to use your rate on this matter." }
-                }
+                    div { class: "help", "Leave blank to use the rate on this matter. As a principal of the firm, you can price one entry differently." }
+                } }
                 div { class: "calc",
                     div { div { class: "muted", "Amount" } div { class: "amt num", id: "f-amt", "$0.00" } }
                     div { class: "muted", id: "f-calc", style: "text-align:right" }
@@ -291,7 +331,7 @@ pub fn drawers(form: &EntryForm) -> Element {
                 button { class: "btn primary", r#type: "submit", form: "entry-form", "Save entry" }
             }
         }
-        div { class: "drawer bulk", id: "entry-multi", role: "dialog", "aria-modal": "true", "aria-label": "New time entries", hidden: true,
+        div { class: if form.priceable() { "drawer bulk priced" } else { "drawer bulk" }, id: "entry-multi", role: "dialog", "aria-modal": "true", "aria-label": "New time entries", hidden: true,
             div { class: "drawer-head",
                 span { class: "avatar", "{initials}" }
                 div { h2 { "New time entries" } div { class: "muted", style: "font-size:12.5px", "{form.name} · each row is one entry" } }
@@ -306,7 +346,9 @@ pub fn drawers(form: &EntryForm) -> Element {
                 input { r#type: "hidden", name: "_csrf", value: "{form.csrf}" }
                 input { r#type: "hidden", name: "return_to", value: "{form.return_to}" }
                 div { class: "bulk-head",
-                    span { "#" } span { "Date" } span { "Matter" } span { "Activity" } span { "Description" } span { "Hours" } span { "Billable" } span { class: "r", "Amount" }
+                    span { "#" } span { "Date" } span { "Matter" } span { "Activity" } span { "Description" } span { "Hours" } span { "Billable" }
+                    if form.priceable() { span { "Rate" } }
+                    span { class: "r", "Amount" }
                 }
                 div { class: "bulk-rows",
                     for (i, id) in form.row_ids.iter().skip(1).take(10).enumerate() { {bulk_row(form, i, *id)} }
@@ -349,11 +391,13 @@ mod tests {
                     code: "a".into(),
                     name: "Rated".into(),
                     rate_cents: Some(32_500),
+                    priceable: false,
                 },
                 EntryMatter {
                     code: "b".into(),
                     name: "Unrated".into(),
                     rate_cents: None,
+                    priceable: false,
                 },
             ],
             return_to: "/app/lawyer/billing".into(),
@@ -363,5 +407,24 @@ mod tests {
         assert!(html.contains("value=\"/app/lawyer/billing\""));
         assert!(html.contains("Amount"));
         assert_eq!(html.matches("class=\"bulk-row\"").count(), 10);
+        // Only a principal of the firm types a rate for one entry (Waleed, 2026-12-05).
+        assert!(
+            !html.contains("f-entry-rate") && !html.contains("name=\"rate\""),
+            "{html}"
+        );
+        let mut principal = form.clone();
+        principal.matters[0].priceable = true;
+        let html = dioxus_ssr::render_element(drawers(&principal));
+        assert!(
+            html.contains("id=\"f-entry-rate\""),
+            "the Single tab's rate"
+        );
+        assert_eq!(
+            html.matches("class=\"field num bulk-rate\"").count(),
+            10,
+            "a rate on every Multiple row"
+        );
+        assert!(html.contains("drawer bulk priced"));
+        assert!(html.contains("data-priceable=\"true\""));
     }
 }

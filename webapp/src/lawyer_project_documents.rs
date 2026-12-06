@@ -1,5 +1,5 @@
 //! A matter's Documents tab: the Documents page's folder tree for this one matter
-//! (the five standard folders first), each file with a menu holding Download, its
+//! (the six standard folders first), each file with a menu holding Download, its
 //! earlier versions, its Service and Move, plus the rows and server-side helpers
 //! it renders from
 //! ([`crate::lawyer_project_detail`] composes the page around it).
@@ -51,6 +51,9 @@ pub struct LawyerDocRow {
     /// When it was published, else received.
     #[serde(default)]
     pub date: Option<chrono::NaiveDate>,
+    /// A receipt in Costs that no expense names yet: its menu offers "Record expense".
+    #[serde(default)]
+    pub record_expense: bool,
 }
 
 /// Each document revision's Service, as the row prints it: the method, the
@@ -218,6 +221,9 @@ fn file_menu(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element
             summary { class: "icon-btn dt-more", "aria-label": "More for {name}", "\u{22ef}" }
             div { class: "row-menu__body",
                 a { class: "nav-link", href: "{base}/{doc.id}/download", "Download" }
+                if doc.record_expense {
+                    a { class: "nav-link", href: "/app/projects/{view.code}/finances?receipt={doc.id}", "Record expense" }
+                }
                 span { class: "small muted",
                     "{access_label(&doc.visibility)} · "
                     if doc.revisions.len() == 1 { "1 revision" } else if doc.revisions.is_empty() { "No revisions" } else { "{doc.revisions.len()} revisions" }
@@ -264,7 +270,7 @@ fn move_form(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element
     rsx! {
         details {
             summary { "Move {name}" }
-            p { "This proposes a folder change in the Project repository." }
+            p { "This proposes a folder change in the matter’s repository." }
             form { method: "post", action: "/app/projects/{view.code}/documents/{doc.id}/move",
                 input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
                 input { r#type: "hidden", name: "from", value: "{current}" }
@@ -309,6 +315,7 @@ mod tests {
     #[test]
     fn moving_a_document_posts_its_current_folder_and_an_accessibly_labeled_destination() {
         let mut view = view_with_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "doc".into(),
             filename: "memo.pdf".into(),
             path: "Work Product/memo.pdf".into(),
@@ -338,6 +345,28 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_in_costs_offers_record_expense() {
+        let row = |record_expense| LawyerDocRow {
+            record_expense,
+            id: "rcpt".into(),
+            filename: "2026.11.20_regal.pdf".into(),
+            path: "Costs/2026.11.20_regal.pdf".into(),
+            move_from: None,
+            visibility: "internal".into(),
+            revisions: vec![],
+            service: vec![],
+            date: None,
+        };
+        let html = render_documents(vec![row(true)]);
+        assert!(
+            html.contains("href=\"/app/projects/sample-litigation/finances?receipt=rcpt\""),
+            "{html}"
+        );
+        assert!(html.contains("Record expense"));
+        assert!(!render_documents(vec![row(false)]).contains("Record expense"));
+    }
+
+    #[test]
     fn an_empty_document_table_shows_the_empty_state() {
         let html = dioxus_ssr::render_element(documents_table(&LawyerDetailView::default()));
         assert!(html.contains("No documents yet."), "{html}");
@@ -346,6 +375,7 @@ mod tests {
     #[test]
     fn a_document_with_an_internal_operative_revision_reads_as_internal() {
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "memo.pdf".to_string(),
             visibility: "internal".to_string(),
@@ -364,6 +394,7 @@ mod tests {
     #[test]
     fn a_document_with_a_client_visible_operative_revision_reads_as_shared() {
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "retainer.pdf".to_string(),
             visibility: "shared".to_string(),
@@ -384,6 +415,7 @@ mod tests {
     #[test]
     fn a_served_document_lists_each_service_beside_its_visibility() {
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "a".into(),
             filename: "motion.pdf".into(),
             visibility: "internal".into(),
@@ -401,6 +433,7 @@ mod tests {
         assert!(html.contains("project-documents__service"), "{html}");
         assert!(html.contains("counsel for Defendant (D.I. 12)"), "{html}");
         let none = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "b".into(),
             filename: "letter.pdf".into(),
             visibility: "internal".into(),
@@ -418,6 +451,7 @@ mod tests {
         // Empty `revisions` is exactly the one-off-asset shape (#511's
         // `NULL`-slug rows never enter a chain), and the column still renders.
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "inbound-attachment.pdf".to_string(),
             visibility: "internal".to_string(),
@@ -433,6 +467,7 @@ mod tests {
     #[test]
     fn a_chain_whose_revisions_disagree_shows_the_operative_value_and_each_revisions_own() {
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "agreement.pdf".to_string(),
             // The operative (newest) revision is shared…
@@ -470,6 +505,7 @@ mod tests {
     #[test]
     fn a_chain_of_one_revision_has_no_previous_versions_table() {
         let html = render_documents(vec![LawyerDocRow {
+            record_expense: false,
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "agreement.pdf".to_string(),
             visibility: "internal".to_string(),
@@ -488,11 +524,12 @@ mod tests {
         assert!(!html.contains("Previous versions"), "{html}");
     }
 
-    /// The tab is the Documents page's tree for this matter: the five standard folders always, a folder outside
+    /// The tab is the Documents page's tree for this matter: the six standard folders always, a folder outside
     /// them flagged, files in their folders, and a link to a folder opening the folds down to it.
     #[test]
     fn the_tab_is_the_matters_folder_tree() {
         let row = |id: &str, path: &str| LawyerDocRow {
+            record_expense: false,
             id: id.to_string(),
             filename: path.rsplit('/').next().unwrap().to_string(),
             visibility: "internal".to_string(),

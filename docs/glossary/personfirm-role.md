@@ -4,10 +4,10 @@ description: "A Person–Firm Role records a Person's membership at a Firm."
 ---
 
 A Person's membership at a [Firm](firm.md). Shaped like [Person–Project Role](personproject-role.md): `person_id`,
-`firm_id`, a closed `membership` (`admin`, `lawyer`, `clerk`), `is_dri`, and timestamps. Unique on the
-`person_id`/`firm_id` pair. It does not replace `person.role`. Clients do not get a row here — they reach a matter
-through person–project participation. `owner` is not a membership value: the deployment-wide Owner identity stays on
-`person.role`.
+`firm_id`, a closed `membership` (`admin`, `lawyer`, `clerk`), `is_dri`, `is_principal` (see [Firm
+Principal](firm-principal.md)), `added_by`, `intake_access`, and timestamps. Unique on the `person_id`/`firm_id` pair.
+It does not replace `person.role`. Clients do not get a row here — they reach a matter through person–project
+participation. `owner` is not a membership value: the deployment-wide Owner identity stays on `person.role`.
 
 The command validates both referenced rows before writing. PostgreSQL foreign keys also enforce their existence.
 
@@ -34,6 +34,12 @@ through `store::entities::firm_anchor_holder` → `store::firms::find_by_entity_
 explicit — this door grants nothing for either — and a Client is never offered the write at all.
 `store::seed::seed_firm_memberships` remains the separate sweep the canonical seed's own fixture people need, because
 they are seeded `client` and promoted afterward, past the point this rule can see them.
+
+**Membership is deliberate and visible.** `added_by` names the person who added the member, recorded by the door that
+added them (creating a person through the portal or API); a membership made before 2026-12-06, or by a system sweep,
+names no one. Each successful browser sign-in stamps `person_sign_in.last_signed_in_at`. The Firm page
+(`/app/admin/firms/{id}`) shows both for every member, so an Admin can see who is on the Firm, who put them there, when,
+and whether they still sign in. See `store::firm_membership_records`.
 
 - Schema: [`store::firms`](../../store/src/firms.rs) ·
   [`store/postgres/schema.sql`](../../store/postgres/schema.sql)

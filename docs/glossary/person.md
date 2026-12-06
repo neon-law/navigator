@@ -41,6 +41,17 @@ A lawyer can use `navigator site person add-email <person-id> --email <address>`
 Person visible in the Firm directory. `navigator site person show --email <address>` resolves either address to the same
 Person. The primary email stays in place for invitations and signature requests.
 
+Each successful browser sign-in stamps the Person's last sign-in, one row per Person, so a Firm's member list shows who
+still uses Navigator (see [Person–Firm Role](personfirm-role.md)). It starts empty at the 2026-12-06 release.
+
+A firm member chooses on their own profile whether to get an invitation for every event on the matters they work, now
+and later: hearings, depositions, meetings, calls, all-day deadlines and tasks (`person.calendar_matter_invites`, off by
+default). The events then show on their own calendar without subscribing to each matter calendar. Invitations carry the
+full event, since every guest is a firm member on the matter. An event's own guest list still wins (see [Project
+Calendar](project-calendar.md)).
+
 The table is `person`.
+
+The table is `person_sign_in`.
 
 Schema: [`person`](../../store/postgres/schema.sql).

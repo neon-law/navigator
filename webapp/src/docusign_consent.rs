@@ -13,7 +13,7 @@ use crate::public_chrome::{firm_public_chrome, PublicFooter, PublicHeader};
 /// Render the confirmation shown after an operator grants `DocuSign` consent.
 pub fn render() -> Html<String> {
     let body = dioxus_ssr::render_element(consent_body());
-    Html(crate::error_pages::standalone_document(
+    Html(crate::error_pages::signed_in_document(
         "DocuSign consent recorded",
         views::brand::FIRM_BRAND.site_name,
         &body,

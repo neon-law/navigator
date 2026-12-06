@@ -696,7 +696,222 @@ pub async fn find(
     .await?)
 }
 
-async fn find_replay(
+/// One Deadline by its id alone, whatever matter it is on: the drawer's address names only the item. The caller checks
+/// the reader may see that matter.
+///
+/// # Errors
+/// PostgreSQL is unavailable or refuses the read.
+pub async fn find_by_id(
+    _application_store: &ApplicationStore,
+    id: Uuid,
+) -> Result<Option<Deadline>, DeadlineError> {
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    Ok(
+        crate::postgres::matter::find(&pg, "project_deadlines", serde_json::json!({"id": id}))
+            .await?,
+    )
+}
+
+/// One recorded change to a deadline, newest last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadlineEvent {
+    pub occurred_at: DateTime<Utc>,
+    pub actor_person_id: Option<Uuid>,
+    /// Where the change came from when the writer said so: "google" for an edit made in Google Calendar.
+    pub source: Option<String>,
+    /// What changed, in words: "Created", "Date changed", "Completed".
+    pub changes: Vec<String>,
+}
+
+/// A deadline's history, oldest first.
+///
+/// # Errors
+/// PostgreSQL is unavailable or refuses the read.
+pub async fn history(
+    _application_store: &ApplicationStore,
+    deadline_id: Uuid,
+) -> Result<Vec<DeadlineEvent>, DeadlineError> {
+    use sqlx::Row as _;
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    let rows = sqlx::query(
+        "SELECT occurred_at, actor_person_id, source, before_state, after_state FROM project_deadline_events \
+         WHERE deadline_id=$1 ORDER BY occurred_at, id",
+    )
+    .bind(deadline_id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    rows.iter()
+        .map(|row| {
+            let before: Option<serde_json::Value> = row.try_get("before_state")?;
+            let after: serde_json::Value = row.try_get("after_state")?;
+            Ok(DeadlineEvent {
+                occurred_at: row.try_get("occurred_at")?,
+                actor_person_id: row.try_get("actor_person_id")?,
+                source: row.try_get("source")?,
+                changes: describe_change(before.as_ref(), &after),
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()
+        .map_err(|error| crate::postgres::matter::MatterAuthorityError::from(error).into())
+}
+
+/// Name who made the change just recorded for `deadline_id`, and where. The trigger writes each event inside the
+/// store's own statement, which knows no person; the portal stamps the signed-in lawyer onto the newest unsigned
+/// event of the last minute right after its write returns.
+pub async fn stamp_latest_event(
+    _application_store: &ApplicationStore,
+    deadline_id: Uuid,
+    actor_person_id: Uuid,
+    source: &str,
+) -> Result<(), DeadlineError> {
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    sqlx::query(
+        "UPDATE project_deadline_events SET actor_person_id=$2, source=coalesce(source, $3) WHERE id = (\
+         SELECT id FROM project_deadline_events WHERE deadline_id=$1 AND actor_person_id IS NULL \
+         AND occurred_at > statement_timestamp() - interval '1 minute' ORDER BY occurred_at DESC, id DESC LIMIT 1)",
+    )
+    .bind(deadline_id)
+    .bind(actor_person_id)
+    .bind(source)
+    .execute(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    Ok(())
+}
+
+/// Mark the newest unsigned history entry of a Deadline as a change made in Google Calendar.
+///
+/// # Errors
+/// PostgreSQL refuses the write.
+pub async fn mark_latest_event_google(deadline_id: Uuid) -> Result<(), DeadlineError> {
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    sqlx::query(
+        "UPDATE project_deadline_events SET source='google' WHERE id = (\
+         SELECT id FROM project_deadline_events WHERE deadline_id=$1 AND actor_person_id IS NULL \
+         AND occurred_at > statement_timestamp() - interval '1 minute' ORDER BY occurred_at DESC, id DESC LIMIT 1)",
+    )
+    .bind(deadline_id)
+    .execute(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    Ok(())
+}
+
+/// Give each open Deadline saved before all-day dates (Waleed, 2026-12-05) that is not an appearance its civil date,
+/// so it shows all day on its matter's Google Calendar rather than at its cutoff instant. The instant is unchanged.
+/// A row saved before then has no recorded history, which began in the same release; a row with history that has no
+/// date is one a lawyer set at a time, and stays timed. Returns what could not be converted.
+pub async fn settle_saved_all_day(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+) -> Result<Vec<String>, DeadlineError> {
+    let mut failures = Vec::new();
+    for row in list(application_store, project_id).await? {
+        let category = row.category.as_deref().and_then(|value| value.parse().ok());
+        let whole_second = DateTime::parse_from_rfc3339(row.due_at.trim())
+            .is_ok_and(|at| at.timestamp_subsec_nanos() == 0);
+        if row.status != STATUS_OPEN
+            || row.due_on.is_some()
+            || row.calendar_review_pending
+            || !whole_second
+            || model::project_deadlines::is_appearance(&row.calendar_role, category)
+            || !history(application_store, row.id).await?.is_empty()
+        {
+            continue;
+        }
+        let patch = DeadlinePatch {
+            due_at: Some(row.due_at.clone()),
+            ..DeadlinePatch::default()
+        };
+        // The instant stays the same, so the court-date proposal guard has nothing to review.
+        if let Err(error) = update_as(application_store, project_id, row.id, &patch, true).await {
+            failures.push(format!("deadline {}: all-day date: {error}", row.id));
+        }
+    }
+    Ok(failures)
+}
+
+/// Whether a deadline is a hearing or other appearance, which always has a time, from its stored role and category.
+#[must_use]
+pub fn is_appearance_role(role: &str, category: Option<&str>) -> bool {
+    model::project_deadlines::is_appearance(role, category.and_then(|value| value.parse().ok()))
+}
+
+/// The change between two recorded states, in the words the drawer shows.
+#[must_use]
+pub fn describe_change(
+    before: Option<&serde_json::Value>,
+    after: &serde_json::Value,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec!["Created".into()];
+    };
+    let changed = |key: &str| before.get(key) != after.get(key);
+    let mut out = Vec::new();
+    if changed("status") {
+        out.push(
+            match after.get("status").and_then(serde_json::Value::as_str) {
+                Some(STATUS_COMPLETE) => "Completed",
+                Some(STATUS_CANCELLED) => "Deleted",
+                _ => "Reopened",
+            }
+            .into(),
+        );
+    }
+    if changed("due_at") || changed("due_on") {
+        out.push("Date changed".into());
+    }
+    if changed("hearing") {
+        let field = |state: &serde_json::Value, key: &str| {
+            state
+                .get("hearing")
+                .and_then(|hearing| hearing.get(key))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let length = field(before, "duration_minutes") != field(after, "duration_minutes");
+        // The other details a lawyer set; blank fields and an empty record read as no details.
+        let without_length = |state: &serde_json::Value| {
+            state
+                .get("hearing")
+                .and_then(serde_json::Value::as_object)
+                .map(|hearing| {
+                    hearing
+                        .iter()
+                        .filter(|(key, value)| *key != "duration_minutes" && !value.is_null())
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect::<serde_json::Map<_, _>>()
+                })
+                .unwrap_or_default()
+        };
+        if length {
+            out.push("Length changed".into());
+        }
+        if without_length(before) != without_length(after) {
+            out.push("Hearing details changed".into());
+        }
+    }
+    if changed("title") {
+        out.push("Title changed".into());
+    }
+    if changed("description") {
+        out.push("Description changed".into());
+    }
+    if changed("category") {
+        out.push("Kind changed".into());
+    }
+    if changed("owner_person_id") {
+        out.push("Owner changed".into());
+    }
+    // Rows recorded before effort was tracked carry no effort; their absence is not a change.
+    if before.get("effort_minutes").is_some() && changed("effort_minutes") {
+        out.push("Effort changed".into());
+    }
+    out
+}
+
+pub(crate) async fn find_replay(
     _application_store: &ApplicationStore,
     project_id: Uuid,
     replay_key: &str,
@@ -716,18 +931,41 @@ async fn persist(
     project_id: Uuid,
     stored: &StoredDeadline<'_>,
 ) -> Result<Deadline, DeadlineError> {
-    persist_with_actor(application_store, id, project_id, stored, None).await
+    persist_reviewed(application_store, id, project_id, stored, false).await
 }
 
+/// [`persist`], with `reviewed` set when a lawyer made the change directly, so a court date moves at once.
+async fn persist_reviewed(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    project_id: Uuid,
+    stored: &StoredDeadline<'_>,
+    reviewed: bool,
+) -> Result<Deadline, DeadlineError> {
+    persist_as(application_store, id, project_id, stored, reviewed, None).await
+}
+
+/// [`persist`], naming the lawyer who confirmed it, so an appearance publishes its preparation Tasks.
 async fn persist_with_actor(
-    _application_store: &ApplicationStore,
+    application_store: &ApplicationStore,
     id: Uuid,
     project_id: Uuid,
     stored: &StoredDeadline<'_>,
     actor: Option<Uuid>,
 ) -> Result<Deadline, DeadlineError> {
+    persist_as(application_store, id, project_id, stored, false, actor).await
+}
+
+async fn persist_as(
+    _application_store: &ApplicationStore,
+    id: Uuid,
+    project_id: Uuid,
+    stored: &StoredDeadline<'_>,
+    reviewed: bool,
+    actor: Option<Uuid>,
+) -> Result<Deadline, DeadlineError> {
     let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    crate::postgres::project_deadlines::persist(&pg, id, project_id, stored, actor).await
+    crate::postgres::project_deadlines::persist(&pg, id, project_id, stored, reviewed, actor).await
 }
 
 /// Docket a configured claim's civil filing date once and complete it when filing is recorded.
@@ -1258,6 +1496,31 @@ pub async fn update(
     id: Uuid,
     patch: &DeadlinePatch,
 ) -> Result<Deadline, DeadlineError> {
+    update_as(application_store, project_id, id, patch, false).await
+}
+
+/// A lawyer's own change, made in the deadline drawer or in Google Calendar: it takes effect at once, a court date
+/// included (Waleed, 2026-12-05: lawyers keep full control). An agent's change to a court date still goes through a
+/// Deadline Proposal.
+///
+/// # Errors
+/// As [`update`].
+pub async fn update_by_lawyer(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    patch: &DeadlinePatch,
+) -> Result<Deadline, DeadlineError> {
+    update_as(application_store, project_id, id, patch, true).await
+}
+
+async fn update_as(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    patch: &DeadlinePatch,
+    lawyer: bool,
+) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
@@ -1329,7 +1592,7 @@ pub async fn update(
         owner_person_id,
     )
     .await?;
-    persist(
+    persist_reviewed(
         application_store,
         existing.id,
         project_id,
@@ -1342,6 +1605,7 @@ pub async fn update(
             status: &existing.status,
             inserted_at: &existing.inserted_at,
         },
+        lawyer,
     )
     .await
 }
@@ -1370,7 +1634,7 @@ async fn transition(
     project_id: Uuid,
     id: Uuid,
     next: &str,
-    undo: bool,
+    reopen_complete: bool,
     confirm_overdue: Option<bool>,
 ) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
@@ -1400,7 +1664,7 @@ async fn transition(
     let allowed = existing.status == next
         || (existing.status == STATUS_OPEN && next != STATUS_OPEN)
         || (existing.status == STATUS_CANCELLED && next == STATUS_OPEN)
-        || (undo && existing.status == STATUS_COMPLETE && next == STATUS_OPEN);
+        || (reopen_complete && existing.status == STATUS_COMPLETE && next == STATUS_OPEN);
     if !allowed {
         return Err(DeadlineError::Invalid(format!(
             "cannot move a {} deadline to {next}",
@@ -1455,26 +1719,6 @@ pub async fn completion_weeks(
     )
     .bind(projects)
     .fetch_all(pg.pool())
-    .await
-}
-
-/// Of the deadlines completed since `since`, how many were completed by their due time, and how many in all.
-///
-/// # Errors
-///
-/// Returns the query's error.
-pub async fn completed_on_time(
-    pg: &crate::postgres::PostgresDb,
-    projects: &[Uuid],
-    since: chrono::DateTime<chrono::Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
-    sqlx::query_as(
-        "SELECT COUNT(*) FILTER (WHERE completed_at <= due_at), COUNT(*)
-         FROM project_deadlines WHERE status='complete' AND project_id=ANY($1) AND completed_at >= $2",
-    )
-    .bind(projects)
-    .bind(since)
-    .fetch_one(pg.pool())
     .await
 }
 
@@ -1541,12 +1785,14 @@ pub async fn reopen(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_OPEN, false, None).await
+    // A lawyer reopens a completed deadline as freely as a cancelled one (Waleed, 2026-12-05: lawyers keep full
+    // control); `project_deadline_events` keeps the completion and the reopening in the deadline's history.
+    transition(application_store, project_id, id, STATUS_OPEN, true, None).await
 }
 
 /// Undo a check-off: reopen a Deadline completed within the last
-/// [`crate::tasks::UNDO_MINUTES`]. After that window a completed Deadline is
-/// final, as [`reopen`] holds; an open row is returned unchanged.
+/// [`crate::tasks::UNDO_MINUTES`]: the check-off toast's Undo. After that window the toast is gone and
+/// [`reopen`] is the lawyer's way back; an open row is returned unchanged.
 pub async fn undo_complete(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -1715,6 +1961,91 @@ mod tests {
             .is_err());
     }
 
+    /// Every change a lawyer sees is kept, a delete included (Waleed, 2026-12-05).
+    #[tokio::test]
+    async fn a_deadline_keeps_its_history_through_a_delete() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project_id = pg_project(&db).await;
+            let created = pg_create(&db, &sample(project_id)).await.unwrap();
+            pg_update(
+                &db,
+                project_id,
+                created.id,
+                &DeadlinePatch {
+                    due_at: Some("2026-12-01T00:00:00Z".into()),
+                    title: Some(Some("Reply brief".into())),
+                    effort_minutes: Some(390),
+                    ..DeadlinePatch::default()
+                },
+            )
+            .await
+            .unwrap();
+            // A write that changes nothing a lawyer sees records nothing.
+            pg_update(&db, project_id, created.id, &DeadlinePatch::default())
+                .await
+                .unwrap();
+            cancel(&db, project_id, created.id).await.unwrap();
+            // The portal names the lawyer on the event their write just recorded, and only that one.
+            let lawyer = Uuid::new_v4();
+            stamp_latest_event(&db, created.id, lawyer, "navigator")
+                .await
+                .unwrap();
+            let events = history(&db, created.id).await.unwrap();
+            let actors: Vec<_> = events.iter().map(|event| event.actor_person_id).collect();
+            assert_eq!(actors, [None, None, Some(lawyer)]);
+            let changes: Vec<_> = events.into_iter().map(|event| event.changes).collect();
+            assert_eq!(
+                changes,
+                [
+                    vec!["Created".to_string()],
+                    vec![
+                        "Date changed".into(),
+                        "Title changed".into(),
+                        "Effort changed".into()
+                    ],
+                    vec!["Deleted".into()],
+                ]
+            );
+        })
+        .await;
+    }
+
+    /// Stretching an appearance on the calendar reads as a new length, not a new date.
+    #[test]
+    fn a_resized_appearance_reads_as_a_length_change() {
+        let state = |due_at: &str, minutes: u32, location: &str| {
+            serde_json::json!({
+                "due_at": due_at,
+                "hearing": {"duration_minutes": minutes, "location": location},
+            })
+        };
+        let before = state("2026-09-17T17:00:00Z", 90, "Room 1");
+        assert_eq!(
+            describe_change(Some(&before), &state("2026-09-17T17:00:00Z", 120, "Room 1")),
+            ["Length changed"]
+        );
+        assert_eq!(
+            describe_change(Some(&before), &state("2026-09-18T17:00:00Z", 90, "Room 1")),
+            ["Date changed"]
+        );
+        assert_eq!(
+            describe_change(Some(&before), &state("2026-09-17T17:00:00Z", 90, "Room 2")),
+            ["Hearing details changed"]
+        );
+        // The first stretch of an appearance that had no details writes blank ones beside its length.
+        assert_eq!(
+            describe_change(
+                Some(&serde_json::json!({"due_at": "2026-09-17T17:00:00Z", "hearing": null})),
+                &serde_json::json!({
+                    "due_at": "2026-09-17T17:00:00Z",
+                    "hearing": {"duration_minutes": 120, "location": null, "judge": null},
+                }),
+            ),
+            ["Length changed"]
+        );
+    }
+
     #[tokio::test]
     async fn create_list_update_and_complete_round_trip() {
         test_support::with_required_postgres(async {
@@ -1788,9 +2119,6 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
-            assert!(reopen(&application_store, project_id, created.id)
-                .await
-                .is_err());
             assert_undo_window(&application_store, &pg, project_id, created.id).await;
             sqlx::query("UPDATE project_deadlines SET completed_at=NULL WHERE id=$1")
                 .bind(created.id)
@@ -2148,7 +2476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completed_replay_keeps_status_and_cannot_reopen() {
+    async fn completed_replay_keeps_status_and_a_lawyer_can_reopen() {
         test_support::with_required_postgres(async {
             let application_store = ApplicationStore::uninitialized();
             let project_id = pg_project(&application_store).await;
@@ -2164,16 +2492,17 @@ mod tests {
             assert_eq!(replayed.status, STATUS_COMPLETE);
             assert_eq!(replayed.inserted_at, created.inserted_at);
             assert_eq!(replayed.due_at, input.due_at.replace('Z', "+00:00"));
-            assert!(matches!(
-                reopen(&application_store, project_id, created.id).await,
-                Err(DeadlineError::Invalid(_))
-            ));
             assert_eq!(
                 pg_find(&application_store, project_id, created.id)
                     .await
                     .unwrap(),
                 Some(replayed)
             );
+            // A lawyer can still reopen it: a completion is never a lock.
+            let reopened = reopen(&application_store, project_id, created.id)
+                .await
+                .unwrap();
+            assert_eq!(reopened.status, STATUS_OPEN);
         })
         .await;
     }
