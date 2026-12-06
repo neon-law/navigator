@@ -16,7 +16,6 @@ pub(super) trait Provider: Sync {
     async fn raw_message_bytes(&self, id: &str) -> Result<Vec<u8>>;
     async fn profile(&self) -> Result<MailProfile>;
     async fn save_draft(&self, draft: &DraftMessage) -> Result<DraftResponse>;
-    async fn archive_message(&self, id: &str) -> Result<()>;
 }
 
 pub(super) async fn search(
@@ -49,9 +48,6 @@ impl Provider for GmailClient {
     }
     async fn save_draft(&self, draft: &DraftMessage) -> Result<DraftResponse> {
         self.save_draft(draft).await
-    }
-    async fn archive_message(&self, id: &str) -> Result<()> {
-        self.archive_message(id).await
     }
 }
 
@@ -87,9 +83,6 @@ mod tests {
             unreachable!()
         }
         async fn save_draft(&self, _: &DraftMessage) -> Result<DraftResponse> {
-            unreachable!()
-        }
-        async fn archive_message(&self, _: &str) -> Result<()> {
             unreachable!()
         }
     }

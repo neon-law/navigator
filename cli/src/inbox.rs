@@ -2,8 +2,8 @@
 //!
 //! Plan by default: listing and showing a message classify server-side and
 //! record nothing. `--apply` records the classified route (idempotent),
-//! posts the metadata-only Slack notice, and — with `--gmail` — archives
-//! the Gmail copy after confirmed filing, removing its INBOX label. The
+//! posts the metadata-only Slack notice, and with `--outlook` moves the
+//! Outlook copy to Archive after confirmed filing. The
 //! classification itself lives behind the Navigator doors, so the CLI
 //! cannot out-vote it, and nothing here sends anything.
 //!
@@ -71,12 +71,15 @@ pub enum InboxAction {
         /// Inbox message id from `navigator inbox list`.
         message: Uuid,
         /// Record the classified route, notify the matter channel, and
-        /// archive --gmail only after a NEF filing finishes; refusals fail in triage.
+        /// archive Outlook only after a NEF filing finishes; refusals fail in triage.
         #[arg(long)]
         apply: bool,
-        /// Gmail web URL or message id to archive after processing finishes.
-        #[arg(long)]
+        /// Report the Gmail connector action needed to archive a processed message.
+        #[arg(long, conflicts_with = "outlook")]
         gmail: Option<String>,
+        /// Move an Outlook message ID into Archive after processing finishes.
+        #[arg(long, requires = "apply")]
+        outlook: Option<String>,
         /// On --apply, file an attributed message's attachments as internal
         /// documents of this kind. Without it, none file and the count shows.
         #[arg(long, value_parser = crate::parse_asset_kind)]
@@ -170,6 +173,7 @@ async fn run_inner(action: InboxAction) -> Result<()> {
             message,
             apply,
             gmail,
+            outlook,
             kind,
             dir,
             host,
@@ -177,7 +181,10 @@ async fn run_inner(action: InboxAction) -> Result<()> {
             process(
                 message,
                 apply,
-                gmail.as_deref(),
+                outlook
+                    .as_deref()
+                    .map(Archive::Outlook)
+                    .or_else(|| gmail.is_some().then_some(Archive::Gmail)),
                 kind.as_deref(),
                 dir.as_deref(),
                 host.as_deref(),
@@ -331,10 +338,10 @@ impl ProcessApplyView {
         match outcome {
             Some("filed" | "already_recorded" | "text_only") => Ok(()),
             Some(outcome) => Err(anyhow!(
-                "NEF filing remains in triage: {outcome}; Gmail copy left in the inbox"
+                "NEF filing remains in triage: {outcome}; mailbox copy left in the inbox"
             )),
             None => Err(anyhow!(
-                "NEF filing outcome is unconfirmed; Gmail copy left in the inbox"
+                "NEF filing outcome is unconfirmed; mailbox copy left in the inbox"
             )),
         }
     }
@@ -635,10 +642,15 @@ fn next_actions(view: &ProcessView, downloaded: bool) -> Vec<String> {
     actions
 }
 
+enum Archive<'a> {
+    Gmail,
+    Outlook(&'a str),
+}
+
 async fn process(
     message: Uuid,
     apply: bool,
-    gmail: Option<&str>,
+    archive: Option<Archive<'_>>,
     kind: Option<&str>,
     dir: Option<&Path>,
     host: Option<&str>,
@@ -682,17 +694,30 @@ async fn process(
             }
         }
     }
-    match gmail {
-        Some(reference) => match crate::mail::archive(reference).await {
-            Ok(()) => println!("Archived the Gmail copy (INBOX label removed)."),
-            Err(error) => {
-                // The recording succeeded; the archive is the part that
-                // failed. Say both, and fail the run so it is retried.
-                println!("Recording succeeded; archiving the Gmail copy failed.");
-                return Err(error);
-            }
-        },
-        None => println!("No Gmail copy requested; nothing to archive."),
+    match archive {
+        Some(Archive::Gmail) => {
+            return Err(anyhow!(
+                "Recording succeeded; remove INBOX with the Gmail connector or archive in Gmail. The CLI's Gmail grant does not permit label changes."
+            ));
+        }
+        Some(Archive::Outlook(reference)) => {
+            anyhow::ensure!(
+                apply_view.attachments.unfiled == 0,
+                "Recording succeeded; file the remaining attachments before archiving Outlook."
+            );
+            let project = apply_view
+                .result
+                .project_id
+                .context("Recording succeeded; Outlook archive requires an attributed Project.")?;
+            let recorded_id = apply_view.result.provider_message_id.as_deref().context(
+                "Recording succeeded; Outlook archive needs a recorded Internet Message ID.",
+            )?;
+            crate::mail::archive_outlook(&base, &token, project, reference, recorded_id)
+                .await
+                .context("Recording succeeded; archiving the Outlook copy failed")?;
+            println!("Moved the Outlook message to Archive.");
+        }
+        None => println!("No mailbox copy requested for archive."),
     }
     Ok(())
 }
@@ -1137,6 +1162,7 @@ mod tests {
             message: Uuid::from_u128(7),
             apply: false,
             gmail: None,
+            outlook: None,
             kind: None,
             dir: None,
             host: Some(base),
@@ -1159,6 +1185,7 @@ mod tests {
             message: Uuid::from_u128(7),
             apply: true,
             gmail: None,
+            outlook: None,
             kind: None,
             dir: None,
             host: Some(base),
@@ -1190,7 +1217,7 @@ mod tests {
             let error = super::process(
                 Uuid::from_u128(7),
                 true,
-                Some("invalid-gmail-reference"),
+                Some(super::Archive::Gmail),
                 None,
                 None,
                 Some(&base),
@@ -1202,8 +1229,30 @@ mod tests {
                 error.contains("NEF filing"),
                 "the filing gate refuses before any Gmail adapter: {error}"
             );
-            assert!(error.contains("Gmail copy left in the inbox"));
+            assert!(error.contains("mailbox copy left in the inbox"));
         }
+        restore_credentials(previous);
+    }
+
+    #[tokio::test]
+    async fn gmail_archive_explains_the_connector_action_after_recording() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        let base = serve_once("200 OK", applied_response().to_string()).await;
+        stored_login(&base);
+        let error = super::process(
+            Uuid::from_u128(7),
+            true,
+            Some(super::Archive::Gmail),
+            None,
+            None,
+            Some(&base),
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("Recording succeeded"));
+        assert!(message.contains("remove INBOX with the Gmail connector"));
         restore_credentials(previous);
     }
 
@@ -1218,6 +1267,7 @@ mod tests {
             message: Uuid::from_u128(7),
             apply: false,
             gmail: None,
+            outlook: None,
             kind: None,
             dir: None,
             host: Some(base),

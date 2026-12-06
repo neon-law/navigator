@@ -465,9 +465,6 @@ enum Operation {
     DeleteDraft,
     CreateDraft,
     UpdateDraft,
-    /// `POST users/me/messages/{id}/modify` — the label write behind
-    /// `inbox process --apply`'s archive. Never trash, never send.
-    ModifyMessage,
 }
 
 fn endpoint(
@@ -497,29 +494,6 @@ fn endpoint(
         ),
         Operation::CreateDraft => ("POST", vec!["users", "me", "drafts"], None),
         Operation::UpdateDraft => ("PUT", vec!["users", "me", "drafts"], id.map(str::to_owned)),
-        Operation::ModifyMessage => (
-            "POST",
-            vec!["users", "me", "messages"],
-            id.map(str::to_owned),
-        ),
-    }
-}
-
-/// A path segment that rides after the message id — `modify` — for the
-/// label-write endpoint whose id is never the last segment.
-fn endpoint_suffix(operation: Operation) -> Option<&'static str> {
-    match operation {
-        Operation::ModifyMessage => Some("modify"),
-        Operation::SearchThreads
-        | Operation::ReadThread
-        | Operation::ReadMessage
-        | Operation::ReadProfile
-        | Operation::ReadSendAs
-        | Operation::SearchDrafts
-        | Operation::ReadDraft
-        | Operation::DeleteDraft
-        | Operation::CreateDraft
-        | Operation::UpdateDraft => None,
     }
 }
 
@@ -558,9 +532,6 @@ impl GmailClient {
             }
             if let Some(item_id) = item_id {
                 path.push(&item_id);
-            }
-            if let Some(suffix) = endpoint_suffix(operation) {
-                path.push(suffix);
             }
         }
         Ok(url)
@@ -789,20 +760,6 @@ impl GmailClient {
             }
         });
         self.call(operation, id, &[], Some(body)).await
-    }
-
-    /// Remove the INBOX label from one message — the archive. Never a
-    /// trash delete: the copy stays readable and searchable.
-    async fn archive_message(&self, id: &str) -> Result<()> {
-        let _: ArchivedMessage = self
-            .call(
-                Operation::ModifyMessage,
-                Some(id),
-                &[],
-                Some(json!({ "removeLabelIds": [INBOX_LABEL] })),
-            )
-            .await?;
-        Ok(())
     }
 }
 
@@ -2255,25 +2212,15 @@ async fn run_selected(action: MailAction) -> Result<()> {
     .await
 }
 
-/// The label `inbox process --apply` removes to archive a Gmail copy.
-const INBOX_LABEL: &str = "INBOX";
-
-/// Gmail's modify response is the whole message resource; the archive only
-/// needs the status, so nothing is read out of it.
-#[derive(Debug, Deserialize)]
-struct ArchivedMessage {}
-
-/// Archive one Gmail message — a web URL or message id — by removing its
-/// INBOX label after processing. Draft creation and archiving are separate operations.
-pub async fn archive(reference: &str) -> Result<()> {
-    let id = gmail_message_id(reference).ok_or_else(|| {
-        unresolved_reference_or(
-            reference,
-            "cannot resolve a Gmail message id from the reference",
-        )
-    })?;
-    let client = client().await?;
-    Provider::archive_message(&client, &id).await
+/// Move the recorded Project message into its verified Outlook mailbox Archive.
+pub(crate) async fn archive_outlook(
+    base: &str,
+    token: &str,
+    project_id: uuid::Uuid,
+    reference: &str,
+    recorded_id: &str,
+) -> Result<()> {
+    outlook::archive_for_project(base, token, project_id, reference, recorded_id).await
 }
 
 /// Save the lawyer's unsent first-contact reply on the exact inbound Gmail thread.
@@ -4555,7 +4502,7 @@ mod tests {
     }
 
     #[test]
-    fn gmail_endpoints_expose_reads_draft_writes_and_archive_only() {
+    fn gmail_endpoints_expose_reads_and_draft_writes() {
         assert_eq!(endpoint(Operation::SearchThreads, None).0, "GET");
         assert_eq!(endpoint(Operation::ReadThread, Some("thread-id")).0, "GET");
         assert_eq!(
@@ -4569,13 +4516,6 @@ mod tests {
         );
         assert_eq!(endpoint(Operation::CreateDraft, None).0, "POST");
         assert_eq!(endpoint(Operation::UpdateDraft, Some("draft-id")).0, "PUT");
-        // The archive is a label write — POST modify — never a delete or a
-        // send.
-        assert_eq!(
-            endpoint(Operation::ModifyMessage, Some("message-id")).0,
-            "POST"
-        );
-        assert_eq!(endpoint_suffix(Operation::ModifyMessage), Some("modify"));
     }
 
     #[test]
@@ -5167,38 +5107,6 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
                     .and_then(|value| value.to_str().ok())
                     == Some("Bearer test-token")
         }));
-    }
-
-    /// The archive removes the INBOX label and nothing else — never a
-    /// trash delete, never a send, and no other label mutation.
-    #[tokio::test]
-    async fn the_archive_removes_only_the_inbox_label() {
-        use wiremock::matchers::{body_partial_json, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/users/me/messages/18fa3bc2d4e5f6a7/modify"))
-            .and(body_partial_json(json!({ "removeLabelIds": ["INBOX"] })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .mount(&server)
-            .await;
-
-        let client =
-            GmailClient::with_base_url("test-token".into(), Url::parse(&server.uri()).unwrap());
-        client.archive_message("18fa3bc2d4e5f6a7").await.unwrap();
-
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1);
-        let request = &requests[0];
-        assert_eq!(request.method.as_str(), "POST");
-        assert!(request.url.path().contains("/modify"));
-        assert!(!request.url.path().contains("trash"));
-        assert!(!request.url.path().contains("delete"));
-        let body: serde_json::Value = serde_json::from_slice(request.body.as_slice()).unwrap();
-        assert_eq!(body["removeLabelIds"], json!(["INBOX"]));
-        assert!(body.get("delete").is_none());
-        assert!(body.get("addLabelIds").is_none());
     }
 
     #[test]
@@ -7173,15 +7081,6 @@ Can I sign electronically?\r\n\
             garbled.to_string().contains("parse Gmail API response"),
             "{garbled}"
         );
-
-        let production = GmailClient::new("token".into()).unwrap();
-        assert_eq!(
-            production
-                .url(Operation::ModifyMessage, Some("18fa3bc2d4e5f6a7"))
-                .unwrap()
-                .as_str(),
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/18fa3bc2d4e5f6a7/modify"
-        );
     }
 
     async fn draft_server(thread: serde_json::Value) -> wiremock::MockServer {
@@ -7602,13 +7501,6 @@ Can I sign electronically?\r\n\
         .unwrap_err();
         assert!(error.to_string().contains("pass --project"), "{error}");
 
-        let error = archive("no id here").await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("cannot resolve a Gmail message id"),
-            "{error}"
-        );
         let error = save_message_command("18fa3bc2d4e5f6a7", None, Some("Question.eml"), &no_gmail)
             .await
             .unwrap_err();
@@ -7641,14 +7533,6 @@ Can I sign electronically?\r\n\
                 .unwrap()
                 .as_str(),
             "https://gmail.googleapis.com/gmail/v1/users/me/messages/m-1"
-        );
-        // The modify suffix rides after the id: POST .../messages/{id}/modify.
-        assert_eq!(
-            client
-                .url(Operation::ModifyMessage, Some("m-1"))
-                .unwrap()
-                .as_str(),
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/m-1/modify"
         );
         assert_eq!(
             client
@@ -7933,28 +7817,6 @@ Can I sign electronically?\r\n\
             .await
             .unwrap();
         assert_eq!(updated.id, "d-1");
-    }
-
-    #[tokio::test]
-    async fn archive_removes_only_the_inbox_label() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/users/me/messages/m-1/modify"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"id": "m-1"})),
-            )
-            .mount(&server)
-            .await;
-        let client = GmailClient::with_base_url("t".into(), Url::parse(&server.uri()).unwrap());
-        client.archive_message("m-1").await.unwrap();
-        let sent = &server.received_requests().await.unwrap()[0];
-        let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
-        assert_eq!(
-            body["removeLabelIds"],
-            serde_json::json!([INBOX_LABEL]),
-            "the archive is the INBOX label write, never a delete or a send"
-        );
     }
 
     /// Each verb through the dispatch. One mock server answers as Gmail and
@@ -8987,7 +8849,6 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert!(format!("{error:#}").contains("only on macOS"), "{error:#}");
             let preview = MailAction::InboxPreview { limit: None };
             assert_eq!(run(preview).await, ExitCode::FAILURE);
-            assert!(archive("message-01").await.is_err());
             assert!(provision_oauth_client_secret("client-id", "shh").is_err());
         }
     }
