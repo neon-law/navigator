@@ -76,8 +76,101 @@ async fn adoption_links_an_existing_upload_and_reuses_the_filing_on_retry() {
 }
 
 #[tokio::test]
+async fn historical_docusign_retainer_verification_preserves_the_existing_revision() {
+    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageService> =
+        Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+    let filename = "2026.11.02_engagement-letter_signed.pdf";
+    let upload = IngestArgs {
+        project_id: project,
+        source: "upload",
+        filename,
+        kind: "onboarding",
+        content_type: "application/pdf",
+        description: None,
+        secondary_storage_key: None,
+        visibility: "internal",
+    };
+    let envelope_id = Uuid::now_v7();
+    let document = DocumentIdentity {
+        metadata: Some(
+            serde_json::json!({"docusign_envelope_id": envelope_id, "origin":"historic"}),
+        ),
+        signing: Some(Signing {
+            method: SigningMethod::Docusign,
+            signed_on: "2026-11-01".parse().unwrap(),
+        }),
+        ..Default::default()
+    };
+    file_document(
+        &pg,
+        &storage,
+        &upload,
+        &document,
+        None,
+        b"historical signed PDF",
+    )
+    .await
+    .unwrap();
+    let original = revisions(&pg, project, filename).await.unwrap().remove(0);
+    let proof = VerifiedDocusignRetainer {
+        asset_id: original.id,
+        project_id: project,
+        firm_id: firm,
+        client_id,
+        client_email: &client_email,
+        slug: filename,
+        sha256: &original.sha256_hex,
+        envelope_id,
+        completed_at: "2026-11-02T20:30:00-07:00".parse().unwrap(),
+    };
+    assert!(reconcile_docusign_retainer(&pg, &proof, false)
+        .await
+        .unwrap());
+    assert!(official_projects(&pg, &[project]).await.unwrap().is_empty());
+    assert!(!reconcile_docusign_retainer(
+        &pg,
+        &VerifiedDocusignRetainer {
+            sha256: "different",
+            ..proof
+        },
+        true
+    )
+    .await
+    .unwrap());
+    for _ in 0..2 {
+        assert!(reconcile_docusign_retainer(&pg, &proof, true)
+            .await
+            .unwrap());
+    }
+    let rows = revisions(&pg, project, filename).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, original.id);
+    assert_eq!(rows[0].sha256_hex, original.sha256_hex);
+    assert_eq!(rows[0].visibility, "internal");
+    assert_eq!(rows[0].signing.unwrap().signed_on.to_string(), "2026-11-02");
+    assert_eq!(rows[0].metadata.as_ref().unwrap()["origin"], "historic");
+    assert!(official_projects(&pg, &[project])
+        .await
+        .unwrap()
+        .contains(&project));
+    sqlx::query("UPDATE project SET status='closed' WHERE id=$1")
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert!(!reconcile_docusign_retainer(&pg, &proof, true)
+        .await
+        .unwrap());
+    pg.pool().close().await;
+}
+
+#[tokio::test]
 async fn imported_dropbox_sign_retainer_requires_verification_of_the_current_revision() {
-    let Some((pg, project, firm, client_id, client_email)) = dropbox_sign_project().await else {
+    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
         return;
     };
 
@@ -181,7 +274,7 @@ async fn imported_dropbox_sign_retainer_requires_verification_of_the_current_rev
     pg.pool().close().await;
 }
 
-async fn dropbox_sign_project() -> Option<(PostgresDb, Uuid, Uuid, Uuid, String)> {
+async fn retainer_project() -> Option<(PostgresDb, Uuid, Uuid, Uuid, String)> {
     let (pg, project, notation) = native_notation_fixture().await?;
     let (firm, _) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
     let (client_id, client_email): (Uuid, String) = sqlx::query_as(

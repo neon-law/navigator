@@ -547,12 +547,12 @@ pub async fn sync_person_from_env(
     sync_person(application_store, pg, client.as_ref(), person_id, false).await
 }
 
-/// Best-effort reconciliation after a Person's Firm membership was removed,
-/// so their keys leave the forge with their membership. Runs only when both
+/// Best-effort reconciliation after a Person's Firm membership was granted or
+/// removed, so their keys follow their membership onto or off the forge. Runs only when both
 /// PostgreSQL and the key sync are configured; a failure is logged and left
 /// for the operator sweep (`navigator ops forgejo ssh-keys sync`), never
 /// surfaced as a failure of the membership change itself.
-pub async fn after_membership_removed(application_store: &ApplicationStore, person_id: Uuid) {
+pub async fn after_membership_changed(application_store: &ApplicationStore, person_id: Uuid) {
     let client = match ForgejoUserKeys::from_env().await {
         Ok(Some(client)) => client,
         Ok(None) => return,
@@ -568,7 +568,7 @@ pub async fn after_membership_removed(application_store: &ApplicationStore, pers
         tracing::warn!(
             %error,
             person_id = %person_id,
-            "SSH key reconciliation after a membership removal failed; the sweep will retry"
+            "SSH key reconciliation after a membership change failed; the sweep will retry"
         );
     }
 }

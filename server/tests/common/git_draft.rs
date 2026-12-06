@@ -674,11 +674,16 @@ pub async fn open_notation(
     payload: Value,
     csrf: &str,
 ) -> Value {
-    let (status, opened) = request(browser, path, Some((payload, csrf))).await;
+    let (status, opened) = request(browser, path, Some((payload.clone(), csrf))).await;
     assert_eq!(
         status, 201,
         "synthetic repository revision must open a Notation: {opened:?}"
     );
+    assert_eq!(opened["created"], true);
+    let (status, replay) = request(browser, path, Some((payload, csrf))).await;
+    assert_eq!(status, 200, "same-version retry: {replay:?}");
+    assert_eq!(replay["created"], false);
+    assert_eq!(replay["notation_id"], opened["notation_id"]);
     opened
 }
 

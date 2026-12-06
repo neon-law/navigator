@@ -54,6 +54,7 @@ pub mod matter;
 pub mod mirror;
 pub mod mirror_repair;
 pub mod mirror_status;
+pub mod onboarding_reconciliation;
 pub mod pages_init;
 pub mod participant;
 pub mod pinned_gate;

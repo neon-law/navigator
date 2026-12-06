@@ -349,6 +349,49 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
 }
 
 #[tokio::test]
+async fn a_refused_confirmation_shows_the_server_reason() {
+    let server = fixture(false, json!([
+        {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Status hearing","timezone":"America/New_York",
+         "due_at":"2030-07-16T10:00:00-04:00","category":"hearing","hearing":{"duration_minutes":60},"evidence":[page("signed_order")]}
+    ])).await;
+    let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
+        return;
+    };
+    source(
+        &client,
+        &server,
+        "order",
+        0,
+        "Signed scheduling order",
+        "The status hearing is set for July 16, 2030 at 10:00 a.m. Eastern.",
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{API}/order/confirm")))
+        .respond_with(ResponseTemplate::new(400).set_body_json(
+            json!({"error":"invalid_request","message":"the synthetic date is refused"}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.goto(&server.uri()).await.unwrap();
+    client
+        .wait()
+        .for_element(Locator::Css("[data-detail] canvas"))
+        .await
+        .unwrap();
+    click(&client, "[data-detail] .nav-btn--primary").await;
+    wait_for_text(
+        &client,
+        "The decision was refused: the synthetic date is refused.",
+        Duration::from_secs(5),
+    )
+    .await;
+    client.close().await.unwrap();
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn design_gallery_citation_opens_the_original_without_a_repository_link() {
     let server = mounted(
         VirtualDom::new(webapp::design::CiteCheckExample),

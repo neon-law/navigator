@@ -517,3 +517,38 @@ To recover missed completions, run `navigator site docusign reconcile --host <ho
 `--through <utc>`. Use RFC 3339 timestamps for a window of up to 31 days. The report gives provider hits and the count
 newly queued. The worker uses the same Project matching and review queue as the scheduled scan. An identical rerun
 queues zero existing receipts and does not affect the scheduled scan's checkpoint.
+
+## Prepare a reviewed Project PDF
+
+Run the command with the signer's primary Person email and a page and position for the signature field.
+
+```bash
+navigator project envelope prepare-pdf <project> <pdf> --sign <person-email>=<page>,<x>,<y>
+```
+
+Repeat `--sign` for each position. Pages start at 1. Coordinates are points from the page's top left. For a PDF with
+embedded Navigator signature anchors, pass `--anchor <role>=<person-email>` once for each role. Add `--open` to open the
+held draft in DocuSign.
+
+Review the document, signers, and fields before sending from DocuSign. Read the envelope recorded on the Project with
+`navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
+Certificate of Completion with that envelope ID on the same Project.
+
+Use `--filing` when both completed PDFs belong in the Project as internal Filings.
+
+## Reconcile a filed retainer
+
+Declare the existing signed document slug on the Project. The corresponding pointer lives under `blobs/`.
+
+```yaml
+project:
+  esignature_retainer:
+    provider: docusign
+    envelope_id: 04546078-2964-4ceb-bc04-58cb6dfba2a3
+    signed_document: onboarding/engagement-letter_signed.pdf
+```
+
+Run `navigator project reconcile-retainer` from the checkout to audit the declaration. You can also pass one or more
+Project checkout directories. The audit reads the owning Firm's envelope, verifies the client and all signers, and
+compares the completed PDF to the filed revision. Add `--apply` to record the verified completion date on that revision.
+The command reports each Project's result.

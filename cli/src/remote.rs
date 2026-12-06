@@ -4865,6 +4865,10 @@ pub async fn notation_create(
             .trim_end_matches("/step")
             .parse()
             .context("parse the notation id from the create redirect")?;
+        if resp.headers().contains_key("x-navigator-notation-existing") {
+            println!("notation {notation_id} already exists; the requested email and prefill were not applied");
+            return Ok(());
+        }
         println!(
             "{} {}",
             palette::dim("created notation; questionnaire ready — notation"),
@@ -4929,17 +4933,51 @@ pub async fn notation_create_on_project(
             .await
             .context("POST Project notation")?;
         let status = response.status();
-        if status != reqwest::StatusCode::CREATED {
+        if !matches!(status, reqwest::StatusCode::OK | reqwest::StatusCode::CREATED) {
             let body = response.text().await.unwrap_or_default();
             return Err(anyhow!("notation create failed: {}", server_error(status, &body)));
         }
-        let CreatedNotation { notation_id } = response.json().await.context("parse created notation")?;
+        let CreatedNotation { notation_id } = response.json().await.context("read notation id")?;
+        if status == reqwest::StatusCode::OK {
+            println!("notation {notation_id} already exists; the requested email and prefill were not applied");
+            return Ok(());
+        }
         println!("created notation {notation_id}");
         if let Some(saved) = saved {
             prefill_from_saved_answers(&client, &base, &token, notation_id, &saved)
                 .await
                 .with_context(|| format!("resume notation {notation_id} with site notation fill"))?;
         }
+        Ok(())
+    })
+    .await
+}
+
+pub async fn notation_retire(host: Option<&str>, notation_id: Uuid) -> ExitCode {
+    run(async {
+        let (base, token) = resolve(host)?;
+        let response = authenticated_client_builder(&base)?
+            .build()?
+            .post(format!("{base}/app/api/notations/{notation_id}/retirement"))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .send()
+            .await
+            .context("retire notation")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!(
+                "notation retirement failed: {}",
+                server_error(status, &body)
+            );
+        }
+        let saved: serde_json::Value = response.json().await.context("read retired notation")?;
+        anyhow::ensure!(
+            saved["notation_id"] == notation_id.to_string() && saved["state"] == "retired",
+            "the server did not confirm retirement for notation {notation_id}"
+        );
+        println!("notation {notation_id} is retired; its history is preserved");
         Ok(())
     })
     .await
@@ -10957,6 +10995,51 @@ mod tests {
                 .unwrap()
                 .state,
             "lawyer_review"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_notation_create_replay_never_prefills_the_existing_draft() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _env = CredentialsEnv::new(&uri);
+        let project = Uuid::new_v4();
+        let notation = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project, "code": "synthetic"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project}/notations")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "notation_id": notation, "created": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/lawyer/notations/{notation}/step")))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let answers = dir.path().join("answers.yaml");
+        std::fs::write(&answers, "person__client: Synthetic").unwrap();
+        assert_eq!(
+            super::notation_create_on_project(
+                Some(&uri),
+                "onboarding__letter",
+                "replacement@example.test",
+                "synthetic",
+                Some(&answers)
+            )
+            .await,
+            ExitCode::SUCCESS
         );
     }
 

@@ -338,7 +338,7 @@ pub(crate) async fn check_appearance(
     .await
 }
 
-pub(crate) async fn check_appearance_by(
+async fn check_appearance_by(
     state: &crate::api::ApiState,
     session: &crate::session::SessionData,
     project: Uuid,

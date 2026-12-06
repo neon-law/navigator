@@ -761,6 +761,50 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
                 .await
                 .unwrap();
 
+            // Granting an existing Person a membership authorizes like the
+            // other edits and takes the membership from the Person's role. An
+            // Admin reaches only a Person already in this Firm's directory,
+            // and never grants Admin standing; the Owner reaches anyone.
+            let denied_grant = tenancy::grant_membership(Role::Lawyer, None, seed.lawyer, firm.id)
+                .await
+                .unwrap_err();
+            assert!(matches!(denied_grant, FirmError::NotAuthorized));
+            let unseen =
+                tenancy::grant_membership(Role::Admin, Some(seed.dri), seed.lawyer, firm.id)
+                    .await
+                    .unwrap_err();
+            assert!(matches!(unseen, FirmError::NotAuthorized));
+            let originate = |firm_id: Option<Uuid>| {
+                sqlx::query("UPDATE person SET originating_firm_id=$1 WHERE id = ANY($2)")
+                    .bind(firm_id)
+                    .bind(vec![seed.lawyer, seed.plain_admin])
+                    .execute(pg.pool())
+            };
+            originate(Some(firm.id)).await.unwrap();
+            let granted =
+                tenancy::grant_membership(Role::Admin, Some(seed.dri), seed.lawyer, firm.id)
+                    .await
+                    .unwrap();
+            assert_eq!(granted.membership, FirmMembership::Lawyer);
+            assert!(!granted.is_dri);
+            let regranted = tenancy::grant_membership(Role::Owner, None, seed.lawyer, firm.id)
+                .await
+                .unwrap_err();
+            assert!(matches!(regranted, FirmError::DuplicateMembership));
+            let admin_by_admin =
+                tenancy::grant_membership(Role::Admin, Some(seed.dri), seed.plain_admin, firm.id)
+                    .await
+                    .unwrap_err();
+            assert!(matches!(admin_by_admin, FirmError::NotAuthorized));
+            let client_grant = tenancy::grant_membership(Role::Owner, None, seed.client, firm.id)
+                .await
+                .unwrap_err();
+            assert!(matches!(client_grant, FirmError::ClientCannotJoinFirm(_)));
+            tenancy::remove_membership(crate::persons::Role::Owner, None, seed.lawyer, firm.id)
+                .await
+                .unwrap();
+            originate(None).await.unwrap();
+
             // A second firm with its own admin DRI: appointing its admin into the
             // first firm is a cross-firm appointment, and the happy transfer within
             // one firm demotes the prior DRI in the same transaction.

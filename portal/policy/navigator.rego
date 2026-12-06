@@ -393,7 +393,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "documents"
-    input.path[6] in {"reclassify", "verify-dropbox-sign"}
+    input.path[6] in {"reclassify", "reconcile-retainer", "verify-dropbox-sign"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -2315,6 +2315,17 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# Retiring an early Notation requires a Lawyer and firm-side Project participation.
+route_allow if {
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "notations"
+    input.path[4] == "retirement"
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
 # Approve a notation parked at lawyer_review: POST /app/api/notations/{id}/approval
 # re-assembles the reviewed document and fires the `approved` transition so
 # the worker renders the PDF. A binding attorney action (the reviewed paper
@@ -2650,6 +2661,25 @@ route_allow if {
 ci_matter_content_denied if {
     input.session.source == "ci"
     input.path == ["app", "api", "mail-signature"]
+}
+
+# A Firm lawyer reads the mail provider on its Brand host.
+route_allow if {
+    input.path == ["app", "api", "mail-provider"]
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path == ["app", "api", "mail-provider"]
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 5
+    array.slice(input.path, 0, 3) == ["app", "api", "firms"]
+    input.path[4] == "mail-provider"
 }
 
 # Only registry-named form blanks are available through the application API.

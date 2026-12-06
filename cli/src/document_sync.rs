@@ -349,10 +349,9 @@ fn is_signed_pdf_filename(filename: &str) -> bool {
 /// `documents/` — e.g. `onboarding/retainer_signed.pdf` — never its `.yaml`
 /// pointer path.
 ///
-/// `docusign_envelope_id` is the only structural signal a pointer carries
-/// for "this is the signed copy", so the naming rule is enforced as a
-/// biconditional under the two engagement folders: the id implies the
-/// `_signed.pdf` name, and the name implies the id. Under `invoices/`, every
+/// An envelope-linked engagement pointer names the executed PDF or its
+/// internal Certificate of Completion. The executed copy requires its
+/// envelope ID. Under `invoices/`, every
 /// pointer names its invoice record (LAW-507): a `stripe_invoice_id`, or the
 /// `source` and `external_id` of money collected outside Stripe.
 ///
@@ -370,9 +369,18 @@ pub fn validate_folder_pointer_keys(
             .unwrap_or_default();
         let is_signed_name = is_signed_pdf_filename(filename);
         let has_envelope_id = pointer.docusign_envelope_id.is_some();
-        if has_envelope_id && !is_signed_name {
+        let is_certificate = filename.ends_with("_certificate.pdf")
+            && rules::c004::is_conventional_filename(filename);
+        if is_certificate && has_envelope_id {
+            anyhow::ensure!(
+                pointer.visibility == "internal" && pointer.signing.is_none(),
+                "{} must be an internal certificate with no signing method",
+                relative.display()
+            );
+        }
+        if has_envelope_id && !is_signed_name && !is_certificate {
             return Err(anyhow!(
-                "{} carries docusign_envelope_id but is not named `<name>_signed.pdf`",
+                "{} carries docusign_envelope_id but is not named `<name>_signed.pdf` or a dated completion certificate",
                 relative.display()
             ));
         }
@@ -3503,6 +3511,36 @@ mod tests {
             service: Vec::new(),
             evidence: None,
         }
+    }
+
+    #[test]
+    fn a_recovered_completion_certificate_keeps_its_exact_envelope_and_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let envelope = Uuid::now_v7();
+        let mut pointer = onboarding_pointer(Some(envelope));
+        pointer.visibility = "internal".into();
+        let filename = "2026.12.04_engagement-letter_certificate.pdf";
+        let slug = format!("onboarding/{filename}");
+        assert!(rules::c004::is_conventional_filename(filename));
+
+        let path = write_uploaded_pointer(dir.path(), &slug, &pointer).unwrap();
+        let saved = super::read_pointer(&path).unwrap().unwrap();
+        assert_eq!(
+            saved.current_version.asset_id,
+            pointer.current_version.asset_id
+        );
+        assert_eq!(saved.current_version.sha256, pointer.current_version.sha256);
+        assert_eq!(saved.docusign_envelope_id, Some(envelope));
+        assert_eq!(saved.visibility, "internal");
+        assert!(validate_folder_pointer_keys(Path::new(&slug), &saved).is_ok());
+
+        pointer.visibility = "client".into();
+        assert!(validate_folder_pointer_keys(Path::new(&slug), &pointer).is_err());
+        assert!(validate_folder_pointer_keys(
+            Path::new("onboarding/2026.12.04_engagement_letter_certificate.pdf"),
+            &saved,
+        )
+        .is_err());
     }
 
     fn invoice_pointer(
