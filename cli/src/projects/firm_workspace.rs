@@ -11,6 +11,122 @@ use walkdir::WalkDir;
 const MANIFEST: &str = "workspace.yaml";
 const CLAUSES: &str = "clauses/library.yaml";
 
+/// Compose a local draft with the library bound by workspace sync.
+pub(crate) fn compose_project_draft(path: &Path, contents: &str) -> Result<Option<String>> {
+    if !contents.contains("{{>") {
+        return Ok(None);
+    }
+    let path = path.canonicalize()?;
+    let Some(project) = path
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(super::manifest::FILE).is_file())
+    else {
+        return Ok(None);
+    };
+    let library = project_clauses(project)?;
+    if library.is_empty() {
+        return Ok(None);
+    }
+    rules::clauses::compile_for_firm(contents, &library)
+        .map(Some)
+        .map_err(anyhow::Error::msg)
+}
+
+pub(super) fn project_clauses(project: &Path) -> Result<Vec<rules::clauses::LibraryClause>> {
+    let linked = super::doctor::linked_firms(project);
+    let firm = match linked.as_slice() {
+        [] => return Ok(Vec::new()),
+        [firm] if model::workspace::is_valid_slug(firm) => firm,
+        _ => anyhow::bail!("the Project has inconsistent local Firm links; run navigator sync"),
+    };
+    let binding = super::lifecycle::git(
+        project,
+        &[
+            "ls-files",
+            "--",
+            super::workspace_skills::CODEX_OVERRIDE,
+            ".claude/rules",
+            ".claude/skills",
+        ],
+    )?;
+    ensure!(
+        project.join(".git").exists() && binding.status.success() && binding.stdout.is_empty(),
+        "Firm Clause libraries require the untracked workspace binding created by navigator sync"
+    );
+    for path in [
+        super::workspace_skills::CODEX_OVERRIDE,
+        ".claude",
+        ".claude/rules",
+        ".claude/skills",
+    ] {
+        ensure!(
+            !project
+                .join(path)
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_symlink()),
+            "workspace binding containers must stay inside the Project checkout"
+        );
+    }
+    if let Some(declared) = super::manifest::read(project).and_then(|manifest| manifest.firm) {
+        if model::workspace::is_valid_slug(&declared) && declared.parse::<uuid::Uuid>().is_err() {
+            ensure!(
+                declared == *firm,
+                "the synced Firm link disagrees with the Project manifest; run navigator sync"
+            );
+        }
+    }
+    let workspace = project
+        .parent()
+        .context("Project has no workspace parent")?;
+    let Some(firm_dir) = clause_checkout(workspace, firm) else {
+        return Ok(Vec::new());
+    };
+    let path = firm_dir.join(CLAUSES);
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => ensure!(
+            result?.is_file(),
+            "Firm Clause library must be a regular file"
+        ),
+    }
+    let canonical = path.canonicalize()?;
+    ensure!(
+        canonical.starts_with(firm_dir),
+        "Firm Clause library must stay in the synced Firm checkout"
+    );
+    let source = fs::read_to_string(canonical).context("read the synced Firm Clause library")?;
+    rules::clauses::parse_library(&source).map_err(anyhow::Error::msg)
+}
+
+fn clause_checkout(workspace: &Path, firm: &str) -> Option<std::path::PathBuf> {
+    use super::workspace_skills::{FIRM_DIRECTORY, FIRM_LIBRARY_DIRECTORY};
+
+    fn origin(path: &Path) -> Option<String> {
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+            || !path.join(".git").exists()
+        {
+            return None;
+        }
+        super::lifecycle::git_text(path, &["config", "--local", "--get", "remote.origin.url"]).ok()
+    }
+
+    let rules_dir = workspace.join(FIRM_DIRECTORY).join(firm);
+    let rules_origin = origin(&rules_dir)?;
+    let (namespace, repository) = rules_origin.trim_end_matches('/').rsplit_once('/')?;
+    if matches!(repository, "library" | "library.git") {
+        return Some(rules_dir);
+    }
+
+    let library_dir = workspace.join(FIRM_LIBRARY_DIRECTORY).join(firm);
+    let library_origin = origin(&library_dir)?;
+    let (library_namespace, repository) = library_origin.trim_end_matches('/').rsplit_once('/')?;
+    (namespace == library_namespace && matches!(repository, "library" | "library.git"))
+        .then_some(library_dir)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
@@ -114,4 +230,88 @@ fn valid_template_code(code: &str) -> bool {
         && code.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compose_project_draft, fs, CLAUSES};
+    use crate::commands::{fix_gate_markdown, ProjectGateMarkdownFilter};
+
+    #[test]
+    fn project_draft_uses_only_its_synced_firm_clauses() {
+        let workspace = tempfile::tempdir().unwrap();
+        let letter = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: firm_example@1}\n---\n{{> example}}\n";
+        for firm in ["sample-first", "sample-second"] {
+            let project = workspace.path().join(firm);
+            let rules_checkout = workspace.path().join(".firm").join(firm);
+            let library_checkout = workspace.path().join(".firm-library").join(firm);
+            let library = library_checkout.join(CLAUSES);
+            fs::create_dir_all(library.parent().unwrap()).unwrap();
+            fs::create_dir_all(&rules_checkout).unwrap();
+            fs::create_dir_all(&project).unwrap();
+            for dir in [&project, &rules_checkout, &library_checkout] {
+                assert!(super::super::lifecycle::git(dir, &["init", "-q"])
+                    .unwrap()
+                    .status
+                    .success());
+            }
+            for (dir, repository) in [
+                (&rules_checkout, "workspace"),
+                (&library_checkout, "library"),
+            ] {
+                let url = format!("https://forge.example.test/{firm}/{repository}.git");
+                assert!(
+                    super::super::lifecycle::git(dir, &["remote", "add", "origin", &url])
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            fs::write(project.join("navigator.yaml"), format!("firm: {firm}\n")).unwrap();
+            fs::write(
+                project.join("AGENTS.override.md"),
+                format!("<!-- navigator: Firm {firm} -->\n"),
+            )
+            .unwrap();
+            let draft = project.join("sample.md");
+            fs::write(&draft, letter).unwrap();
+            let gate_findings = || {
+                fix_gate_markdown(
+                    &project,
+                    &ProjectGateMarkdownFilter::new(&project),
+                    true,
+                    false,
+                )
+                .unwrap()
+                .remaining
+            };
+            if firm == "sample-first" {
+                fs::write(
+                    library,
+                    "firm_example@1:\n  kind: letter\n  body: The Firm clause.\n",
+                )
+                .unwrap();
+                let composed = compose_project_draft(&draft, letter).unwrap().unwrap();
+                assert!(composed.contains("The Firm clause."));
+                assert!(!gate_findings()
+                    .iter()
+                    .any(|v| matches!(v.code, "N118" | "N132")));
+                assert!(
+                    super::super::lifecycle::git(&project, &["add", "AGENTS.override.md"])
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                let tracked = compose_project_draft(&draft, letter).unwrap_err();
+                assert!(tracked.to_string().contains("untracked workspace binding"));
+            } else {
+                fs::write(library, "other_clause@1:\n  kind: letter\n  body: Other.\n").unwrap();
+                let message = compose_project_draft(&draft, letter).unwrap_err();
+                assert!(message.to_string().contains("unknown Clause version"));
+                assert!(gate_findings()
+                    .iter()
+                    .any(|v| { v.code == "N132" && v.message.contains("unknown Clause version") }));
+            }
+        }
+    }
 }

@@ -101,7 +101,6 @@ pub fn render_filled_in_with_display(
     context: &BTreeMap<String, String>,
     display: &BTreeMap<String, String>,
 ) -> String {
-    let body = rules::frontmatter::split(body).map_or(body, |(_, body)| body);
     let filled =
         forms::notation::fill_with_display_transform(body, context, display, markdown_answer);
     format!(

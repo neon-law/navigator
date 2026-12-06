@@ -512,7 +512,7 @@ fn now_secs() -> i64 {
 /// `.firm/` and each Firm skill link into the `.agents/skills/<slug>/`
 /// namespace. Generic skill links (no Firm slug) contribute nothing. Empty
 /// when no Firm link is present.
-fn linked_firms(checkout: &std::path::Path) -> Vec<String> {
+pub(super) fn linked_firms(checkout: &std::path::Path) -> Vec<String> {
     use crate::projects::workspace_skills::{
         codex_override_firm, CODEX_OVERRIDE, FIRM_DIRECTORY, PROJECT_LINK,
     };

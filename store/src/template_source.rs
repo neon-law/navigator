@@ -264,20 +264,20 @@ pub async fn persist_from_repo(
     crate::templates::write_authority().await?;
     // Read the pinned commit and HEAD tree together, off the async pool —
     // both shell `git` (project_export.rs / provision_repo do the same).
-    let project_code = crate::projects::find_by_id(application_store, project_id)
+    let project = crate::projects::find_by_id(application_store, project_id)
         .await
         .map_err(|error| TemplateSourceError::Store(error.to_string()))?
-        .ok_or(TemplateSourceError::RepoEmpty(project_id))?
-        .code;
+        .ok_or(TemplateSourceError::RepoEmpty(project_id))?;
+    let project_code = project.code;
     // An unopened repository has no Draft to import. Leave provisioning to
     // the write path so bundled Templates can open on a fresh Project.
     if !repo.exists_code(&project_code) {
         return Err(TemplateSourceError::RepoEmpty(project_id));
     }
-    let repo = repo.clone();
+    let repo_reader = repo.clone();
     let (commit_sha, tree) = tokio::task::spawn_blocking(move || {
-        let commit_sha = repo.head_oid_code(&project_code)?;
-        let tree = repo.read_head_tree_code(&project_code)?;
+        let commit_sha = repo_reader.head_oid_code(&project_code)?;
+        let tree = repo_reader.read_head_tree_code(&project_code)?;
         Ok::<_, repos::RepoError>((commit_sha, tree))
     })
     .await
@@ -285,13 +285,28 @@ pub async fn persist_from_repo(
 
     let commit_sha = commit_sha.ok_or(TemplateSourceError::RepoEmpty(project_id))?;
     let contents = selected_blueprint(tree, code)?;
-    persist_contents(
+    let clauses = match project.firm_id.filter(|_| contents.contains("{{>")) {
+        Some(firm_id) => {
+            let local = crate::firm_library::clauses_from_repo(application_store, repo, firm_id)
+                .await
+                .map_err(|error| TemplateSourceError::Composition(error.to_string()))?;
+            match local {
+                Some(clauses) => clauses,
+                None => {
+                    crate::firm_library::clauses_from_forgejo(application_store, firm_id).await?
+                }
+            }
+        }
+        None => Vec::new(),
+    };
+    persist_with_clauses(
         application_store,
         storage,
-        project_id,
+        crate::templates::Scope::Project(project_id),
         code,
         contents,
         commit_sha,
+        &clauses,
     )
     .await
 }
@@ -339,8 +354,46 @@ pub async fn persist_contents_in(
     contents: String,
     commit_sha: String,
 ) -> Result<Persisted, TemplateSourceError> {
+    let firm_id = if contents.contains("{{>") {
+        match scope {
+            crate::templates::Scope::Project(project_id) => {
+                crate::templates::owning_firm(application_store, project_id).await?
+            }
+            crate::templates::Scope::Firm(firm_id) => Some(firm_id),
+            crate::templates::Scope::Shared => None,
+        }
+    } else {
+        None
+    };
+    let clauses = match firm_id {
+        Some(firm_id) => {
+            crate::firm_library::clauses_from_forgejo(application_store, firm_id).await?
+        }
+        None => Vec::new(),
+    };
+    persist_with_clauses(
+        application_store,
+        storage,
+        scope,
+        code,
+        contents,
+        commit_sha,
+        &clauses,
+    )
+    .await
+}
+
+pub(crate) async fn persist_with_clauses(
+    application_store: &crate::application_store::ApplicationStore,
+    storage: &Arc<dyn StorageService>,
+    scope: crate::templates::Scope,
+    code: &str,
+    contents: String,
+    commit_sha: String,
+    clauses: &[rules::clauses::LibraryClause],
+) -> Result<Persisted, TemplateSourceError> {
     crate::templates::write_authority().await?;
-    let contents = validate_draft(code, contents)?;
+    let contents = validate_draft_with_clauses(code, contents, clauses)?;
     let fm: Frontmatter = rules::frontmatter::extract(&contents)
         .and_then(|f| rules::deserialize_frontmatter(f).ok())
         .unwrap_or_default();
@@ -385,6 +438,14 @@ pub async fn persist_contents_in(
 /// # Errors
 /// The Draft has a blocking rule violation or cannot compose its Clauses.
 pub fn validate_draft(code: &str, contents: String) -> Result<String, TemplateSourceError> {
+    validate_draft_with_clauses(code, contents, &[])
+}
+
+fn validate_draft_with_clauses(
+    code: &str,
+    contents: String,
+    clauses: &[rules::clauses::LibraryClause],
+) -> Result<String, TemplateSourceError> {
     // Validate with the same rule set `navigator project gate` runs for a
     // template — the notation set over the canonical question registry, less
     // the rules that need a checkout on disk (`rules::CHECKOUT_ONLY_RULE_CODES`, which
@@ -402,7 +463,17 @@ pub fn validate_draft(code: &str, contents: String) -> Result<String, TemplateSo
         path: std::path::PathBuf::from(format!("{code}.md")),
         contents,
     };
-    let violations = rules::blocking_violations_without_checkout(&source);
+    let expanded = if clauses.is_empty() {
+        None
+    } else {
+        Some(rules::SourceFile {
+            path: source.path.clone(),
+            contents: rules::clauses::compile_for_firm(&source.contents, clauses)
+                .map_err(TemplateSourceError::Composition)?,
+        })
+    };
+    let violations =
+        rules::blocking_violations_with_expansion(&source, expanded.as_ref().unwrap_or(&source));
     if !violations.is_empty() {
         return Err(TemplateSourceError::Invalid {
             code: code.to_string(),
@@ -410,7 +481,10 @@ pub fn validate_draft(code: &str, contents: String) -> Result<String, TemplateSo
         });
     }
 
-    rules::clauses::compile(&source.contents).map_err(TemplateSourceError::Composition)
+    match expanded {
+        Some(expanded) => Ok(expanded.contents),
+        None => rules::clauses::compile(&source.contents).map_err(TemplateSourceError::Composition),
+    }
 }
 
 /// Register every question code referenced by the `questionnaire:` and

@@ -13,8 +13,16 @@ The repository holds:
 - Optional private Legal Plan configuration files — filing rules and the plan's negotiated rates — applied explicitly
   with [the Legal Plan import](../legal-plans.md). Rates never leave the library and the Firm's database.
 - `drafts/*.md` — [Drafts](draft.md) in exactly the Project repository format, validated by the same rules.
+- `clauses/library.yaml` — optional private [Clause](clause.md) versions in the shared catalog's YAML format. Drafts
+  from the Firm and its Projects resolve their pinned versions here first. The required engagement arbitration Clause
+  comes from the bundled catalog. A saved Draft body keeps its expanded wording and `clause_sources` pins.
 - `library.yaml` — a closed manifest. `retainer: <code>` names the [Template](template.md) every new matter of the Firm
   opens on: a Draft in the library, or a shared-catalog code. Its `kind` must open a matter. An unknown key is refused.
+
+`navigator sync` checks out the Firm Library separately when the Firm has a distinct rules repository.
+
+The `navigator project gate --offline` command and local rendering read Clauses from the library checkout in the same
+Firm namespace as the Project's synced rules. A Project without a synced Firm link can resolve shared Clauses offline.
 
 `store::firm_library::sync` reads the library at `main`'s HEAD from the repository store, the same read a Project
 repository's Drafts get, and persists each Draft as a Firm-scoped `template` row (`template.firm_id`) pinned to its

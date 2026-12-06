@@ -251,7 +251,7 @@ pub async fn resolve_for_firm(
 }
 
 /// The Firm that owns `project_id`, if any.
-async fn owning_firm(
+pub(crate) async fn owning_firm(
     _db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<Option<Uuid>, TemplateError> {
