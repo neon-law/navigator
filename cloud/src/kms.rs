@@ -87,6 +87,11 @@ pub enum KmsError {
 /// The only KMS operations the Firm-secret store needs.
 #[async_trait]
 pub trait RuntimeKms: Send + Sync {
+    /// Whether this runtime has an encryption key and a credential for accessing it.
+    fn is_configured(&self) -> bool {
+        true
+    }
+
     async fn wrap_data_key(
         &self,
         data_key: &[u8],
@@ -149,6 +154,10 @@ pub struct NoRuntimeKms;
 
 #[async_trait]
 impl RuntimeKms for NoRuntimeKms {
+    fn is_configured(&self) -> bool {
+        false
+    }
+
     async fn wrap_data_key(
         &self,
         _data_key: &[u8],
