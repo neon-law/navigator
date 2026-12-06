@@ -4,6 +4,30 @@ use crate::{application_store::ApplicationStore, persons::Role};
 use uuid::Uuid;
 
 #[tokio::test]
+async fn office_suite_does_not_select_the_calendar_provider() {
+    crate::test_support::with_postgres(async {
+        let source = ApplicationStore::uninitialized();
+        let (_, firm_id) = crate::test_support::seed_calendar_project().await;
+        super::set_workspace_provider(&source, Role::Owner, None, firm_id, "microsoft_365")
+            .await
+            .unwrap();
+        assert_eq!(calendar_owner(firm_id).await.unwrap(), None);
+        super::select_google_calendar(&source, Role::Owner, None, firm_id, "owner@calendar.test")
+            .await
+            .unwrap();
+        assert_eq!(
+            calendar_owner(firm_id).await.unwrap().as_deref(),
+            Some("owner@calendar.test")
+        );
+        assert_eq!(
+            super::workspace_provider(firm_id).await.unwrap(),
+            "microsoft_365"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn calendar_owner_bootstrap_is_scoped_and_saved_opt_out_wins() {
     crate::test_support::with_postgres(async {
         let source = ApplicationStore::uninitialized();

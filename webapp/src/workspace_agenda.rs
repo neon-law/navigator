@@ -839,8 +839,8 @@ fn calendar_rows(
     name: &str,
     events: Vec<cloud::calendar::ProjectCalendarEvent>,
 ) -> Vec<Entry> {
-    let mut rows = Vec::<Entry>::new();
-    let mut occurrences = std::collections::HashMap::new();
+    let mut rows = Vec::<Option<Entry>>::new();
+    let mut occurrences = std::collections::HashMap::<_, usize>::new();
     let mut intervals = std::collections::BTreeMap::new();
     for event in events {
         let timed = |value: &cloud::calendar::ProjectCalendarEventTime| {
@@ -861,16 +861,16 @@ fn calendar_rows(
             event.visibility.as_deref(),
             Some("private" | "confidential")
         );
-        let Some(row) = calendar_entry(code, name, event) else {
-            continue;
-        };
+        // The recorded Deadline already has an agenda row. Its busy Calendar
+        // mirror still contributes to conflicts with other appointments.
+        let row = calendar_entry(code, name, event);
         if let Some(key) = key {
             match occurrences.entry(key) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
                     if let Some(interval) = interval.filter(|_| busy) {
                         intervals.insert(*existing.get(), interval);
                     }
-                    if private {
+                    if rows[*existing.get()].is_some() && (private || row.is_none()) {
                         rows[*existing.get()] = row;
                     }
                     continue;
@@ -896,16 +896,18 @@ fn calendar_rows(
                 .get(position + 1)
                 .is_some_and(|(_, (next, _))| *next < end);
         let adjacent = ends.contains(&start) || starts.contains(&end);
-        match (overlap, adjacent) {
-            (true, true) => rows[row].state = "Overlapping commitment · Zero-minute buffer".into(),
-            (true, false) => rows[row].state = "Overlapping commitment".into(),
-            (false, true) => rows[row].state = "Zero-minute buffer".into(),
-            (false, false) => {}
+        if let Some(entry) = &mut rows[row] {
+            match (overlap, adjacent) {
+                (true, true) => entry.state = "Overlapping commitment · Zero-minute buffer".into(),
+                (true, false) => entry.state = "Overlapping commitment".into(),
+                (false, true) => entry.state = "Zero-minute buffer".into(),
+                (false, false) => {}
+            }
         }
         latest_end = Some(latest_end.map_or(end, |prior| std::cmp::max(prior, end)));
         ends.insert(end);
     }
-    rows
+    rows.into_iter().flatten().collect()
 }
 
 #[cfg(feature = "server")]
@@ -1243,6 +1245,44 @@ pub(super) mod tests {
                 .count(),
             1
         );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_hearing_mirror_blocks_the_booking_without_adding_a_duplicate_row() {
+        let events = |booking_start, booking_end| {
+            [
+                serde_json::json!({
+                    "id": "hearing", "iCalUID": "one-hearing", "summary": "Hearing",
+                    "start": {"dateTime": "2026-12-01T15:00:00Z"},
+                    "end": {"dateTime": "2026-12-01T16:00:00Z"},
+                    "extendedProperties": {"private": {
+                        (store::deadline_calendar::MARKER_KEY): store::deadline_calendar::MARKER_VALUE,
+                    }},
+                }),
+                serde_json::json!({
+                    "id": "booking", "iCalUID": "booking", "summary": "Consultation",
+                    "start": {"dateTime": booking_start}, "end": {"dateTime": booking_end},
+                }),
+            ]
+            .into_iter()
+            .map(|event| serde_json::from_value(event).unwrap())
+            .collect()
+        };
+        let rows = calendar_rows(
+            "synthetic",
+            "Synthetic matter",
+            events("2026-12-01T15:15:00Z", "2026-12-01T15:45:00Z"),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Consultation");
+        assert_eq!(rows[0].state, "Overlapping commitment");
+        let moved = calendar_rows(
+            "synthetic",
+            "Synthetic matter",
+            events("2026-12-01T16:00:00Z", "2026-12-01T16:30:00Z"),
+        );
+        assert_eq!(moved[0].state, "Zero-minute buffer");
     }
 
     #[cfg(feature = "server")]

@@ -429,23 +429,21 @@ fn edit_form(view: &FirmEditView) -> Element {
 /// The Owner's Google Calendar and Google Drive switches (Firm Integrations).
 fn integration_cards(view: &FirmEditView) -> Element {
     rsx! {
-        if view.workspace_provider != "microsoft_365" {
-            FormCard {
-                title: "Google Calendar".to_string(),
-                action: format!("/app/admin/firms/{}/edit", view.id),
-                submit_label: "Save Google Calendar".to_string(),
-                heading: Heading::H2,
-                csrf_token: Some(view.csrf_token.clone()),
-                fields: vec![
-                    on_off("Google Calendar", "google_calendar", view.google_workspace_calendar_owner.is_some())
-                        .help("On gives each Project a shared Project Calendar and shows it on the Project page. Off hides Calendar; record dates as Deadlines and hand out ICS files."),
-                    Field::email(
-                        "Google Workspace main email",
-                        "google_workspace_calendar_owner",
-                        view.google_workspace_calendar_owner.clone().unwrap_or_default(),
-                    ).help("The mailbox that creates and owns the Firm’s Project Calendars, and the Firm’s main email. Required when Calendar is on. Gmail addresses are not supported."),
-                ],
-            }
+        FormCard {
+            title: "Google Calendar".to_string(),
+            action: format!("/app/admin/firms/{}/edit", view.id),
+            submit_label: "Save Google Calendar".to_string(),
+            heading: Heading::H2,
+            csrf_token: Some(view.csrf_token.clone()),
+            fields: vec![
+                on_off("Google Calendar", "google_calendar", view.google_workspace_calendar_owner.is_some())
+                    .help("On gives each Project a shared Project Calendar and shows it on the Project page. Off hides Calendar; record dates as Deadlines and hand out ICS files."),
+                Field::email(
+                    "Google Workspace calendar owner",
+                    "google_workspace_calendar_owner",
+                    view.google_workspace_calendar_owner.clone().unwrap_or_default(),
+                ).help("The Google Workspace mailbox that creates and owns the Firm’s Project Calendars. Required when Calendar is on."),
+            ],
         }
         FormCard {
             title: "Deadline scheduling".to_string(),
@@ -620,6 +618,19 @@ mod tests {
         assert!(html.contains(r#"value="calendar@example.test""#));
         fixture.role = ViewerRole::Admin;
         assert!(!render(&fixture).contains(r#"name="google_workspace_calendar_owner""#));
+    }
+
+    #[test]
+    fn a_microsoft_workspace_owner_can_explicitly_choose_google_calendar() {
+        let mut fixture = view();
+        fixture.workspace_provider = "microsoft_365".into();
+        fixture.google_workspace_calendar_owner = None;
+        let html = render(&fixture);
+        assert!(html.contains("Save Google Calendar"));
+        assert!(html.contains(r#"<option value="off" selected"#));
+        assert!(!html.contains(r#"name="google_drive""#));
+        fixture.role = ViewerRole::Admin;
+        assert!(!render(&fixture).contains("Save Google Calendar"));
     }
 
     /// Owner sees the Admin DRI picker, offering an Owner alongside the

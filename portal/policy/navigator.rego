@@ -1960,6 +1960,12 @@ route_allow if {
 	is_lawyer(input.session)
 }
 
+route_allow if {
+	input.path == ["app", "api", "calendars", "participant-access"]
+	input.method == "POST"
+	is_admin(input.session)
+}
+
 # Reconcile every matter against the repository it records: GET
 # /app/api/project-repositories. Admin-only, and it carries its own noun rather
 # than sitting under `projects` on purpose — the projects GET rule above admits

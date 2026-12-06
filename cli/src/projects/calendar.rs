@@ -126,6 +126,19 @@ enum PersonalAction {
         #[arg(long, hide = true)]
         project: Option<String>,
     },
+    /// Report Project Calendar access for one participant in one Firm.
+    ParticipantAccess {
+        #[arg(long)]
+        firm: uuid::Uuid,
+        #[arg(long)]
+        person: uuid::Uuid,
+        /// Limit the report to one Project code.
+        #[arg(long)]
+        project: Option<String>,
+        /// Quietly grant and verify reader access on the named Project.
+        #[arg(long, requires = "project")]
+        apply: bool,
+    },
     /// Record one of your calendars.
     Register {
         /// Calendar ID. Defaults to the signed-in address.
@@ -213,6 +226,25 @@ impl PersonalCalendarArgs {
                 availability(host, project.as_deref(), window, true).await
             }
             Some(PersonalAction::Access { project }) => access(host, project.as_deref()).await,
+            Some(PersonalAction::ParticipantAccess {
+                firm,
+                person,
+                project,
+                apply,
+            }) => {
+                let result = async {
+                    let (base, token) = remote::resolve(host)?;
+                    post(
+                        &base,
+                        &token,
+                        "/app/api/calendars/participant-access",
+                        json!({"firm_id": firm, "person_id": person, "project_code": project, "apply": apply}),
+                    )
+                    .await
+                }
+                .await;
+                finish("navigator calendar participant-access", result, apply)
+            }
             Some(PersonalAction::Register {
                 calendar,
                 freebusy,

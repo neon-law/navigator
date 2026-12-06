@@ -23,6 +23,59 @@ fn credentials(root: &std::path::Path, host: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn participant_calendar_access_uses_the_requested_firm_and_person() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let firm = uuid::Uuid::now_v7().to_string();
+    let person = uuid::Uuid::now_v7().to_string();
+    Mock::given(method("POST"))
+        .and(path("/app/api/calendars/participant-access"))
+        .and(body_json(
+            json!({"firm_id": firm, "person_id": person, "project_code": null, "apply": false}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "projects": [{"project": "sample-litigation", "eligibility": "project_role_mismatch"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
+        .args([
+            "calendar",
+            "participant-access",
+            "--firm",
+            &firm,
+            "--person",
+            &person,
+            "--host",
+            &host,
+        ])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("project_role_mismatch"));
+
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .args([
+            "calendar",
+            "participant-access",
+            "--firm",
+            &firm,
+            "--person",
+            &person,
+            "--apply",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("--project"));
+}
+
+#[tokio::test]
 async fn freebusy_exits_nonzero_when_a_calendar_is_unreadable() {
     let server = MockServer::start().await;
     let root = TempDir::new().unwrap();

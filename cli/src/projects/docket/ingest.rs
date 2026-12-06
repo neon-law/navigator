@@ -40,6 +40,8 @@ pub struct Options {
     pub only: Vec<String>,
     /// Skip a notice whose docket text contains any of these, ignoring case.
     pub skip_patterns: Vec<String>,
+    /// Skip service-list Person and Relationship Log writes.
+    pub skip_service_list: bool,
     /// Replace the suggested kind on every document.
     pub kind: Option<String>,
     pub host: Option<String>,
@@ -885,11 +887,17 @@ pub async fn ingest(
         .filter_map(|accepted| accepted.parsed.nef())
         .flat_map(free_look_index)
         .collect();
-    let service_list = ServiceList::from_notices(
-        &scope.code,
-        accepted.iter().filter_map(|accepted| accepted.parsed.nef()),
-    );
-    service_list.print();
+    let service_list = if options.skip_service_list {
+        println!("service list: skipped");
+        ServiceList::default()
+    } else {
+        let list = ServiceList::from_notices(
+            &scope.code,
+            accepted.iter().filter_map(|accepted| accepted.parsed.nef()),
+        );
+        list.print();
+        list
+    };
 
     let entries = entry_bodies(&accepted, &filed);
     for entry in &entries {

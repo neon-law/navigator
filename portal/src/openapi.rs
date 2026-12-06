@@ -2540,6 +2540,13 @@ fn canonical_document(base: &str) -> Value {
                 "responses": { "200": { "description": "Per-attorney calendar access" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
             }
         },
+        "/app/api/calendars/participant-access": {
+            "post": {
+                "summary": "Read one participant's Project Calendar access within one Firm",
+                "description": "Submit firm_id and person_id as UUIDs. Firm administrators see assignment, eligibility, and calendar ACL evidence. Apply requires project_code and quietly verifies the named reader assignment.",
+                "responses": { "200": { "description": "Project Calendar access evidence" }, "401": { "description": "No authenticated session" }, "403": { "description": "Firm administration required" }, "404": { "description": "Firm outside caller scope" } }
+            }
+        },
         "/app/api/calendars/register": {
             "post": {
                 "summary": "Record the signed-in attorney's calendar",

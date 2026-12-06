@@ -555,9 +555,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Retiring a draft Notation requires the lawyer tier.
     // Assistant Chat admits interactive sessions and denies CI and DRI previews.
     // Reconciling a retainer requires the lawyer tier.
+    // Auditing Project Calendar access for a participant requires a Firm administrator.
     assert_eq!(
         test_names.len(),
-        753,
+        754,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

@@ -549,6 +549,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/calendars/participant-access",
+            post(crate::attorney_calendars_api::participant_access_door),
+        ),
+        (
+            "POST",
             "/app/api/calendars/register",
             post(crate::attorney_calendars_api::register_door),
         ),
