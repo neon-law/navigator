@@ -59,6 +59,8 @@ pub struct ClaimPacket {
     /// The plan type: the benefit code the plan assigned.
     pub plan_type: Option<String>,
     pub responsible_lawyer: Option<String>,
+    #[serde(skip)]
+    pub service_kind: Service,
     pub service: &'static str,
     pub benefit: String,
     pub first_service_on: NaiveDate,
@@ -225,22 +227,7 @@ pub async fn read(
         .await
         .map_err(|_| ClaimError::NotFound)?
         .ok_or(ClaimError::NotFound)?;
-    let facts = sqlx::query(
-        "SELECT p.name,p.code,p.plan_member_id,p.benefit_code,f.name AS firm_name,e.name AS entity_name,
-         coalesce(p.client_dri_person_id,
-             (SELECT r.person_id FROM person_project_role r WHERE r.project_id=p.id AND r.is_client_dri LIMIT 1)) AS member_person_id,
-         (SELECT c.name FROM person c WHERE c.id=coalesce(p.client_dri_person_id,
-             (SELECT r.person_id FROM person_project_role r WHERE r.project_id=p.id AND r.is_client_dri LIMIT 1))) AS member_name,
-         (SELECT l.name FROM person_project_role r JOIN person l ON l.id=r.person_id
-             WHERE r.project_id=p.id AND r.is_lawyer_dri LIMIT 1) AS lawyer_name
-         FROM project p JOIN firm f ON f.id=p.firm_id LEFT JOIN entity e ON e.id=f.entity_id
-         WHERE p.id=$1 AND p.firm_id=$2",
-    )
-    .bind(project)
-    .bind(firm)
-    .fetch_optional(&pg.0)
-    .await?
-    .ok_or(ClaimError::NotFound)?;
+    let facts = project_facts(pg, project, firm).await?;
     let (rate, fixed) = match &claim.work.authorization {
         Some(Authorization::CappedHours {
             rate_cents_per_hour,
@@ -305,6 +292,7 @@ pub async fn read(
         member_person_id: facts.try_get("member_person_id")?,
         plan_type: facts.try_get("benefit_code")?,
         responsible_lawyer: facts.try_get("lawyer_name")?,
+        service_kind: claim.work.service,
         service: service_label(claim.work.service),
         benefit: claim.work.benefit,
         first_service_on: first,
@@ -320,4 +308,26 @@ pub async fn read(
         proofs,
         missing_proof,
     })
+}
+
+async fn project_facts(
+    pg: &PostgresDb,
+    project: Uuid,
+    firm: Uuid,
+) -> Result<sqlx::postgres::PgRow, ClaimError> {
+    sqlx::query(
+        "SELECT p.name,p.code,p.plan_member_id,p.benefit_code,f.name AS firm_name,e.name AS entity_name,
+         member.id AS member_person_id,member.name AS member_name,
+         (SELECT l.name FROM person_project_role r JOIN person l ON l.id=r.person_id
+             WHERE r.project_id=p.id AND r.is_lawyer_dri LIMIT 1) AS lawyer_name
+         FROM project p JOIN firm f ON f.id=p.firm_id LEFT JOIN entity e ON e.id=f.entity_id
+         LEFT JOIN person member ON member.id=coalesce(p.client_dri_person_id,
+             (SELECT r.person_id FROM person_project_role r WHERE r.project_id=p.id AND r.is_client_dri LIMIT 1))
+         WHERE p.id=$1 AND p.firm_id=$2",
+    )
+    .bind(project)
+    .bind(firm)
+    .fetch_optional(&pg.0)
+    .await?
+    .ok_or(ClaimError::NotFound)
 }

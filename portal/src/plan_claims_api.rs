@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{legal_plans_api, participates_as_firm, ApiError, ApiState, LawyerSession};
 
-async fn scope(
+pub(super) async fn scope(
     state: &ApiState,
     lawyer: &LawyerSession,
     project: Uuid,
@@ -119,6 +119,28 @@ pub(super) async fn worklist(
     Ok(response(
         plan_claims::worklist(&pg, firm, projects.as_deref()).await,
     ))
+}
+
+pub(super) async fn practice_economics(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(firm): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    legal_plans_api::authorize(&state, &session, firm, FirmCapability::ViewPlanMetrics).await?;
+    let through = chrono::Utc::now().date_naive();
+    let from = through
+        .checked_sub_months(chrono::Months::new(12))
+        .and_then(|date| date.succ_opt())
+        .ok_or_else(|| ApiError::Db("practice reporting window unavailable".to_owned()))?;
+    let Ok(pg) = state.application_store.postgres().await else {
+        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    Ok(
+        match store::practice_economics::read(&pg, firm, from, through).await {
+            Ok(report) => Json(report).into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    )
 }
 
 #[cfg(test)]

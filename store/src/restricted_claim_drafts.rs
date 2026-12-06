@@ -1,7 +1,7 @@
 //! Sealed Legal Plan Claim drafts. Only their metadata appears in agent reads.
 use cloud::kms::{self, KmsContext, RuntimeKms, WrappedDataKey};
 use serde::Serialize;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{postgres::PgRow, FromRow, PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::claim_member_birth_date::{member, Error, Member};
@@ -15,20 +15,41 @@ pub struct Request {
     pub request: Uuid,
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub struct Draft {
     pub id: Uuid,
     pub form_id: Uuid,
     pub missing_fields: Vec<String>,
 }
 
-#[derive(FromRow)]
+impl<'r> FromRow<'r, PgRow> for Draft {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            form_id: row.try_get("form_id")?,
+            missing_fields: row.try_get("missing_fields")?,
+        })
+    }
+}
+
 struct SealedPdf {
     id: Uuid,
     form_id: Uuid,
     ciphertext: Vec<u8>,
     wrapped_key: Vec<u8>,
     key_version: String,
+}
+
+impl<'r> FromRow<'r, PgRow> for SealedPdf {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            form_id: row.try_get("form_id")?,
+            ciphertext: row.try_get("ciphertext")?,
+            wrapped_key: row.try_get("wrapped_key")?,
+            key_version: row.try_get("key_version")?,
+        })
+    }
 }
 
 fn context(member: Member, project: Uuid, claim: Uuid, form: Uuid, id: Uuid) -> KmsContext {
