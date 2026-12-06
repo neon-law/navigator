@@ -276,6 +276,8 @@ pub struct NotationsData {
     pub document: NotationDocumentView,
     pub list: Vec<NotationListRow>,
     pub checklist: ChecklistView,
+    /// Published Project Drafts with their most recent Notation status.
+    pub workstreams: Vec<super::SectionRow>,
     /// Ordered trial-preparation cards from the lawyer's verified Notation.
     pub stages: Vec<super::SectionRow>,
     /// Ordered argument exchanges, refused when the body or block is invalid.
@@ -455,6 +457,8 @@ pub struct NotationsSource<'a> {
     pub lens: super::PageLens,
     /// The page also declares `notation_document` on this lens.
     pub document_on_page: bool,
+    /// Whether the page includes workstreams for published Drafts.
+    pub workstreams_on_page: bool,
 }
 
 /// Load the Notation sections' data for `source.lens`. A clerk never
@@ -550,9 +554,33 @@ pub async fn load_notations(
     if let Some(notation) = activated {
         document.seal = seal_view(application_store, storage, lens, notation).await;
     }
+    let workstreams = if lens == super::PageLens::Lawyer && source.workstreams_on_page {
+        store::templates::list_for_project(application_store, source.project_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|draft| {
+                let current = notations.iter().find(|notation| {
+                    template_of(notation).is_some_and(|version| version.code == draft.code)
+                });
+                let phrase = current.map(|notation| workflows::client_phrase_for(&notation.state));
+                super::SectionRow {
+                    label: draft.title,
+                    detail: phrase.map_or_else(String::new, |phrase| phrase.whats_next.to_string()),
+                    status: phrase.map_or_else(
+                        || "Draft".to_string(),
+                        |phrase| phrase.where_this_is.to_string(),
+                    ),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(NotationsData {
         document,
         checklist,
+        workstreams,
         stages,
         exchanges,
         list: notations
