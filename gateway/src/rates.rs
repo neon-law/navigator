@@ -164,6 +164,19 @@ impl RateRow {
         }
     }
 
+    /// The most a completion can cost before its size is known: `input_bytes`
+    /// of request, each counted as a token billed at the dearest input-side
+    /// rate (a token is never shorter than a byte), plus `max_output` tokens
+    /// at the dearest output rate. Rounded up once, like [`Self::cost_micros`].
+    #[must_use]
+    pub fn worst_case_micros(&self, input_bytes: u64, max_output: u64) -> u64 {
+        let top = self.ceiling();
+        let input = top.input.max(top.cache_write_5m).max(top.cache_write_1h);
+        let total = u128::from(input_bytes) * u128::from(input)
+            + u128::from(max_output) * u128::from(top.output);
+        u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+
     /// One completion's cost in USD micros: every token count times its
     /// rate, summed, divided by a million, and rounded up once.
     #[must_use]
@@ -251,6 +264,16 @@ mod tests {
         // 90,000 × 0.50 + 10,000 × 0.05 + 1,000 × 2.50.
         assert_eq!(row.cost_micros(&usage(90_000, 1_000, 0, 10_000)), 48_000);
         assert_eq!(row.ceiling(), long);
+    }
+
+    #[test]
+    fn the_worst_case_covers_any_completion_of_that_size() {
+        let row = resolve(SONNET_5_5, "us", at(2026, 12, 5)).unwrap();
+        // 10,000 bytes at the 1-hour cache-write rate (4.40) and 4,096
+        // output tokens at 11.00 per MTok: 44,000 + 45,056.
+        assert_eq!(row.worst_case_micros(10_000, 4_096), 89_056);
+        let actual = row.cost_micros(&usage(9_000, 4_096, 1_000, 0));
+        assert!(actual <= row.worst_case_micros(10_000, 4_096));
     }
 
     #[test]

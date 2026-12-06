@@ -224,13 +224,25 @@ async fn page(
         }
     }
     let period = current_period();
-    let (turns, statement) = match (
+    let (turns, statement, last_cost) = match (
         ledger::history(&pg, admitted.project.id).await,
         ledger::statement(&pg, admitted.project.id, &period).await,
+        ledger::last_cost_micros(&pg, admitted.project.id).await,
     ) {
-        (Ok(turns), Ok(statement)) => (turns, statement),
-        (Err(error), _) | (_, Err(error)) => {
+        (Ok(turns), Ok(statement), Ok(last_cost)) => (turns, statement, last_cost),
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
             tracing::error!(%error, "workspace: transcript unreadable");
+            return internal_error();
+        }
+    };
+    let credit = match admitted.project.firm_id {
+        Some(firm) => store::workspace_credit::balance(&pg, firm, admitted.project.id).await,
+        None => Ok(store::workspace_credit::Balance::default()),
+    };
+    let balance_cents = match credit {
+        Ok(credit) => credit.display_cents(),
+        Err(error) => {
+            tracing::error!(%error, "workspace: credit unreadable");
             return internal_error();
         }
     };
@@ -257,6 +269,12 @@ async fn page(
             .as_deref()
             .is_some_and(|q| q.contains("error=completion")),
         top_up_refused: query.0.as_deref().and_then(top_up_refusal),
+        balance_cents,
+        last_cost_micros: last_cost,
+        out_of_credit: query
+            .0
+            .as_deref()
+            .is_some_and(|q| q.contains("error=credit")),
     };
     Html(webapp::matter_workspace::page_html(&view)).into_response()
 }
@@ -306,6 +324,9 @@ async fn message(
     }
     match exchange(&state, &admitted, prompt).await {
         Ok(()) => Redirect::to(&home).into_response(),
+        Err(ExchangeError::OutOfCredit) => {
+            Redirect::to(&format!("{home}?error=credit")).into_response()
+        }
         Err(error) => {
             tracing::warn!(project = %admitted.project.id, %error, "workspace: exchange failed");
             Redirect::to(&format!("{home}?error=completion")).into_response()
@@ -397,7 +418,17 @@ enum ExchangeError {
     Provider(#[from] anyhow::Error),
     #[error(transparent)]
     Ledger(#[from] ledger::MatterWorkspaceError),
+    /// The Project's Workspace Credit cannot cover the next pass; no model
+    /// call was made for it.
+    #[error("workspace credit ran out")]
+    OutOfCredit,
+    #[error(transparent)]
+    Credit(#[from] store::workspace_credit::CreditError),
 }
+
+/// What the model is told when credit runs out partway through an answer.
+const OUT_OF_CREDIT_REPLY: &str = "Your workspace credit ran out before I could finish this \
+answer, so I stopped without charging more. Add credit and ask again.";
 
 async fn exchange(
     state: &WorkspaceState,
@@ -426,6 +457,7 @@ async fn exchange(
     // The question is kept even when no answer comes back.
     append(TurnKind::Prompt, prompt.to_string(), None).await?;
     let provider = model(state).await.ok_or(ExchangeError::NoModel)?;
+    let firm_id = admitted.project.firm_id.ok_or(ExchangeError::OutOfCredit)?;
     let period = current_period();
     let documents = DocumentShelf::new(state, project_id).await;
 
@@ -437,38 +469,21 @@ async fn exchange(
             active_skills: Vec::new(),
             tools: tool_specs(),
         };
-        // Billed only on success: a failed completion records no usage.
-        let result = provider.complete(request).await?;
-        let row = provider.rates();
-        let rates = row.rates_for(
-            result.input_tokens
-                + result.cache_write_5m_tokens
-                + result.cache_write_1h_tokens
-                + result.cache_read_tokens,
-        );
-        ledger::record_usage(
+        let Some(result) = paid_pass(
+            state,
             &pg,
-            &NewWorkspaceUsage {
-                project_id,
-                person_id,
-                period: period.clone(),
-                model: provider.model_id().to_string(),
-                input_tokens: result.input_tokens,
-                output_tokens: result.output_tokens,
-                cache_write_5m_tokens: result.cache_write_5m_tokens,
-                cache_write_1h_tokens: result.cache_write_1h_tokens,
-                cache_read_tokens: result.cache_read_tokens,
-                rates: UsageRates {
-                    input: rates.input,
-                    output: rates.output,
-                    cache_write_5m: rates.cache_write_5m,
-                    cache_write_1h: rates.cache_write_1h,
-                    cache_read: rates.cache_read,
-                },
-                cost_micros: row.cost_micros(&result),
-            },
+            (firm_id, project_id, person_id),
+            provider.as_ref(),
+            request,
+            &period,
         )
-        .await?;
+        .await?
+        else {
+            if pass > 0 {
+                append(TurnKind::Reply, OUT_OF_CREDIT_REPLY.to_string(), None).await?;
+            }
+            return Err(ExchangeError::OutOfCredit);
+        };
 
         if result.tool_calls.is_empty() || pass + 1 == MAX_PASSES {
             let reply = result
@@ -495,6 +510,77 @@ async fn exchange(
         }
     }
     Ok(())
+}
+
+/// One model call paid from Workspace Credit: reserve the most it can cost,
+/// call, then settle to the actual cost and record its usage. `None` when the
+/// balance cannot cover the reservation; no call is made. A failed call
+/// releases its hold, so it costs nothing.
+async fn paid_pass(
+    state: &WorkspaceState,
+    pg: &PostgresDb,
+    (firm_id, project_id, person_id): (Uuid, Uuid, Uuid),
+    provider: &dyn ModelProvider,
+    request: gateway::CompletionRequest,
+    period: &str,
+) -> Result<Option<gateway::CompletionResult>, ExchangeError> {
+    let row = provider.rates();
+    let request_bytes = serde_json::to_vec(&request).map_or(u64::MAX, |bytes| bytes.len() as u64);
+    let worst =
+        i64::try_from(row.worst_case_micros(request_bytes, u64::from(gateway::vertex::MAX_TOKENS)))
+            .unwrap_or(i64::MAX);
+    let key = Uuid::now_v7().to_string();
+    let hold = match store::workspace_credit::reserve(pg, firm_id, project_id, worst, &key).await {
+        Ok(hold) => hold,
+        Err(store::workspace_credit::CreditError::Insufficient { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let result = match provider.complete(request).await {
+        Ok(result) => result,
+        Err(error) => {
+            store::workspace_credit::release(pg, firm_id, &hold).await?;
+            return Err(error.into());
+        }
+    };
+    let cost = i64::try_from(row.cost_micros(&result)).unwrap_or(i64::MAX);
+    store::workspace_credit::settle(
+        &state.application_store,
+        pg,
+        firm_id,
+        &hold,
+        cost.min(hold.amount_micros),
+    )
+    .await?;
+    let rates = row.rates_for(
+        result.input_tokens
+            + result.cache_write_5m_tokens
+            + result.cache_write_1h_tokens
+            + result.cache_read_tokens,
+    );
+    ledger::record_usage(
+        pg,
+        &NewWorkspaceUsage {
+            project_id,
+            person_id,
+            period: period.to_owned(),
+            model: provider.model_id().to_string(),
+            input_tokens: result.input_tokens,
+            output_tokens: result.output_tokens,
+            cache_write_5m_tokens: result.cache_write_5m_tokens,
+            cache_write_1h_tokens: result.cache_write_1h_tokens,
+            cache_read_tokens: result.cache_read_tokens,
+            rates: UsageRates {
+                input: rates.input,
+                output: rates.output,
+                cache_write_5m: rates.cache_write_5m,
+                cache_write_1h: rates.cache_write_1h,
+                cache_read: rates.cache_read,
+            },
+            cost_micros: row.cost_micros(&result),
+        },
+    )
+    .await?;
+    Ok(Some(result))
 }
 
 /// The transcript as the model reads it: questions and tool results are user
@@ -686,6 +772,10 @@ fn not_found() -> Response {
 fn internal_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
+
+#[cfg(test)]
+#[path = "matter_workspace_credit_tests.rs"]
+mod credit_tests;
 
 #[cfg(test)]
 mod tests {

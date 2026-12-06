@@ -56,6 +56,15 @@ pub struct WorkspaceView {
     /// Why the last top-up did not open, when it did not.
     #[serde(default)]
     pub top_up_refused: Option<String>,
+    /// The Workspace Credit balance, rounded down to the cent.
+    #[serde(default)]
+    pub balance_cents: i64,
+    /// What the latest answer cost, in USD micros.
+    #[serde(default)]
+    pub last_cost_micros: Option<i64>,
+    /// True when the last question found no credit to pay for it.
+    #[serde(default)]
+    pub out_of_credit: bool,
 }
 
 /// Cents to dollars for display.
@@ -63,6 +72,42 @@ pub struct WorkspaceView {
 pub fn format_cents(cents: i64) -> String {
     let cents = cents.max(0);
     format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// Micros to dollars for display, to the micro with trailing zeros trimmed
+/// to the cent: `$0.007095`, `$0.25`.
+#[must_use]
+pub fn format_micros(micros: i64) -> String {
+    let micros = micros.max(0);
+    let fraction = format!("{:06}", micros % 1_000_000);
+    let trimmed = fraction.trim_end_matches('0');
+    let shown = if trimmed.len() < 2 {
+        &fraction[..2]
+    } else {
+        trimmed
+    };
+    format!("${}.{shown}", micros / 1_000_000)
+}
+
+fn credit(view: &WorkspaceView) -> Element {
+    rsx! {
+        section { class: "portal-detail__section matter-workspace-credit",
+            h2 { "Workspace credit" }
+            p { class: "matter-workspace-credit__balance", id: "matter-workspace-balance",
+                "{format_cents(view.balance_cents)}"
+            }
+            {view.last_cost_micros.map(|cost| rsx! {
+                p { class: "nav-muted", "The last answer cost {format_micros(cost)}." }
+            })}
+            {(view.can_ask && view.balance_cents == 0).then(|| rsx! {
+                p { class: "nav-muted",
+                    a { class: "nav-link", id: "matter-workspace-top-up-link",
+                        href: "#matter-workspace-top-up", "Add credit" }
+                    " to ask a question."
+                }
+            })}
+        }
+    }
 }
 
 fn tool_label(tool: &str) -> &'static str {
@@ -207,12 +252,21 @@ pub fn workspace_body(view: &WorkspaceView) -> Element {
                 }
             })}
 
+            {view.out_of_credit.then(|| rsx! {
+                p { class: "status-chip status-chip--due matter-workspace-error",
+                    "Your workspace credit has run out. Your question is saved below; "
+                    a { class: "nav-link", href: "#matter-workspace-top-up", "add credit" }
+                    " and ask again."
+                }
+            })}
+
             {view.top_up_refused.as_deref().map(|reason| rsx! {
                 p { class: "status-chip status-chip--due matter-workspace-error",
                     "No credit was added: {reason}."
                 }
             })}
 
+            {credit(view)}
             {transcript(&view.turns)}
             {usage(&view.usage)}
             {view.can_ask.then(|| composer(view))}
@@ -279,6 +333,30 @@ mod tests {
             !html.contains("workspace/top-up"),
             "only the client adds credit"
         );
+    }
+
+    #[test]
+    fn both_sides_see_the_balance_and_only_the_client_at_zero_sees_add_credit() {
+        let mut client = view(true);
+        client.balance_cents = 0;
+        client.last_cost_micros = Some(7_095);
+        client.out_of_credit = true;
+        let html = page_html(&client);
+        assert!(html.contains("matter-workspace-top-up-link"));
+        assert!(html.contains("credit has run out"));
+        assert!(html.contains("$0.007095"));
+        let mut firm = view(false);
+        firm.balance_cents = 1_234;
+        let html = page_html(&firm);
+        assert!(html.contains("$12.34"));
+        assert!(!html.contains("matter-workspace-top-up-link"));
+    }
+
+    #[test]
+    fn micros_format_to_the_micro() {
+        assert_eq!(format_micros(7_095), "$0.007095");
+        assert_eq!(format_micros(250_000), "$0.25");
+        assert_eq!(format_micros(12_000_000), "$12.00");
     }
 
     #[test]

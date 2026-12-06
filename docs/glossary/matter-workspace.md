@@ -19,6 +19,12 @@ prompt, a reply, or a tool call and its result. Unlike an [Assistant Chat](assis
 attributed to a Project.
 
 Model usage passes through to the client at the provider's price and is recorded as [Matter Workspace
-Usage](matter-workspace-usage.md).
+Usage](matter-workspace-usage.md). The client prepays it as [Workspace Credit](workspace-credit.md). Before each model
+call, the most that call could cost is reserved against the credit: every byte of the request priced as a token at the
+dearest input rate, plus the maximum answer at the output rate. A balance that cannot cover it makes no call. The
+question is kept, and the client is told the credit has run out and offered a top-up. An answer that needs more tool
+passes than the credit covers stops with a message saying so. A finished call settles at its actual cost and releases
+the rest; a failed call releases all of it. Every participant sees the balance, rounded down to the cent, and what the
+last answer cost.
 
 The table is `matter_workspace_turn`.

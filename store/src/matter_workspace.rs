@@ -252,6 +252,24 @@ pub async fn statement(
     })
 }
 
+/// The cost of the Project's latest completion, in micros, if any.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::Sql`] when the read fails.
+pub async fn last_cost_micros(
+    pg: &PostgresDb,
+    project_id: Uuid,
+) -> Result<Option<i64>, MatterWorkspaceError> {
+    Ok(sqlx::query_scalar(
+        "SELECT cost_micros FROM matter_workspace_usage WHERE project_id = $1 \
+         ORDER BY inserted_at DESC, id DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&pg.0)
+    .await?)
+}
+
 /// One group of a month's usage: one model at one pair of rates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageLine {
