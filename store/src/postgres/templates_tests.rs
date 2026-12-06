@@ -379,18 +379,31 @@ async fn template_source_persists_and_reads_a_pinned_version_without_source() {
     pg.pool().close().await;
 }
 
+async fn assign_brand(pg: &PostgresDb, firm: Uuid, project: Uuid, brand: &str) {
+    sqlx::query(
+        "WITH added AS (
+             INSERT INTO brand (name, brand_key, firm_id) VALUES ($3, $3, $1) RETURNING brand_key
+         ), attached AS (
+             INSERT INTO firm_brand (firm_id, brand_key) SELECT $1, brand_key FROM added RETURNING brand_key
+         )
+         UPDATE project SET firm_id = $1, brand = attached.brand_key FROM attached WHERE id = $2",
+    )
+        .bind(firm)
+        .bind(project)
+        .bind(brand)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn project_drafts_pin_only_the_owning_firms_clause_versions() {
     let Some(pg) = database().await else {
         return;
     };
     let (firm, project, other, other_project) = scope_fixture(&pg).await;
-    sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
-        .bind(other)
-        .bind(other_project)
-        .execute(pg.pool())
-        .await
-        .unwrap();
+    assign_brand(&pg, firm, project, "synthetic-clause-owner").await;
+    assign_brand(&pg, other, other_project, "synthetic-clause-neighbor").await;
     let firm_slug: String = sqlx::query_scalar("SELECT slug FROM firm WHERE id=$1")
         .bind(firm)
         .fetch_one(pg.pool())

@@ -19,8 +19,10 @@ The repository holds:
 - `library.yaml` — a closed manifest. `retainer: <code>` names the [Template](template.md) every new matter of the Firm
   opens on: a Draft in the library, or a shared-catalog code. Its `kind` must open a matter. An unknown key is refused.
 
-`navigator sync` checks out the Firm Library separately when the Firm has a distinct rules repository. Offline Project
-validation reads Clauses from the library checkout in the same Firm namespace as the Project's synced rules.
+`navigator sync` checks out the Firm Library separately when the Firm has a distinct rules repository.
+
+The `navigator project gate --offline` command and local rendering read Clauses from the library checkout in the same
+Firm namespace as the Project's synced rules. A Project without a synced Firm link can resolve shared Clauses offline.
 
 `store::firm_library::sync` reads the library at `main`'s HEAD from the repository store, the same read a Project
 repository's Drafts get, and persists each Draft as a Firm-scoped `template` row (`template.firm_id`) pinned to its

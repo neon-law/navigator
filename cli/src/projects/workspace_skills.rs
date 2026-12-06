@@ -1497,9 +1497,11 @@ mod tests {
         };
         let url = "https://forge.example.test/renamed-alpha/team-rules.git";
         let second_url = "https://forge.example.test/renamed-beta/team-rules.git";
+        let library_url = "https://forge.example.test/renamed-alpha/library.git";
         for (idx, slug, body, url) in [
             (0, "alpha", "First.\n", url),
             (1, "beta", "Beta.\n", second_url),
+            (2, "alpha-library", "Library.\n", library_url),
         ] {
             let bare = publish(slug, body);
             std::env::set_var(
@@ -1508,7 +1510,7 @@ mod tests {
             );
             std::env::set_var(format!("GIT_CONFIG_VALUE_{idx}"), url);
         }
-        std::env::set_var("GIT_CONFIG_COUNT", "2");
+        std::env::set_var("GIT_CONFIG_COUNT", "3");
         let host = server.uri();
         let root = temp.path().join("checkouts");
         let firm_id = uuid::Uuid::now_v7().to_string();
@@ -1521,7 +1523,7 @@ mod tests {
         {
             let listed = serde_json::json!([
                 {"firm_id": firm_id, "slug": "sample-firm", "rules_repository_url": url,
-                 "repository_url": "https://forge.example.test/renamed-alpha/library.git"},
+                 "repository_url": library_url},
                 {"slug":"second-firm", "rules_repository_url":second_url, "repository_url":null}
             ]);
             let _libraries = wiremock::Mock::given(method("GET"))
@@ -1538,6 +1540,14 @@ mod tests {
                 .join("intake")
                 .exists());
             assert!(skill_text(&linked).ends_with("First.\n"));
+            assert_eq!(
+                skill_text(
+                    &root
+                        .join(FIRM_LIBRARY_DIRECTORY)
+                        .join("sample-firm/skills/intake")
+                ),
+                "Library.\n"
+            );
             assert_eq!(
                 skill_text(&root.join("second").join(CLAUDE_SKILLS).join("intake")),
                 "Beta.\n"
@@ -1605,6 +1615,8 @@ mod tests {
             "GIT_CONFIG_VALUE_0",
             "GIT_CONFIG_KEY_1",
             "GIT_CONFIG_VALUE_1",
+            "GIT_CONFIG_KEY_2",
+            "GIT_CONFIG_VALUE_2",
         ] {
             std::env::remove_var(variable);
         }

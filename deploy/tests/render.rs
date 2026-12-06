@@ -257,18 +257,15 @@ fn refuses_an_output_extension_the_command_does_not_support() {
     let work = TempDir::new().unwrap();
     let src = write(&work, "demand.md", VALID);
 
-    let txt_out = work.path().join("demand.txt");
+    let txt_out = work.path().join("demand.sample-private-extension");
     let result = render_pdf(&[src.as_os_str(), "--out".as_ref(), txt_out.as_os_str()]);
     assert!(
         !result.status.success(),
         "an unsupported output extension must be refused"
     );
-    assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("output file extension does not match the render format"),
-        "stderr: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("output file extension does not match the render format"));
+    assert!(!stderr.contains("sample-private-extension"));
     assert!(!txt_out.exists(), "a refused render must not write a file");
 
     // Each command takes only its own extension — `pdf` will not write a
@@ -1447,15 +1444,17 @@ fn a_resume_renders_on_its_own_frame_to_pdf_and_word() {
     );
 }
 
-/// `CodeQL` treats every value read out of the parsed CLI enum as a secret,
-/// so the render failure messages must not interpolate the template path
-/// or the output extension.
 #[test]
-fn render_failures_do_not_echo_cli_values() {
-    let source = include_str!("../../cli/src/notation_render.rs");
-    assert!(source.contains("could not read the template file: {}\", e.kind()"));
-    assert!(!source.contains("navigator: read {}: {e}\", file.display()"));
-    assert!(!source.contains("output extension must be `.{output_extension}`"));
+fn missing_template_errors_omit_the_input_path() {
+    let work = TempDir::new().unwrap();
+    let missing = work.path().join("sample-private-template.md");
+    let out = work.path().join("draft.pdf");
+    let result = render_pdf(&[missing.as_os_str(), "--out".as_ref(), out.as_os_str()]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(stderr.contains("could not read the template file"));
+    assert!(!stderr.contains("sample-private-template"));
+    assert!(!out.exists());
 }
 
 // --- The Project's Brand frames the letterhead (LAW-265) -------------------

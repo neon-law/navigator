@@ -5746,7 +5746,7 @@ pub fn fix_gate_markdown(
 
     // The markdown pass and the autofix are one walk: every safe-by-construction
     // edit lands first, and what it reports is what survived them.
-    fix_directory(
+    fix_directory_with_final_lint(
         dir,
         markdown_filter,
         |file| {
@@ -5761,7 +5761,41 @@ pub fn fix_gate_markdown(
             checks
         },
         write_fixes,
+        |file, checks| lint_gate_markdown(file, checks, project),
     )
+}
+
+fn lint_gate_markdown(
+    file: &rules::SourceFile,
+    checks: &[Box<dyn rules::Rule>],
+    project: bool,
+) -> Vec<rules::Violation> {
+    let composed = if project && checks.iter().any(|rule| rule.code() == "N132") {
+        projects::firm_workspace::compose_project_draft(&file.path, &file.contents)
+    } else {
+        Ok(None)
+    };
+    let expanded = match composed {
+        Ok(Some(contents)) => Some(rules::SourceFile {
+            path: file.path.clone(),
+            contents,
+        }),
+        Ok(None) => None,
+        Err(error) => {
+            return vec![rules::Violation {
+                path: file.path.clone(),
+                line: 1,
+                range: 0..0,
+                code: "N132",
+                message: error.to_string(),
+            }];
+        }
+    };
+    let expanded = expanded.as_ref().unwrap_or(file);
+    checks
+        .iter()
+        .flat_map(|rule| rule.lint(rules::source_for_rule(rule.code(), file, expanded)))
+        .collect()
 }
 
 /// The Project gate validates authored Markdown throughout the repository,
@@ -6409,6 +6443,18 @@ pub fn fix_directory(
     rules_for_file: impl Fn(&rules::SourceFile) -> Vec<Box<dyn rules::Rule>>,
     write: bool,
 ) -> std::io::Result<FixReport> {
+    fix_directory_with_final_lint(dir, filter, rules_for_file, write, |file, checks| {
+        checks.iter().flat_map(|rule| rule.lint(file)).collect()
+    })
+}
+
+fn fix_directory_with_final_lint(
+    dir: &Path,
+    filter: &dyn rules::FileFilter,
+    rules_for_file: impl Fn(&rules::SourceFile) -> Vec<Box<dyn rules::Rule>>,
+    write: bool,
+    final_lint: impl Fn(&rules::SourceFile, &[Box<dyn rules::Rule>]) -> Vec<rules::Violation>,
+) -> std::io::Result<FixReport> {
     let mut files_scanned = 0usize;
     let mut fixed_files = Vec::new();
     let mut remaining = Vec::new();
@@ -6449,9 +6495,7 @@ pub fn fix_directory(
             }
             fixed_files.push(path.to_path_buf());
         }
-        for rule in &rules_for_file(&file) {
-            remaining.extend(rule.lint(&file));
-        }
+        remaining.extend(final_lint(&file, &rules_for_file(&file)));
     }
     Ok(FixReport {
         files_scanned,

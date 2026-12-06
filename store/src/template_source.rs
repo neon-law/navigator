@@ -357,10 +357,7 @@ pub async fn persist_contents_in(
     let firm_id = if contents.contains("{{>") {
         match scope {
             crate::templates::Scope::Project(project_id) => {
-                crate::projects::find_by_id(application_store, project_id)
-                    .await
-                    .map_err(|error| TemplateSourceError::Store(error.to_string()))?
-                    .and_then(|project| project.firm_id)
+                crate::templates::owning_firm(application_store, project_id).await?
             }
             crate::templates::Scope::Firm(firm_id) => Some(firm_id),
             crate::templates::Scope::Shared => None,

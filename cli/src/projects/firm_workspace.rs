@@ -235,6 +235,7 @@ fn valid_template_code(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{compose_project_draft, fs, CLAUSES};
+    use crate::commands::{fix_gate_markdown, ProjectGateMarkdownFilter};
 
     #[test]
     fn project_draft_uses_only_its_synced_firm_clauses() {
@@ -274,6 +275,16 @@ mod tests {
             .unwrap();
             let draft = project.join("sample.md");
             fs::write(&draft, letter).unwrap();
+            let gate_findings = || {
+                fix_gate_markdown(
+                    &project,
+                    &ProjectGateMarkdownFilter::new(&project),
+                    true,
+                    false,
+                )
+                .unwrap()
+                .remaining
+            };
             if firm == "sample-first" {
                 fs::write(
                     library,
@@ -282,6 +293,9 @@ mod tests {
                 .unwrap();
                 let composed = compose_project_draft(&draft, letter).unwrap().unwrap();
                 assert!(composed.contains("The Firm clause."));
+                assert!(!gate_findings()
+                    .iter()
+                    .any(|v| matches!(v.code, "N118" | "N132")));
                 assert!(
                     super::super::lifecycle::git(&project, &["add", "AGENTS.override.md"])
                         .unwrap()
@@ -294,6 +308,9 @@ mod tests {
                 fs::write(library, "other_clause@1:\n  kind: letter\n  body: Other.\n").unwrap();
                 let message = compose_project_draft(&draft, letter).unwrap_err();
                 assert!(message.to_string().contains("unknown Clause version"));
+                assert!(gate_findings()
+                    .iter()
+                    .any(|v| { v.code == "N132" && v.message.contains("unknown Clause version") }));
             }
         }
     }
