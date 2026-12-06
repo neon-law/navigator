@@ -13,8 +13,7 @@ hearing with unknown attendance publishes, a linked Task asks the reviewer to co
 request cutoff sets the Task's due date before the cutoff.
 
 `navigator project deadline appearance-plan <deadline-id>` shows the recorded hearing, responsible Person, citation,
-attendance mode, and any request cutoff. The plan is a read of Navigator’s evidence. Registration depends on the
-court’s provider and requires its own confirmation.
+attendance mode, and request cutoff. Registration depends on the court’s provider and requires confirmation.
 
 The Firm Owner configures hearing buffers and the per-attorney daily limit with `navigator site firm hearing-policy`.
 The Deadline brief and dated agenda show each hearing's mode and the daily count. The configured limits apply to a
