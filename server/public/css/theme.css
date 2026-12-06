@@ -2564,16 +2564,8 @@ main#letter-detail {
   line-height: 1;
 }
 
-@font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("/public/fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 200 800;
-  font-display: swap;
-}
-
 body[data-navigator-workspace] {
-  --nav-font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  --nav-font-family: "GORP Serif", Georgia, serif;
   --brand-font-display: var(--nav-font-family);
   --brand-font-ui: var(--nav-font-family);
   --nav-font-mono: var(--nav-font-family);

@@ -11,8 +11,6 @@ use crate::components::{AppLogo, AppNavLink};
 
 /// The prototype stylesheet (`navigator-redesign.css`, unchanged), loaded in the lowest cascade layer.
 pub const STYLESHEET_HREF: &str = "/public/css/navigator-redesign-layered.css";
-/// Inter, self-hosted (the CSP allows same-origin fonts only).
-pub const FONT_STYLESHEET_HREF: &str = "/public/css/inter.css";
 /// Navigator-only additions the prototype has no need for (skip link, native disclosure markers).
 pub const APP_STYLESHEET_HREF: &str = "/public/css/navigator-redesign-app.css";
 /// The shell's menus, popovers and mobile drawer.
@@ -307,7 +305,6 @@ pub fn Shell(
         ("Projects", "brief"),
     ];
     rsx! {
-        document::Stylesheet { href: FONT_STYLESHEET_HREF }
         document::Stylesheet { href: STYLESHEET_HREF }
         document::Stylesheet { href: APP_STYLESHEET_HREF }
         document::Script { src: SCRIPT_SRC, defer: true }
