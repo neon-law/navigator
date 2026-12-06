@@ -1179,6 +1179,16 @@ mod tests {
             assert!(!guests(&moved).contains("admin@calendar.test"));
             project_deadlines::cancel(&db, project_id, row.id).await.unwrap();
             assert_eq!(sync(project_id).await.unwrap().deleted, [before.id]);
+            super::project_calendar::set_guest_override(&pg, &project, &all_day_event.id, Some(&[lawyer])).await.unwrap();
+            assert_eq!(sync(project_id).await.unwrap().upserted, [all_day.id]);
+            super::project_calendar::sync_membership(&db, project_id, &calendar).await.unwrap();
+            let overridden = saved(&first_id, all_day.id);
+            assert_eq!(overridden.id, all_day_event.id);
+            assert_eq!(guests(&overridden), ["lawyer@calendar.test".into()].into());
+            super::project_calendar::set_guest_override(&pg, &project, &all_day_event.id, None).await.unwrap();
+            assert_eq!(sync(project_id).await.unwrap().upserted, [all_day.id]);
+            assert!(guests(&saved(&first_id, all_day.id)).is_empty());
+
         }).await;
     }
 
