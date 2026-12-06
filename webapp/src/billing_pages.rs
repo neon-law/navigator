@@ -1639,12 +1639,12 @@ mod tests {
         };
         FirmRates {
             id: Uuid::from_u128(1),
-            name: "Guieb & Shook P.C.".into(),
+            name: "Example Law Firm".into(),
             principal,
-            principals: vec!["Waleed Amer".into(), "Nicholas Shook".into()],
+            principals: vec!["Firm Principal".into(), "Second Principal".into()],
             people: vec![
-                person(2, "Waleed Amer", true, true),
-                person(3, "Diamante Diaz", false, true),
+                person(2, "Firm Principal", true, true),
+                person(3, "Billing Member", false, true),
                 person(4, "Contract Counsel", false, false),
             ],
             matters: vec![("sample".into(), "Sample matter".into())],
@@ -1662,20 +1662,20 @@ mod tests {
             error: None,
         };
         let html = dioxus_ssr::render_element(rates_body(&view));
-        for name in ["Waleed Amer", "Diamante Diaz", "Contract Counsel"] {
+        for name in ["Firm Principal", "Billing Member", "Contract Counsel"] {
             assert!(
                 html.contains(&format!("Default hourly rate for {name}")),
                 "{name}"
             );
         }
-        assert!(html.contains("Set by the firm’s principals: Waleed Amer and Nicholas Shook"));
+        assert!(html.contains("Set by the firm’s principals: Firm Principal and Second Principal"));
         assert!(html.contains("Sample matter: $400 / hr"), "{html}");
         assert!(html.contains("Rate on one matter"));
         assert!(
-            html.contains("Add Diamante Diaz"),
+            html.contains("Add Billing Member"),
             "a member can be named a principal"
         );
-        assert!(html.contains("Remove Waleed Amer"));
+        assert!(html.contains("Remove Firm Principal"));
         assert!(
             !html.contains("Add Contract Counsel"),
             "only members can be principals"
@@ -1687,7 +1687,7 @@ mod tests {
         let html = dioxus_ssr::render_element(rates_body(&view));
         assert!(!html.contains("Default hourly rate for"));
         assert!(!html.contains("Rate on one matter"));
-        assert!(html.contains("Ask Waleed Amer and Nicholas Shook to change one."));
+        assert!(html.contains("Ask Firm Principal and Second Principal to change one."));
         assert!(html.contains("$325 / hr"), "everyone can read the rates");
     }
 
