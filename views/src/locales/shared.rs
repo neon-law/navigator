@@ -39,6 +39,9 @@ pub const SUPPORTED_PLACEHOLDERS: &[&str] = &["site_name", "firm_email"];
 /// Absence is a validation failure, not a fallback: a missing headline is a
 /// blank page, and a blank page is worse than a failed build.
 pub const REQUIRED_KEYS: &[&str] = &[
+    "assistant_chat.disclaimer",
+    "assistant_chat.retention",
+    "assistant_chat.deletes_on",
     "signup.password_label",
     "signup.existing",
     "signup.invalid",
@@ -154,6 +157,12 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
             "shared: `{key}` contains a double quote, which cannot be substituted into a quoted scalar"
         ));
     }
+    if key == "assistant_chat.deletes_on" {
+        if placeholders(value) != ["date"] {
+            return Err("shared: assistant_chat.deletes_on requires one {date}".into());
+        }
+        return Ok(());
+    }
     for placeholder in placeholders(value) {
         if !SUPPORTED_PLACEHOLDERS.contains(&placeholder.as_str()) {
             return Err(format!(
@@ -267,9 +276,22 @@ mod tests {
     fn fixture() -> String {
         let mut yaml = String::from("catalog_version: 1\nentries:\n");
         for key in REQUIRED_KEYS {
-            writeln!(yaml, "  {key}: Words for {key}.").expect("write to a String");
+            let value = if *key == "assistant_chat.deletes_on" {
+                "Expires on {date}".to_owned()
+            } else {
+                format!("Words for {key}.")
+            };
+            writeln!(yaml, "  {key}: {value}").expect("write to a String");
         }
         yaml
+    }
+
+    #[test]
+    fn assistant_chat_expiry_label_requires_exactly_one_date() {
+        for invalid in ["Expires soon", "Expires on {date} or {date}"] {
+            let yaml = fixture().replace("Expires on {date}", invalid);
+            assert!(SharedCatalog::parse(&yaml).is_err());
+        }
     }
 
     #[test]

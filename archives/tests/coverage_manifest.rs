@@ -30,13 +30,14 @@ fn relations(manifest: &CoverageManifest) -> Vec<archives::coverage::Relation> {
         .relations
         .iter()
         .map(|rule| match rule {
-            Rule::Export(relation) | Rule::Derived { relation, .. } => relation.clone(),
+            Rule::Export(relation)
+            | Rule::AssistantChatRetention { relation, .. }
+            | Rule::Derived { relation, .. } => relation.clone(),
         })
         .collect()
 }
 
-/// Each half is internally valid: no duplicate identity, no excluded stored
-/// data, no unreviewed view, and the large-object catalogs are exported.
+/// Check relation identities, reviewed projections, view reasons, and large-object coverage.
 #[test]
 fn the_committed_manifest_is_well_formed() {
     let coverage = committed();
@@ -58,6 +59,27 @@ fn the_committed_manifest_is_well_formed() {
             );
         }
     }
+    let chat_retention: Vec<_> = coverage
+        .navigator
+        .relations
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::AssistantChatRetention { relation, .. } => {
+                Some((relation.schema.as_str(), relation.name.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        chat_retention,
+        [("public", "assistant_chat"), ("public", "assistant_turn")]
+    );
+    assert!(coverage
+        .forgejo
+        .relations
+        .iter()
+        .all(|rule| !matches!(rule, Rule::AssistantChatRetention { .. })));
+
     let schemas = |manifest: &CoverageManifest| {
         relations(manifest)
             .into_iter()

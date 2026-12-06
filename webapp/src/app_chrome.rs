@@ -83,6 +83,10 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
         destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
     }
     destinations.push(AppNavLink::new("Projects", APP_PROJECTS_HREF));
+    destinations.push(AppNavLink::new(
+        "Assistant Chat",
+        crate::assistant_chat::PATH,
+    ));
     if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
@@ -394,7 +398,17 @@ pub async fn get_palette_destinations() -> Result<Vec<AppNavLink>, ServerFnError
         .await
         .map(|axum::Extension(role)| role)
         .unwrap_or_default();
-    Ok(palette_destinations(role))
+    let mut destinations = palette_destinations(role);
+    if dioxus_fullstack_core::FullstackContext::extract::<
+        axum::Extension<crate::components::ViewingAsDri>,
+        _,
+    >()
+    .await
+    .is_ok_and(|axum::Extension(view)| view.0.is_some())
+    {
+        destinations.retain(|link| link.href != crate::assistant_chat::PATH);
+    }
+    Ok(destinations)
 }
 
 #[cfg(feature = "server")]
@@ -453,13 +467,20 @@ mod tests {
         }
         assert_eq!(
             labels(ViewerRole::Client),
-            ["Projects", "Notations", "Profile", "Sign out"]
+            [
+                "Projects",
+                "Assistant Chat",
+                "Notations",
+                "Profile",
+                "Sign out"
+            ]
         );
         assert_eq!(
             labels(ViewerRole::Clerk),
             [
                 "Home",
                 "Projects",
+                "Assistant Chat",
                 "Inbox",
                 "Notations",
                 "Profile",
@@ -474,6 +495,7 @@ mod tests {
                 "Deadlines",
                 "Tasks",
                 "Projects",
+                "Assistant Chat",
                 "Inbox",
                 "Contacts",
                 "Documents",
@@ -622,6 +644,7 @@ mod tests {
             hrefs,
             [
                 APP_PROJECTS_HREF,
+                crate::assistant_chat::PATH,
                 "/notations",
                 "/purchases",
                 APP_PROFILE_HREF

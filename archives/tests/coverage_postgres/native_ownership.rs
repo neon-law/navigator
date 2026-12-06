@@ -122,7 +122,27 @@ async fn parents(pg: &PostgresDb) -> (Uuid, Uuid, String) {
         .execute(pg.pool())
         .await
         .unwrap();
+    seed_chat_archive_boundary(pg, person).await;
     (person, entity, brand)
+}
+
+async fn seed_chat_archive_boundary(pg: &PostgresDb, person: Uuid) {
+    let chat = store::assistant_chat::create(pg, person).await.unwrap();
+    sqlx::query("UPDATE assistant_chat SET title = 'Synthetic excluded title' WHERE id = $1")
+        .bind(chat.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO assistant_turn(id,person_id,assistant_chat_id,position,kind,content) VALUES
+        (gen_random_uuid(), $1, $2, 1, 'prompt', 'Synthetic excluded prompt'),
+        (gen_random_uuid(), $1, NULL, NULL, 'prompt', 'Synthetic standalone turn')",
+    )
+    .bind(person)
+    .bind(chat.id)
+    .execute(pg.pool())
+    .await
+    .unwrap();
 }
 
 async fn assert_invoice_write_triggers(pg: &PostgresDb) {
@@ -513,18 +533,14 @@ async fn roundtrip(
         1 => "file:///synthetic/native-ownership",
         _ => "gs://synthetic.invalid/native-ownership",
     };
-    let paired = export_pair(
+    let paired = export_native_pair(
         source("navigator", source_pg.pool(), &nav),
         source("forgejo", forge, &forge_manifest),
         &storage,
         base,
+        repeat == 2,
     )
-    .await
-    .unwrap();
-    assert!(
-        !paired.cross_database_atomic,
-        "two databases do not share a recovery point"
-    );
+    .await;
     if repeat == 2 {
         rejects_mutations_during_pool_drain(options, owned, port, domain, &paired, &storage, base)
             .await;
@@ -545,6 +561,7 @@ async fn roundtrip(
     };
     let target_pg = recovered.postgres();
     owned[target_index].1 = Some(target_pg.pool().clone());
+    assert_chat_archive_boundary(source_pg, target_pg).await;
     assert_creation_evidence(source_pg, target_pg, before_origin).await;
     require_scope(target_pg, Family::Satellites).await.unwrap();
     let empty_restored:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_largeobject_metadata WHERE oid=$1::oid) AND NOT EXISTS(SELECT 1 FROM pg_largeobject WHERE loid=$1::oid)").bind(empty_largeobject).fetch_one(target_pg.pool()).await.unwrap();
@@ -583,6 +600,65 @@ async fn roundtrip(
         ))
         .await;
     }
+}
+
+async fn export_native_pair(
+    navigator: DatabaseSource<'_>,
+    forgejo: DatabaseSource<'_>,
+    storage: &dyn StorageService,
+    base: &str,
+    check_retention_rule: bool,
+) -> archives::coverage::PairedManifest {
+    if check_retention_rule {
+        let mut unreviewed = navigator.coverage.clone();
+        for rule in &mut unreviewed.relations {
+            if let Rule::AssistantChatRetention { relation, .. } = rule {
+                *rule = Rule::Export(relation.clone());
+            }
+        }
+        let refused = export_pair(
+            source(navigator.name, navigator.pool, &unreviewed),
+            source(forgejo.name, forgejo.pool, forgejo.coverage),
+            storage,
+            base,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused
+            .to_string()
+            .contains("Assistant Chat retention coverage differs"));
+        assert!(storage.list("").await.unwrap().is_empty());
+    }
+    let paired = export_pair(navigator, forgejo, storage, base)
+        .await
+        .unwrap();
+    assert!(
+        !paired.cross_database_atomic,
+        "two databases do not share a recovery point"
+    );
+    paired
+}
+
+async fn assert_chat_archive_boundary(source: &PostgresDb, target: &PostgresDb) {
+    let original: i64 = sqlx::query_scalar("SELECT count(*) FROM assistant_chat")
+        .fetch_one(source.pool())
+        .await
+        .unwrap();
+    let recovered: i64 = sqlx::query_scalar("SELECT count(*) FROM assistant_chat")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert!(original > 0);
+    assert_eq!(recovered, 0);
+    let standalone: Vec<(String, Option<Uuid>)> =
+        sqlx::query_as("SELECT content, assistant_chat_id FROM assistant_turn ORDER BY id")
+            .fetch_all(target.pool())
+            .await
+            .unwrap();
+    assert!(!standalone.is_empty());
+    assert!(standalone
+        .iter()
+        .all(|(content, chat)| content == "Synthetic standalone turn" && chat.is_none()));
 }
 
 /// Start from the same valid archive and fully rehydrated rows as the positive case.

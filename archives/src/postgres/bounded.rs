@@ -1,5 +1,6 @@
 //! Bound raw source rows before decoding and encoded buffers before allocation growth.
 use anyhow::{ensure, Result};
+use store::postgres::archive_rows::ArchiveRows;
 
 pub(crate) struct ExportBounds {
     pub generation_bytes: usize,
@@ -12,9 +13,10 @@ impl ExportBounds {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         schema: &str,
         table: &str,
+        rows: ArchiveRows,
     ) -> Result<()> {
         // Sequence relations need a projected record because they have no composite row type.
-        let query=format!("SELECT count(*)::bigint, coalesce(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM (SELECT * FROM ONLY {}.{}) AS t",super::quote_ident(schema),super::quote_ident(table));
+        let query=format!("SELECT count(*)::bigint, coalesce(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM (SELECT * FROM ONLY {}.{}{}) AS t",super::quote_ident(schema),super::quote_ident(table),rows.predicate());
         let (rows, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .fetch_one(&mut **tx)
             .await?;
@@ -63,6 +65,77 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn bounded_legacy_capture_keeps_schema_and_standalone_turns_without_chat_rows() {
+        use arrow::array::{Array as _, AsArray as _};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use std::collections::HashMap;
+        use uuid::Uuid;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let person = Uuid::now_v7();
+            sqlx::query("INSERT INTO person(id,name,email,role) VALUES($1,'Synthetic Operator',$2,'owner')")
+                .bind(person)
+                .bind(format!("{person}@example.test"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let chat = store::assistant_chat::create(&pg, person).await.unwrap();
+            sqlx::query("UPDATE assistant_chat SET title = 'Synthetic excluded title' WHERE id = $1")
+                .bind(chat.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO assistant_turn(id,person_id,assistant_chat_id,position,kind,content) VALUES
+                (gen_random_uuid(), $1, $2, 1, 'prompt', repeat('x', 131072)),
+                (gen_random_uuid(), $1, NULL, NULL, 'prompt', 'Synthetic standalone turn')",
+            )
+            .bind(person)
+            .bind(chat.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            let bounds = ExportBounds {
+                generation_bytes: 128 * 1024,
+                object_bytes: 64 * 1024,
+                rows_per_table: 1,
+            };
+            let captured = super::super::extract_with_bounds(
+                pg.pool(),
+                &["assistant_chat", "assistant_turn"],
+                &super::super::NoPause,
+                &HashMap::new(),
+                Some(&bounds),
+            )
+            .await
+            .unwrap();
+            assert_eq!(captured.tables[0].1, 0);
+            let chat_file = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(
+                &captured.tables[0].2,
+            ))
+            .unwrap();
+            assert!(chat_file.schema().index_of("title").is_ok());
+            assert_eq!(chat_file.metadata().num_row_groups(), 0);
+            assert_eq!(captured.tables[1].1, 1);
+            let turns = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(
+                &captured.tables[1].2,
+            ))
+            .unwrap()
+            .build()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+            let content = turns.column_by_name("content").unwrap().as_string::<i32>();
+            assert_eq!(content.value(0), "Synthetic standalone turn");
+            assert!(turns.column_by_name("assistant_chat_id").unwrap().is_null(0));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn bounded_sequence_capture_preserves_state_and_enforces_raw_limit() {
         store::test_support::with_postgres(async {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -82,6 +155,7 @@ mod tests {
                 "bounded_probe_sequence",
                 None,
                 Some(&bounds),
+                ArchiveRows::All,
             )
             .await
             .unwrap();
@@ -98,7 +172,12 @@ mod tests {
                 ..bounds
             };
             assert!(too_small
-                .check_source(&mut tx, "public", "bounded_probe_sequence")
+                .check_source(
+                    &mut tx,
+                    "public",
+                    "bounded_probe_sequence",
+                    ArchiveRows::All
+                )
                 .await
                 .is_err());
             tx.rollback().await.unwrap();

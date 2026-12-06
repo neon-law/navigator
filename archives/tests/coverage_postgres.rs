@@ -118,7 +118,7 @@ async fn manifest(pool: &PgPool) -> CoverageManifest {
                     | "project_list",
                 ) => "recreated by the canonical Navigator schema",
                 ("public", "geography_columns" | "geometry_columns") => "recreated by PostGIS",
-                _ => return Rule::Export(relation),
+                _ => return Rule::navigator_export(relation),
             };
             Rule::Derived {
                 relation,

@@ -8,6 +8,7 @@ default route_allow := false
 allow if {
     route_allow
     not ci_matter_content_denied
+    not private_chat_session_denied
 }
 
 ci_matter_content_denied if {
@@ -45,6 +46,44 @@ ci_matter_content_denied if {
     input.path[0] == "app"
     input.path[1] == "api"
     input.path[2] == "calendars"
+}
+
+# An Assistant Chat belongs to the actual signed-in Person. Even the
+# deployment-wide admin bypass cannot admit automation or a matter preview.
+private_chat_path if {
+    input.path[0] == "app"
+    input.path[1] == "chat"
+}
+
+private_chat_session_denied if {
+    private_chat_path
+    input.session.source == "ci"
+}
+
+private_chat_session_denied if {
+    private_chat_path
+    input.session.viewing_as_dri != null
+}
+
+route_allow if {
+    input.path == ["app", "chat"]
+    input.method in {"GET", "POST"}
+    is_authenticated(input.session)
+}
+
+route_allow if {
+    private_chat_path
+    count(input.path) == 3
+    input.method == "GET"
+    is_authenticated(input.session)
+}
+
+route_allow if {
+    private_chat_path
+    count(input.path) == 4
+    input.path[3] == "turns"
+    input.method == "POST"
+    is_authenticated(input.session)
 }
 
 own_section_counts if {

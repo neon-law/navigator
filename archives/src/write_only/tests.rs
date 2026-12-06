@@ -89,6 +89,61 @@ fn sample() -> Capture {
 }
 
 #[tokio::test]
+async fn archive_preflight_rejects_chat_rows_and_linked_turns() {
+    let mut captured = sample();
+    for (table, row, expected) in [
+        (
+            "assistant_chat",
+            serde_json::json!({"title":"Synthetic chat title"}),
+            "Assistant Chat export must contain only its schema",
+        ),
+        (
+            "assistant_turn",
+            serde_json::json!({"assistant_chat_id":"synthetic-chat-id"}),
+            "Assistant Turn export contains a Chat link",
+        ),
+    ] {
+        let batch = crate::batch_from_rows(&[row]).unwrap().unwrap();
+        captured.0.tables = vec![(table.to_owned(), 1, crate::encode_parquet(&batch).unwrap())];
+        let bundle = captured
+            .bundle("gs://example-retention-check")
+            .await
+            .unwrap();
+        let error = super::closure::validate(
+            &bundle.inventory,
+            &bundle.root,
+            &bundle.descriptor,
+            &bundle.files,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
+#[tokio::test]
+async fn historical_archive_without_the_chat_schema_remains_verifiable() {
+    let mut captured = sample();
+    let rows = [serde_json::json!({"content":"Synthetic standalone turn"})];
+    let batch = crate::batch_from_rows(&rows).unwrap().unwrap();
+    captured.0.tables = vec![(
+        "assistant_turn".to_owned(),
+        1,
+        crate::encode_parquet(&batch).unwrap(),
+    )];
+    let bundle = captured
+        .bundle("gs://example-retention-check")
+        .await
+        .unwrap();
+    super::closure::validate(
+        &bundle.inventory,
+        &bundle.root,
+        &bundle.descriptor,
+        &bundle.files,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
 async fn destinations_receive_independent_complete_iceberg_closures_without_any_reads() {
     let capture = sample();
     for root in [

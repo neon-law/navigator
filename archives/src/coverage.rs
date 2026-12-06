@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
+use store::postgres::archive_rows::ArchiveRows;
 
 /// Catalog identity, independent of the connection's search path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,7 +16,7 @@ pub struct Relation {
     pub accessible: bool,
 }
 
-/// Views have no stored rows. Every other supported kind must be exported.
+/// Catalog kind used to review which relations have stored rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationKind {
@@ -27,11 +28,12 @@ pub enum RelationKind {
     ForeignTable,
 }
 
-/// An exclusion is exact and includes the reconstruction reason.
+/// Reviewed logical coverage for one exact relation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Rule {
     Export(Relation),
+    AssistantChatRetention { relation: Relation, reason: String },
     Derived { relation: Relation, reason: String },
 }
 
@@ -44,14 +46,36 @@ pub struct CoverageManifest {
 impl Rule {
     fn relation(&self) -> &Relation {
         match self {
-            Self::Export(relation) | Self::Derived { relation, .. } => relation,
+            Self::Export(relation)
+            | Self::AssistantChatRetention { relation, .. }
+            | Self::Derived { relation, .. } => relation,
         }
+    }
+
+    /// Apply the reviewed Navigator row scope to a stored relation.
+    #[must_use]
+    pub fn navigator_export(relation: Relation) -> Self {
+        match ArchiveRows::navigator(&relation.schema, &relation.name) {
+            ArchiveRows::All => Self::Export(relation),
+            ArchiveRows::ChatSchemaOnly => Self::AssistantChatRetention {
+                relation,
+                reason: "Assistant Chats expire without an archival copy. Preserve only the relation schema.".into(),
+            },
+            ArchiveRows::StandaloneAssistantTurns => Self::AssistantChatRetention {
+                relation,
+                reason: "Preserve standalone transcripts. Assistant Turns linked to a Chat expire with their Chat.".into(),
+            },
+        }
+    }
+
+    fn exported(&self) -> bool {
+        !matches!(self, Self::Derived { .. })
     }
 }
 
 impl CoverageManifest {
     /// Refuse drift, inaccessible rows, duplicate identities, and exclusions
-    /// of stored data. An empty table still has an Export rule.
+    /// outside the reviewed rules. Stored relations retain their exported schema.
     pub fn verify(&self, observed: &[Relation]) -> Result<()> {
         let mut expected = BTreeMap::new();
         for rule in &self.relations {
@@ -63,8 +87,18 @@ impl CoverageManifest {
                 bail!("duplicate coverage identity");
             }
             match rule {
-                Rule::Export(relation) if !relation.accessible => {
+                Rule::Export(relation) | Rule::AssistantChatRetention { relation, .. }
+                    if !relation.accessible =>
+                {
                     bail!("export rules must require accessible stored data");
+                }
+                Rule::AssistantChatRetention { relation, reason }
+                    if relation.kind != RelationKind::Table
+                        || ArchiveRows::navigator(&relation.schema, &relation.name)
+                            == ArchiveRows::All
+                        || reason.trim().is_empty() =>
+                {
+                    bail!("Assistant Chat retention applies only to the two reviewed tables");
                 }
                 Rule::Derived { reason, .. }
                     if relation.kind != RelationKind::View || reason.trim().is_empty() =>
@@ -102,7 +136,7 @@ impl CoverageManifest {
                     relation.name
                 );
             }
-            if matches!(rule, Rule::Export(_)) && !relation.accessible {
+            if rule.exported() && !relation.accessible {
                 bail!(
                     "inaccessible relation {}.{}",
                     relation.schema,
@@ -112,6 +146,27 @@ impl CoverageManifest {
         }
         if seen.len() != expected.len() {
             bail!("expected relation dropped from database");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_source(&self, observed: &[Relation], navigator: bool) -> Result<()> {
+        self.verify(observed)?;
+        let chat_schema = observed.iter().any(|relation| {
+            ArchiveRows::navigator(&relation.schema, &relation.name) == ArchiveRows::ChatSchemaOnly
+        });
+        for rule in &self.relations {
+            let relation = rule.relation();
+            let protected =
+                ArchiveRows::navigator(&relation.schema, &relation.name) != ArchiveRows::All;
+            let reviewed = matches!(rule, Rule::AssistantChatRetention { .. });
+            if reviewed != (navigator && chat_schema && protected) {
+                bail!(
+                    "Assistant Chat retention coverage differs for {}.{}",
+                    relation.schema,
+                    relation.name
+                );
+            }
         }
         Ok(())
     }
@@ -348,6 +403,38 @@ pub(super) async fn extract_database(
     extract_database_with_bounds(source, generation, None).await
 }
 
+async fn source_table_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    rule: &Rule,
+    navigator: bool,
+) -> Result<(TableSchema, ArchiveRows)> {
+    let relation = rule.relation();
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+    ).bind(&relation.schema).bind(&relation.name).fetch_all(&mut **tx).await?;
+    let protected = ArchiveRows::navigator(&relation.schema, &relation.name);
+    let projection = if matches!(rule, Rule::AssistantChatRetention { .. }) {
+        protected
+    } else {
+        if navigator
+            && protected == ArchiveRows::StandaloneAssistantTurns
+            && columns.iter().any(|(name, _)| name == "assistant_chat_id")
+        {
+            bail!("linked Assistant Turns require the reviewed retention rule");
+        }
+        ArchiveRows::All
+    };
+    Ok((
+        TableSchema {
+            relation: relation.clone(),
+            columns,
+        },
+        projection,
+    ))
+}
+
 pub(super) async fn extract_database_with_bounds(
     source: DatabaseSource<'_>,
     generation: uuid::Uuid,
@@ -364,32 +451,32 @@ pub(super) async fn extract_database_with_bounds(
         )
         .fetch_one(&mut *tx)
         .await?;
-    source.coverage.verify(&inventory(&mut tx).await?)?;
+    source
+        .coverage
+        .verify_source(&inventory(&mut tx).await?, source.name == "navigator")?;
     let extensions =
         sqlx::query_as("SELECT extname::text, extversion::text FROM pg_extension ORDER BY extname")
             .fetch_all(&mut *tx)
             .await?;
     let mut tables = Vec::new();
     let mut schemas = Vec::new();
-    for rule in &source.coverage.relations {
-        let Rule::Export(relation) = rule else {
-            continue;
-        };
-        let columns: Vec<(String, String)> = sqlx::query_as(
-            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
-        ).bind(&relation.schema).bind(&relation.name).fetch_all(&mut *tx).await?;
-        schemas.push(TableSchema {
-            relation: relation.clone(),
-            columns,
-        });
+    for rule in source
+        .coverage
+        .relations
+        .iter()
+        .filter(|rule| rule.exported())
+    {
+        let relation = rule.relation();
+        let (schema, projection) =
+            source_table_schema(&mut tx, rule, source.name == "navigator").await?;
+        schemas.push(schema);
         let (rows, bytes) = crate::postgres::export_table_bounded(
             &mut tx,
             &relation.schema,
             &relation.name,
             None,
             bounds,
+            projection,
         )
         .await?;
         encoded = encoded

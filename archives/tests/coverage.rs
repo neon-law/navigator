@@ -48,6 +48,28 @@ fn only_explicit_derived_views_can_be_excluded() {
     assert!(manifest.verify(&[table("public", "audit")]).is_err());
 }
 
+#[test]
+fn chat_retention_cannot_exempt_unrelated_relations() {
+    for expected in [
+        table("public", "assistant_chat"),
+        table("public", "assistant_turn"),
+    ] {
+        let manifest = CoverageManifest {
+            relations: vec![Rule::navigator_export(expected.clone())],
+        };
+        assert!(manifest.verify(std::slice::from_ref(&expected)).is_ok());
+    }
+    for expected in [table("public", "person"), table("other", "assistant_turn")] {
+        let manifest = CoverageManifest {
+            relations: vec![Rule::AssistantChatRetention {
+                relation: expected.clone(),
+                reason: "synthetic attempt to broaden a reviewed rule".into(),
+            }],
+        };
+        assert!(manifest.verify(&[expected]).is_err());
+    }
+}
+
 #[tokio::test]
 async fn configured_postgres_refuses_missing_paired_inventory() {
     let dir = tempfile::tempdir().unwrap();

@@ -294,8 +294,10 @@ Notes:
   crate's `StorageService` trait (GCS in prod, SeaweedFS in dev). PostgreSQL stores application data. Google Identity
   validates OIDC against `GOOGLE_OAUTH_*`, and Drive REST v3 imports files. See [`cloud/README.md`](../cloud/README.md)
   for the resource map.
-- **Vertex AI is pluggable.** The router is the `portal::agent_router::AgentRouter` trait — `GeminiRouter` (Vertex AI)
-  in prod, `NullRouter` in KIND. Swapping to another LLM means a new `impl`, not a new vendor account.
+- **Assistant Chat uses the configured Claude model on Vertex AI.** Set `NAVIGATOR_GCP_PROJECT_ID` and
+  `NAVIGATOR_CLAUDE_CHAT_MODEL` to enable it. `NAVIGATOR_CLAUDE_CHAT_LOCATION` defaults to `global`. The assistant's
+  read-only tools resolve the public Navigator glossary. Without that model configuration, the page records an explicit
+  unconfigured reply.
 - **Contract review is a second, independent Vertex AI consumer.** `portal::contract_review::GeminiContractReviewer`
   drives the lawyer-review gate's `analysis__contract_deviations` step with its own model
   (`NAVIGATOR_CONTRACT_REVIEW_MODEL`, default a GA Gemini 3.x Flash-tier model) on the shared `NAVIGATOR_GCP_PROJECT_ID`

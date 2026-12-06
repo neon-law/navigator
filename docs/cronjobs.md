@@ -26,6 +26,11 @@ After verifying parity, the schedule compares the Project manifest with publishe
 release in order. Each Project, release and starting revision identifies one durable job. See the [maintenance worker
 setup](../scripts/project-maintenance/README.md) for the CLI and Vertex repair queues.
 
+## Assistant Chat retention
+
+DBOS runs `daily-assistant-chat-purge` at 04:05 UTC to delete expired [Assistant Chats](glossary/assistant-chat.md) and
+their turns from the live database. The Cron schedules page can start the same workflow immediately.
+
 ## Publishing
 
 The release workflow builds each trigger from `images/Containerfile.trigger` and publishes a versioned image. `hudson

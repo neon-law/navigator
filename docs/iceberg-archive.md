@@ -10,6 +10,11 @@ generation. The paired export checks the reviewed relation inventory, extracts e
 transaction, and publishes the paired marker after writing both sets of objects. Each database has its own read
 watermark. The marker carries object digests for verification.
 
+The Navigator inventory explicitly classifies both Assistant Chat relations. Logical exports preserve the full schema of
+`assistant_chat` with zero rows and export only standalone `assistant_turn` rows whose Chat reference is empty. Recovery
+fingerprints the same source projection, then checks every restored target row. Every other stored relation keeps its
+complete row inventory.
+
 ## Recovery: physical backups first
 
 The Iceberg archive is the **logical and analytical copy** of PostgreSQL. It is not the recovery path for the

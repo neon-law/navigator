@@ -335,7 +335,7 @@ async fn raw_and_encoded_bounds_refuse_before_a_generation_can_be_published() {
         sqlx::raw_sql("CREATE TABLE synthetic_archive_limit(payload text); INSERT INTO synthetic_archive_limit VALUES('one'),('two')").execute(pg.pool()).await.unwrap();
         for limits in [crate::postgres::ExportBounds {generation_bytes:1024,object_bytes:1024,rows_per_table:1},crate::postgres::ExportBounds {generation_bytes:32,object_bytes:32,rows_per_table:2}] {
             let mut tx=pg.pool().begin().await.unwrap();
-            assert!(crate::postgres::export_table_bounded(&mut tx,"public","synthetic_archive_limit",None,Some(&limits)).await.is_err());
+            assert!(crate::postgres::export_table_bounded(&mut tx,"public","synthetic_archive_limit",None,Some(&limits),store::postgres::archive_rows::ArchiveRows::All).await.is_err());
             tx.rollback().await.unwrap();
         }
     }).await;

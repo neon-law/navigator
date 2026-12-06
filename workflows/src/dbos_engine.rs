@@ -22,6 +22,7 @@ const SYSTEM_DB_LOCK_TIMEOUT: &str = "5s";
 
 use crate::Notifier;
 
+pub mod assistant_chat_purge;
 pub mod billing_canary;
 pub mod billing_digest;
 pub mod ceo_digest;
@@ -203,6 +204,7 @@ pub struct Schedules {
     pub project_recovery: Option<project_recovery::Context>,
     pub source_imports: Option<source_imports::Context>,
     pub retention_purge: Option<retention_purge::Context>,
+    pub assistant_chat_purge: Option<store::postgres::PostgresDb>,
     pub deadline_mirror: Option<deadline_mirror::Context>,
     pub plan_retainers: Option<Arc<dyn plan_retainers::Source>>,
     pub project_calendar: Option<Arc<dyn project_calendar::Source>>,
@@ -234,6 +236,7 @@ impl Schedules {
             project_recovery: application.project_recovery,
             source_imports: application.source_imports,
             retention_purge: application.retention_purge,
+            assistant_chat_purge: application.assistant_chat_purge,
             deadline_mirror: application.deadline_mirror,
             plan_retainers: application.plan_retainers,
             project_calendar: application.project_calendar,
@@ -254,18 +257,44 @@ fn register_optional<C, W>(
     context.map(|context| register(dbos, context)).transpose()
 }
 
-/// Register the optional parity workflow before launch and install its schedule
-/// only after the host can accept work.
-async fn launch_with_parity(dbos: &dbos::DBOS, enabled: bool) -> dbos::Result<()> {
-    let schedule = enabled.then(|| forge_parity::register(dbos)).transpose()?;
+/// Launch DBOS, complete the Chat purge, then install the native schedules.
+/// The host publishes readiness only after this startup work succeeds.
+async fn launch_with_native_schedules(
+    dbos: &dbos::DBOS,
+    forge_parity_enabled: bool,
+    assistant_chat_purge: Option<&assistant_chat_purge::Workflow>,
+) -> dbos::Result<()> {
+    let specs: Vec<_> = forge_parity_enabled
+        .then(|| forge_parity::register(dbos))
+        .transpose()?
+        .into_iter()
+        .chain(
+            assistant_chat_purge
+                .map(assistant_chat_purge::schedule)
+                .transpose()?,
+        )
+        .collect();
     dbos.launch().await?;
-    if let Some(schedule) = schedule {
-        if let Err(error) = dbos.apply_schedules(&[schedule]).await {
-            dbos.shutdown().await;
-            return Err(error);
+    let startup = async {
+        if let Some(workflow) = assistant_chat_purge {
+            // A restored journal may already have a successful purge with an older cutoff.
+            workflow
+                .run(assistant_chat_purge::manual_input())
+                .await
+                .map_err(|error| {
+                    dbos::Error::Config(format!("Assistant Chat startup purge failed: {error}"))
+                })?;
         }
+        if !specs.is_empty() {
+            dbos.apply_schedules(&specs).await?;
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    if startup.is_err() {
+        dbos.shutdown().await;
+    }
+    startup
 }
 
 /// A schedule loop registered by a crate outside `workflows`.
@@ -313,6 +342,7 @@ impl TimedJobs {
             billing_canary: self.billing_canary.clone(),
             billing_digest,
             notation_reset: self.notation_reset.clone(),
+            assistant_chat_purge: None,
         }
     }
 
@@ -353,6 +383,7 @@ pub struct ManualSchedules {
     billing_canary: Option<billing_canary::BillingCanaryWorkflow>,
     billing_digest: Option<billing_digest::BillingDigestWorkflow>,
     notation_reset: Option<notation_reset::NotationResetWorkflow>,
+    assistant_chat_purge: Option<assistant_chat_purge::Workflow>,
 }
 
 /// The selected workflow could not admit a manual start.
@@ -398,6 +429,15 @@ impl ManualSchedules {
                 } else {
                     return Ok(false);
                 }
+            }
+            assistant_chat_purge::WORKFLOW => {
+                let Some(workflow) = &self.assistant_chat_purge else {
+                    return Ok(false);
+                };
+                workflow
+                    .start_with(assistant_chat_purge::manual_input(), options)
+                    .await
+                    .map_err(|_| ManualStartError)?;
             }
             _ => return Ok(false),
         }
@@ -546,7 +586,13 @@ impl Executor {
             TimedJobs::register(&dbos, schedules.billing_canary, schedules.notation_reset)?;
         let billing_digest =
             register_optional(&dbos, schedules.billing_digest, billing_digest::register)?;
-        let manual = timed_jobs.manual_starts(billing_digest.clone());
+        let assistant_chat_purge = register_optional(
+            &dbos,
+            schedules.assistant_chat_purge,
+            assistant_chat_purge::register,
+        )?;
+        let mut manual = timed_jobs.manual_starts(billing_digest.clone());
+        manual.assistant_chat_purge = assistant_chat_purge.clone();
         let profit_digest =
             register_optional(&dbos, schedules.profit_digest, profit_digest::register)?;
         let ceo_digest = register_optional(&dbos, schedules.ceo_digest, ceo_digest::register)?;
@@ -558,7 +604,8 @@ impl Executor {
                 .chain(retainers)
                 .chain(calendar)
                 .chain(register_external(&dbos)?);
-        launch_with_parity(&dbos, schedules.forge_parity).await?;
+        launch_with_native_schedules(&dbos, schedules.forge_parity, assistant_chat_purge.as_ref())
+            .await?;
         tracing::info!(app_name = APP_NAME, "DBOS launched");
         let stop = dbos::CancellationToken::new();
         let mut loops = vec![tokio::spawn(heartbeat::schedule(beat, clock, stop.clone()))];

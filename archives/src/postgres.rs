@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use store::postgres::archive_rows::ArchiveRows;
 
 /// Source identity of the bounded single-database Navigator export.
 /// Its tables live under `postgres/navigator/<table>/`, apart from the
@@ -256,6 +257,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "matter_invoice_replacement",
     "invoice_destination_approval",
     "stripe_customer",
+    // Keep schema-complete artifacts while excluding Chat rows and linked turns.
+    "assistant_chat",
     "assistant_turn",
     "sandbox_usage",
     "matter_workspace_turn",
@@ -589,6 +592,7 @@ pub(super) async fn extract_with_bounds(
                     table,
                     prior.get(table).map(Vec::as_slice),
                     Some(bounds),
+                    ArchiveRows::navigator("public", table),
                 )
                 .await
             }
@@ -804,7 +808,15 @@ pub(super) async fn export_table_in_schema_with_prior(
     table: &str,
     prior: Option<&[u8]>,
 ) -> Result<(usize, Vec<u8>)> {
-    export_table_bounded(tx, schema, table, prior, None).await
+    export_table_bounded(
+        tx,
+        schema,
+        table,
+        prior,
+        None,
+        ArchiveRows::navigator(schema, table),
+    )
+    .await
 }
 
 pub(super) async fn export_table_bounded(
@@ -813,9 +825,10 @@ pub(super) async fn export_table_bounded(
     table: &str,
     prior: Option<&[u8]>,
     bounds: Option<&ExportBounds>,
+    rows: ArchiveRows,
 ) -> Result<(usize, Vec<u8>)> {
     if let Some(bounds) = bounds {
-        bounds.check_source(tx, schema, table).await?;
+        bounds.check_source(tx, schema, table, rows).await?;
     }
     let columns = columns(tx, schema, table).await?;
     let arrow_schema = arrow_schema_with_field_ids(&columns, prior)?;
@@ -838,9 +851,10 @@ pub(super) async fn export_table_bounded(
         )
     };
     let declare = format!(
-        "DECLARE archive_export NO SCROLL CURSOR FOR SELECT {select} FROM ONLY {}.{}{order}",
+        "DECLARE archive_export NO SCROLL CURSOR FOR SELECT {select} FROM ONLY {}.{}{}{order}",
         quote_ident(schema),
-        quote_ident(table)
+        quote_ident(table),
+        rows.predicate()
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(declare))
         .execute(&mut **tx)
