@@ -3372,7 +3372,7 @@ async fn firms_update(
         };
         return firm_setting_saved(
             id,
-            store::firms::set_calendar_owner(
+            store::firms::select_google_calendar(
                 &state.application_store,
                 session_data.role,
                 session_data.person_id,
