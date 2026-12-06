@@ -139,6 +139,7 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
 ### Ex parte presentation
 
 - **Benton: daily, 1:30-3:30 p.m.; the courtroom opens at 1:15.** The room is on the Daily Schedule. **No WebEx.**
+  For every other hearing, follow the hearing notice and the superior court's calendar (`washington-court-filing`).
   Papers go in the Ex Parte box by 3:30; the Clerk calls the matter. Bring conforming copies to leave with signed
   copies; otherwise copies are sold from 1:00 p.m. the next judicial day (Ex Parte, [News][news]).
 - A protection order after 3:30: complete paperwork to the Clerk by **4:00 p.m.**, or it is returned

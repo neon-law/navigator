@@ -12,8 +12,9 @@ description: >
 
 # Washington superior-court e-filing: which system, county by county
 
-Surveyed 2026-11-11 from county Clerk pages. GR 30 sets statewide e-filing rules but leaves each county to choose a
-system; the AOC keeps no central list. Re-check a row on the county's page before relying on it, and update it here.
+Surveyed 2026-11-11 from county Clerk pages. County cards and filing steps are in `washington-court-filing`. GR 30 sets
+statewide e-filing rules but leaves each county to choose a system; the AOC keeps no central list. Re-check a row on the
+county's page before relying on it, and update it here.
 
 ## Which accounts the Firm holds
 
