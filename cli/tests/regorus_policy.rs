@@ -556,9 +556,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Assistant Chat admits interactive sessions and denies CI and DRI previews.
     // Reconciling a retainer requires the lawyer tier.
     // Auditing Project Calendar access for a participant requires a Firm administrator.
+    // Outbound call previews and mailing proof deny CI and require participating lawyers.
     assert_eq!(
         test_names.len(),
-        754,
+        756,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

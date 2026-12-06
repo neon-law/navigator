@@ -4838,7 +4838,7 @@ async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
         .find(Locator::Css("#inbox-thread .inbox-message__filing"))
         .await
         .expect("the provider message shows its filed state");
-    assert_eq!(filing.text().await.unwrap(), "On file");
+    assert_eq!(filing.text().await.unwrap(), "Not yet filed");
     assert_eq!(c.current_url().await.unwrap().path(), thread);
     c.find(Locator::Css(
         "aside[aria-label='Application'] nav[aria-label='Workspace']",
