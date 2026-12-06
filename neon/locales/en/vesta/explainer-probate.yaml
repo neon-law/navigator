@@ -49,6 +49,64 @@ bands:
             Probate and estate administration have a separate engagement from creating an estate plan.
             We confirm who we represent, applicable law, conflicts, services, and fees in writing before
             work begins. Court disputes and an individual fiduciary appointment require their own agreed scope.
+  - kind: steps
+    anchor: prices
+    overline: 2027 prices
+    heading: Each probate path, priced
+    description: >-
+      Nevada law sets which path an estate may take, mostly by its size and what it holds. We
+      tell you which one fits before you engage us. These are our 2027 prices. We publish each
+      year's prices by September 30 of the year before. Court filing fees, publication, and
+      appraisals are separate.
+      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
+    items:
+      - title: We review the estate
+        id: review
+        body:
+          - - text: >-
+                We look at what the estate holds and tell you which path fits before you
+                engage us.
+      - title: Small-estate affidavit
+        id: affidavit
+        after: [review]
+        price: "$500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                Collect property without a court case when the estate qualifies.
+      - title: Set aside without administration
+        id: setaside
+        after: [review]
+        price: "$2,500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                One petition asking the court to transfer a small estate without a full case.
+      - title: Summary administration
+        id: summary
+        after: [review]
+        price: "$4,000"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A shortened court case: appointment, notice to creditors, and closing the
+                estate.
+      - title: Full administration
+        id: full
+        after: [review]
+        price: "$6,000"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A full court case from appointment through final distribution. Contested
+                proceedings and property sales are quoted separately.
+      - title: Estate closed
+        id: closed
+        after: [affidavit, setaside, summary, full]
+        body:
+          - - text: >-
+                The property reaches the people entitled to it. Closing is included in the
+                fee for the path the estate took.
   - kind: cards
     overline: Related support
     heading: Carry out their wishes

@@ -802,6 +802,126 @@
   font-weight: 600;
 }
 
+/* A stage graph: the same stages as the list beneath it, drawn as the
+   branches a matter can take. Wide graphs scroll sideways on a phone rather
+   than shrinking their text. */
+.stage-graph {
+  margin: 0 auto 2rem;
+  overflow-x: auto;
+}
+
+.stage-graph__svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+/* On a phone the graph keeps its natural size and scrolls sideways, so its
+   labels stay readable. */
+@media (max-width: 40rem) {
+  .stage-graph__svg {
+    max-width: none;
+  }
+}
+
+.stage-graph__node {
+  fill: var(--nav-color-surface);
+  stroke: var(--nav-color-primary);
+  stroke-width: 1.5;
+}
+
+.stage-graph__edge {
+  fill: none;
+  stroke: var(--nav-color-primary);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.stage-graph__arrow {
+  fill: var(--nav-color-primary);
+}
+
+.stage-graph__title {
+  fill: var(--nav-color-text);
+  font-family: var(--nav-font-family);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.stage-graph__price {
+  fill: var(--nav-color-text);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.stage-graph__cadence {
+  fill: var(--nav-color-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* A path of priced stages: the markers sit on one line that runs from the
+   first stage to the last, and each stage carries its price tag. */
+.fm-steps--path {
+  gap: 0;
+}
+
+.fm-steps--path .fm-step {
+  position: relative;
+  grid-template-columns: auto 1fr auto;
+  padding: 1.25rem 0 1.25rem 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.fm-steps--path .fm-step::before {
+  z-index: 1;
+}
+
+.fm-steps--path .fm-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-block: 3.5rem -1.25rem;
+  inset-inline-start: calc(1.125rem - 1px);
+  border-inline-start: 2px dashed var(--nav-color-primary);
+}
+
+.fm-steps--path .fm-step__body {
+  grid-column: 2 / -1;
+}
+
+.fm-step__price {
+  margin: 0;
+  align-self: center;
+  padding: 0.25rem 0.875rem;
+  border: 1px solid var(--nav-color-primary);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.fm-step__amount {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.fm-step__cadence {
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 34rem) {
+  .fm-steps--path .fm-step {
+    grid-template-columns: auto 1fr;
+  }
+
+  .fm-step__price {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
 .fm-step__figure {
   grid-column: 1 / -1;
   margin: 0.5rem 0 0;
