@@ -77,34 +77,10 @@ pub async fn staff_calendar_access(
         None
     };
     let db = PostgresDb::application().await.map_err(sync_db)?;
-    let assignment_row = sqlx::query_as::<_, (String, Option<String>, String)>(
-        "SELECT p.code, p.calendar_id, r.participation
-         FROM project p JOIN person_project_role r ON r.project_id = p.id
-         WHERE p.id = $1 AND p.firm_id = $2 AND p.status = 'open' AND r.person_id = $3
-         AND NOT r.is_client_dri AND r.participation <> ALL($4::text[])",
-    )
-    .bind(assignment.project_id)
-    .bind(firm_id)
-    .bind(person_id)
-    .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(sync_db)?;
-    let (project, calendar_id, assigned_role) =
-        assignment_row.ok_or(ProjectCalendarError::NotFound)?;
+    let mut row = current_assignment(&db, assignment.project_id, firm_id, person_id, apply).await?;
     let owner = crate::firms::calendar_owner(firm_id)
         .await
         .map_err(sync_db)?;
-    let mut row = StaffCalendarAccess {
-        project,
-        calendar_id,
-        assigned_role,
-        eligibility: "firm_calendar_unconfigured".into(),
-        managed_grant: None,
-        provider_role: None,
-        provider_access: "not_checked",
-        apply_outcome: apply.then_some("blocked"),
-    };
     let Some(owner) = owner else {
         return Ok(row);
     };
@@ -145,12 +121,9 @@ pub async fn staff_calendar_access(
         row.provider_access = "calendar_unverified";
         return Ok(row);
     }
-    let mut members = match calendar.members(id).await {
-        Ok(members) => members,
-        Err(_) => {
-            row.provider_access = "acl_unavailable";
-            return Ok(row);
-        }
+    let Ok(mut members) = calendar.members(id).await else {
+        row.provider_access = "acl_unavailable";
+        return Ok(row);
     };
     if apply {
         let already_shared = members
@@ -196,6 +169,40 @@ pub async fn staff_calendar_access(
         "no_direct_acl"
     };
     Ok(row)
+}
+
+async fn current_assignment(
+    db: &PostgresDb,
+    project_id: Uuid,
+    firm_id: Uuid,
+    person_id: Uuid,
+    apply: bool,
+) -> Result<StaffCalendarAccess, ProjectCalendarError> {
+    let (project, calendar_id, assigned_role) =
+        sqlx::query_as::<_, (String, Option<String>, String)>(
+            "SELECT p.code, p.calendar_id, r.participation
+         FROM project p JOIN person_project_role r ON r.project_id = p.id
+         WHERE p.id = $1 AND p.firm_id = $2 AND p.status = 'open' AND r.person_id = $3
+         AND NOT r.is_client_dri AND r.participation <> ALL($4::text[])",
+        )
+        .bind(project_id)
+        .bind(firm_id)
+        .bind(person_id)
+        .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(sync_db)?
+        .ok_or(ProjectCalendarError::NotFound)?;
+    Ok(StaffCalendarAccess {
+        project,
+        calendar_id,
+        assigned_role,
+        eligibility: "firm_calendar_unconfigured".into(),
+        managed_grant: None,
+        provider_role: None,
+        provider_access: "not_checked",
+        apply_outcome: apply.then_some("blocked"),
+    })
 }
 
 impl StaffCalendarAccess {
