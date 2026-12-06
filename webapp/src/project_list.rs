@@ -1246,11 +1246,11 @@ mod tests {
     fn headers_link_to_their_sort_and_the_lead_shows_their_photo() {
         fn app() -> Element {
             let mut photo = row("active", true, false);
-            photo.lead = Some("Nick Shook".into());
+            photo.lead = Some("Photo Holder".into());
             photo.lead_avatar = Some("/app/people/abc/avatar".into());
             let mut plain = row("active", true, false);
             plain.code = "other".into();
-            plain.lead = Some("Ada Lovelace".into());
+            plain.lead = Some("Plain Lead".into());
             let view = ProjectListView {
                 view: "mine".into(),
                 sort: "name".into(),
@@ -1276,7 +1276,7 @@ mod tests {
         // The default sort leaves no `sort=` behind.
         assert!(html.contains(r#"href="/app/projects""#), "{html}");
         assert!(html.contains(r#"src="/app/people/abc/avatar""#), "{html}");
-        assert!(html.contains(">AL<") && !html.contains(">NS<"), "{html}");
+        assert!(html.contains(">PL<") && !html.contains(">PH<"), "{html}");
     }
 
     #[test]
