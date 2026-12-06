@@ -2156,6 +2156,9 @@ pub enum DocketCmd {
         /// Repeatable.
         #[arg(long = "skip-pattern")]
         skip_pattern: Vec<String>,
+        /// Leave service-list Persons and observations alone on a rerun.
+        #[arg(long)]
+        skip_service_list: bool,
         /// File every document as this kind instead of the suggested one.
         #[arg(long)]
         kind: Option<String>,
@@ -3327,6 +3330,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     land,
                     only,
                     skip_pattern,
+                    skip_service_list,
                     kind,
                     host,
                 },
@@ -3337,6 +3341,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     dry_run,
                     only,
                     skip_patterns: skip_pattern,
+                    skip_service_list,
                     kind,
                     host: host.host,
                 },
