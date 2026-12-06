@@ -64,7 +64,10 @@ async fn matter(
             model: Some(stub.clone()),
         },
         admitted: Admitted {
-            project,
+            project: Project {
+                brand: "daybridge".into(),
+                ..project
+            },
             person_id: client,
             viewer: MatterViewer::Client,
         },
@@ -164,4 +167,33 @@ async fn a_provider_error_releases_the_whole_reservation() {
         assert_eq!((left.available_micros(), left.reserved_micros), (10_000, 0));
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_daybridge_answer_carries_the_declared_skill_text() {
+    with_native_application_fixture(|db, pg| async move {
+        let m = matter(db, pg, priced(), 1).await;
+        exchange(&m.state, &m.admitted, "What is a parenting plan?")
+            .await
+            .unwrap();
+        let sent = &m.stub.calls()[0];
+        assert_eq!(
+            sent.active_skills,
+            vec![gateway::SkillId::new("divorce-client-questions")]
+        );
+        let system = gateway::render_system_context(&sent.active_skills);
+        assert!(system.contains("Answering a divorce client's questions"));
+    })
+    .await;
+}
+
+#[test]
+fn an_unknown_declared_skill_fails_closed() {
+    let table: [(&str, &[&str]); 1] =
+        [("daybridge", &["divorce-client-questions", "no-such-skill"])];
+    assert!(matches!(
+        declared_skills(&table, "daybridge"),
+        Err(ExchangeError::UnknownSkill(id)) if id.as_str() == "no-such-skill"
+    ));
+    assert!(declared_skills(&table, "neon").unwrap().is_empty());
 }

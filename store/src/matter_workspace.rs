@@ -29,6 +29,11 @@ pub const HISTORY_LIMIT: i64 = 200;
 /// offering Brand and off for every other.
 pub const WORKSPACE_BRANDS: [&str; 1] = ["daybridge"];
 
+/// The skills each offering Brand's workspace loads, by id in the
+/// `sandbox-skills` workspace catalog. The model reads them as context; they
+/// add no tools. A declared id the catalog does not hold stops every answer.
+pub const WORKSPACE_SKILLS: [(&str, &[&str]); 1] = [("daybridge", &["divorce-client-questions"])];
+
 /// Whether a Project of `brand` offers the workspace.
 #[must_use]
 pub fn offered_for_brand(brand: &str) -> bool {

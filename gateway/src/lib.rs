@@ -45,7 +45,7 @@ pub use rates::{MicroRates, RateRow, UnlistedRate};
 pub use stub::StubModelProvider;
 pub use vertex::{adc_token_provider, StaticToken, TokenProvider, VertexProvider};
 
-pub use sandbox_skills::{catalog, render_system_context, SkillId};
+pub use sandbox_skills::{catalog, render_system_context, resolve_workspace, SkillId};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

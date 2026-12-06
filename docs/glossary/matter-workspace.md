@@ -14,6 +14,11 @@ not ask, because every question is billed to the client. A Clerk, a non-particip
 whose [Brand](brand.md) does not offer the workspace get the answer for a matter that does not exist. The offering
 Brands are listed in `store::matter_workspace::WORKSPACE_BRANDS`.
 
+Each offering Brand declares which skills its workspace loads in `store::matter_workspace::WORKSPACE_SKILLS`, by id in
+the `sandbox-skills` workspace catalog (`sandbox-skills/workspace/<id>/SKILL.md`). Daybridge loads
+`divorce-client-questions`. The model reads a skill as context; a skill adds no tools. A declared id the catalog does
+not hold stops every answer before any model call.
+
 An answer is not legal advice, and the page says so. Each entry is an [Assistant Turn](assistant-turn.md) kind: a
 prompt, a reply, or a tool call and its result. Unlike an [Assistant Chat](assistant-chat.md), a Matter Workspace is
 attributed to a Project.

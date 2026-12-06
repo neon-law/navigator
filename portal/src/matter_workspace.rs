@@ -424,6 +424,23 @@ enum ExchangeError {
     OutOfCredit,
     #[error(transparent)]
     Credit(#[from] store::workspace_credit::CreditError),
+    /// The Brand declares a skill the workspace catalog does not hold.
+    #[error("the workspace declares an unknown skill: {0}")]
+    UnknownSkill(gateway::SkillId),
+}
+
+/// The skills `brand`'s workspace loads, resolved against the catalog.
+fn declared_skills(
+    table: &[(&str, &[&str])],
+    brand: &str,
+) -> Result<Vec<gateway::SkillId>, ExchangeError> {
+    let ids: Vec<gateway::SkillId> = table
+        .iter()
+        .filter(|(declared, _)| *declared == brand)
+        .flat_map(|(_, skills)| skills.iter().map(|id| gateway::SkillId::new(*id)))
+        .collect();
+    gateway::resolve_workspace(&ids).map_err(ExchangeError::UnknownSkill)?;
+    Ok(ids)
 }
 
 /// What the model is told when credit runs out partway through an answer.
@@ -458,6 +475,7 @@ async fn exchange(
     append(TurnKind::Prompt, prompt.to_string(), None).await?;
     let provider = model(state).await.ok_or(ExchangeError::NoModel)?;
     let firm_id = admitted.project.firm_id.ok_or(ExchangeError::OutOfCredit)?;
+    let skills = declared_skills(&ledger::WORKSPACE_SKILLS, &admitted.project.brand)?;
     let period = current_period();
     let documents = DocumentShelf::new(state, project_id).await;
 
@@ -466,7 +484,7 @@ async fn exchange(
         let request = gateway::CompletionRequest {
             system: format!("{SYSTEM}\n\nThe matter is \"{}\".", admitted.project.name),
             messages: request_messages(&turns),
-            active_skills: Vec::new(),
+            active_skills: skills.clone(),
             tools: tool_specs(),
         };
         let Some(result) = paid_pass(
