@@ -2741,10 +2741,6 @@ enum FontFamilyArg {
     PublicSans,
     /// The NYC summons practice's face.
     LibreFranklin,
-    /// Aegis Criminal Defense's display face.
-    BarlowCondensed,
-    /// Aegis Criminal Defense's body face.
-    DmSans,
     /// The Lex Tecnica family's display face (Lex Tecnica, Same Day Legal).
     CormorantSc,
     /// Same Day Legal's body face, the free stand-in for Avenir.
@@ -2762,8 +2758,6 @@ impl FontFamilyArg {
             Self::Mukta => &assets::MUKTA,
             Self::PublicSans => &assets::PUBLIC_SANS,
             Self::LibreFranklin => &assets::LIBRE_FRANKLIN,
-            Self::BarlowCondensed => &assets::BARLOW_CONDENSED,
-            Self::DmSans => &assets::DM_SANS,
             Self::CormorantSc => &assets::CORMORANT_SC,
             Self::NunitoSans => &assets::NUNITO_SANS,
         }

@@ -194,29 +194,6 @@ Vesta is registered by the canonical brand seed on each deployment boot, includi
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is
 explicitly seeded; a staging restart does not recreate that portfolio.
 
-Aegis Criminal Defense (`aegis/`) ships `home.yaml`, `services.yaml`, and three explainer catalogs. It uses black and
-yellow, DM Sans body text, Barlow Condensed headings, and an original shield graphic inspired by hip-hop poster design.
-The illustration is a tracked static asset.
-
-Both header and footer Contact links and the home, services, and explainer booking buttons use the firm's existing
-Notion calendar. The local contact page and lead form remain available. Copy invites a matter review and confirms
-jurisdiction, conflicts, scope, and fees before representation. The catalog promises no outcome and publishes no
-unverified fee.
-
-The three explainer routes are `/explainers/first-steps`, `/explainers/process`, and `/explainers/documents`. Aegis
-covers investigation preparation, federal criminal procedure, and record review. Its catalog and crawler index publish
-these explanations; other brands return 404 for these routes.
-
-Source review dated October 1, 2026: [Shouse Law Group](https://www.shouselaw.com/) and [Spodek Law
-Group](https://www.federallawyers.com/) make case categories, explanations, and contact paths easy to find. These inform
-navigation rather than firm experience or outcome claims. The federal-process guide cites [U.S.
-Courts](https://www.uscourts.gov/about-federal-courts/types-cases/criminal-cases) and explicitly distinguishes state
-procedure. The other guides organize questions and documents for a review without supplying jurisdiction-specific
-deadlines or conclusions.
-
-Its purchased domain is registered for `www` and `staging` hosts and enters the release certificate inventory. Analytics
-is unconfigured, so the site loads no other brand's tracking script. Local previews use `NAVIGATOR_LOCAL_AEGIS_PORT`.
-
 Which stems a key ships is [`BrandKey::catalog_pages`](../views/src/brand.rs). DeleteYourData.com publishes its annual
 product on `/` and office details at `/contact`; `/services` returns 404. Its services catalog is loaded when the shared
 router builds its brand map.

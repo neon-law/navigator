@@ -310,8 +310,6 @@ verification and orphan-scan contracts.
 | `mukta` | Mukta | Abhaya Immigration |
 | `public-sans` | Public Sans | DeleteYourDebt.com |
 | `libre-franklin` | Libre Franklin | the summons practice |
-| `barlow-condensed` | Barlow Condensed | Aegis display (400, 700, 800) |
-| `dm-sans` | DM Sans | Aegis body (variable 100–1000) |
 
 Each value is spelled as the bucket directory it publishes to, and the directory holds `<Stem>-Regular.woff2` and
 `<Stem>-Bold.woff2` — the same `<dir>/<stem>` pair `portal::dioxus_app`'s `bucket_font_head` splits, so the operator
@@ -347,25 +345,6 @@ load by key, and all faces of every `BUCKET_FONT_FAMILIES` entry, and exits `2` 
 serve. `orphans` treats the image keys in that set as reachable and leaves `fonts/` alone. `ops ship` preflight reads
 that same `verify` set from the bucket when the checkout has `server/content`, and the embedded inventory (workshop
 markdown, gallery variants, brand media, and fonts) when it does not.
-
-### Aegis Criminal Defense's fonts
-
-Barlow Condensed provides Regular (400), Bold (700), and ExtraBold (800). DM Sans supports a variable WOFF2 face from
-100 to 1000, delivered as Regular and Bold files. Both families use SIL OFL 1.1; their upstream notices are tracked
-beside the ignored binaries. Sources:
-
-- [Barlow Condensed](https://github.com/google/fonts/tree/main/ofl/barlowcondensed)
-- [DM Sans](https://github.com/google/fonts/tree/main/ofl/dmsans)
-
-```bash
-cargo run -p hudson -- ops assets fonts upload --family barlow-condensed \
-  --dir ~/Downloads/fonts/barlow-condensed
-cargo run -p hudson -- ops assets fonts upload --family dm-sans \
-  --dir ~/Downloads/fonts/dm-sans
-```
-
-Barlow's upload requires all three faces; missing ExtraBold fails before any write. The font CSS declares actual weights
-and uses the same first-party asset origin as other brands. It makes no Google Fonts runtime request.
 
 ### Guieb & Shook
 

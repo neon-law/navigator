@@ -91,8 +91,6 @@ const DELETE_YOUR_DEBT_SERVICES_YAML: &str =
     include_str!("../locales/en/delete-your-debt/services.yaml");
 const SUMMONS_HOME_YAML: &str = include_str!("../locales/en/summons/home.yaml");
 const SUMMONS_SERVICES_YAML: &str = include_str!("../locales/en/summons/services.yaml");
-const AEGIS_HOME_YAML: &str = include_str!("../locales/en/aegis/home.yaml");
-const AEGIS_SERVICES_YAML: &str = include_str!("../locales/en/aegis/services.yaml");
 const GUIEB_SHOOK_HOME_YAML: &str = include_str!("../locales/en/guieb-shook/home.yaml");
 const DAYBRIDGE_HOME_YAML: &str = include_str!("../locales/en/daybridge/home.yaml");
 const DAYBRIDGE_SERVICES_YAML: &str = include_str!("../locales/en/daybridge/services.yaml");
@@ -120,15 +118,6 @@ pub fn shared_catalog() -> &'static views::locales::shared::SharedCatalog {
 #[must_use]
 pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
     match (key, page) {
-        (BrandKey::Aegis, "explainer-first-steps") => Some(include_str!(
-            "../locales/en/aegis/explainer-first-steps.yaml"
-        )),
-        (BrandKey::Aegis, "explainer-process") => {
-            Some(include_str!("../locales/en/aegis/explainer-process.yaml"))
-        }
-        (BrandKey::Aegis, "explainer-documents") => {
-            Some(include_str!("../locales/en/aegis/explainer-documents.yaml"))
-        }
         (BrandKey::Neon, "home") => Some(NEON_HOME_YAML),
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
@@ -146,8 +135,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::DeleteYourDebt, "services") => Some(DELETE_YOUR_DEBT_SERVICES_YAML),
         (BrandKey::Summons, "home") => Some(SUMMONS_HOME_YAML),
         (BrandKey::Summons, "services") => Some(SUMMONS_SERVICES_YAML),
-        (BrandKey::Aegis, "home") => Some(AEGIS_HOME_YAML),
-        (BrandKey::Aegis, "services") => Some(AEGIS_SERVICES_YAML),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "services") => {
             Some(include_str!("../locales/en/guieb-shook/services.yaml"))
@@ -3164,7 +3151,6 @@ mod tests {
     }
 
     const PRACTICE_BRANDS: &[views::brand::BrandKey] = &[
-        views::brand::BrandKey::Aegis,
         views::brand::BrandKey::Vesta,
         views::brand::BrandKey::Abhaya,
         views::brand::BrandKey::DeleteYourDebt,

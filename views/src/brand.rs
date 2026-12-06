@@ -956,33 +956,6 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     brand_key: BrandKey::Daybridge,
 };
 
-/// The Aegis Criminal Defense house identity.
-pub const AEGIS_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Aegis Criminal Defense",
-        tagline: "Your rights. Your defense. Your next step.",
-        logo_href: "/public/brand/aegis/mark.svg",
-        social_image: "",
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-        nav: &[
-            NavLink::leaf("Services", "/services"),
-            NavLink::leaf("Explainers", "/explainers/first-steps"),
-            NavLink::leaf("Contact", SHOOK_CONSULTATION_URL),
-        ],
-        ..DEFAULT_BRANDING.firm
-    },
-    primary_domain: "aegiscriminaldefense.com",
-    support_domain: "aegiscriminaldefense.com",
-    mission_description: "Aegis Criminal Defense is a practice of Guieb & Shook P.C. Criminal defense. Scope, fees, and jurisdiction are confirmed before an engagement.",
-    service_description: "Criminal defense. Scope, fees, and jurisdiction are confirmed before an engagement.",
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    brand_key: BrandKey::Aegis,
-    ..DEFAULT_BRANDING
-};
-
 /// The IEP Defenders brand — Lex Tecnica, Ltd.'s special-education practice.
 ///
 /// Lex Tecnica is a second firm alongside Guieb & Shook P.C., so none of
@@ -1060,8 +1033,6 @@ pub enum BrandKey {
     Summons,
     /// The mutual-split divorce practice.
     Daybridge,
-    /// Criminal defense.
-    Aegis,
     /// The Guieb & Shook P.C. holding page.
     GuiebShook,
     /// IEP Defenders — Lex Tecnica, Ltd.'s special-education practice.
@@ -1098,7 +1069,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::Aegis,
         Self::GuiebShook,
         Self::LexTecnica,
         Self::IepDefenders,
@@ -1115,7 +1085,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::Aegis,
     ];
 
     /// The brands Lex Tecnica, Ltd. trades under.
@@ -1133,7 +1102,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::Aegis,
         Self::GuiebShook,
         Self::LexTecnica,
         Self::IepDefenders,
@@ -1158,7 +1126,6 @@ impl BrandKey {
             Self::DeleteYourDebt => "delete-your-debt",
             Self::Summons => "summons",
             Self::Daybridge => "daybridge",
-            Self::Aegis => "aegis",
             Self::GuiebShook => "guieb-shook",
             Self::LexTecnica => "lex-tecnica",
             Self::IepDefenders => "iep-defenders",
@@ -1233,13 +1200,6 @@ impl BrandKey {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "explainer-ppp", "free-resources"],
             Self::Daybridge => &["home", "services", "explainer-ppp"],
-            Self::Aegis => &[
-                "home",
-                "services",
-                "explainer-first-steps",
-                "explainer-process",
-                "explainer-documents",
-            ],
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
@@ -1280,7 +1240,7 @@ impl BrandKey {
         if path == "/blog" || path.starts_with("/blog/") {
             return true;
         }
-        if path == "/ppp" || path.starts_with("/explainers/") {
+        if path == "/ppp" {
             return self
                 .explainer_pages()
                 .iter()
@@ -1324,8 +1284,7 @@ impl BrandKey {
             // host. The team directory is admitted above.
             Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
             Self::Summons => matches!(path, "/" | "/services" | "/contact" | "/testimonials"),
-            Self::Aegis
-            | Self::Vesta
+            Self::Vesta
             | Self::Abhaya
             | Self::DeleteYourDebt
             | Self::Daybridge
@@ -1345,11 +1304,6 @@ impl BrandKey {
     pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Daybridge | Self::Vesta => &[("/ppp", "explainer-ppp")],
-            Self::Aegis => &[
-                ("/explainers/first-steps", "explainer-first-steps"),
-                ("/explainers/process", "explainer-process"),
-                ("/explainers/documents", "explainer-documents"),
-            ],
             _ => &[],
         }
     }
@@ -1377,7 +1331,6 @@ impl BrandKey {
             Self::DeleteYourDebt => "deleteyourdebt.com",
             Self::Summons => "summonsdefense.nyc",
             Self::Daybridge => "daybridgedivorce.com",
-            Self::Aegis => "aegiscriminaldefense.com",
             Self::GuiebShook => "guiebshook.com",
             // Served on `neonlaw.com` subdomains, so there is no naked domain
             // of their own to redirect.
@@ -1435,10 +1388,6 @@ impl BrandKey {
             Self::DeleteYourDebt => &["www.deleteyourdebt.com", "staging.deleteyourdebt.com"],
             Self::Summons => &["www.summonsdefense.nyc", "staging.summonsdefense.nyc"],
             Self::Daybridge => &["www.daybridgedivorce.com", "staging.daybridgedivorce.com"],
-            Self::Aegis => &[
-                "www.aegiscriminaldefense.com",
-                "staging.aegiscriminaldefense.com",
-            ],
             Self::GuiebShook => &["www.guiebshook.com", "staging.guiebshook.com"],
             Self::LexTecnica => &["lex-tecnica.neonlaw.com", "staging-lex-tecnica.neonlaw.com"],
             Self::IepDefenders => &["iep.neonlaw.com", "staging-iep.neonlaw.com"],
@@ -1461,7 +1410,6 @@ impl BrandKey {
             Self::DeleteYourDebt => &DELETE_YOUR_DEBT_BRANDING,
             Self::Summons => &SUMMONS_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
-            Self::Aegis => &AEGIS_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
             Self::LexTecnica => &LEX_TECNICA_BRANDING,
             Self::IepDefenders => &IEP_DEFENDERS_BRANDING,
@@ -1494,7 +1442,6 @@ impl BrandKey {
             Self::DeleteYourDebt => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DEBT_PORT"),
             Self::Summons => Some("NAVIGATOR_LOCAL_SUMMONS_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
-            Self::Aegis => Some("NAVIGATOR_LOCAL_AEGIS_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
             Self::LexTecnica => Some("NAVIGATOR_LOCAL_LEX_TECNICA_PORT"),
             Self::IepDefenders => Some("NAVIGATOR_LOCAL_IEP_DEFENDERS_PORT"),
@@ -2229,8 +2176,7 @@ pub fn firm_family() -> &'static [BrandKey] {
 /// looking for "how do I reach them" gets a page naming the firm's inbox and
 /// voice line rather than having to find a CTA on some other page first.
 /// Every brand publishes its own channels there — see `firm_email`.
-/// Neon links Guieb & Shook’s contact page. Aegis links its
-/// consultation calendar. Other brands link `/contact`.
+/// Neon links Guieb & Shook’s contact page. Other brands link `/contact`.
 #[must_use]
 pub fn firm_footer_nav() -> Vec<NavLink> {
     let branding = current();
@@ -2281,7 +2227,6 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
         BrandKey::Neon if !branding.firm_family.is_empty() => {
             NavLink::leaf("Contact", GUIEB_SHOOK_CONTACT_URL)
         }
-        BrandKey::Aegis => NavLink::leaf("Contact", branding.consultation_url),
         _ => NavLink::leaf("Contact", "/contact"),
     });
     nav.push(NavLink::leaf("Privacy", branding.privacy_url));
@@ -2490,8 +2435,8 @@ mod tests {
     /// A launched practice domain stays isolated and prepared for release.
     #[test]
     fn a_new_practice_domain_is_isolated_and_prepared_for_release() {
-        let domain = "aegiscriminaldefense.com";
-        let key = BrandKey::parse("aegis").expect("practice is registered");
+        let domain = "daybridgedivorce.com";
+        let key = BrandKey::parse("daybridge").expect("practice is registered");
         assert_eq!(key.apex(), Some(domain));
         assert_eq!(key.canonical_host(), format!("www.{domain}"));
         assert_eq!(

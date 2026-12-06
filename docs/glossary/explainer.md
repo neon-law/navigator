@@ -13,4 +13,4 @@ index use that declaration so the page belongs to the Brand that publishes it. I
 configured consultation URL.
 
 - Copy contract: [marketing copy](../marketing-copy.md).
-- Catalogs: [Aegis](../../neon/locales/en/aegis/) and [Vesta](../../neon/locales/en/vesta/).
+- Catalog: [Daybridge](../../neon/locales/en/daybridge/), shared with Vesta.

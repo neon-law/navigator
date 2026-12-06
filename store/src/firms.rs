@@ -49,7 +49,6 @@ pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "abhaya",
     "summons",
     "daybridge",
-    "aegis",
     "guieb-shook",
     "iep-defenders",
     "lex-tecnica",

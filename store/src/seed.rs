@@ -3080,7 +3080,6 @@ enum SeedFirm {
 /// `every_compiled_brand_seeds_its_published_wordmark` holds the wordmark
 /// against `SiteBrand::site_name`. `webapp/tests/brand_seed_presentation.rs`
 /// holds the typeface id and primary hex against the compiled presentation.
-/// Aegis seeds a darker gold for readable directory cards while its site uses yellow on black.
 struct CompiledBrand {
     key: &'static str,
     /// The seeded Firm that wears this brand on a fresh database.
@@ -3168,15 +3167,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         name: "Daybridge Divorce",
         typeface: "source-serif-4",
         primary_hex: "#A84C08",
-    },
-    CompiledBrand {
-        key: "aegis",
-        firm: SeedFirm::Practice,
-        website_url: "https://www.aegiscriminaldefense.com",
-        name: "Aegis Criminal Defense",
-        typeface: "dm-sans",
-        // Directory cards use a light canvas; the compiled site palette uses yellow on black.
-        primary_hex: "#756300",
     },
     CompiledBrand {
         key: "guieb-shook",

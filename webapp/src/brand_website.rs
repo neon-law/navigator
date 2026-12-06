@@ -53,11 +53,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
-        key: "aegis",
-        www: "www.aegiscriminaldefense.com",
-        live: true,
-    },
-    CompiledSite {
         key: "guieb-shook",
         www: "www.guiebshook.com",
         live: true,
@@ -246,7 +241,6 @@ mod tests {
                 "delete-your-debt",
                 "summons",
                 "daybridge",
-                "aegis",
                 "guieb-shook",
                 "lex-tecnica",
                 "iep-defenders",

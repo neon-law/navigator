@@ -126,18 +126,6 @@ pub const TYPEFACES: &[Typeface] = &[
         stack: "\"Libre Franklin\", ui-sans-serif, system-ui, sans-serif",
         operator_licence_required: false,
     },
-    Typeface {
-        id: "barlow-condensed",
-        label: "Barlow Condensed",
-        stack: "\"Barlow Condensed\", Impact, sans-serif",
-        operator_licence_required: false,
-    },
-    Typeface {
-        id: "dm-sans",
-        label: "DM Sans",
-        stack: "\"DM Sans\", ui-sans-serif, system-ui, sans-serif",
-        operator_licence_required: false,
-    },
     // The Lex Tecnica brand kit's small-capital display face.
     Typeface {
         id: "cormorant-sc",
@@ -159,42 +147,6 @@ pub const TYPEFACES: &[Typeface] = &[
 /// Primaries and accents taken from the compiled house-brand token
 /// sheets, named so a select can refuse free text.
 pub const PALETTE: &[Palette] = &[
-    Palette {
-        id: "aegis",
-        label: "Aegis black and yellow",
-        light: PaletteScheme {
-            primary: "#F4CF24",
-            primary_hover: "#FFE361",
-            primary_active: "#DAB816",
-            on_primary: "#111111",
-            on_brand: "#111111",
-            link: "#F4CF24",
-            link_hover: "#FFE361",
-            surface_subtle: "#202020",
-            bg: Some("#111111"),
-            surface: Some("#111111"),
-            surface_raised: Some("#202020"),
-            text: Some("#FAF7F0"),
-            text_muted: Some("#C7C3B6"),
-            border: Some("#757575"),
-        },
-        dark: PaletteScheme {
-            primary: "#F4CF24",
-            primary_hover: "#FFE361",
-            primary_active: "#DAB816",
-            on_primary: "#111111",
-            on_brand: "#111111",
-            link: "#F4CF24",
-            link_hover: "#FFE361",
-            surface_subtle: "#202020",
-            bg: Some("#111111"),
-            surface: Some("#111111"),
-            surface_raised: Some("#202020"),
-            text: Some("#FAF7F0"),
-            text_muted: Some("#C7C3B6"),
-            border: Some("#757575"),
-        },
-    },
     Palette {
         id: "lex-tecnica",
         label: "Lex Tecnica brand-kit monochrome",
@@ -593,9 +545,6 @@ impl BrandKey {
     #[must_use]
     pub fn default_typeface(self) -> &'static Typeface {
         match self {
-            Self::Aegis => {
-                typeface_by_id("dm-sans").expect("invariant: dm-sans is catalogued above")
-            }
             // The brand kit's Times New Roman body, self-hosted as Tinos.
             Self::LexTecnica => typeface_by_id("tinos").expect("tinos is catalogued"),
             // The brand kit's Avenir, self-hosted as Nunito Sans: an app's
@@ -635,10 +584,6 @@ impl BrandKey {
     #[must_use]
     pub fn display_typeface(self) -> Option<&'static Typeface> {
         match self {
-            Self::Aegis => Some(
-                typeface_by_id("barlow-condensed")
-                    .expect("invariant: barlow-condensed is catalogued above"),
-            ),
             // IEP Defenders pairs serif headings with a sans body.
             Self::IepDefenders => {
                 Some(typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued"))
@@ -684,7 +629,6 @@ impl BrandKey {
             Self::IepDefenders => {
                 palette_by_id("iep-defenders").expect("iep-defenders is catalogued")
             }
-            Self::Aegis => palette_by_id("aegis").expect("invariant: aegis is catalogued above"),
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
         }
     }
@@ -834,28 +778,6 @@ pub fn webfont_css_at(face: &Typeface, origin: &str) -> Option<String> {
             "Source Serif 4",
             "source-serif-4",
             "SourceSerif4",
-        )),
-        "barlow-condensed" => Some(format!(
-            "{}\n{}",
-            bucket_face("Barlow Condensed", "barlow-condensed", "BarlowCondensed"),
-            crate::assets::weighted_font_face_css(
-                "Barlow Condensed",
-                &asset("fonts/barlow-condensed/BarlowCondensed-ExtraBold.woff2"),
-                "800"
-            ),
-        )),
-        "dm-sans" => Some(format!(
-            "{}\n{}",
-            crate::assets::weighted_font_face_css(
-                "DM Sans",
-                &asset("fonts/dm-sans/DMSans-Regular.woff2"),
-                "100 699"
-            ),
-            crate::assets::weighted_font_face_css(
-                "DM Sans",
-                &asset("fonts/dm-sans/DMSans-Bold.woff2"),
-                "700 1000"
-            ),
         )),
         "mukta" => Some(bucket_face("Mukta", "mukta", "Mukta")),
         "cormorant-sc" => Some(bucket_face("Cormorant SC", "cormorant-sc", "CormorantSC")),
@@ -1131,21 +1053,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn aegis_typefaces_are_self_hosted_with_the_approved_weights() {
-        for id in ["barlow-condensed", "dm-sans"] {
-            let face = typeface_by_id(id).expect("Aegis face is catalogued");
-            assert!(!face.operator_licence_required);
-            let css = font_face_for(Some(id), None).expect("self-hosted face");
-            assert!(css.contains(&format!("fonts/{id}/")));
-            assert!(!css.contains("googleapis"));
-            assert!(!css.contains("gstatic"));
-        }
-        let display = font_face_for(Some("barlow-condensed"), None).unwrap();
-        assert!(display.contains("font-weight:800"));
-        assert!(display.contains("BarlowCondensed-ExtraBold.woff2"));
-    }
-
     /// The list stays closed, and only GORP is licence-encumbered: Plus
     /// Jakarta Sans is OFL-1.1, so it is bucket-served like GORP without
     /// carrying GORP's `operator_licence_required` flag.
@@ -1167,8 +1074,6 @@ mod tests {
                 "mukta",
                 "public-sans",
                 "libre-franklin",
-                "barlow-condensed",
-                "dm-sans",
                 // The Lex Tecnica brand kit.
                 "cormorant-sc",
                 "nunito-sans"
