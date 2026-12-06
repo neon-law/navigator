@@ -91,6 +91,8 @@ pub enum RecordRef {
     },
     /// A page of an exhibit: `Exhibit A at 3`.
     ExhibitPage {
+        /// The document abbreviation before the exhibit, when present.
+        document: Option<String>,
         /// The exhibit's letter or number, as drafted.
         exhibit: String,
         /// The page of the exhibit, when the citation pins one.
@@ -137,6 +139,7 @@ struct Patterns {
     supra: Regex,
     paragraph: Regex,
     page: Regex,
+    page_and_line: Regex,
 }
 
 /// A compiled record-citation parser. Construct once per process with
@@ -163,7 +166,7 @@ impl CitationParser {
         // out of the match.
         let document = r"[A-Z][\w'’.-]*(?:\s+(?:of\s+)?[A-Z][\w'’.-]*)*";
         // `Exhibit A at 3` / `Ex. 2`.
-        let exhibit = Regex::new(r"\bEx(hibit)?\.?\s+([A-Z0-9]{1,3})")?;
+        let exhibit = Regex::new(r"\b(?:([A-Z][\w-]*\.)\s+)?Ex(?:hibit)?\.?\s+([A-Z0-9]{1,3})\b")?;
         // `Id. at 5:2` / `Id.`
         let id_at =
             Regex::new(r"(?i)\bId\.(?:\s+at\s+(\d{1,4})(?::(\d{1,4})(?:[–-](\d{1,4}))?)?)?")?;
@@ -179,6 +182,9 @@ impl CitationParser {
         let page = Regex::new(&format!(
             r"\b({document})\s+at\s+(\d{{1,4}})(?::(\d{{1,4}})(?:[–-](\d{{1,4}}))?)?"
         ))?;
+        let page_and_line = Regex::new(&format!(
+            r"\b({document})\s+(\d{{1,4}}):(\d{{1,4}})(?:[–-](\d{{1,4}}))?"
+        ))?;
         Ok(Self {
             patterns: Patterns {
                 exhibit,
@@ -187,6 +193,7 @@ impl CitationParser {
                 supra,
                 paragraph,
                 page,
+                page_and_line,
             },
         })
     }
@@ -222,6 +229,7 @@ impl CitationParser {
                     end: page.map_or(whole.end(), |(end, _)| end),
                 },
                 reference: RecordRef::ExhibitPage {
+                    document: captures.get(1).map(|m| m.as_str().to_string()),
                     exhibit,
                     page: page.map(|(_, p)| p),
                 },
@@ -301,7 +309,12 @@ impl CitationParser {
 
     /// `Complaint at 4:12–19` / `Amended Complaint at 12`.
     fn page_candidates(&self, text: &str, candidates: &mut Vec<Candidate>) {
-        for captures in self.patterns.page.captures_iter(text) {
+        for captures in self
+            .patterns
+            .page
+            .captures_iter(text)
+            .chain(self.patterns.page_and_line.captures_iter(text))
+        {
             let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
             let name = captures.get(1).map(|m| m.as_str());
             let page = captures.get(2).and_then(|m| m.as_str().parse().ok());
@@ -372,7 +385,15 @@ fn deduplicate(
             continue;
         }
         let reference = candidate.reference;
-        let resolved = resolve(&reference, aliases);
+        let resolved = match reference {
+            RecordRef::Shorthand {
+                form: Shorthand::Id | Shorthand::Ibid,
+                ..
+            } => citations
+                .last()
+                .and_then(|previous| previous.resolved.clone()),
+            _ => resolve(&reference, aliases),
+        };
         let shorthand_unresolved =
             matches!(reference, RecordRef::Shorthand { .. }) && citations.is_empty();
         let sentence = sentences
@@ -421,19 +442,16 @@ fn shorthand(form: Shorthand, captures: &regex::Captures<'_>, base: usize) -> Re
     RecordRef::Shorthand { form, page, lines }
 }
 
-/// The page digits immediately after `at`, when the following text is
-/// ` at <page>` — the exhibit pattern stops at the exhibit itself.
+/// The page digits after an exhibit marker, including `at 3` or `, p. 3`.
 fn trailing_page(after: &str) -> Option<(usize, u32)> {
     let trimmed = after.trim_start();
-    if !trimmed.starts_with("at ") {
-        return None;
-    }
-    let digits: String = trimmed[3..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    let page: u32 = digits.parse().ok()?;
-    let consumed = after.len() - trimmed.len() + 3 + digits.len();
+    let page = trimmed
+        .strip_prefix("at ")
+        .or_else(|| trimmed.strip_prefix(',')?.trim_start().strip_prefix("p."))?
+        .trim_start();
+    let digits = page.bytes().take_while(u8::is_ascii_digit).count();
+    let consumed = after.len() - page.len() + digits;
+    let page = page[..digits].parse().ok()?;
     Some((consumed, page))
 }
 
@@ -450,17 +468,25 @@ fn resolve(reference: &RecordRef, aliases: &HashMap<String, String>) -> Option<S
         RecordRef::Page { document, .. } | RecordRef::Paragraph { document, .. } => {
             document.as_deref()
         }
-        RecordRef::ExhibitPage { .. } | RecordRef::Shorthand { .. } => None,
+        RecordRef::ExhibitPage {
+            document, exhibit, ..
+        } => {
+            let prefix = document
+                .as_ref()
+                .map_or_else(String::new, |name| format!("{} ", name.to_lowercase()));
+            return aliases
+                .get(&format!("{prefix}exhibit {}", exhibit.to_lowercase()))
+                .cloned();
+        }
+        RecordRef::Shorthand { .. } => None,
     }?;
     aliases.get(&document.to_lowercase()).cloned()
 }
 
-/// A drafted document name may open with an article (`The Complaint`); the
-/// citation names the document itself, so the article is dropped and the
-/// citation's span starts at the name. A following capital letter is
-/// required — `A` standing alone is a whole name, never an article.
+/// Drop an article or citation signal before the document name. A following
+/// capital letter is required so `A` standing alone remains a whole name.
 fn without_article(name: &str) -> &str {
-    for article in ["The ", "An ", "A "] {
+    for article in ["See also ", "See ", "The ", "An ", "A "] {
         if let Some(rest) = name.strip_prefix(article) {
             if rest.chars().next().is_some_and(char::is_uppercase) {
                 return rest;
@@ -560,6 +586,42 @@ mod tests {
     }
 
     #[test]
+    fn resolves_compact_page_line_exhibit_and_immediate_short_forms() {
+        let table = aliases(&[
+            ("opp.", "sample_opposition"),
+            ("exhibit b", "sample_exhibit"),
+        ]);
+        let citations = parse_with(
+            "See Opp. 8:7–13. Id. at 9:2. See Ex. B, p. 15. Ibid.",
+            &table,
+        );
+        assert_eq!(citations.len(), 4, "{citations:?}");
+        assert_eq!(citations[0].text, "Opp. 8:7–13");
+        assert_eq!(citations[1].resolved.as_deref(), Some("sample_opposition"));
+        assert_eq!(
+            citations[2].reference,
+            RecordRef::ExhibitPage {
+                document: None,
+                exhibit: "B".into(),
+                page: Some(15)
+            }
+        );
+        assert_eq!(citations[3].resolved.as_deref(), Some("sample_exhibit"));
+    }
+
+    #[test]
+    fn a_qualified_exhibit_requires_a_qualified_alias() {
+        let table = aliases(&[
+            ("exhibit b", "generic"),
+            ("mot. exhibit b", "sample_motion"),
+        ]);
+        let citations = parse_with("See Mot. Ex. B, p. 15. See Opp. Ex. B, p. 9.", &table);
+        assert_eq!(citations.len(), 2, "{citations:?}");
+        assert_eq!(citations[0].resolved.as_deref(), Some("sample_motion"));
+        assert_eq!(citations[1].resolved, None);
+    }
+
+    #[test]
     fn parses_page_without_lines() {
         let citations = parse("The Amended Complaint at 12 says otherwise.");
         assert_eq!(citations.len(), 1, "{citations:?}");
@@ -651,6 +713,7 @@ mod tests {
         assert_eq!(
             citations[0].reference,
             RecordRef::ExhibitPage {
+                document: None,
                 exhibit: "A".into(),
                 page: Some(3),
             }
@@ -663,6 +726,7 @@ mod tests {
         assert_eq!(
             citations[0].reference,
             RecordRef::ExhibitPage {
+                document: None,
                 exhibit: "2".into(),
                 page: None,
             }
