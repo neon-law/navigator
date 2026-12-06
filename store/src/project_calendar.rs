@@ -1028,9 +1028,39 @@ mod tests {
             .unwrap();
     }
 
+    async fn create_calendar_staff(
+        db: &crate::application_store::ApplicationStore,
+        firm_id: uuid::Uuid,
+        name: &str,
+        email: &str,
+        role: Role,
+        membership: crate::firms::FirmMembership,
+    ) -> persons::Person {
+        use crate::firms::{self, NewPersonFirmRole};
+
+        let person = persons::create(db, &NewPerson::with_role(name, email, role))
+            .await
+            .unwrap();
+        persons::set_email_confirmed(db, person.id, true)
+            .await
+            .unwrap();
+        firms::add_membership(
+            db,
+            &NewPersonFirmRole {
+                person_id: person.id,
+                firm_id,
+                membership,
+                is_dri: false,
+            },
+        )
+        .await
+        .unwrap();
+        person
+    }
+
     #[tokio::test]
     async fn assignments_share_calendar_access_and_freebusy_for_the_same_roster() {
-        use crate::firms::{self, FirmMembership, NewPersonFirmRole};
+        use crate::firms::{self, FirmMembership};
         use crate::participation::{
             add_participant, remove_participant, AddParticipantCommand, DriActor, DriRequest,
         };
@@ -1057,23 +1087,8 @@ mod tests {
                     DriRequest::Unchanged
                 };
                 let email = format!("participant-{name}@calendar.test");
-                let person = persons::create(&db, &NewPerson::with_role(name, &email, role))
-                    .await
-                    .unwrap();
-                persons::set_email_confirmed(&db, person.id, true)
-                    .await
-                    .unwrap();
-                firms::add_membership(
-                    &db,
-                    &NewPersonFirmRole {
-                        person_id: person.id,
-                        firm_id,
-                        membership,
-                        is_dri: false,
-                    },
-                )
-                .await
-                .unwrap();
+                let person =
+                    create_calendar_staff(&db, firm_id, name, &email, role, membership).await;
                 let row = add_participant(
                     &db,
                     &AddParticipantCommand {
