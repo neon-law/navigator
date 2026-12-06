@@ -389,7 +389,15 @@ mod firm_copy_tests {
         };
         let steps = items
             .iter()
-            .map(|s| format!("{} {}", s.title, paragraphs(&s.body)))
+            .map(|s| {
+                format!(
+                    "{} {} {} {}",
+                    s.title,
+                    s.price.as_deref().unwrap_or_default(),
+                    s.cadence.as_deref().unwrap_or_default(),
+                    paragraphs(&s.body)
+                )
+            })
             .collect::<Vec<_>>()
             .join(" ");
         let description = description.clone().unwrap_or_default();

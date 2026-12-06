@@ -19,6 +19,19 @@ The shared footer carries firm identification. Marketing paragraphs should not r
 "Attorney responsible for this page" sentence unless a specific required disclosure belongs there. Preserve relevant
 service details, such as identifying a person who may accept an individual trustee appointment.
 
+## Published prices
+
+Daybridge and Vesta publish their prices as a path of stages: a `kind: steps` band whose items carry `price` and
+`cadence`. Any priced step renders the band as one connected path with a price tag on each stage. A step may also carry
+an `id` and the `after` ids it can follow; then the band draws those stages as a graph above the list, so a reader sees
+the branches a matter can take. Daybridge's graph runs from an agreed or contested divorce through mediation or trial to
+the judgment and the work after it.
+
+Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
+also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income
+qualifies. The page publishes list prices only; a client's agreed fee is recorded on their matter as a [Matter Flat
+Fee](glossary/matter-flat-fee.md), and an invoice discount carries its reason. A discount is never published.
+
 ## Catalog files
 
 Neon Law (`neon/`):
@@ -65,10 +78,14 @@ Daybridge Divorce Law (`daybridge/`):
 Daybridge's homepage and services page invite visitors to contact the firm about agreed or contested divorce. The
 contact page offers booking, phone, and email. The homepage features published Daybridge testimonials when available and
 links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
-limits on joint representation and identifies expenses that are separate from the written retainer. It describes the
-contested flat fee as running through the final judgment and parenting plan, with post-judgment work excluded. It also
-describes the client's matter workspace: AI models on Vertex AI, grounded in the client's file, with model charges
-passed through as an itemized cost without markup.
+limits on joint representation and identifies expenses that are separate from the written retainer. It opens with the
+2027 price graph: $500 if the spouses agree, $10,000 if they do not (through the final judgment, written discovery, the
+parenting plan, and up to 5 remote hearings; document production costs are separate), then mediation, trial preparation,
+trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past five, depositions,
+emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it. Annulments are
+priced as divorces, the graph shows a settlement branch reachable from every contested stage, and a court fee-waiver
+application is prepared at no charge. It also describes the client's matter workspace: AI models on Vertex AI, grounded
+in the client's file, with model charges passed through as an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.
@@ -97,15 +114,16 @@ explains that Nevada Asset Protection Trust planning may fit after reviewing the
 law. Services and fees are agreed in writing. The basic plan for one person includes a will, financial power of
 attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and review, one
 round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, probate,
-administration, and later updates require a separate quote. The home page puts an optional astrology reading during the
-get-to-know-you session, followed by written engagement, the planning meeting, document preparation, and a return
-meeting for signing with required witnesses and notarization. Probate has its own section and separate scope and fees.
-Readings are optional personal reflection; the person's wishes guide the legal plan. The homepage features published
-Vesta testimonials when available. The homepage and services page direct visitors to the Vesta contact page, which
-offers booking, phone, and email. The services page describes estate planning, Nevada trust planning, custom trust
-administration, and possible individual trustee appointments under written terms. Navigator access is not an
-appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and execution-formality limits.
-Blockchain recording is fulfilled on request while the automated backend in
+administration, and later updates require a separate quote. The services page prices a basic plan at $1,111,
+beneficiaries and conditions included, plus $300 for each titled real property, titled car, or collection of images. The
+home page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the
+planning meeting, document preparation, and a return meeting for signing with required witnesses and notarization.
+Probate has its own section and separate scope and fees. Readings are optional personal reflection; the person's wishes
+guide the legal plan. The homepage features published Vesta testimonials when available. The homepage and services page
+direct visitors to the Vesta contact page, which offers booking, phone, and email. The services page describes estate
+planning, Nevada trust planning, custom trust administration, and possible individual trustee appointments under written
+terms. Navigator access is not an appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and
+execution-formality limits. Blockchain recording is fulfilled on request while the automated backend in
 [`solana-attestation`](solana-attestation.md) remains unshipped; a record does not replace required signing or
 notarization.
 
@@ -170,8 +188,9 @@ catalog promises that review and separate written terms; it grants no appointmen
 existing qualified-Nevada-trustee and life-insurance limitations remain in the services catalog.
 
 Vesta's `/probate` page introduces probate and estate administration after a death, with a link in Vesta's footer. It
-offers practical first steps and separate written scope and fees, with a source link to the Nevada courts. The
-estate-plan fee note starts with "Fees"; the price itself appears once in the offer heading.
+offers practical first steps and a 2027 diagram of the probate paths, each with its price, from a $500 small-estate
+affidavit to a $6,000 full administration, with a source link to the Nevada courts. The estate-plan fee note starts with
+"Fees"; the price itself appears once in the offer heading.
 
 Vesta is registered by the canonical brand seed on each deployment boot, including staging's persistent runtime profile.
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is

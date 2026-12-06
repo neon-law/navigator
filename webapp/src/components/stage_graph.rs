@@ -1,0 +1,264 @@
+//! A priced stage graph: the stages of a matter as a directed acyclic graph.
+//!
+//! A matter does not run down one line. An agreed divorce can turn contested,
+//! a contested case can settle at mediation or go to trial, and every path ends
+//! at a judgment. Each node names a stage and its price; each edge says which
+//! stage can follow which. The graph is decoration over the ordered list that
+//! carries the same stages in full, so it is hidden from assistive technology.
+//!
+//! Layout is computed here, server-side, so the SVG needs no script: a node's
+//! row is the length of the longest path that reaches it, and a row's nodes keep
+//! the catalog's order. An edge between adjacent rows is a curve; an edge that
+//! skips a row runs down the nearer side margin so it never crosses a node.
+
+use dioxus::prelude::*;
+
+/// One stage in the graph.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct StageNode {
+    pub id: String,
+    pub title: String,
+    pub price: Option<String>,
+    pub cadence: Option<String>,
+    /// The ids of the stages this one can follow.
+    pub after: Vec<String>,
+}
+
+const NODE_W: f64 = 256.0;
+const NODE_H: f64 = 64.0;
+const GAP_X: f64 = 24.0;
+const GAP_Y: f64 = 56.0;
+const MARGIN: f64 = 48.0;
+const PAD: f64 = 16.0;
+
+/// Each node's row: 0 for a stage that follows nothing, otherwise one more
+/// than the deepest stage it follows. An unknown id, or a cycle, is ignored
+/// rather than looping forever.
+fn ranks(nodes: &[StageNode]) -> Vec<usize> {
+    let mut rank = vec![0usize; nodes.len()];
+    for _ in 0..nodes.len() {
+        let mut changed = false;
+        for (i, node) in nodes.iter().enumerate() {
+            let deepest = node
+                .after
+                .iter()
+                .filter_map(|id| nodes.iter().position(|n| &n.id == id))
+                .map(|p| rank[p] + 1)
+                .max()
+                .unwrap_or(0);
+            if deepest > rank[i] && deepest < nodes.len() {
+                rank[i] = deepest;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    rank
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn layout(nodes: &[StageNode]) -> (f64, f64, Vec<(f64, f64)>, Vec<usize>) {
+    let rank = ranks(nodes);
+    let rows = rank.iter().max().map_or(0, |r| r + 1);
+    let per_row = |r: usize| rank.iter().filter(|&&x| x == r).count();
+    let cols = (0..rows).map(per_row).max().unwrap_or(0) as f64;
+    let width = 2.0 * MARGIN + cols * NODE_W + (cols - 1.0).max(0.0) * GAP_X;
+    let height = 2.0 * PAD + rows as f64 * NODE_H + (rows as f64 - 1.0).max(0.0) * GAP_Y;
+    let mut seen = vec![0usize; rows];
+    let positions = rank
+        .iter()
+        .map(|&r| {
+            let k = per_row(r) as f64;
+            let row_w = k * NODE_W + (k - 1.0) * GAP_X;
+            let x = (width - row_w) / 2.0 + seen[r] as f64 * (NODE_W + GAP_X);
+            seen[r] += 1;
+            (x, PAD + r as f64 * (NODE_H + GAP_Y))
+        })
+        .collect();
+    (width, height, positions, rank)
+}
+
+/// Which margin a skipping edge from a stage at `x` runs down: the nearer one,
+/// or for a centred stage the one `centred_left` names.
+fn runs_left(x: f64, width: f64, centred_left: bool) -> bool {
+    let centre = x + NODE_W / 2.0;
+    if (centre - width / 2.0).abs() < 1.0 {
+        centred_left
+    } else {
+        centre < width / 2.0
+    }
+}
+
+/// The SVG path for the edge from `from` to `to`. A skipping edge runs down
+/// the side margin in its own `lane`, outward from the nodes, so two of them
+/// never share a line. Lane 0 is innermost.
+#[allow(clippy::cast_precision_loss)]
+fn edge_path(from: (f64, f64), to: (f64, f64), skip: Option<(bool, usize)>, width: f64) -> String {
+    let (fx, fy) = from;
+    let (tx, ty) = to;
+    let Some((left, lane)) = skip else {
+        let (sx, sy) = (fx + NODE_W / 2.0, fy + NODE_H);
+        let (ex, ey) = (tx + NODE_W / 2.0, ty);
+        let mid = GAP_Y / 2.0;
+        return format!("M{sx},{sy} C{sx},{} {ex},{} {ex},{ey}", sy + mid, ey - mid);
+    };
+    let inset = MARGIN - 16.0 - lane as f64 * 12.0;
+    let side = if left { inset } else { width - inset };
+    let start = if left { fx } else { fx + NODE_W };
+    let end = if left { tx } else { tx + NODE_W };
+    let (sy, ey) = (fy + NODE_H / 2.0, ty + NODE_H / 2.0);
+    format!("M{start},{sy} H{side} V{ey} H{end}")
+}
+
+/// Every edge's SVG path. An edge that skips a row runs down a side margin;
+/// on each side the shorter skips take the inner lanes, so a longer one runs
+/// outside them and no two cross.
+fn edges(nodes: &[StageNode], rank: &[usize], positions: &[(f64, f64)], width: f64) -> Vec<String> {
+    let (mut lefts, mut rights) = (0usize, 0usize);
+    let mut links = Vec::new();
+    for (child, node) in nodes.iter().enumerate() {
+        for parent in node
+            .after
+            .iter()
+            .filter_map(|id| nodes.iter().position(|n| &n.id == id))
+        {
+            let side = (rank[child] > rank[parent] + 1).then(|| {
+                let left = runs_left(positions[parent].0, width, lefts <= rights);
+                *if left { &mut lefts } else { &mut rights } += 1;
+                left
+            });
+            links.push((parent, child, side));
+        }
+    }
+    let span = |(parent, child): (usize, usize)| rank[child] - rank[parent];
+    links
+        .iter()
+        .enumerate()
+        .map(|(i, &(parent, child, side))| {
+            let skip = side.map(|left| {
+                let mine = (span((parent, child)), i);
+                let lane = links
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, (p, c, s))| *s == Some(left) && (span((*p, *c)), *j) < mine)
+                    .count();
+                (left, lane)
+            });
+            edge_path(positions[parent], positions[child], skip, width)
+        })
+        .collect()
+}
+
+/// The stage graph. `id_prefix` keeps the arrowhead marker's id unique when a
+/// page carries more than one graph.
+#[component]
+pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
+    let (width, height, positions, rank) = layout(&nodes);
+    let marker = format!("{id_prefix}-arrow");
+    let edges = edges(&nodes, &rank, &positions, width);
+    rsx! {
+        div { class: "stage-graph", "aria-hidden": "true",
+            svg {
+                xmlns: "http://www.w3.org/2000/svg",
+                "viewBox": "0 0 {width} {height}",
+                width: "{width}",
+                height: "{height}",
+                class: "stage-graph__svg",
+                defs {
+                    marker {
+                        id: "{marker}",
+                        "viewBox": "0 0 10 10",
+                        "refX": "9",
+                        "refY": "5",
+                        "markerWidth": "7",
+                        "markerHeight": "7",
+                        orient: "auto-start-reverse",
+                        path { d: "M0,0 L10,5 L0,10 z", class: "stage-graph__arrow" }
+                    }
+                }
+                for d in edges.iter() {
+                    path { d: "{d}", class: "stage-graph__edge", "marker-end": "url(#{marker})" }
+                }
+                for (node, (x, y)) in nodes.iter().zip(positions.iter()) {
+                    g {
+                        rect {
+                            x: "{x}",
+                            y: "{y}",
+                            width: "{NODE_W}",
+                            height: "{NODE_H}",
+                            rx: "12",
+                            class: "stage-graph__node",
+                        }
+                        if let Some(price) = node.price.as_ref() {
+                            text { x: "{x + 14.0}", y: "{y + 26.0}", class: "stage-graph__title", "{node.title}" }
+                            text { x: "{x + 14.0}", y: "{y + 50.0}", class: "stage-graph__price",
+                                "{price}"
+                                if let Some(cadence) = node.cadence.as_ref() {
+                                    tspan { class: "stage-graph__cadence", " {cadence}" }
+                                }
+                            }
+                        } else {
+                            text { x: "{x + 14.0}", y: "{y + 38.0}", class: "stage-graph__title", "{node.title}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, after: &[&str]) -> StageNode {
+        StageNode {
+            id: id.to_string(),
+            title: id.to_string(),
+            price: Some("$1".to_string()),
+            cadence: None,
+            after: after.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    #[test]
+    fn a_stage_sits_one_row_below_the_deepest_stage_it_follows() {
+        let nodes = vec![
+            node("agree", &[]),
+            node("contested", &["agree"]),
+            node("mediation", &["contested"]),
+            node("judgment", &["agree", "contested", "mediation"]),
+        ];
+        assert_eq!(ranks(&nodes), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_cycle_or_unknown_id_does_not_hang_the_layout() {
+        let nodes = vec![
+            node("a", &["b"]),
+            node("b", &["a"]),
+            node("c", &["missing"]),
+        ];
+        let rank = ranks(&nodes);
+        assert!(rank.iter().all(|&r| r < nodes.len()), "{rank:?}");
+        assert_eq!(rank[2], 0);
+    }
+
+    #[test]
+    fn edges_that_skip_a_row_run_down_the_margin_in_separate_lanes() {
+        let nodes = vec![
+            node("agree", &[]),
+            node("contested", &[]),
+            node("trial", &["contested"]),
+            node("judgment", &["agree", "trial"]),
+        ];
+        let (width, _, positions, rank) = layout(&nodes);
+        assert_eq!(rank, vec![0, 0, 1, 2]);
+        let first = edge_path(positions[0], positions[3], Some((true, 0)), width);
+        let second = edge_path(positions[2], positions[3], Some((true, 1)), width);
+        assert!(first.contains(&format!("H{}", MARGIN - 16.0)), "{first}");
+        assert!(second.contains(&format!("H{}", MARGIN - 28.0)), "{second}");
+    }
+}

@@ -76,6 +76,7 @@ pub mod site_footer;
 pub mod site_header;
 pub mod social;
 pub mod social_mark;
+pub(crate) mod stage_graph;
 pub mod stat_band;
 pub mod status_strip;
 pub mod tabs;
