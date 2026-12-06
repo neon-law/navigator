@@ -4718,6 +4718,8 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200":{"description":"The verified outbound call preview"},
               "400":{"description":"The destination or recording consent is invalid"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Participating lawyer required"},
               "404":{"description":"The requested Project or Person is outside the caller's scope"}
             }
           }
@@ -4744,6 +4746,8 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200":{"description":"The proof Communication and optional delivery check Task"},
               "400":{"description":"The proof does not match the filed vendor reply or sent packet"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Participating lawyer required"},
               "404":{"description":"The Project is outside the caller's scope"}
             }
           }
