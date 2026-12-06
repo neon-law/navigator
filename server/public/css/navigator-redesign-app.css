@@ -103,7 +103,11 @@ html:has(#shell) {
   --nav-chart-6: #8a6206;
   --nav-chart-grid: #dceaed;
 }
-html:has(#shell), html:has(#shell) body { background: var(--canvas); color: var(--ink); font-family: var(--font); line-height: 1.45; }
+html:has(#shell), html:has(#shell) body {
+  background: var(--canvas); color: var(--ink); font-family: var(--font); line-height: 1.45;
+  /* GORP's default figures keep dates and counts easy to scan. */
+  font-feature-settings: normal;
+}
 
 /* The matter page: the earlier theme colours every link inside `.nav-theme`; the redesign's cards keep ink. */
 .matter-body a.kd, .matter-body .item .what a, .matter-body .feed a { color: inherit; text-decoration: none; }
@@ -135,6 +139,11 @@ html:has(#shell) { --font: "GORP Serif", Georgia, serif; }
 }
 #shell .stat .v { font-weight: 200; }
 #shell .card-head h2 { font-weight: 600; }
+
+@media (max-width: 860px) {
+  #shell .item .what > span { flex-wrap: wrap; }
+  #shell .item .what > span > :is(.tag, .code) { flex-shrink: 0; max-width: 100%; }
+}
 
 /* The More menu's tab list: each tab beyond the fixed nine, with its pin. */
 .popover .pop-h { padding: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--ink-3); }
