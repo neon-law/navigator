@@ -9,6 +9,35 @@ pub const FINANCIAL_STATEMENT: &str = "wa__gr34_financial_statement";
 
 type Answers = BTreeMap<String, String>;
 
+/// The published source pin and the reviewed layout of a catalogued flat blank.
+#[must_use]
+pub fn source_layout(code: &str) -> Option<(&'static str, &'static str)> {
+    macro_rules! reviewed {
+        ($($code:literal),+ $(,)?) => {
+            match code {
+                $($code => Some((
+                    include_str!(concat!("../../templates/notations/forms/united_states/washington/family/", $code, ".source.sha256")),
+                    include_str!(concat!("../../templates/notations/forms/united_states/washington/family/", $code, ".layout.toml")),
+                )),)+
+                _ => None,
+            }
+        };
+    }
+    reviewed!(
+        "wa__domestic_case_cover_sheet",
+        "wa__fl_all_family_001",
+        "wa__fl_all_family_140",
+        "wa__fl_all_family_185",
+        "wa__fl_divorce_200",
+        "wa__fl_divorce_201",
+        "wa__fl_divorce_221",
+        "wa__fl_divorce_222",
+        "wa__fl_divorce_223",
+        "wa__gr34_financial_statement",
+        "wa__po_003",
+    )
+}
+
 /// Whether the code names one of the Washington family-law pattern forms.
 #[must_use]
 pub fn is_family_form(code: &str) -> bool {

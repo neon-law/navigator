@@ -22,6 +22,16 @@ use crate::fieldmap::{FieldMap, FieldMapError, FieldRule, PersonRow};
 /// The reserved `/T` namespace for fields the fill path never touches.
 pub const UNMAPPED_PREFIX: &str = "unmapped__";
 
+/// A reviewed contract for adding positioned widgets to a flat government blank.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionedLayout<Field> {
+    /// Form whose exact page geometry the layout addresses.
+    pub form_code: String,
+    /// Field placement, in the order used to author the canonical blank.
+    pub field: Vec<Field>,
+}
+
 /// The bundled `.fields` manifests for re-authored forms (no
 /// `.fields.toml` anymore), keyed by `form_code`. One canonical `/T`
 /// name per line, sorted — the diffable mirror of the blank's field

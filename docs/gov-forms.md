@@ -159,6 +159,11 @@ original page content in place and adds text fields or printable checkbox widget
 every selected official PDF before the sync writes to storage. Confirm a changed original and review its layout before
 updating either pin. `navigator validate` reports N135 when a notation explicitly pins a superseded blank.
 
+When the assets blank is unavailable, the local CLI can fetch the catalogued Washington Courts PDF and reproduce the
+blank using its reviewed layout. It checks the published source pin before authoring the fields and checks the resulting
+canonical pin before caching or filling the blank. The download uses the registry URL and carries no Project Answers or
+Navigator credentials. Use `--ci` for offline renders. A changed official revision requires review before re-vendoring.
+
 Render a private review copy with `navigator notation pdf` and the appropriate Washington notation. Review the remaining
 printed items and any county or filing-provider requirements before signing or submitting the forms.
 
