@@ -1,0 +1,542 @@
+//! Mounted Project Communication evidence through the real policy and PostgreSQL.
+
+use axum::{
+    body::Body,
+    http::{header, Method, Request, StatusCode},
+    Router,
+};
+use portal::session::SessionStore;
+use serde_json::{json, Value};
+use store::{
+    application_store::ApplicationStore,
+    communications::{self, IngestArgs},
+    persons::{NewPerson, Person, Role},
+    postgres::PostgresDb,
+    projects::Project,
+    test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_required_postgres},
+};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const MAILBOX: &str = "inbox@example.test";
+const VENDOR: &str = "vendor@example.test";
+const OCCURRED: &str = "2026-12-01T18:00:00Z";
+
+struct Fixture {
+    db: ApplicationStore,
+    app: Router,
+    project: Project,
+    lawyer: Person,
+    outsider: Person,
+    client: Person,
+}
+
+async fn person(db: &ApplicationStore, email: &str, role: Role) -> Person {
+    store::persons::create(
+        db,
+        &NewPerson::with_role("Synthetic participant", email, role),
+    )
+    .await
+    .unwrap()
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let db = ApplicationStore::uninitialized();
+        let (firm, _) = seed_firm_with_new_brand(&db, "synthetic-communications").await;
+        let project = seed_project_on_firm(&db, Some(firm), "Synthetic communications").await;
+        let lawyer = person(&db, "lawyer@example.test", Role::Lawyer).await;
+        let outsider = person(&db, "outsider@example.test", Role::Lawyer).await;
+        let client = person(&db, "client@example.test", Role::Client).await;
+        for participant in [&lawyer, &client] {
+            store::projects::add_participation(
+                &db,
+                project.id,
+                participant.id,
+                participant.role.as_str(),
+            )
+            .await
+            .unwrap();
+        }
+        let mut state = portal::test_support::app_state(db.clone()).await;
+        state.policy = portal::policy::PolicyClient::embedded().unwrap();
+        Self {
+            db,
+            app: portal::router(state),
+            project,
+            lawyer,
+            outsider,
+            client,
+        }
+    }
+
+    async fn request(
+        &self,
+        person: &Person,
+        method: Method,
+        suffix: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut session = portal::SessionData::fresh("synthetic-communications", person.role);
+        session.person_id = Some(person.id);
+        let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!(
+                        "/app/api/projects/{}/communications{suffix}",
+                        self.project.id
+                    ))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, body)
+    }
+
+    async fn packet(&self, source: &str, subject: &str) -> Uuid {
+        self.log(
+            communications::channel::EMAIL_OUTBOUND,
+            "outbound",
+            source,
+            subject,
+        )
+        .await
+    }
+
+    async fn log(&self, channel: &str, direction: &str, source: &str, subject: &str) -> Uuid {
+        communications::ingest(
+            &self.db,
+            &IngestArgs {
+                project_id: self.project.id,
+                channel,
+                direction,
+                author_person_id: (direction == "outbound").then_some(self.lawyer.id),
+                counterparty: Some(VENDOR),
+                subject: Some(subject),
+                body: "Synthetic correspondence",
+                source_ref: Some(source),
+                asset_id: None,
+                occurred_at: OCCURRED,
+            },
+        )
+        .await
+        .unwrap()
+        .communication_id
+    }
+
+    async fn inbound(&self, provider_message_id: &str) -> store::inbox::IngestedInbound {
+        store::inbox::ingest_inbound_threaded(
+            &self.db,
+            &store::inbox::IngestInbound {
+                firm_id: self.project.firm_id.unwrap(),
+                project_id: Some(self.project.id),
+                brand_key: Some(&self.project.brand),
+                interaction_type: Some("message"),
+                provider_post_id: None,
+                parent_provider_message_id: None,
+                visibility: Some("private"),
+                channel: "email",
+                provider_account: MAILBOX,
+                provider_message_id,
+                provider_thread_ref: Some("synthetic-vendor-thread"),
+                external_address: VENDOR,
+                external_name: None,
+                subject: Some("Synthetic vendor correspondence"),
+                body: "Synthetic reply",
+                source_page: None,
+                source_channel: Some("email"),
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                occurred_at: OCCURRED,
+                raw_storage_key: None,
+            },
+            &[],
+        )
+        .await
+        .unwrap()
+    }
+}
+
+async fn file_inbox_message(fixture: &Fixture, message_id: Uuid) -> Uuid {
+    fixture
+        .log(
+            "email_inbound",
+            "inbound",
+            &format!("inbox:{message_id}"),
+            "Filed vendor correspondence",
+        )
+        .await
+}
+
+async fn seed_receipt(pg: &PostgresDb, project: Uuid, provenance: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO asset
+         (id, project_id, storage_key, content_type, byte_size, sha256_hex,
+          kind, visibility, source_message_id, slug)
+         VALUES ($1, $2, $3, 'application/pdf', 1, $4, 'receipt', 'internal', $5, $6)",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(format!("synthetic/{id}"))
+    .bind(model::documents::sha256_hex(id.as_bytes()))
+    .bind(provenance)
+    .bind(format!("blobs/costs/2026.12.01_receipt-{id}.pdf"))
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // The same packet must survive refusals, retries, and return evidence.
+async fn mailing_proof_checks_both_sources_and_records_one_audited_task() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let pg = PostgresDb::application().await.unwrap();
+        let packet = f
+            .packet("eml:synthetic-packet", "Mail job: synthetic")
+            .await;
+        let other_email = f
+            .packet("eml:synthetic-other", "Separate correspondence")
+            .await;
+        let received = f.inbound("synthetic-postage-reply").await;
+        let vendor_communication = file_inbox_message(&f, received.message_id).await;
+        let receipt = seed_receipt(&pg, f.project.id, &received.message_id.to_string()).await;
+        let wrong_receipt = seed_receipt(&pg, f.project.id, "unrelated-message").await;
+        let unattached = f
+            .log(
+                "email_inbound",
+                "inbound",
+                "gmail:unproven",
+                "Synthetic unproven",
+            )
+            .await;
+        let input = json!({
+            "kind": "mailing_receipt",
+            "article_number": "0".repeat(20),
+            "mailed_on": "2026-12-01",
+            "check_on": "2026-12-08",
+            "receipt_message": vendor_communication,
+            "document": receipt,
+        });
+        let route = format!("/{packet}/mailing-proof");
+        for (actor, code) in [
+            (&f.outsider, StatusCode::NOT_FOUND),
+            (&f.client, StatusCode::FORBIDDEN),
+        ] {
+            let (status, body) = f.request(actor, Method::POST, &route, input.clone()).await;
+            assert_eq!(status, code, "{body:#}");
+        }
+        let mut unrelated_asset = input.clone();
+        unrelated_asset["document"] = json!(wrong_receipt);
+        let mut unrelated_reply = input.clone();
+        unrelated_reply["receipt_message"] = json!(unattached);
+        let mut non_inbound = input.clone();
+        non_inbound["receipt_message"] = json!(packet);
+        let mut malformed_article = input.clone();
+        malformed_article["article_number"] = json!("invalid");
+        for (route, body, reason) in [
+            (
+                format!("/{other_email}/mailing-proof"),
+                input.clone(),
+                "sent mail packet",
+            ),
+            (route.clone(), unrelated_asset, "internal receipt document"),
+            (
+                route.clone(),
+                unrelated_reply,
+                "verified attachment provenance",
+            ),
+            (route.clone(), non_inbound, "file the vendor reply"),
+            (route.clone(), malformed_article, "20 to 22 digits"),
+        ] {
+            let (status, body) = f.request(&f.lawyer, Method::POST, &route, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body:#}");
+            assert!(body.to_string().contains(reason), "{body:#}");
+        }
+        assert!(store::tasks::list_for_project(&pg, f.project.id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let ((status, saved), (retry_status, second_result)) = tokio::join!(
+            f.request(&f.lawyer, Method::POST, &route, input.clone()),
+            f.request(&f.lawyer, Method::POST, &route, input.clone()),
+        );
+        assert_eq!(status, StatusCode::OK, "{saved:#}");
+        assert_eq!(retry_status, StatusCode::OK, "{second_result:#}");
+        assert_eq!(second_result, saved);
+        let id: Uuid = serde_json::from_value(saved["communication"].clone()).unwrap();
+        assert_eq!(saved["check_task"], json!(id));
+        let mut contradictory = input.clone();
+        contradictory["check_on"] = json!("2026-12-09");
+        let (status, changed) = f
+            .request(&f.lawyer, Method::POST, &route, contradictory)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{changed:#}");
+        assert!(
+            changed.to_string().contains("different proof"),
+            "{changed:#}"
+        );
+
+        let tasks = store::tasks::list_for_project(&pg, f.project.id)
+            .await
+            .unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, id);
+        assert_eq!(tasks[0].due_on.unwrap().to_string(), "2026-12-08");
+        let events = store::tasks::list_events(&pg, id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].actor_person_id, f.lawyer.id);
+        let note = communications::find(&f.db, f.project.id, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.asset_id, Some(receipt));
+        assert_eq!(note.direction, "internal");
+        assert!(note.body.contains(&packet.to_string()));
+
+        for (kind, source, provenance, article) in [
+            (
+                "return_receipt",
+                "eml:synthetic@vendor.test",
+                "synthetic-vendor.test",
+                '0',
+            ),
+            (
+                "unclaimed",
+                "eml:unclaimed@vendor.test",
+                "unclaimed-vendor.test",
+                '1',
+            ),
+        ] {
+            let reply = f
+                .log("email_inbound", "inbound", source, "Return proof")
+                .await;
+            let receipt = seed_receipt(&pg, f.project.id, provenance).await;
+            let mut return_input = input.clone();
+            return_input["kind"] = json!(kind);
+            return_input["article_number"] = json!(article.to_string().repeat(20));
+            return_input["check_on"] = Value::Null;
+            return_input["receipt_message"] = json!(reply);
+            return_input["document"] = json!(receipt);
+            let (status, saved) = f
+                .request(&f.lawyer, Method::POST, &route, return_input)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{saved:#}");
+            assert!(saved["check_task"].is_null(), "{saved:#}");
+        }
+        assert_eq!(
+            store::tasks::list_for_project(&pg, f.project.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Verify all three states and filters against one provider thread.
+async fn thread_reads_distinguish_duplicate_filed_and_unfiled_messages() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let duplicate = f.inbound("provider-duplicate").await;
+        let filed = f.inbound("provider-filed").await;
+        let unfiled = f.inbound("provider-unfiled").await;
+        assert_eq!(duplicate.conversation_id, filed.conversation_id);
+        assert_eq!(duplicate.conversation_id, unfiled.conversation_id);
+        let duplicate_copy = f
+            .log(
+                "email_inbound",
+                "inbound",
+                "gmail:inbox@example.test:provider-duplicate",
+                "A second filing",
+            )
+            .await;
+        f.log(
+            "email_inbound",
+            "inbound",
+            "gmail:other@example.test:provider-filed",
+            "Different mailbox",
+        )
+        .await;
+        file_inbox_message(&f, duplicate.message_id).await;
+        file_inbox_message(&f, filed.message_id).await;
+        let retired_copy = file_inbox_message(&f, unfiled.message_id).await;
+        communications::retire(f.project.id, retired_copy, f.lawyer.id, "Retired bad copy")
+            .await
+            .unwrap()
+            .unwrap();
+        f.packet("eml:standalone-packet", "Mail job: independent")
+            .await;
+        let pg = PostgresDb::application().await.unwrap();
+        let attachment = seed_receipt(&pg, f.project.id, &unfiled.message_id.to_string()).await;
+        store::inbox::link_message_assets(
+            &f.db,
+            f.project.firm_id.unwrap(),
+            unfiled.message_id,
+            &[store::inbox::IngestAttachment {
+                asset_id: attachment,
+                filename: "receipt.pdf".into(),
+                sha256: model::documents::sha256_hex(attachment.as_bytes()),
+            }],
+        )
+        .await
+        .unwrap();
+        let suffix = "?by_thread=true";
+        let (forbidden, body) = f
+            .request(&f.outsider, Method::GET, suffix, Value::Null)
+            .await;
+        assert_eq!(forbidden, StatusCode::NOT_FOUND, "{body:#}");
+        let (status, body) = f.request(&f.lawyer, Method::GET, suffix, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body:#}");
+        let groups = body.as_array().unwrap();
+        assert!(groups
+            .iter()
+            .any(|group| group["conversation_id"].is_null()));
+        let provider_group = groups
+            .iter()
+            .find(|group| group["conversation_id"] == json!(duplicate.conversation_id))
+            .unwrap();
+        let messages = provider_group["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "{messages:#?}");
+        for (message_id, filing, copies) in [
+            (duplicate.message_id, "duplicate", 2),
+            (filed.message_id, "filed", 1),
+            (unfiled.message_id, "unfiled", 0),
+        ] {
+            let message = messages
+                .iter()
+                .find(|value| value["message_id"] == json!(message_id))
+                .unwrap();
+            assert_eq!(message["filing"], filing, "{message:#}");
+            assert_eq!(message["communications"].as_array().unwrap().len(), copies);
+        }
+        assert!(messages.iter().any(|value| value["communications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|view| view["id"] == json!(duplicate_copy))));
+        let filter =
+            "?by_thread=true&unfiled=true&channel=email_inbound&direction=inbound&attachments=true";
+        let (status, body) = f.request(&f.lawyer, Method::GET, filter, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body:#}");
+        assert_eq!(body.as_array().unwrap().len(), 1);
+        assert_eq!(body[0]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            body[0]["messages"][0]["message_id"],
+            json!(unfiled.message_id)
+        );
+        let (status, body) = f
+            .request(
+                &f.lawyer,
+                Method::GET,
+                "?by_thread=true&unfiled=true&direction=outbound",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body:#}");
+        assert_eq!(body, json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn call_preview_requires_participation_and_explicit_recording_consent() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let lawyer_phone = format!("+1555555{:04}", 100);
+        let client_phone = format!("+1555555{:04}", 101);
+        let suffix = "/call-preview";
+        let input = json!({"person_email": f.client.email});
+        for (actor, code) in [
+            (&f.outsider, StatusCode::NOT_FOUND),
+            (&f.client, StatusCode::FORBIDDEN),
+        ] {
+            let (status, body) = f.request(actor, Method::POST, suffix, input.clone()).await;
+            assert_eq!(status, code, "{body:#}");
+        }
+        let (status, body) = f
+            .request(&f.lawyer, Method::POST, suffix, input.clone())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:#}");
+        assert!(body.to_string().contains("your Person record"), "{body:#}");
+        store::persons::set_phone(&f.db, f.lawyer.id, Some(&lawyer_phone))
+            .await
+            .unwrap();
+        let (status, body) = f
+            .request(&f.lawyer, Method::POST, suffix, input.clone())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:#}");
+        assert!(
+            body.to_string().contains("selected Person has no phone"),
+            "{body:#}"
+        );
+        store::persons::set_phone(&f.db, f.client.id, Some(&client_phone))
+            .await
+            .unwrap();
+
+        for request in [
+            json!({"to": lawyer_phone}),
+            json!({"person_email": f.client.email, "to": lawyer_phone}),
+            json!({"to": client_phone, "record": true}),
+        ] {
+            let (status, body) = f.request(&f.lawyer, Method::POST, suffix, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body:#}");
+        }
+        for email in [f.outsider.email.as_str(), "absent@example.test"] {
+            let (status, body) = f
+                .request(
+                    &f.lawyer,
+                    Method::POST,
+                    suffix,
+                    json!({"person_email": email}),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body:#}");
+        }
+        let (status, preview) = f.request(&f.lawyer, Method::POST, suffix, input).await;
+        assert_eq!(status, StatusCode::OK, "{preview:#}");
+        assert_eq!(
+            preview,
+            json!({
+                "bridge_to_lawyer": lawyer_phone,
+                "destination": client_phone,
+                "state": "preview",
+                "record": false,
+            })
+        );
+        let (status, recorded) = f
+            .request(
+                &f.lawyer,
+                Method::POST,
+                suffix,
+                json!({"to": client_phone, "record": true, "confirm_consent": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{recorded:#}");
+        assert_eq!(recorded["record"], true);
+        assert!(communications::for_project(&f.db, f.project.id)
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}

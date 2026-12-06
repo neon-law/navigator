@@ -255,7 +255,7 @@ async fn inbox_process_plans_dry_then_records_and_writes_the_attachments() {
         "Slack notice notified",
         "Attachments  1 filed as internal documents",
         "Attachments  2 not filed; re-run with --apply --kind <kind> to file them",
-        "No Gmail copy requested; nothing to archive.",
+        "No mailbox copy requested for archive.",
     ] {
         assert!(printed.contains(line), "{line}: {printed}");
     }
