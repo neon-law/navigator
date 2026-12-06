@@ -979,8 +979,32 @@ async fn check_two_brand_portal() {
             StatusCode::OK
         );
     }
+    let attorney_id = lawyer.person_id.unwrap();
+    store::time_entries::create(
+        &PostgresDb::application().await.unwrap(),
+        sibling.id,
+        attorney_id,
+        &store::time_entries::NewTimeEntry {
+            attorney_id,
+            performed_on: chrono::Utc::now().date_naive(),
+            minutes: 60,
+            description: "Review the sample record".into(),
+            activity: None,
+            billable: true,
+            rate_cents_per_hour: 40_000,
+            source: store::time_entries::TimeEntrySource::Manual,
+        },
+    )
+    .await
+    .unwrap();
     let reports_path = webapp::lawyer_dashboard::reports::PATH;
-    for (firm, has_open_matters) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)] {
+    let profitability =
+        scraper::Selector::parse(r#"[role="region"][aria-label="Profitability by matter"]"#)
+            .unwrap();
+    let matter_links = scraper::Selector::parse("tbody a[href]").unwrap();
+    let finances_path = format!("/app/projects/{}/finances", sibling.code);
+    for (firm, has_billing_activity) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)]
+    {
         let response = request(
             invited_host,
             &format!("{reports_path}?firm={firm}"),
@@ -991,20 +1015,15 @@ async fn check_two_brand_portal() {
         assert_eq!(response.status(), StatusCode::OK);
         let page = scraper::Html::parse_document(&response_text(response).await);
         let section = page
-            .select(&scraper::Selector::parse(".card").unwrap())
-            .find(|card| {
-                card.text()
-                    .any(|text| text == "Active matters by Case Stage")
-            })
-            .expect("the reports use the participating lawyer's scoped projects");
+            .select(&profitability)
+            .next()
+            .expect("matter profitability report");
         assert_eq!(
             section
-                .select(&scraper::Selector::parse(".hb-row").unwrap())
-                .count()
-                > 0,
-            has_open_matters
+                .select(&matter_links)
+                .any(|link| link.attr("href") == Some(finances_path.as_str())),
+            has_billing_activity
         );
-        assert!(!section.html().contains("unavailable"));
     }
     for lower_tier in [&client, &clerk] {
         assert_ne!(
