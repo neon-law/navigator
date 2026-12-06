@@ -77,7 +77,6 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
         BrandKey::DeleteYourDebt => Some("pa-S3SbSActjysFwN64GUe6D"),
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
-        BrandKey::Summons => Some("pa-WUB2cKHxULoouY7ALHjwH"),
         // No analytics site is configured for the practice yet; the
         // unconfigured stub id keeps the public brand excluded until it is.
         BrandKey::IepDefenders => Some(UNCONFIGURED_IEP_DEFENDERS_ID),
@@ -424,7 +423,6 @@ mod tests {
             (BrandKey::Abhaya, "abhayaimmigration.com"),
             (BrandKey::GuiebShook, "guiebshook.com"),
             (BrandKey::DeleteYourDebt, "deleteyourdebt.com"),
-            (BrandKey::Summons, "summonsdefense.nyc"),
             (BrandKey::Daybridge, "daybridgedivorce.com"),
         ] {
             assert_eq!(conversion_domain(key), domain, "{key:?}");

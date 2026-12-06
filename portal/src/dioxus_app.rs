@@ -512,14 +512,12 @@ fn page_analytics(
 
 /// Whether this rendered document is a campaign brand's own landing page.
 ///
-/// The Summons Defense and Guieb & Shook homes render their own page root
-/// instead of `PublicShell`, so [`is_public_page`] never matches them. They are
-/// public marketing pages that need page-view analytics, so
+/// The Guieb & Shook home renders its own page root
+/// instead of `PublicShell`, so [`is_public_page`] never matches it. It is a
+/// public marketing page that needs page-view analytics, so
 /// [`page_analytics`] widens to include them.
 fn is_brand_landing_page(html: &str) -> bool {
-    ["summons-page", "guieb-shook-website"]
-        .iter()
-        .any(|root| html.contains(&format!("<div class=\"{root}\"")))
+    html.contains("<div class=\"guieb-shook-website\"")
 }
 
 /// Whether this rendered document is a public page — the surface page-view
@@ -788,9 +786,6 @@ static ABHAYA_HEAD: std::sync::LazyLock<String> =
 static DELETE_YOUR_DEBT_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Public Sans", "public-sans/PublicSans"));
 
-static SUMMONS_HEAD: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| bucket_font_head("Libre Franklin", "libre-franklin/LibreFranklin"));
-
 static DAYBRIDGE_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Source Serif 4", "source-serif-4/SourceSerif4"));
 
@@ -814,7 +809,6 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
         views::brand::BrandKey::Vesta => &VESTA_HEAD,
         views::brand::BrandKey::Abhaya => &ABHAYA_HEAD,
         views::brand::BrandKey::DeleteYourDebt => &DELETE_YOUR_DEBT_HEAD,
-        views::brand::BrandKey::Summons => &SUMMONS_HEAD,
         views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
         views::brand::BrandKey::IepDefenders => &IEP_DEFENDERS_HEAD,
     }
@@ -6552,11 +6546,9 @@ mod tests {
 
     #[test]
     fn campaign_landing_pages_are_counted_but_are_not_public_shells() {
-        for root in ["summons-page", "guieb-shook-website"] {
-            let html = format!(r#"<div class="{root}">"#);
-            assert!(is_brand_landing_page(&html), "{root}");
-            assert!(!is_public_page(&html), "{root}");
-        }
+        let html = r#"<div class="guieb-shook-website">"#;
+        assert!(is_brand_landing_page(html));
+        assert!(!is_public_page(html));
         assert!(!is_brand_landing_page("<div>no shell at all</div>"));
     }
 

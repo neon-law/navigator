@@ -49,17 +49,6 @@ Feature: Public routing on the firm's own host
       | staging-lex-tecnica.neonlaw.com | Lex Tecnica              | Lex Tecnica \| Home                         | A law firm for entrepreneurs, by entrepreneurs. |
       | staging-iep.neonlaw.com         | IEP Defenders            | IEP Defenders \| Home                       | Free special education lawyers defending your child |
 
-  Scenario Outline: A live holding host serves its explicit holding page
-    When a visitor opens / on host "<host>"
-    Then the response status is 200
-    And the page is branded "<brand>"
-    And the response body contains "<title>"
-    And the response body contains "<marker>"
-
-    Examples:
-      | host                       | brand           | title                    | marker                                  |
-      | staging.summonsdefense.nyc | Summons Defense | Summons Defense \| Home  | A city summons. A clear next step.      |
-
   Scenario Outline: The firm's published anonymous surface serves at the root
     # Each is anonymous: a stranger deciding whether to hire a lawyer must not
     # meet a login door.

@@ -2001,7 +2001,6 @@ fn resolve_firm_contact_content(
         BrandKey::DeleteYourDebt
         | BrandKey::Vesta
         | BrandKey::Abhaya
-        | BrandKey::Summons
         | BrandKey::Daybridge
         | BrandKey::IepDefenders => format!(
             "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
@@ -2125,8 +2124,7 @@ pub(crate) fn resolve_firm_home_content(
         | BrandKey::Vesta
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge
-        | BrandKey::Summons => locales::home_for_host(branding, deployment_host),
+        | BrandKey::Daybridge => locales::home_for_host(branding, deployment_host),
     }
 }
 
@@ -2154,7 +2152,6 @@ mod home_page_tests {
                         || content.privacy.is_some()
                         || content.company.is_some()
                         || content.daybridge.is_some()
-                        || content.summons.is_some()
                         || !content.practices.is_empty());
             let holding_design = content
                 .bare
@@ -2170,27 +2167,6 @@ mod home_page_tests {
                 "{} has no designed or Coming Soon home surface",
                 key.as_str()
             );
-        }
-    }
-
-    #[test]
-    fn summons_publishes_the_catalog_and_intake() {
-        let content = resolve_firm_home_content(&views::brand::SUMMONS_BRANDING, None);
-        let copy = content.summons.expect("Summons has a designed home");
-        assert!(content.bare.is_none());
-        assert_eq!(copy.fees[0][1], "$100");
-        assert_eq!(copy.fees[1][1], "$500");
-        assert!(!super::home_lead_capture(&views::brand::SUMMONS_BRANDING)
-            .consent_sentence
-            .is_empty());
-        for href in copy
-            .resources
-            .iter()
-            .map(|link| &link[1])
-            .chain(copy.guides.iter().map(|guide| &guide[4]))
-            .chain(copy.cases.iter().map(|case| &case[3]))
-        {
-            assert!(href.starts_with("https://www.nyc.gov/"), "{href}");
         }
     }
 }

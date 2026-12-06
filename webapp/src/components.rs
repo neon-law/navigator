@@ -732,7 +732,6 @@ mod control_contract {
         ("home/company.rs", 5),
         ("home/privacy.rs", 2),
         ("home/sibling_practice.rs", 1),
-        ("home/summons.rs", 8),
         ("lawyer_project_notations.rs", 2),
         ("letter_detail.rs", 2),
         ("notation_outline.rs", 1),

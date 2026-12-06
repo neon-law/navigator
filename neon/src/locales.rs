@@ -14,7 +14,7 @@ use views::locales::{
     MarketingPageCopy, PackageInstallCopy, PageSkin, Paragraph, PracticeLinkCopy, PracticeMark,
     PricingCardCopy, ProjectNetworkNodeCopy, ProvenanceLedgerRowCopy, ProvenanceMark,
     ProvenancePillarCopy, ProvenanceSectionCopy, ProvenanceStepCopy, ServiceSectionCopy, StepCopy,
-    SummonsCopy, TransactionalCopy, VirtueCopy,
+    TransactionalCopy, VirtueCopy,
 };
 use webapp::components::DayRateBadge;
 use webapp::lead_capture::LeadCaptureCopy;
@@ -89,8 +89,6 @@ const ABHAYA_SERVICES_CATALOG_YAML: &str =
 const DELETE_YOUR_DEBT_HOME_YAML: &str = include_str!("../locales/en/delete-your-debt/home.yaml");
 const DELETE_YOUR_DEBT_SERVICES_YAML: &str =
     include_str!("../locales/en/delete-your-debt/services.yaml");
-const SUMMONS_HOME_YAML: &str = include_str!("../locales/en/summons/home.yaml");
-const SUMMONS_SERVICES_YAML: &str = include_str!("../locales/en/summons/services.yaml");
 const GUIEB_SHOOK_HOME_YAML: &str = include_str!("../locales/en/guieb-shook/home.yaml");
 const DAYBRIDGE_HOME_YAML: &str = include_str!("../locales/en/daybridge/home.yaml");
 const DAYBRIDGE_SERVICES_YAML: &str = include_str!("../locales/en/daybridge/services.yaml");
@@ -133,8 +131,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         }
         (BrandKey::DeleteYourDebt, "home") => Some(DELETE_YOUR_DEBT_HOME_YAML),
         (BrandKey::DeleteYourDebt, "services") => Some(DELETE_YOUR_DEBT_SERVICES_YAML),
-        (BrandKey::Summons, "home") => Some(SUMMONS_HOME_YAML),
-        (BrandKey::Summons, "services") => Some(SUMMONS_SERVICES_YAML),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "services") => {
             Some(include_str!("../locales/en/guieb-shook/services.yaml"))
@@ -1250,36 +1246,6 @@ pub fn home_for_host(
         daybridge: copy
             .daybridge
             .map(|daybridge| daybridge_content(daybridge, deployment_host)),
-        summons: copy.summons.map(summons_content),
-    }
-}
-
-fn summons_content(copy: SummonsCopy) -> webapp::home::SummonsContent {
-    webapp::home::SummonsContent {
-        eyebrow: copy.eyebrow,
-        nav: copy.nav,
-        hero_note: copy.hero_note,
-        fees_heading: copy.fees_heading,
-        fees: copy.fees,
-        fees_note: copy.fees_note,
-        process_heading: copy.process_heading,
-        steps: copy.steps,
-        guides_heading: copy.guides_heading,
-        guides_intro: copy.guides_intro,
-        guides: copy.guides,
-        cases_heading: copy.cases_heading,
-        cases_note: copy.cases_note,
-        cases: copy.cases,
-        resources_heading: copy.resources_heading,
-        resources: copy.resources,
-        intake_heading: copy.intake_heading,
-        intake_body: copy.intake_body,
-        intake_checklist: copy.intake_checklist,
-        intake_note: copy.intake_note,
-        faq_heading: copy.faq_heading,
-        faqs: copy.faqs,
-        footer_note: copy.footer_note,
-        reviewed: copy.reviewed,
     }
 }
 
@@ -1725,7 +1691,7 @@ mod tests {
 
     #[test]
     fn architectural_photos_cover_the_homepages_without_substantive_art() {
-        for key in [BrandKey::Neon, BrandKey::DeleteYourDebt, BrandKey::Summons] {
+        for key in [BrandKey::Neon, BrandKey::DeleteYourDebt] {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             let photo = content.photo.expect("a catalogued photograph");
             assert!(photo.src.contains("img/architecture/"));
@@ -3154,7 +3120,6 @@ mod tests {
         views::brand::BrandKey::Vesta,
         views::brand::BrandKey::Abhaya,
         views::brand::BrandKey::DeleteYourDebt,
-        views::brand::BrandKey::Summons,
     ];
 
     /// Every practice brand loads every catalog it declares. A missing file
@@ -3263,37 +3228,6 @@ mod tests {
             "https://www.pandalawfirm.com/contact/"
         );
         assert!(text.contains("does not guarantee"));
-    }
-
-    /// The Summons catalog must not read as the tribunal it appears before.
-    /// Keep this invariant at the locale boundary: inspect the catalog keys
-    /// and values directly, while route and rendered-page behavior belongs to
-    /// the firm-page and server tests.
-    #[test]
-    fn the_summons_catalog_disclaims_affiliation_with_the_city() {
-        let value = |page: &str, key: &str| {
-            let yaml = catalog_yaml(BrandKey::Summons, page).expect("Summons catalog page");
-            let document: serde_yaml::Value =
-                serde_yaml::from_str(yaml).expect("Summons catalog parses");
-            document[key]
-                .as_str()
-                .unwrap_or_else(|| panic!("Summons {page} catalog key {key:?} is text"))
-                .to_string()
-        };
-
-        let home_lead = home(&views::brand::SUMMONS_BRANDING)
-            .summons
-            .expect("Summons content")
-            .hero_note;
-        assert!(
-            home_lead.contains("not affiliated with the City of New York"),
-            "home.summons.hero_note: {home_lead}"
-        );
-        let services_hero_lead = value("services", "hero_lead");
-        assert!(
-            services_hero_lead.contains("not affiliated with the City of New York"),
-            "services.hero_lead: {services_hero_lead}"
-        );
     }
 
     /// Every public brand says whose practice it is. That disclosure is what

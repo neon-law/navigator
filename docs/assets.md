@@ -309,7 +309,7 @@ verification and orphan-scan contracts.
 | `source-serif-4` | Source Serif 4 | IEP Defenders (display); Daybridge |
 | `mukta` | Mukta | Abhaya Immigration |
 | `public-sans` | Public Sans | DeleteYourDebt.com |
-| `libre-franklin` | Libre Franklin | the summons practice |
+| `libre-franklin` | Libre Franklin | catalog typeface |
 
 Each value is spelled as the bucket directory it publishes to, and the directory holds `<Stem>-Regular.woff2` and
 `<Stem>-Bold.woff2` — the same `<dir>/<stem>` pair `portal::dioxus_app`'s `bucket_font_head` splits, so the operator

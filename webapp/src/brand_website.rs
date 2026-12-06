@@ -43,11 +43,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
-        key: "summons",
-        www: "www.summonsdefense.nyc",
-        live: true,
-    },
-    CompiledSite {
         key: "daybridge",
         www: "www.daybridgedivorce.com",
         live: true,
@@ -150,15 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn summons_lists_its_public_home_page() {
-        let site = BrandWebsite::from_key("summons");
-        assert_eq!(site.production_host, Some("www.summonsdefense.nyc"));
-        assert!(site.live);
-        assert_eq!(site.attached_line(), "summons (www.summonsdefense.nyc)");
-        assert_eq!(site.host_line(), "www.summonsdefense.nyc");
-    }
-
-    #[test]
     fn a_runtime_key_has_no_public_host() {
         let site = BrandWebsite::from_key("acme-brand");
         assert!(site.production_host.is_none());
@@ -190,7 +176,6 @@ mod tests {
                 "vesta",
                 "abhaya",
                 "delete-your-debt",
-                "summons",
                 "daybridge",
                 "guieb-shook",
                 "lex-tecnica",
@@ -205,8 +190,8 @@ mod tests {
     fn attached_lines_join_keys_and_name_an_empty_firm() {
         assert_eq!(attached_lines(&[]), "No house brands attached.");
         assert_eq!(
-            attached_lines(&["neon".to_string(), "summons".to_string()]),
-            "neon (www.neonlaw.com), summons (www.summonsdefense.nyc)"
+            attached_lines(&["neon".to_string(), "daybridge".to_string()]),
+            "neon (www.neonlaw.com), daybridge (www.daybridgedivorce.com)"
         );
     }
 }
