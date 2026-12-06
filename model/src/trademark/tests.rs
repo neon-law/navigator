@@ -396,3 +396,27 @@ fn a_tsdr_import_fills_the_class_rows_and_keeps_project_fields() {
         "importing the same record twice changes nothing"
     );
 }
+
+#[test]
+fn the_gate_applies_the_clock_independent_rules_and_leaves_dates_and_wording_to_check() {
+    let mut application = application();
+    application.classes[0].first_use_in_commerce = Some("2999-01-01".parse().unwrap());
+    application.classes[0].identification = "Free-form wording".into();
+    application.classes[0].id_manual = None;
+    assert!(super::gate_findings(&application).is_empty());
+
+    application.classes[0].specimens[0].platform_seller = Some("Pat Example".into());
+    application.classes.push(application.classes[0].clone());
+    let codes: Vec<_> = super::gate_findings(&application)
+        .iter()
+        .map(|finding| finding.code)
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            Rule::DuplicateClass.code(),
+            Rule::SellerNotOwner.code(),
+            Rule::SellerNotOwner.code()
+        ]
+    );
+}

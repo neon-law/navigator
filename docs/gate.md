@@ -18,9 +18,10 @@ beside it in the directory it was started from; anywhere else it refuses (exit `
 over the files it never read. Run it from the root.
 
 A Project repository's top-level `version:` in `navigator.yaml` selects the exact gate release. When the installed CLI
-is not that published release, it runs the pinned release before checking or fixing content, including under
+is a different published release, it runs the pinned release before checking or fixing content, including under
 `--tracked-files`. It forwards the gate flags, output, and exit status. Local checks therefore use the same rules as the
-pinned CI gate.
+pinned CI gate. A local build names no published release: `navigator --version` prints its version with a `-dev` suffix,
+and it runs the gate itself, saying so, so the change it carries is what the gate tests.
 
 The CLI downloads a missing release from the public Navigator release, verifies its archive checksum and executable
 version, and caches it under `$XDG_CACHE_HOME/navigator/releases/` (or `$HOME/.cache/navigator/releases/`). Later runs
@@ -123,10 +124,15 @@ Nine normal validation passes happen in this order:
    `jurisdiction`, `practice_area`, and `version` (`Y015`); `navigator project skill use` records the pin. Catalog
    resolution is checked separately by `navigator project gate --check` because only the CLI binary carries the catalog.
    A `pages:` block is held to its shape (`Y021`), and each entry's composition to the D-family.
-8. **A consumed mutable-tag pass** walks YAML files and Containerfiles/Dockerfiles for an image or binary reference
+8. **A Trademark Application pass** (rules `TM000`–`TM011`) runs in a Project repository that carries `trademarks/`.
+   Each `trademarks/*.yaml` must read as a [Trademark Application](glossary/trademark-application.md) (`TM000`) and pass
+   the rules that read only the file: required fields, class range and duplicates, specimens and their Pointers,
+   specimen metadata, intent-to-use classes without use, and a seller who is not the owner without a license. Date rules
+   and ID Manual wording stay with `navigator project trademark check`.
+9. **A consumed mutable-tag pass** walks YAML files and Containerfiles/Dockerfiles for an image or binary reference
    pinned to a mutable tag (`latest`, a branch name) rather than a digest or release version, and fails on each one
    found. This has no rule code either.
-9. **A public snapshot pass** (rule `P001`) runs only in a tree that carries `.github/public-snapshot/allowlist.toml`.
+10. **A public snapshot pass** (rule `P001`) runs only in a tree that carries `.github/public-snapshot/allowlist.toml`.
    It reads every file `git ls-files` tracks and refuses credentials, non-reserved email addresses, dialable phone
    numbers, Google Cloud coordinates, secret-bearing files, build output, and embedded image or PDF metadata unless an
    allowlist entry permits the finding. See [`public-snapshot-audit.md`](public-snapshot-audit.md).
@@ -134,7 +140,10 @@ Nine normal validation passes happen in this order:
 The autofix runs inside pass 1 rather than beside it: each file is fixed and then linted, so what pass 1 reports is what
 survived its own fixes. It is the same fix the `navigator-lsp` `source.fixAll` editor action ships.
 
-## The one flag
+## The CI and offline flags
+
+**`--offline`** runs only the offline passes: no ownership preflight and no live Project check. A synthetic Project, or
+one whose host cannot be reached, exits on what the checkout itself proves.
 
 **`--ci`** holds the run to what CI can prove, and it is what every CI job passes.
 
@@ -183,8 +192,8 @@ error: docs/example.md:104 S101: Line is 130 characters (max 120)
 
 ## The error recapitulation
 
-A run that found any error closes with an errors-only block naming every failing line again, after all ten passes have
-printed:
+A run that found any error closes with an errors-only block naming every failing line again, after all eleven passes
+have printed:
 
 ```text
 2 error(s) fail this run:

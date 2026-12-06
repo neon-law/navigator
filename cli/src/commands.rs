@@ -31,7 +31,7 @@ pub const CLI_BUILD_VERSION: &str = env!("NAVIGATOR_CLI_VERSION");
 #[derive(Parser)]
 #[command(
     name = "navigator",
-    version = cli_version(),
+    version = display_version(),
     about = "Navigator CLI, not legal advice.",
     long_about = "Navigator CLI, not legal advice."
 )]
@@ -906,6 +906,23 @@ pub fn cli_version() -> &'static str {
     env!("NAVIGATOR_CLI_VERSION")
 }
 
+/// The version `--version` prints: [`cli_version`], with `-dev` appended
+/// when the build names no published release, so a local build never passes
+/// for the release it was built from.
+#[must_use]
+pub fn display_version() -> &'static str {
+    let published = published_cli_version();
+    if published.is_empty() {
+        Box::leak(dev_version(cli_version()).into_boxed_str())
+    } else {
+        published
+    }
+}
+
+fn dev_version(version: &str) -> String {
+    format!("{version}-dev")
+}
+
 /// The version `navigator github setup`'s `--action-version` pins a reconciled
 /// Project repository's generated gate to by default — [`cli_version`]
 /// narrowed to the sources that name an *actually published* release, never
@@ -1691,6 +1708,11 @@ pub enum ProjectsCmd {
         /// is nothing to pass.
         #[arg(long)]
         ci: bool,
+        /// Run only the offline passes: no ownership preflight and no live
+        /// status check, so a Project with no reachable host exits on what
+        /// the checkout itself proves.
+        #[arg(long, conflicts_with = "check")]
+        offline: bool,
     },
     /// Report this push to `main` to the Project's private Slack channel.
     ///
@@ -4321,8 +4343,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             ..
         } => projects::pinned_gate::dispatch(GateMode::TrackedFiles).await,
         ProjectsCmd::Gate {
-            ci, check, deep, ..
-        } => projects::pinned_gate::dispatch(GateMode::Content { ci, check, deep }).await,
+            ci,
+            check,
+            deep,
+            offline,
+            ..
+        } => {
+            projects::pinned_gate::dispatch(GateMode::Content {
+                ci,
+                check,
+                deep,
+                offline,
+            })
+            .await
+        }
         ProjectsCmd::NotifyMainPush { gate, ci: _ } => {
             match projects::main_push::notify(std::path::Path::new("."), gate).await {
                 Ok(()) => ExitCode::SUCCESS,
@@ -5114,6 +5148,7 @@ pub fn standalone_tree_passes(dir: &std::path::Path) -> std::io::Result<Vec<Gate
     errors.append(&mut document_pointer_pass(dir)?);
     errors.append(&mut document_filename_pass(dir)?);
     errors.extend(project_manifest_pass(dir));
+    errors.append(&mut trademark_pass(dir)?);
     errors.append(&mut mutable_tag_pass(dir)?);
     errors.append(&mut snapshot_audit_pass(dir)?);
     Ok(errors)
@@ -5228,6 +5263,69 @@ pub fn snapshot_audit_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateErr
     println!(
         "Audited {} tracked file(s) for the public snapshot, found {} error(s)",
         audit.files_scanned,
+        errors.len()
+    );
+    Ok(errors)
+}
+
+/// `TM` — every Trademark Application under a Project's `trademarks/` reads
+/// as an application and passes the clock-independent rules
+/// ([`model::trademark::gate_findings`]). Date and ID Manual findings stay
+/// with `navigator project trademark check`.
+pub fn trademark_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+    use model::trademark;
+    let folder = dir.join(trademark::DIRECTORY);
+    if !is_project_repository(dir) || !folder.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&folder)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "yaml" || extension == "yml")
+        })
+        .collect();
+    files.sort();
+    let mut errors = Vec::new();
+    for path in &files {
+        let relative = format!(
+            "{}/{}",
+            trademark::DIRECTORY,
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let raw = std::fs::read_to_string(path)?;
+        let findings = match trademark::parse_yaml(&raw) {
+            Ok(application) => trademark::gate_findings(&application)
+                .into_iter()
+                .map(|finding| {
+                    (
+                        1,
+                        finding.code,
+                        format!("{}: {}", finding.location, finding.message),
+                    )
+                })
+                .collect(),
+            Err(error) => vec![(
+                error.location().map_or(1, |at| at.line()),
+                trademark::UNREADABLE_CODE,
+                format!("not a Trademark Application: {error}"),
+            )],
+        };
+        for (line, code, message) in findings {
+            print_violation(&relative, line, code, &message);
+            errors.push(GateError::new(
+                format!("{relative}:{line}"),
+                Some(code),
+                message,
+            ));
+        }
+    }
+    println!(
+        "Validated {} trademark application(s), found {} error(s)",
+        files.len(),
         errors.len()
     );
     Ok(errors)
@@ -5490,7 +5588,8 @@ pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
 /// and, once it has built, the origin pass reading `dist/` — is `verify`'s
 /// job; running it again here from a checkout that `documents` never builds
 /// is both redundant and, for the origin pass specifically, impossible.
-pub async fn run_gate(ci: bool, check: bool, deep: bool) -> ExitCode {
+#[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
+pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitCode {
     // ENG-951: refuse first, before any manifest, layout, or live check runs.
     if let Some(refusal) = projects::gate::ci_flag_refusal(ci, std::env::var("CI").ok().as_deref())
     {
@@ -5510,14 +5609,16 @@ pub async fn run_gate(ci: bool, check: bool, deep: bool) -> ExitCode {
         return run_document_check_gate(dir, ci, deep).await;
     }
 
-    let ownership = projects::gate::ownership_preflight(dir, ci).await;
-    if ownership != ExitCode::SUCCESS {
-        return ownership;
+    if !offline {
+        let ownership = projects::gate::ownership_preflight(dir, ci).await;
+        if ownership != ExitCode::SUCCESS {
+            return ownership;
+        }
     }
 
-    let offline = run_repository_gate(dir, ci, ci);
-    if offline != ExitCode::SUCCESS || !is_project_repository(dir) {
-        return offline;
+    let outcome = run_repository_gate(dir, ci, ci);
+    if offline || outcome != ExitCode::SUCCESS || !is_project_repository(dir) {
+        return outcome;
     }
     eprintln!("navigator project gate: live project status");
     projects::gate::live_status(dir, ci).await
@@ -7518,5 +7619,13 @@ mod gate_helpers_tests {
             panic!("github setup");
         };
         assert_eq!(run_github(action), ExitCode::from(2));
+    }
+}
+
+#[cfg(test)]
+mod display_version_tests {
+    #[test]
+    fn a_build_without_a_published_release_names_itself_dev() {
+        assert_eq!(super::dev_version("26.12.5"), "26.12.5-dev");
     }
 }

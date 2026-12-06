@@ -261,6 +261,24 @@ impl Rule {
         )
     }
 
+    /// Whether `navigator project gate` applies the rule. The gate holds the
+    /// rules that read only the file: never the clock, and never the ID
+    /// Manual copy, which differs from machine to machine.
+    #[must_use]
+    pub const fn in_gate(self) -> bool {
+        matches!(
+            self,
+            Self::MissingField
+                | Self::ClassOutOfRange
+                | Self::DuplicateClass
+                | Self::SpecimenRequired
+                | Self::SpecimenSourceRequired
+                | Self::SellerNotOwner
+                | Self::IntentToUseCarriesUse
+                | Self::SpecimenNotPointer
+        )
+    }
+
     /// The stable code a finding prints.
     #[must_use]
     pub const fn code(self) -> &'static str {
@@ -405,6 +423,20 @@ pub fn merge_tsdr(
 pub fn parse_yaml(raw: &str) -> Result<TrademarkApplication, serde_yaml::Error> {
     serde_yaml::from_str(raw)
 }
+
+/// The findings `navigator project gate` reports for `application`.
+#[must_use]
+pub fn gate_findings(application: &TrademarkApplication) -> Vec<Finding> {
+    check(application, &[], NaiveDate::MAX)
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule.in_gate())
+        .collect()
+}
+
+/// The stable code for a trademark file the gate cannot read as an
+/// application.
+pub const UNREADABLE_CODE: &str = "TM000";
 
 /// Check `application` as of `today` against `manual`.
 #[must_use]

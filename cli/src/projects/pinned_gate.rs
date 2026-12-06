@@ -14,14 +14,24 @@ const DELEGATED_RELEASE: &str = "NAVIGATOR_PINNED_GATE_DELEGATED";
 /// The mutually exclusive gate modes admitted by the command parser.
 pub enum GateMode {
     TrackedFiles,
-    Content { ci: bool, check: bool, deep: bool },
+    Content {
+        ci: bool,
+        check: bool,
+        deep: bool,
+        offline: bool,
+    },
 }
 
 /// Select the manifest's release for every gate mode before any content pass.
 pub async fn dispatch(mode: GateMode) -> ExitCode {
-    let (ci, check, deep, tracked_files) = match mode {
-        GateMode::TrackedFiles => (false, false, false, true),
-        GateMode::Content { ci, check, deep } => (ci, check, deep, false),
+    let (ci, check, deep, offline, tracked_files) = match mode {
+        GateMode::TrackedFiles => (false, false, false, false, true),
+        GateMode::Content {
+            ci,
+            check,
+            deep,
+            offline,
+        } => (ci, check, deep, offline, false),
     };
     let root = match crate::gate_root() {
         Ok(root) => root,
@@ -42,6 +52,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         (ci, "--ci"),
         (check, "--check"),
         (deep, "--deep"),
+        (offline, "--offline"),
         (tracked_files, "--tracked-files"),
     ]
     .into_iter()
@@ -50,7 +61,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
     match run(&root, crate::published_cli_version(), &arguments).await {
         Ok(Some(outcome)) => outcome,
         Ok(None) if tracked_files => crate::run_tracked_files_gate(),
-        Ok(None) => crate::run_gate(ci, check, deep).await,
+        Ok(None) => crate::run_gate(ci, check, deep, offline).await,
         Err(error) => {
             eprintln!("navigator: pinned Project gate is unavailable: {error:#}");
             ExitCode::from(2)
@@ -80,6 +91,15 @@ async fn run(root: &Path, running_release: &str, arguments: &[&str]) -> Result<O
         ));
     }
     if pin == running_release {
+        return Ok(None);
+    }
+    // A local build names no published release. It runs the gate itself, so
+    // the change it carries is what the gate tests.
+    if running_release.is_empty() {
+        eprintln!(
+            "navigator: local build {} runs the gate in place of pinned release {pin}",
+            crate::display_version()
+        );
         return Ok(None);
     }
     // A version-shaped Cargo fallback is not proof of a published release.
