@@ -147,6 +147,40 @@ pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason:
     )
 }
 
+#[derive(serde::Serialize)]
+pub struct MailingProof {
+    pub article_number: String,
+    pub mailed_on: chrono::NaiveDate,
+    pub check_on: Option<chrono::NaiveDate>,
+    pub kind: String,
+    pub receipt_message: Uuid,
+    pub document: Uuid,
+}
+
+pub async fn record_mailing_proof(
+    host: Option<&str>,
+    project: Option<&str>,
+    packet: Uuid,
+    proof: MailingProof,
+) -> ExitCode {
+    finish(
+        async {
+            let (base, token, project) = coordinates(host, project).await?;
+            call(
+                reqwest::Client::new()
+                    .post(format!(
+                        "{base}/app/api/projects/{project}/communications/{packet}/mailing-proof"
+                    ))
+                    .bearer_auth(token)
+                    .json(&proof),
+                "record mailing proof",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
 /// What `navigator project communication create` logs.
 #[derive(Debug, Clone, Default)]
 pub struct NewCommunication {
