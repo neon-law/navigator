@@ -125,6 +125,20 @@ pub struct NotationPreviewContent {
     pub firm_legal_name: Option<String>,
 }
 
+impl NotationPreviewContent {
+    pub(crate) fn interactive_source(&self) -> String {
+        if self.frontmatter.is_empty() {
+            self.stage_html.clone()
+        } else {
+            format!(
+                "---\n{}\n---\n{}",
+                self.frontmatter.trim_end(),
+                self.stage_html
+            )
+        }
+    }
+}
+
 /// Whether a notation is shown in the published catalog or a local author
 /// preview.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
@@ -255,6 +269,7 @@ pub fn NotationPreviewPage(
     #[cfg(target_arch = "wasm32")]
     let title = rsx! {};
     let description = format!("A preview of the Firm's {}.", content.title);
+    let interactive_source = content.interactive_source();
     let document = rsx! {
         {title}
         document::Meta { name: "description", content: "{description}" }
@@ -321,14 +336,14 @@ pub fn NotationPreviewPage(
                 if !content.demo_questions.is_empty() {
                     QuestionnaireDemo {
                         questions: content.demo_questions.clone(),
-                        template_html: content.stage_html.clone(),
+                        template_html: interactive_source.clone(),
                         firm_legal_name: content.firm_legal_name.clone(),
                         pdf_action: download.then(|| pdf_href(&content.slug)),
                     }
                 } else {
                     Accordion { title: "Body".to_string(),
                         div {
-                            dangerous_inner_html: "{render_live_template(&content.stage_html, &content.demo_questions, &std::collections::BTreeMap::new(), content.firm_legal_name.as_deref())}"
+                            dangerous_inner_html: "{render_live_template(&interactive_source, &content.demo_questions, &std::collections::BTreeMap::new(), content.firm_legal_name.as_deref())}"
                         }
                     }
                 }

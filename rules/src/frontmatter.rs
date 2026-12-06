@@ -27,76 +27,7 @@ pub fn extract(contents: &str) -> Option<&str> {
     split(contents).map(|(frontmatter, _)| frontmatter)
 }
 
-/// Both halves of a document with leading frontmatter: the raw YAML,
-/// and the Markdown body that follows the closing `---`.
-///
-/// This is the one delimiter implementation in the workspace that
-/// callers should reach for. [`extract`] is a thin wrapper over it, so
-/// widening the line-ending handling here widens it everywhere rather
-/// than in one caller at a time — which is how a dozen independent
-/// hand-rolled copies of this parser came to disagree about CRLF.
-///
-/// Returns `None` when either marker is absent. An empty frontmatter
-/// block (`---` immediately followed by `---`) is `Some(("", body))`,
-/// not `None`: the block is present, it just declares nothing.
-///
-/// Accepts both LF and CRLF. The body slice is returned verbatim and so
-/// may retain interior `\r`; a caller that content-addresses or hashes
-/// it wants to normalise first, or the same document will hash
-/// differently depending on which checkout produced it.
-#[must_use]
-pub fn split(contents: &str) -> Option<(&str, &str)> {
-    let after_open = contents
-        .strip_prefix("---\n")
-        .or_else(|| contents.strip_prefix("---\r\n"))?;
-
-    // Empty frontmatter: closer immediately follows the opener.
-    if let Some(body) = after_open
-        .strip_prefix("---\n")
-        .or_else(|| after_open.strip_prefix("---\r\n"))
-    {
-        return Some(("", body));
-    }
-    if after_open == "---" || after_open == "---\r" {
-        return Some(("", ""));
-    }
-
-    if let Some((end, delim_len)) = find_closer(after_open) {
-        return Some((&after_open[..end], &after_open[end + delim_len..]));
-    }
-
-    // Closer at EOF without a trailing newline, so no body follows.
-    let frontmatter = after_open
-        .strip_suffix("\r\n---")
-        .or_else(|| after_open.strip_suffix("\n---"))?;
-    Some((frontmatter, ""))
-}
-
-/// Byte offset of the closing `---` delimiter line within the text
-/// following the opener, paired with that delimiter's own length so the
-/// caller can slice the body starting after it.
-///
-/// Takes the earlier of the two matches so a file with mixed endings
-/// closes at the first delimiter rather than the first *LF* delimiter.
-/// `"\n---\n"` cannot match inside `"\r\n---\r\n"`, so the two probes
-/// never overlap on one delimiter and the earlier offset is always a
-/// genuine closer.
-fn find_closer(after_open: &str) -> Option<(usize, usize)> {
-    const LF: &str = "\n---\n";
-    const CRLF: &str = "\r\n---\r\n";
-    match (after_open.find(LF), after_open.find(CRLF)) {
-        (Some(lf), Some(crlf)) => {
-            if lf <= crlf {
-                Some((lf, LF.len()))
-            } else {
-                Some((crlf, CRLF.len()))
-            }
-        }
-        (Some(lf), None) => Some((lf, LF.len())),
-        (None, Some(crlf)) => Some((crlf, CRLF.len())),
-        (None, None) => None,
-    }
-}
+pub use forms::notation::split_frontmatter as split;
 
 /// Yields `(line_number, line)` for every line of `contents` that
 /// is *outside* the YAML frontmatter and *outside* fenced code

@@ -3117,11 +3117,26 @@ fn lint_project_template(
         }
     };
     let filename = path.file_name().map_or_else(PathBuf::new, PathBuf::from);
+    let composed = match super::firm_workspace::compose_project_draft(path, &contents) {
+        Ok(composed) => composed,
+        Err(error) => {
+            errors.push(Finding::at(path, format!("N132: {error:#}")));
+            return;
+        }
+    };
     let source = rules::SourceFile {
         path: filename,
         contents: contents.clone(),
     };
-    for violation in rules.iter().flat_map(|rule| rule.lint(&source)) {
+    let expanded = composed.map(|contents| rules::SourceFile {
+        path: source.path.clone(),
+        contents,
+    });
+    let expanded = expanded.as_ref().unwrap_or(&source);
+    for violation in rules
+        .iter()
+        .flat_map(|rule| rule.lint(rules::source_for_rule(rule.code(), &source, expanded)))
+    {
         let finding = Finding::at(path, format!("{}: {}", violation.code, violation.message));
         if rules::severity_for_code(violation.code) == rules::Severity::Error {
             errors.push(finding);

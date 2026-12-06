@@ -3463,7 +3463,6 @@ fn typst_body_with_letterhead(
     format: &pdf::OutputFormat,
     letterhead: &pdf::Letterhead,
 ) -> String {
-    let body = rules::frontmatter::split(body).map_or(body, |(_, body)| body);
     format!(
         "{}{}",
         format.preamble(letterhead),

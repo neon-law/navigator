@@ -45,7 +45,7 @@ pub fn filled_body(
     answers: &BTreeMap<String, String>,
     firm_legal_name: Option<&str>,
 ) -> String {
-    let (frontmatter, body) = rules::frontmatter::split(source).unwrap_or(("", source));
+    let frontmatter = rules::frontmatter::extract(source).unwrap_or_default();
     let mut context = answers.clone();
     for (code, value) in answers {
         // A Person, Entity, or Project answer is the record's name.
@@ -67,7 +67,7 @@ pub fn filled_body(
         boxes.iter().map(String::as_str),
     );
     word::paper::mark_signing_lines(&forms::notation::fill_with_display(
-        body, &context, &display,
+        source, &context, &display,
     ))
 }
 

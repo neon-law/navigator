@@ -226,7 +226,9 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         Section::AssertionPanel => SectionView::AssertionPanel(Vec::new()),
         Section::SourcePagePanel => SectionView::SourcePagePanel(Vec::new()),
         Section::MetricStrip => SectionView::MetricStrip(Vec::new()),
-        Section::WorkstreamCards => SectionView::WorkstreamCards(Vec::new()),
+        Section::WorkstreamCards => {
+            SectionView::WorkstreamCards(lawyer_only(cx, |cx| cx.notations.workstreams.clone()))
+        }
         Section::DecisionQueue => SectionView::DecisionQueue(cx.notations.decisions.clone()),
         Section::WhatsAppTimeline => SectionView::WhatsAppTimeline(cx.whatsapp_timeline.clone()),
         Section::DocumentBody => SectionView::DocumentBody(cx.page_draft.clone()),
@@ -298,7 +300,7 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 17] = [
+    const UNLOADED: [&str; 16] = [
         "ActivityLog",
         "AssertionPanel",
         "ClaimCards",
@@ -315,7 +317,6 @@ mod tests {
         "RuleClocks",
         "SourcePagePanel",
         "Stepper",
-        "WorkstreamCards",
     ];
 
     /// Every `Section::X => SectionView::X(Vec::new())` arm of `load`.
@@ -341,6 +342,30 @@ mod tests {
             UNLOADED,
             "a section now loads data (or a new one loads none): update UNLOADED"
         );
+    }
+
+    #[test]
+    fn workstreams_from_project_drafts_are_lawyer_only() {
+        use super::{load, LoadContext, PageLens, Section, SectionRow, SectionView};
+
+        let row = SectionRow {
+            label: "Sample answer".into(),
+            status: "Draft".into(),
+            ..SectionRow::default()
+        };
+        for (lens, expected) in [
+            (PageLens::Lawyer, vec![row.clone()]),
+            (PageLens::Client, Vec::new()),
+            (PageLens::Clerk, Vec::new()),
+        ] {
+            let mut context = LoadContext::empty(lens);
+            context.notations.workstreams = vec![row.clone()];
+            let SectionView::WorkstreamCards(rows) = load(Section::WorkstreamCards, &context)
+            else {
+                panic!("expected workstream cards");
+            };
+            assert_eq!(rows, expected);
+        }
     }
 }
 
