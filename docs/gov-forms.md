@@ -175,7 +175,8 @@ the official blank PDFs. Use the Project workflow or local CLI to answer the que
 Run `navigator form wa-plan` to list the statewide pattern forms for the selected requests. Options add the parenting
 plan, immediate or temporary orders, a hearing notice, or the GR 34 financial attachment. Supply the verified county,
 filing provider, and any applicable fee with `--county`, `--filing-provider`, and `--filing-fee-cents`. A fee-waiver
-request does not set the fee.
+request does not set the fee. The plan identifies FL All Family 001 and, when selected, PO 003 under
+`confidential_forms` so the filer can verify the county's restricted channel for them.
 
 Use separate private Answers files for FL All Family 001 and the GR 34 statement. Record the actual residence status,
 keep a lawyer-approved office care-of address in the mailing box, and explain unavailable facts about the other party in
@@ -184,7 +185,8 @@ asset and whether the applicant can access it. Leave unconfirmed amounts blank a
 
 After rendering, run `navigator form check <code> --answers-file <private-answers> --pdf <review-pdf>`. The command
 identifies outstanding Answers or verifies the review copy's page count, official field names, and confirmed Answers.
-Review the remaining printed boxes before signature or filing.
+Pass `--new-case` for an opening packet that has no clerk-assigned case number yet. Review the remaining printed boxes
+before signature or filing.
 
 ## Field Maps and Manifests
 

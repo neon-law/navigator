@@ -98,9 +98,30 @@ Almost every system excludes bench copies, protection orders, often ex parte pap
 - District courts are separate systems; this skill is superior court only.
 - The agent never registers, signs in, or clicks Submit; it drafts the registration and fills fields for the lawyer.
 
+## Prepare a new dissolution with an immediate order request
+
+1. Confirm venue and the Clerk's case-initiation channel. Ask which route receives the motion, proposed order, and
+   judicial working copies. These may be separate from the filing envelope. Confirm the fee lines for the requested
+   relief or fee waiver with the Clerk or the portal's fee preview.
+2. Run `navigator form wa-plan --immediate-order` with the confirmed county and provider. Assemble the domestic cover
+   sheet, summons, petition, and the applicable immediate-order forms. Prepare the signed supporting declaration and
+   exhibits separately. Counsel confirms whether the requested notice treatment requires a separate certificate. Check
+   the [Washington Courts immediate-order forms][immediate-order] and the county's instructions to confirm the list.
+3. Render private review PDFs. Run `navigator form check` with `--new-case`, `--answers-file`, and `--pdf`. Leave the
+   case number blank until the Clerk assigns it. Route FL All Family 001 and PO 003 separately from public and service
+   copies. Verify their Clerk channel and restricted access before upload. See the [Confidential Information form][cif]
+   and the [immediate-order forms][immediate-order].
+4. At the lawyer's direction, fill the county's new-case fields through the review screen. Show the lawyer the case
+   type, code, PDF and access setting on each row, plus the fee preview. The lawyer authorizes and submits the envelope.
+5. Verify acceptance against the clerk's notice and stamped copies. Record the case number and receipt in Navigator.
+   File the stamped copies through the Project's document path, and verify service and hearing deadlines. Preserve the
+   restricted originals in approved storage.
+
 ## Writing a new county skill
 
 When a matter lands in a county, write `<county>-county-wa-efiling` from that county's Clerk page, using the Clark and
 Benton skills as the shape, and record any new account in the Firm's companion skill.
 
 [tyler]: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>
+[immediate-order]: <https://www.courts.wa.gov/forms/?fa=forms.contribute&formID=14>
+[cif]: <https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20001%20Confidential%20Info%20Form_2026_01.pdf>
