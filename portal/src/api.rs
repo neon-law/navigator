@@ -3018,23 +3018,28 @@ async fn connect_project_mirror(
     state: &ApiState,
     firm_id: Uuid,
 ) -> Result<cloud::ForgejoForge, MirrorIssue> {
+    project_mirror_client(&state.application_store, firm_id, |key| {
+        std::env::var(key).ok()
+    })
+    .await
+}
+
+async fn project_mirror_client(
+    store: &store::application_store::ApplicationStore,
+    firm_id: Uuid,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<cloud::ForgejoForge, MirrorIssue> {
     use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
-    let root = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
-        .ok()
+    let root = lookup(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
         .filter(|root| !root.trim().is_empty())
         .ok_or_else(MirrorIssue::root_configuration)?;
-    store::project_surfaces::forgejo_for_firm(
-        &state.application_store,
-        Some(firm_id),
-        &cloud::NoRuntimeKms,
-        |key| {
-            if key == NAVIGATOR_FORGEJO_ROOT_URL_ENV {
-                Some(root.clone())
-            } else {
-                std::env::var(key).ok()
-            }
-        },
-    )
+    store::project_surfaces::forgejo_for_firm(store, Some(firm_id), &cloud::NoRuntimeKms, |key| {
+        if key == NAVIGATOR_FORGEJO_ROOT_URL_ENV {
+            Some(root.clone())
+        } else {
+            lookup(key)
+        }
+    })
     .await
     .map_err(MirrorIssue::from_surface)
 }
@@ -13552,6 +13557,54 @@ mod tests {
         ));
         assert_eq!(invalid.code, "workload_identity_unusable");
         assert!(invalid.remedy.contains("binding"));
+    }
+
+    #[tokio::test]
+    async fn project_mirror_reads_only_the_owning_firms_projected_identity() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+        use cloud::forgejo_organization::FORGEJO_IDENTITY_DIR;
+        use store::test_support::{seed_firm_with_new_brand, with_native_application_fixture};
+
+        with_native_application_fixture(|db, _| async move {
+            let (owner, _) = seed_firm_with_new_brand(&db, "mirror-owner").await;
+            let (other, _) = seed_firm_with_new_brand(&db, "mirror-other").await;
+            let origin = "https://forge.example.test";
+            let mount = tempfile::tempdir().unwrap();
+            let dir = mount.path().join(owner.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let now = chrono::Utc::now().timestamp();
+            let claims = serde_json::json!({
+                "iss": "fixture", "sub": "fixture-workload", "aud": "forge-test",
+                "iat": now, "exp": now + 600
+            });
+            let token = format!(
+                "fixture.{}.fixture",
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            let binding = serde_json::json!({
+                "origin": origin, "issuer": "fixture", "subject": "fixture-workload",
+                "audience": "forge-test"
+            });
+            std::fs::write(dir.join("token"), token).unwrap();
+            std::fs::write(dir.join("binding.json"), binding.to_string()).unwrap();
+            let settings = |key: &str| match key {
+                NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(origin.to_string()),
+                FORGEJO_IDENTITY_DIR => Some(mount.path().display().to_string()),
+                _ => None,
+            };
+            let client = super::project_mirror_client(&db, owner, settings)
+                .await
+                .unwrap();
+            let firm = store::firms::find_by_id(&db, owner).await.unwrap().unwrap();
+            assert_eq!(client.owner(), firm.slug);
+            let error = super::project_mirror_client(&db, other, settings)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "workload_identity_unusable");
+        })
+        .await;
     }
 
     #[tokio::test]

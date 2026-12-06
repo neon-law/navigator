@@ -13,10 +13,13 @@ directory. An explicit workspace `--dir` overrides the setting. Check the instal
    before promoting a release candidate to production.
 2. Run `navigator sync --bump <release> --dry-run`. Use `--staging-project <checkout>` if the workspace contains several
    staging checkouts or the synthetic staging checkout lives outside it. Repeat `--exclude <checkout-name>` for
-   repositories the operator excludes. Complete the login commands the preview names.
-3. Run the same command without `--dry-run`. The command verifies the staging archive, lands the staging review,
-   prepares and lands protected fleet reviews, follows exact-commit deployment, and reads back mirror refs. A request
-   for drafts uses `--draft` and requires a verified staging review for that release.
+   repositories the operator excludes. The preview checks Navigator sessions and lists each Forgejo host whose check is
+   deferred. A null `ready` means the preview found the site sessions ready and the Forgejo checks are pending.
+3. Run the same command without `--dry-run`. An interactive terminal renews required Navigator sessions one host at a
+   time before checking Forgejo. In unattended runs, complete the reported site logins first. The command verifies the
+   staging archive, lands the staging review, prepares and lands protected fleet reviews, follows exact-commit
+   deployment, and reads back mirror refs. A request for drafts uses `--draft` and requires a verified staging review
+   for that release.
 4. Use the report to address the repositories still held, then run the same command with the same exclusions. The
    private release ledger retains signed heads, reviews, merge commits, deployment runs, and mirror results. Preserve
    operator changes in local checkouts. Review live document pointer findings and their visibility before publishing any

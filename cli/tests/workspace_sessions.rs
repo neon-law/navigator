@@ -86,6 +86,15 @@ impl Workspace {
         } else {
             command.args(["sync", "--host", &self.primary.uri()]);
         }
+        self.spawn_command(command, dry_run, interactive)
+    }
+
+    fn spawn_command(
+        &self,
+        mut command: Command,
+        dry_run: bool,
+        interactive: bool,
+    ) -> (Child, Option<std::os::fd::OwnedFd>) {
         command.arg("--dir").arg(self.root());
         if dry_run {
             command.arg("--dry-run");
@@ -214,6 +223,90 @@ async fn interactive_workspace_commands_renew_a_shared_host_once_before_work() {
         let saved = credentials::load(&workspace.temp.path().join("credentials.json")).unwrap();
         assert_eq!(saved.get(&workspace.primary.uri()).unwrap().token, TOKEN);
     }
+}
+
+#[tokio::test]
+async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
+    let workspace = Workspace::new().await;
+    let file = workspace.temp.path().join("credentials.json");
+    let mut saved = credentials::load(&file).unwrap();
+    for host in [workspace.other.uri(), credentials::base_url(STAGING)] {
+        saved.set(host, credential(chrono::Utc::now().timestamp() + 7200));
+    }
+    credentials::save(&file, &saved).unwrap();
+    let canary = workspace.root().join("canary");
+    workspace.manifest("canary", STAGING);
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example.test/firm/canary.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&canary)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let helper_log = workspace.temp.path().join("git-helper.log");
+    let spawn = |dry_run, interactive| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_navigator"));
+        cmd.args([
+            "sync",
+            "--bump",
+            env!("CARGO_PKG_VERSION"),
+            "--staging-project",
+        ])
+        .arg(&canary)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            r#"!echo called >> "$TEST_HELPER_LOG" #"#,
+        )
+        .env("TEST_HELPER_LOG", &helper_log);
+        workspace.spawn_command(cmd, dry_run, interactive)
+    };
+    for (dry_run, interactive) in [(false, false), (true, true), (false, true)] {
+        let (child, _terminal) = spawn(dry_run, interactive);
+        if !dry_run && interactive {
+            workspace.callback(("error", "access_denied")).await;
+        }
+        let output = finish(child).await;
+        assert!(!output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ready"], false);
+        assert!(report["sessions"][workspace.primary.uri()]["login"].is_string());
+        assert_eq!(
+            report["forgejo_sessions"]["https://forge.example.test"]["status"],
+            "not_checked"
+        );
+        assert!(!helper_log.exists());
+    }
+    saved.set(
+        workspace.primary.uri(),
+        credential(chrono::Utc::now().timestamp() + 7200),
+    );
+    credentials::save(&file, &saved).unwrap();
+    let (child, _terminal) = spawn(true, true);
+    let preview = finish(child).await;
+    assert!(preview.status.success());
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&preview.stdout).unwrap()["ready"].is_null()
+    );
+    assert!(!helper_log.exists());
+    let (child, _terminal) = spawn(false, false);
+    assert!(!finish(child).await.status.success());
+    assert_eq!(
+        std::fs::read_to_string(helper_log).unwrap().lines().count(),
+        1
+    );
 }
 
 #[tokio::test]
