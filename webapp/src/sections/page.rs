@@ -538,6 +538,7 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         slug: slug.clone(),
         draft: page.draft.clone(),
         document_on_page: sections.contains(&rules::dashboard::Section::NotationDocument),
+        workstreams_on_page: sections.contains(&rules::dashboard::Section::WorkstreamCards),
         invoice_on_page: sections.contains(&rules::dashboard::Section::Invoice),
         side: side_filter(&query),
         discovery: super::discovery::discovery_filter(&query),
@@ -715,6 +716,7 @@ struct PageAddress {
     /// The page shows `notation_document` on this lens, so checklist steps
     /// link to their paragraphs.
     document_on_page: bool,
+    workstreams_on_page: bool,
     invoice_on_page: bool,
     discovery: super::DiscoveryFilter,
     /// The signed-in Person, whom firm work product is read as.
@@ -849,6 +851,7 @@ async fn load_context(
             draft: address.draft.as_deref(),
             lens,
             document_on_page: address.document_on_page,
+            workstreams_on_page: address.workstreams_on_page,
         },
     )
     .await
