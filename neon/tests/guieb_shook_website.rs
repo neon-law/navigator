@@ -95,6 +95,7 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
             .await
             .unwrap();
         let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains(" | PPP</title>"), "{domain}");
         assert!(body.contains("Purchasing power parity (PPP)"), "{domain}");
     }
     assert_eq!(get(host, "/ppp").await.unwrap().status(), 404);

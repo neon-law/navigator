@@ -1210,6 +1210,7 @@ fn title_segment(segment: &str) -> String {
             "gc" => "GC".to_string(),
             "id" => "ID".to_string(),
             "irs" => "IRS".to_string(),
+            "ppp" => "PPP".to_string(),
             "llc" => "LLC".to_string(),
             "mcp" => "MCP".to_string(),
             "oidc" => "OIDC".to_string(),
