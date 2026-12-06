@@ -380,6 +380,109 @@ async fn template_source_persists_and_reads_a_pinned_version_without_source() {
 }
 
 #[tokio::test]
+async fn project_drafts_pin_only_the_owning_firms_clause_versions() {
+    let Some(pg) = database().await else {
+        return;
+    };
+    let (firm, project, other, other_project) = scope_fixture(&pg).await;
+    sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
+        .bind(other)
+        .bind(other_project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let firm_slug: String = sqlx::query_scalar("SELECT slug FROM firm WHERE id=$1")
+        .bind(firm)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    let other_slug: String = sqlx::query_scalar("SELECT slug FROM firm WHERE id=$1")
+        .bind(other)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let repo = repos::RepoStore::new(directory.path());
+    let author = repos::Author {
+        name: "Sample Reviewer",
+        email: "reviewer@example.test",
+    };
+    repo.commit_as_code(
+        &crate::firm_library::repository_name(&firm_slug),
+        author,
+        "Add a synthetic Clause",
+        &[(
+            "clauses/library.yaml",
+            b"firm_example@1:\n  kind: onboarding\n  body: Synthetic scope wording.\n",
+        )],
+    )
+    .unwrap();
+    repo.commit_as_code(
+        &crate::firm_library::repository_name(&other_slug),
+        author,
+        "Add a separate Firm Library",
+        &[("clauses/library.yaml", b"{}\n")],
+    )
+    .unwrap();
+    let source = include_str!("../../../templates/notations/neon_law/onboarding__letter.md")
+        .replacen(
+            "clauses:\n",
+            "clauses:\n  example: {source: firm_example@1}\n",
+            1,
+        )
+        .replacen(
+            "Dear {{person__client.name}}:\n",
+            "Dear {{person__client.name}}:\n\n{{> example}}\n",
+            1,
+        );
+    for project in [project, other_project] {
+        let code: String = sqlx::query_scalar("SELECT code FROM project WHERE id=$1")
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        repo.commit_as_code(
+            &code,
+            author,
+            "Publish sample Draft",
+            &[("drafts/onboarding__letter.md", source.as_bytes())],
+        )
+        .unwrap();
+    }
+    let unavailable = crate::application_store::ApplicationStore::uninitialized();
+    let (_dir, storage) = storage().await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let saved = crate::template_source::persist_from_repo(
+            &unavailable,
+            &storage,
+            &repo,
+            project,
+            "onboarding__letter",
+        )
+        .await
+        .unwrap();
+        let body = templates::body(&unavailable, &storage, &saved.template)
+            .await
+            .unwrap();
+        assert!(body.contains("Synthetic scope wording."));
+        assert!(rules::clauses::pinned_sources(&body).contains(&"firm_example@1".to_string()));
+
+        let denied = crate::template_source::persist_from_repo(
+            &unavailable,
+            &storage,
+            &repo,
+            other_project,
+            "onboarding__letter",
+        )
+        .await
+        .unwrap_err();
+        assert!(denied.to_string().contains("blocking rule violation"));
+    })
+    .await;
+    pg.pool().close().await;
+}
+
+#[tokio::test]
 async fn every_changed_spec_field_appends_and_whitespace_kind_is_normalized() {
     let Some(pg) = database().await else {
         return;

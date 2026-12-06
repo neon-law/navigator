@@ -246,12 +246,13 @@ pub use workflow_steps::{
 };
 
 pub use engine::{
-    blocking_violations, blocking_violations_without_checkout, canonical_question_codes,
-    classify_source, code_uniqueness_violations, lint_pages, lint_source_classified,
-    navigator_classified_rules, navigator_classified_rules_with_codes, navigator_default_rules,
-    navigator_default_rules_with_codes, navigator_event_rules, navigator_markdown_only_rules,
-    navigator_pages_rules, service_template_violations, ClassifiedRuleEngine, DefaultFileFilter,
-    DocumentKind, FileFilter, LintReport, RuleEngine, CHECKOUT_ONLY_RULE_CODES,
+    blocking_violations, blocking_violations_with_expansion, blocking_violations_without_checkout,
+    canonical_question_codes, classify_source, code_uniqueness_violations, lint_pages,
+    lint_source_classified, navigator_classified_rules, navigator_classified_rules_with_codes,
+    navigator_default_rules, navigator_default_rules_with_codes, navigator_event_rules,
+    navigator_markdown_only_rules, navigator_pages_rules, service_template_violations,
+    source_for_rule, ClassifiedRuleEngine, DefaultFileFilter, DocumentKind, FileFilter, LintReport,
+    RuleEngine, CHECKOUT_ONLY_RULE_CODES,
 };
 
 use std::ops::Range;

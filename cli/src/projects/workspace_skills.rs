@@ -32,6 +32,8 @@ pub const WORKSPACE_AGENTS: &str = include_str!("workspace_agents.md");
 const OWNED_MARKER: &str = "<!-- navigator: workspace AGENTS.md.";
 /// Where each Firm's rules repository is checked out, one folder per Firm slug.
 pub const FIRM_DIRECTORY: &str = ".firm";
+/// Separate Firm Library checkouts when the Firm has a distinct rules repository.
+pub(super) const FIRM_LIBRARY_DIRECTORY: &str = ".firm-library";
 /// The names sync wrote under `.agents/skills/`, one per line: `skill:<name>`
 /// for a generic skill and `firm:<slug>` for a Firm namespace. A name not
 /// listed is local and never removed.
@@ -698,6 +700,7 @@ struct FirmRulesSource {
     id: Option<uuid::Uuid>,
     url: Option<String>,
     library: bool,
+    library_url: Option<String>,
 }
 
 impl FirmLibrary {
@@ -711,7 +714,20 @@ impl FirmLibrary {
             id: self.firm_id,
             url,
             library,
+            library_url: self.repository_url.clone(),
         }
+    }
+}
+
+impl FirmRulesSource {
+    fn separate_library(&self) -> Option<Self> {
+        let url = self.library_url.as_ref()?;
+        (self.url.as_ref() != Some(url)).then(|| Self {
+            id: self.id,
+            url: Some(url.clone()),
+            library: true,
+            library_url: Some(url.clone()),
+        })
     }
 }
 
@@ -838,6 +854,16 @@ pub(super) async fn sync_selected(
         .collect();
     let firm_root = root.join(FIRM_DIRECTORY);
     let available = sync_libraries(&firm_root, &libraries, dry_run, &mut report).await;
+    let separate_libraries = libraries
+        .iter()
+        .filter_map(|(slug, source)| {
+            source
+                .separate_library()
+                .map(|library| (slug.clone(), library))
+        })
+        .collect();
+    let library_root = root.join(FIRM_LIBRARY_DIRECTORY);
+    let _ = sync_libraries(&library_root, &separate_libraries, dry_run, &mut report).await;
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         !project_firms.contains_key(&checkout.code)
@@ -848,6 +874,14 @@ pub(super) async fn sync_selected(
     });
     if selected.is_none() && every_host_read && !unresolved_id {
         remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
+        remove_unused_libraries(
+            &library_root,
+            &separate_libraries,
+            &named_firms,
+            dry_run,
+            &mut report,
+        )
+        .await;
     }
 
     project_firms.retain(|code, slug| {
@@ -1111,6 +1145,7 @@ async fn remove_unused_libraries(
     let Ok(entries) = std::fs::read_dir(firm_root) else {
         return;
     };
+    let directory = firm_root.file_name().unwrap_or_default().to_string_lossy();
     for entry in entries.flatten() {
         let slug = entry.file_name().to_string_lossy().into_owned();
         if slug.starts_with('.')
@@ -1124,18 +1159,18 @@ async fn remove_unused_libraries(
             super::watch::command(&entry.path(), "jj", &["diff", "--summary", "-r", "@"]).await;
         if !edits.is_ok_and(|edits| edits.trim().is_empty()) {
             report.notes.push(format!(
-                "{FIRM_DIRECTORY}/{slug} backs no checkout but has local edits; left in place"
+                "{directory}/{slug} backs no checkout but has local edits; left in place"
             ));
             continue;
         }
         report.changes.push(format!(
-            "remove {FIRM_DIRECTORY}/{slug}: no checkout uses this Firm"
+            "remove {directory}/{slug}: no checkout uses this Firm"
         ));
         if !dry_run {
             if let Err(error) = std::fs::remove_dir_all(entry.path()) {
                 report
                     .missing
-                    .push(format!("remove {FIRM_DIRECTORY}/{slug}: {error}"));
+                    .push(format!("remove {directory}/{slug}: {error}"));
             }
         }
     }
@@ -1144,6 +1179,27 @@ async fn remove_unused_libraries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distinct_rules_binding_does_not_replace_the_clause_library() {
+        let library = "https://forge.example.test/sample/library.git";
+        let workspace = "https://forge.example.test/sample/workspace.git";
+        let mut firm = FirmLibrary {
+            firm_id: None,
+            slug: "sample".into(),
+            repository_url: Some(library.into()),
+            rules_repository_url: RulesBinding::Configured(workspace.into()),
+        };
+        let source = firm.source();
+        assert_eq!(source.url.as_deref(), Some(workspace));
+        assert_eq!(
+            source.separate_library().unwrap().url.as_deref(),
+            Some(library)
+        );
+
+        firm.rules_repository_url = RulesBinding::Missing;
+        assert!(firm.source().separate_library().is_none());
+    }
 
     #[test]
     fn workspace_prefers_its_environment_without_merging_distinct_firm_identities() {

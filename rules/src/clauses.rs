@@ -137,7 +137,10 @@ pub fn show(source: &str) -> Result<String, String> {
     serde_yaml::to_string(clause).map_err(|error| error.to_string())
 }
 
-fn selections(doc: &Value) -> Result<BTreeMap<String, (Reference, Clause)>, String> {
+fn selections(
+    doc: &Value,
+    firm_library: &[LibraryClause],
+) -> Result<BTreeMap<String, (Reference, Clause)>, String> {
     let references = references(doc)?;
     if references.is_empty() {
         return Ok(BTreeMap::new());
@@ -155,9 +158,25 @@ fn selections(doc: &Value) -> Result<BTreeMap<String, (Reference, Clause)>, Stri
             ));
         }
         // Several aliases may select the same pinned source.
-        let clause = library
-            .get(&reference.source)
-            .cloned()
+        let firm_clause = firm_library
+            .iter()
+            .find(|clause| format!("{}@{}", clause.code, clause.version) == reference.source);
+        if firm_clause.is_some_and(|clause| clause.code == ENGAGEMENT_ARBITRATION) {
+            return Err(
+                "the canonical engagement arbitration Clause must come from the bundled library"
+                    .into(),
+            );
+        }
+        let clause = firm_clause
+            .map(|clause| Clause {
+                kind: clause.kind.clone(),
+                retired_at: clause.retired_at,
+                inputs: clause.inputs.clone(),
+                heading: clause.heading.clone(),
+                aliases: clause.aliases.clone(),
+                body: clause.body.clone(),
+            })
+            .or_else(|| library.get(&reference.source).cloned())
             .ok_or_else(|| format!("unknown Clause version `{}`", reference.source))?;
         if clause.retired_at.is_some() {
             return Err(format!(
@@ -232,7 +251,13 @@ fn selections(doc: &Value) -> Result<BTreeMap<String, (Reference, Clause)>, Stri
 /// # Errors
 /// Returns an invalid reference, binding, or questionnaire error.
 pub fn merge_questions(doc: &mut Value) -> Result<(), String> {
-    let selected = selections(doc)?;
+    merge_selected_questions(doc, &selections(doc, &[])?)
+}
+
+fn merge_selected_questions(
+    doc: &mut Value,
+    selected: &BTreeMap<String, (Reference, Clause)>,
+) -> Result<(), String> {
     if selected.is_empty() {
         return Ok(());
     }
@@ -299,6 +324,15 @@ pub fn merge_questions(doc: &mut Value) -> Result<(), String> {
 /// # Errors
 /// Returns malformed references, unknown versions, or missing input bindings.
 pub fn compile(markdown: &str) -> Result<String, String> {
+    compile_for_firm(markdown, &[])
+}
+
+/// Compose a Draft using the library of its verified owning Firm, followed by
+/// the bundled library. The caller supplies that Firm's parsed versions.
+///
+/// # Errors
+/// Returns malformed references, unknown versions, or missing input bindings.
+pub fn compile_for_firm(markdown: &str, firm_library: &[LibraryClause]) -> Result<String, String> {
     let Some((yaml, body)) = crate::frontmatter::split(markdown) else {
         return if markdown.contains("{{>") {
             Err("Clause references require frontmatter".into())
@@ -310,7 +344,15 @@ pub fn compile(markdown: &str) -> Result<String, String> {
     if doc.get("clauses").is_none() && !body.contains("{{>") {
         return Ok(markdown.to_string());
     }
-    let selected = selections(&doc)?;
+    if !firm_library.is_empty() {
+        if let Some(error) = reserved_heading_violations(markdown, firm_library)
+            .into_iter()
+            .next()
+        {
+            return Err(error);
+        }
+    }
+    let selected = selections(&doc, firm_library)?;
     if !selected.is_empty() && doc.get("questionnaire").is_none() {
         return Err("Clauses require a questionnaire".into());
     }
@@ -337,7 +379,8 @@ pub fn compile(markdown: &str) -> Result<String, String> {
     if used.len() != selected.len() {
         return Err("every declared Clause must be referenced in the body".into());
     }
-    crate::questionnaire::normalize_value(&mut doc)?;
+    crate::questionnaire::normalize_fields(&mut doc)?;
+    merge_selected_questions(&mut doc, &selected)?;
     if let Some(root) = doc.as_mapping_mut() {
         if let Some(references) = root.remove(Value::String("clauses".into())) {
             root.insert(Value::String("clause_sources".into()), references);
@@ -566,7 +609,7 @@ fn check_reserved_headings(clauses: &[LibraryClause]) -> Result<(), String> {
 /// Why an authored template misuses a reserved heading, one message per
 /// offending heading, or empty. Compiled snapshots — which carry
 /// `clause_sources:` and expanded wording — are never re-checked.
-fn reserved_heading_violations(markdown: &str) -> Vec<String> {
+fn reserved_heading_violations(markdown: &str, firm_library: &[LibraryClause]) -> Vec<String> {
     let Some((yaml, body)) = crate::frontmatter::split(markdown) else {
         return Vec::new();
     };
@@ -576,9 +619,13 @@ fn reserved_heading_violations(markdown: &str) -> Vec<String> {
     if doc.get("clause_sources").is_some() {
         return Vec::new();
     }
-    let Ok(library) = library_clauses() else {
+    let Ok(mut library) = library_clauses() else {
         return Vec::new();
     };
+    library.extend_from_slice(firm_library);
+    if let Err(error) = check_reserved_headings(&library) {
+        return vec![error];
+    }
     let reserved = library
         .iter()
         .flat_map(|clause| {
@@ -635,6 +682,7 @@ pub struct ClauseReferences {
     /// engagement-arbitration requirement. `Default` is the unwaived rule,
     /// what every non-gate caller gets.
     engagement_executed: bool,
+    firm_library: Vec<LibraryClause>,
 }
 
 impl ClauseReferences {
@@ -644,7 +692,15 @@ impl ClauseReferences {
     pub const fn executed(engagement_executed: bool) -> Self {
         Self {
             engagement_executed,
+            firm_library: Vec::new(),
         }
+    }
+
+    /// Validate references using the versions from the Draft's owning Firm.
+    #[must_use]
+    pub fn with_firm_library(mut self, library: Vec<LibraryClause>) -> Self {
+        self.firm_library = library;
+        self
     }
 }
 
@@ -665,7 +721,7 @@ impl crate::Rule for ClauseReferences {
                 message,
             }];
         }
-        let reserved = reserved_heading_violations(&file.contents);
+        let reserved = reserved_heading_violations(&file.contents, &self.firm_library);
         if !reserved.is_empty() {
             return reserved
                 .into_iter()
@@ -678,7 +734,7 @@ impl crate::Rule for ClauseReferences {
                 })
                 .collect();
         }
-        let compiled = match compile(&file.contents) {
+        let compiled = match compile_for_firm(&file.contents, &self.firm_library) {
             Ok(compiled) => compiled,
             Err(message) => {
                 return vec![crate::Violation {
@@ -719,6 +775,47 @@ impl crate::Rule for ClauseReferences {
 mod tests {
     use super::compile;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_firm_clause_is_composed_only_with_the_supplied_firm_library() {
+        let library =
+            super::parse_library("firm_example@1:\n  kind: letter\n  body: Firm-only wording.\n")
+                .unwrap();
+        let draft = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: firm_example@1}\n---\n{{> example}}\n";
+        assert!(compile(draft)
+            .unwrap_err()
+            .contains("unknown Clause version"));
+
+        let composed = super::compile_for_firm(draft, &library).unwrap();
+        assert!(composed.contains("Firm-only wording."));
+        assert_eq!(super::pinned_sources(&composed), ["firm_example@1"]);
+        assert_eq!(compile(&composed).unwrap(), composed);
+        assert!(!super::catalog().unwrap().contains_key("firm_example@1"));
+    }
+
+    #[test]
+    fn a_firm_pin_takes_precedence_when_both_libraries_have_that_version() {
+        let library = super::parse_library(
+            "engagement_technology@1:\n  kind: letter\n  body: Firm technology wording.\n",
+        )
+        .unwrap();
+        let draft = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: engagement_technology@1}\n---\n{{> example}}\n";
+        assert!(compile(draft).unwrap_err().contains("requires kind"));
+        assert!(super::compile_for_firm(draft, &library)
+            .unwrap()
+            .contains("Firm technology wording."));
+    }
+
+    #[test]
+    fn a_firm_clause_cannot_replace_the_required_engagement_arbitration() {
+        let library = super::parse_library(
+            "engagement_arbitration@1:\n  kind: onboarding\n  body: Replacement wording.\n",
+        )
+        .unwrap();
+        let draft = "---\nkind: onboarding\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: engagement_arbitration@1}\n---\n{{> example}}\n";
+        let result = super::compile_for_firm(draft, &library).unwrap_err();
+        assert!(result.contains("must come from the bundled library"));
+    }
 
     #[test]
     fn onboarding_advisories_match_plan_and_technology_without_matching_word_fragments() {

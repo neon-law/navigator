@@ -30,6 +30,14 @@ use serde_yaml::{Mapping, Value};
 /// `validate_routes`) refuses unreachable questions, cycles, and
 /// uncovered choices when the frontmatter is assembled.
 pub fn normalize_value(doc: &mut Value) -> Result<(), String> {
+    normalize_fields(doc)?;
+    if doc.get("questionnaire").is_some() {
+        crate::clauses::merge_questions(doc)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_fields(doc: &mut Value) -> Result<(), String> {
     let Some(questionnaire) = doc.get("questionnaire").cloned() else {
         return Ok(());
     };
@@ -85,7 +93,6 @@ pub fn normalize_value(doc: &mut Value) -> Result<(), String> {
             Value::Sequence(boxes.into_iter().map(Value::String).collect()),
         );
     }
-    crate::clauses::merge_questions(doc)?;
     Ok(())
 }
 
