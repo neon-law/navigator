@@ -10,7 +10,8 @@ retainer by committing to this repository, without a change to Navigator.
 
 The repository holds:
 
-- Optional private Legal Plan configuration files, applied explicitly with [the Legal Plan import](../legal-plans.md).
+- Optional private Legal Plan configuration files — filing rules and the plan's negotiated rates — applied explicitly
+  with [the Legal Plan import](../legal-plans.md). Rates never leave the library and the Firm's database.
 - `drafts/*.md` — [Drafts](draft.md) in exactly the Project repository format, validated by the same rules.
 - `library.yaml` — a closed manifest. `retainer: <code>` names the [Template](template.md) every new matter of the Firm
   opens on: a Draft in the library, or a shared-catalog code. Its `kind` must open a matter. An unknown key is refused.

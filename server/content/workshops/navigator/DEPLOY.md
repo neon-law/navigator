@@ -1957,6 +1957,22 @@ plan's benefits, rather than a client invoice with a different address. Verify t
 service, fee schedule, and required submission channel. Bill uncovered work separately only under the applicable
 approval and fee agreement. Keep the same service from appearing in both a plan claim and a direct client invoice.
 
+### Keep plan rates in the Firm Library
+
+Each Firm keeps one private YAML file per Legal Plan in its `<firm-slug>/library` repository: filing rules and a
+`fee_schedule` of dated rates per benefit, matter type, and state. An Owner or Firm Admin applies it:
+
+```bash
+navigator legal-plans --firm <firm> configure --file <private-yaml> --dry-run
+navigator legal-plans --firm <firm> configure --file <private-yaml>
+```
+
+---
+
+Negotiated plan rates are Firm data. Keep them out of this public repository, Project repositories, and every public
+page. The import is versioned like filing rules: an identical retry is a no-op, a rate change takes a new effective
+date, and conflicting amounts on one date are refused. Lawyers see the rates in effect on a plan matter's Finances tab.
+
 ### Prepare and review the bill
 
 - Check service dates, Time Entries, Project Costs, and agreed amounts against the matter record.

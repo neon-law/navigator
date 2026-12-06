@@ -23,7 +23,7 @@
 //! the CEO digest reads. See `docs/glossary/legal-plan.md` and
 //! `docs/glossary/plan-fee-schedule.md`.
 use chrono::{DateTime, NaiveDate, Utc};
-pub use model::plan_benefit::PlanBenefitTerms;
+pub use model::plan_benefit::{PlanBenefitTerms, PlanCapShape};
 use model::plan_filing::{FilingRule, PlanBillingConfiguration};
 use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, PgConnection, Row};
@@ -43,6 +43,8 @@ pub enum LegalPlanError {
     Exists,
     #[error("the filing rule already exists on that effective date with different terms")]
     FilingRuleConflict,
+    #[error("the fee schedule row already exists on that effective date with different amounts")]
+    FeeScheduleConflict,
     #[error("database operation failed")]
     Database(#[from] sqlx::Error),
 }
@@ -368,12 +370,65 @@ pub async fn configure(
     for rule in &input.filing_rules {
         record_filing_rule(&mut tx, plan, rule).await?;
     }
+    for row in &input.fee_schedule {
+        let row = NewPlanFeeSchedule {
+            firm_id,
+            legal_plan_id: plan,
+            matter_type: PlanMatterType::parse(&row.matter_type)
+                .map_err(|_| LegalPlanError::Invalid("matter_type"))?,
+            state: row.state.clone(),
+            covered_benefit: row.covered_benefit.clone(),
+            plan_fee_cents: row.plan_fee_cents,
+            supplemental_hourly_cents: row.supplemental_hourly_cents,
+            supplemental_flat_cents: row.supplemental_flat_cents,
+            effective_on: row.effective_on,
+        };
+        record_fee_schedule(&mut tx, &row).await?;
+    }
     if dry_run {
         tx.rollback().await?;
     } else {
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// Add one imported fee row. An identical row on the same date is a retry;
+/// different amounts on that date need a new `effective_on`.
+async fn record_fee_schedule(
+    connection: &mut PgConnection,
+    row: &NewPlanFeeSchedule,
+) -> Result<(), LegalPlanError> {
+    row.validate()?;
+    let existing: Option<(i32, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT plan_fee_cents,supplemental_hourly_cents,supplemental_flat_cents \
+         FROM plan_fee_schedule WHERE legal_plan_id=$1 AND matter_type=$2 AND state=$3 \
+         AND covered_benefit=$4 AND effective_on=$5 LIMIT 1",
+    )
+    .bind(row.legal_plan_id)
+    .bind(row.matter_type.as_str())
+    .bind(&row.state)
+    .bind(row.covered_benefit.trim())
+    .bind(row.effective_on)
+    .fetch_optional(&mut *connection)
+    .await?;
+    match existing {
+        Some(amounts)
+            if amounts
+                == (
+                    row.plan_fee_cents,
+                    row.supplemental_hourly_cents,
+                    row.supplemental_flat_cents,
+                ) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(LegalPlanError::FeeScheduleConflict),
+        None => {
+            insert_fee_schedule(connection, row).await?;
+            Ok(())
+        }
+    }
 }
 
 async fn update_plan_metadata(
@@ -571,8 +626,6 @@ pub(crate) async fn project_benefit_terms_on(
 /// The carrier's maximum for a verified hourly benefit with a recorded plan rate.
 #[must_use]
 pub fn verified_hourly_ceiling(terms: &PlanBenefitTerms) -> Option<i64> {
-    use model::plan_benefit::PlanCapShape;
-
     if terms.cap_shape != PlanCapShape::HourlyCap {
         return None;
     }
@@ -708,7 +761,18 @@ pub async fn add_fee_schedule(
     if !in_firm {
         return Err(LegalPlanError::PlanNotInFirm);
     }
-    let id: Uuid = sqlx::query_scalar(
+    let mut connection = pg.pool().acquire().await?;
+    let id = insert_fee_schedule(&mut connection, input).await?;
+    fee_schedule(pg, input.firm_id, id)
+        .await?
+        .ok_or(LegalPlanError::NotFound)
+}
+
+async fn insert_fee_schedule(
+    connection: &mut PgConnection,
+    input: &NewPlanFeeSchedule,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
         "INSERT INTO plan_fee_schedule \
          (firm_id,legal_plan_id,matter_type,state,covered_benefit,plan_fee_cents, \
           supplemental_hourly_cents,supplemental_flat_cents,effective_on) \
@@ -723,11 +787,38 @@ pub async fn add_fee_schedule(
     .bind(input.supplemental_hourly_cents)
     .bind(input.supplemental_flat_cents)
     .bind(input.effective_on)
-    .fetch_one(&pg.0)
-    .await?;
-    fee_schedule(pg, input.firm_id, id)
-        .await?
-        .ok_or(LegalPlanError::NotFound)
+    .fetch_one(connection)
+    .await
+}
+
+/// Every fee the plan charges on `on`: the latest row effective on or before
+/// that date for each matter type, state, and covered benefit. Reads stay
+/// inside the Firm's own rows.
+///
+/// # Errors
+///
+/// [`LegalPlanError::Database`] on a database failure.
+pub async fn current_fees(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    legal_plan_id: Uuid,
+    on: NaiveDate,
+) -> Result<Vec<PlanFeeSchedule>, LegalPlanError> {
+    sqlx::query(
+        "SELECT DISTINCT ON (matter_type,state,covered_benefit) \
+         id,firm_id,legal_plan_id,matter_type,state,covered_benefit,plan_fee_cents, \
+         supplemental_hourly_cents,supplemental_flat_cents,effective_on,inserted_at \
+         FROM plan_fee_schedule WHERE firm_id=$1 AND legal_plan_id=$2 AND effective_on<=$3 \
+         ORDER BY matter_type,state,covered_benefit,effective_on DESC,inserted_at DESC,id DESC",
+    )
+    .bind(firm_id)
+    .bind(legal_plan_id)
+    .bind(on)
+    .fetch_all(&pg.0)
+    .await?
+    .iter()
+    .map(schedule_from_row)
+    .collect()
 }
 
 /// The plan's fee history for one matter type and state, oldest effective
@@ -1055,6 +1146,7 @@ mod tests {
                 turnaround_sla_days: None,
                 reporting_requirements: None,
                 filing_rules: vec![initial_rule.clone()],
+                fee_schedule: Vec::new(),
             };
 
             configure(&pg, first, &config, true).await.unwrap();
@@ -1118,6 +1210,83 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none());
+        }
+
+        #[tokio::test]
+        async fn plan_configuration_imports_its_dated_fee_schedule() {
+            use super::super::{configure, current_fees, PlanBillingConfiguration};
+            use model::plan_filing::FeeScheduleEntry;
+
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let first = firm(&pg).await;
+            let second = firm(&pg).await;
+            let letter = FeeScheduleEntry {
+                matter_type: "letter".into(),
+                state: "ny".into(),
+                covered_benefit: "Demand letter".into(),
+                effective_on: day(1, 1),
+                plan_fee_cents: 15_000,
+                supplemental_hourly_cents: Some(20_000),
+                supplemental_flat_cents: None,
+            };
+            let mut config = PlanBillingConfiguration {
+                name: "Sample Plan".into(),
+                contact: None,
+                portal: None,
+                acceptance_sla_hours: None,
+                turnaround_sla_days: None,
+                reporting_requirements: None,
+                filing_rules: Vec::new(),
+                fee_schedule: vec![letter.clone()],
+            };
+            configure(&pg, first, &config, true).await.unwrap();
+            assert!(list(&pg, first).await.unwrap().is_empty());
+
+            configure(&pg, first, &config, false).await.unwrap();
+            configure(&pg, first, &config, false).await.unwrap();
+            let plan = list(&pg, first).await.unwrap()[0].id;
+            let history = fee_history(&pg, first, plan, PlanMatterType::Letter, "ny")
+                .await
+                .unwrap();
+            assert_eq!(history.len(), 1, "an identical retry adds no row");
+
+            let raise = FeeScheduleEntry {
+                effective_on: day(3, 1),
+                plan_fee_cents: 17_500,
+                ..letter.clone()
+            };
+            config.fee_schedule = vec![letter.clone(), raise];
+            configure(&pg, first, &config, false).await.unwrap();
+            let before = current_fees(&pg, first, plan, day(2, 1)).await.unwrap();
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].plan_fee_cents, 15_000);
+            let after = current_fees(&pg, first, plan, day(3, 1)).await.unwrap();
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].plan_fee_cents, 17_500);
+            assert!(current_fees(&pg, second, plan, day(3, 1))
+                .await
+                .unwrap()
+                .is_empty());
+
+            config.fee_schedule = vec![FeeScheduleEntry {
+                plan_fee_cents: 1,
+                ..letter.clone()
+            }];
+            assert!(matches!(
+                configure(&pg, first, &config, false).await,
+                Err(LegalPlanError::FeeScheduleConflict)
+            ));
+            config.fee_schedule = vec![FeeScheduleEntry {
+                matter_type: "not_a_type".into(),
+                ..letter
+            }];
+            assert!(matches!(
+                configure(&pg, first, &config, false).await,
+                Err(LegalPlanError::Invalid("matter_type"))
+            ));
         }
 
         #[tokio::test]

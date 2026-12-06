@@ -20,6 +20,55 @@ use serde::{Deserialize, Serialize};
 use crate::components::{Badge, BadgeTone, Empty, Field, FormCard, Heading};
 use crate::portal_project_detail::TrustView;
 
+/// The plan, this matter's verified terms, and the plan's fees in effect today. The fee schedule is
+/// narrowed to the matter's Plan Matter Type and onboarding state when the Project records them.
+#[cfg(feature = "server")]
+async fn legal_plan_view(
+    pg: &store::postgres::PostgresDb,
+    firm: uuid::Uuid,
+    plan: uuid::Uuid,
+    project: &store::projects::Project,
+) -> Result<LegalPlanView, store::legal_plans::LegalPlanError> {
+    use store::legal_plans;
+    let name = legal_plans::find(pg, firm, plan)
+        .await?
+        .map_or_else(|| "Legal Plan".to_owned(), |plan| plan.name);
+    let label = match &project.plan_case_number {
+        Some(case) => format!("{name} · case {case}"),
+        None => name,
+    };
+    let mut rates: Vec<String> = legal_plans::project_benefit_terms(pg, firm, project.id)
+        .await?
+        .map(|terms| terms_line(&terms))
+        .into_iter()
+        .collect();
+    let today = chrono::Utc::now().date_naive();
+    for fee in legal_plans::current_fees(pg, firm, plan, today).await? {
+        let matter_type = fee.matter_type.as_str();
+        if project
+            .plan_matter_type
+            .as_deref()
+            .is_some_and(|wanted| wanted != matter_type)
+            || project
+                .onboarding_jurisdiction
+                .as_deref()
+                .is_some_and(|state| !state.eq_ignore_ascii_case(&fee.state))
+        {
+            continue;
+        }
+        rates.push(fee_line(
+            &fee.covered_benefit,
+            matter_type,
+            &fee.state,
+            fee.plan_fee_cents,
+            fee.supplemental_hourly_cents,
+            fee.supplemental_flat_cents,
+            &fee.effective_on.to_string(),
+        ));
+    }
+    Ok(LegalPlanView { label, rates })
+}
+
 #[cfg(feature = "server")]
 pub(crate) async fn read_claims(
     application_store: &store::application_store::ApplicationStore,
@@ -28,7 +77,7 @@ pub(crate) async fn read_claims(
     viewer: store::access::MatterViewer,
     role: store::persons::Role,
     person: Option<uuid::Uuid>,
-) -> Result<(Option<String>, Vec<PlanClaimRow>), ServerFnError> {
+) -> Result<(Option<LegalPlanView>, Vec<PlanClaimRow>), ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use crate::portal_project_detail::format_usd;
     use store::firm_capability::FirmCapability;
@@ -45,16 +94,11 @@ pub(crate) async fn read_claims(
         return Ok((None, Vec::new()));
     }
     let legal_plan = match project.legal_plan_id {
-        Some(plan) => {
-            let name = store::legal_plans::find(pg, firm, plan)
+        Some(plan) => Some(
+            legal_plan_view(pg, firm, plan, project)
                 .await
-                .map_err(server_error)?
-                .map_or_else(|| "Legal Plan".to_owned(), |plan| plan.name);
-            Some(match &project.plan_case_number {
-                Some(case) => format!("{name} · case {case}"),
-                None => name,
-            })
-        }
+                .map_err(server_error)?,
+        ),
         None => None,
     };
     let mut connection = pg.pool().acquire().await.map_err(server_error)?;
@@ -120,6 +164,60 @@ pub struct TimeEntryRow {
     /// The stored word: `unbilled`, `reserved`, `invoiced`, or `written_off`
     /// (`store::time_entries::BillingStatus::as_str`).
     pub billing_status: String,
+}
+
+/// The matter's Legal Plan as the lawyer's Fee structure shows it: the plan and case number, then
+/// the verified terms for this matter and the plan's current fee schedule, one line each. Firm-side
+/// only; a client view never receives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegalPlanView {
+    pub label: String,
+    pub rates: Vec<String>,
+}
+
+#[cfg(any(feature = "server", test))]
+fn terms_line(terms: &store::legal_plans::PlanBenefitTerms) -> String {
+    use crate::portal_project_detail::format_usd;
+    let money = |cents: Option<i32>| cents.map(|cents| format_usd(i64::from(cents)));
+    let mut parts = vec![terms.cap_shape.as_str().replace('_', " ")];
+    parts.extend(
+        terms
+            .cap_minutes
+            .map(|minutes| format!("cap {minutes} min")),
+    );
+    parts.extend(money(terms.cap_cents).map(|cap| format!("cap {cap}")));
+    parts.extend(money(terms.contested_cap_cents).map(|cap| format!("contested cap {cap}")));
+    parts.extend(money(terms.plan_rate_cents_per_hour).map(|rate| format!("plan rate {rate}/hr")));
+    parts.extend(
+        money(terms.paralegal_rate_cents_per_hour).map(|rate| format!("paralegal {rate}/hr")),
+    );
+    parts.extend(
+        money(terms.member_rate_cents_per_hour).map(|rate| format!("member pays {rate}/hr")),
+    );
+    format!("Verified for this matter: {}", parts.join(" · "))
+}
+
+#[cfg(any(feature = "server", test))]
+fn fee_line(
+    benefit: &str,
+    matter_type: &str,
+    state: &str,
+    plan_fee_cents: i32,
+    hourly_cents: Option<i32>,
+    flat_cents: Option<i32>,
+    since: &str,
+) -> String {
+    use crate::portal_project_detail::format_usd;
+    let money = |cents: i32| format_usd(i64::from(cents));
+    let mut parts = vec![format!(
+        "{benefit} ({matter_type}, {}): plan pays {}",
+        state.to_uppercase(),
+        money(plan_fee_cents)
+    )];
+    parts.extend(hourly_cents.map(|cents| format!("beyond the benefit {}/hr", money(cents))));
+    parts.extend(flat_cents.map(|cents| format!("beyond the benefit {} flat", money(cents))));
+    parts.push(format!("since {since}"));
+    parts.join(" · ")
 }
 
 /// A Legal Plan Claim snapshot, including the Time Entries used to measure its work.
@@ -743,9 +841,9 @@ pub fn BillingTab(
     timer: Option<TimerView>,
     entries: Vec<TimeEntryRow>,
     #[props(default)] claims: Vec<PlanClaimRow>,
-    /// The linked Legal Plan as "<plan> · case <number>"; `None` when the matter has no Legal Plan.
+    /// The linked Legal Plan and its rates; `None` when the matter has no Legal Plan.
     #[props(default)]
-    legal_plan: Option<String>,
+    legal_plan: Option<LegalPlanView>,
     #[props(default)] annotations: Vec<AnnotationRow>,
     fees: FeeStructureView,
     invoices: Vec<InvoiceRow>,
@@ -824,7 +922,14 @@ pub fn BillingTab(
             section { id: "fee-structure", class: "lawyer-detail__subsection matter-billing-fees",
                 h3 { "Fee structure" }
                 if let Some(plan) = legal_plan {
-                    p { class: "matter-billing-basis", "Billed through a Legal Plan: " strong { "{plan}" } "." }
+                    p { class: "matter-billing-basis", "Billed through a Legal Plan: " strong { "{plan.label}" } "." }
+                    if !plan.rates.is_empty() {
+                        ul { class: "matter-billing-plan-rates",
+                            for rate in plan.rates.iter() {
+                                li { "{rate}" }
+                            }
+                        }
+                    }
                 } else {
                     p { class: "matter-billing-basis", "No Legal Plan. The client is billed directly under this matter's own fee terms." }
                 }
@@ -2288,7 +2393,13 @@ mod tests {
             BillingTab {
                 code: "acme".to_owned(), csrf: "synthetic".to_owned(), timer: None,
                 entries: Vec::new(), claims, annotations,
-                legal_plan: Some("Synthetic Plan · case SP-1".to_owned()),
+                legal_plan: Some(LegalPlanView {
+                    label: "Synthetic Plan · case SP-1".to_owned(),
+                    rates: vec![
+                        "Verified for this matter: plan rate $90.00/hr".to_owned(),
+                        "Demand letter (letter, NY): plan pays $150.00 · beyond the benefit $200.00/hr · since 2026-01-01".to_owned(),
+                    ],
+                }),
                 fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
                 trust: TrustView::default(), generate: GenerateInvoiceView::default(),
                 today: "2026-11-04".to_owned(),
@@ -2316,6 +2427,29 @@ mod tests {
         );
         assert!(html.contains("No Legal Plan"));
         assert!(!html.contains("Billed through a Legal Plan"));
+        assert!(!html.contains("matter-billing-plan-rates"));
+    }
+
+    #[test]
+    fn plan_rates_read_as_money_lines() {
+        use store::legal_plans::{PlanBenefitTerms, PlanCapShape};
+        let terms = PlanBenefitTerms {
+            cap_shape: PlanCapShape::HourlyCap,
+            cap_cents: None,
+            cap_minutes: Some(240),
+            contested_cap_cents: None,
+            plan_rate_cents_per_hour: Some(9_000),
+            paralegal_rate_cents_per_hour: Some(4_500),
+            member_rate_cents_per_hour: None,
+        };
+        assert_eq!(
+            terms_line(&terms),
+            "Verified for this matter: hourly cap · cap 240 min · plan rate $90.00/hr · paralegal $45.00/hr"
+        );
+        assert_eq!(
+            fee_line("Demand letter", "letter", "ny", 15_000, Some(20_000), None, "2026-01-01"),
+            "Demand letter (letter, NY): plan pays $150.00 · beyond the benefit $200.00/hr · since 2026-01-01"
+        );
     }
 
     #[test]
