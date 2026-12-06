@@ -228,24 +228,38 @@ pub fn trust_view(
     }
 }
 
+/// Where a notation sits in the matter's life, from its template's declared
+/// kind: the [Onboarding](../../docs/glossary/onboarding.md) letter that opens
+/// it, the [Offboarding](../../docs/glossary/offboarding.md) letter that
+/// closes it, or any other agreement in between.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgreementPhase {
+    Onboarding,
+    #[default]
+    Other,
+    Offboarding,
+}
+
 /// One of the matter's notations (e.g. the retainer), in plain words, with the
 /// download links keyed off which of its three PDFs exist in storage.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)] // One independent readiness flag per document/action.
 pub struct NotationRow {
     pub id: String,
     pub title: String,
     /// Client-friendly status, e.g. "Signed" / "Awaiting your signature".
     pub status: String,
+    #[serde(default)]
+    pub phase: AgreementPhase,
     /// The client-facing explanation of what happens next.
     pub whats_next: String,
     pub rendered_ready: bool,
-    /// Whether a completed signature record — provider id and `signed_at`
-    /// — backs this notation's document. Deliberately not "does an object
-    /// exist at the signed-document storage key": that would let any
-    /// upload landing at that key read as executed. See
-    /// [`notation_status_label`].
-    pub signed_ready: bool,
+    /// Whether the signed PDF can be downloaded: a completed signature
+    /// record — provider id and `signed_at` — backs this notation, and its
+    /// signed copy is filed in storage. The evidence alone drives the
+    /// "Signed" status (see [`notation_status_label`]); an object at the
+    /// storage key alone never reads as executed.
+    pub signed_copy_ready: bool,
     pub certificate_ready: bool,
     /// True only for a live envelope (signature
     /// [`store::signatures::SignatureState::Requested`]) whose bound signer
@@ -906,6 +920,11 @@ async fn notation_rows_for_lens(
             .ok()
             .flatten()
             .is_some();
+        let signed_copy_ready = signed_ready
+            && storage
+                .exists(&store::notations::signed_document_storage_key(n.id))
+                .await
+                .unwrap_or(false);
         let latest = store::signatures::latest_for_notation(application_store, n.id)
             .await
             .ok()
@@ -964,6 +983,7 @@ async fn notation_rows_for_lens(
                 awaiting_countersignature,
             )
             .to_string(),
+            phase: agreement_phase(template.and_then(|template| template.kind.as_deref())),
             // The countersignature window is the firm's signing step, so it
             // reads that step's next-step phrase rather than the wait state's
             // "Review and sign".
@@ -975,7 +995,7 @@ async fn notation_rows_for_lens(
             .whats_next
             .to_string(),
             rendered_ready,
-            signed_ready,
+            signed_copy_ready,
             certificate_ready,
             signable,
             contact_href: dead_envelope.then(|| format!("mailto:{contact_email}")),
@@ -1010,6 +1030,15 @@ async fn notation_rows_for_viewer(
         lawyer_lens,
     )
     .await
+}
+
+#[cfg(feature = "server")]
+fn agreement_phase(kind: Option<&str>) -> AgreementPhase {
+    match kind.and_then(rules::kind::Kind::parse) {
+        Some(kind) if kind.opens_a_matter() => AgreementPhase::Onboarding,
+        Some(kind) if kind.closes_a_matter() => AgreementPhase::Offboarding,
+        _ => AgreementPhase::Other,
+    }
 }
 
 #[cfg(feature = "server")]
@@ -1181,6 +1210,70 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
     }
 }
 
+/// One phase's agreements in their own card, or nothing when the matter has
+/// none in that phase.
+fn agreements(view: &ProjectDetailView, phase: AgreementPhase, heading: &str) -> Element {
+    let rows: Vec<&NotationRow> = view.notations.iter().filter(|n| n.phase == phase).collect();
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "card",
+            h2 { "{heading}" }
+            div { class: "portal-agreements",
+                for n in rows {
+                    div { class: "portal-agreement", key: "{n.id}",
+                        span {
+                            "{n.title}"
+                            span { class: "status-chip", " {n.status}" }
+                        }
+                        if let Some(href) = n.contact_href.as_ref() {
+                            p { a { href: "{href}", "Contact the firm" } }
+                        }
+                        p { class: "nav-muted", "{n.whats_next}" }
+                        span { class: "portal-agreement__links",
+                            if n.signable {
+                                a {
+                                    class: "nav-btn nav-btn--primary",
+                                    href: "/app/notations/{n.id}/sign",
+                                    role: "button",
+                                    "Review and sign"
+                                }
+                            }
+                            a {
+                                class: "nav-link",
+                                href: "{crate::notation_outline::notation_outline_href(&view.code, &n.id)}",
+                                "Outline"
+                            }
+                            if n.rendered_ready {
+                                a {
+                                    class: "nav-link",
+                                    href: "/app/notations/{n.id}/documents/retainer",
+                                    "Agreement"
+                                }
+                            }
+                            if n.signed_copy_ready {
+                                a {
+                                    class: "nav-link",
+                                    href: "/app/notations/{n.id}/documents/signed",
+                                    "Signed copy"
+                                }
+                            }
+                            if n.certificate_ready {
+                                a {
+                                    class: "nav-link",
+                                    href: "/app/notations/{n.id}/documents/certificate",
+                                    "Certificate"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The pure matter-detail page. Prop-driven so SSR tests can render it without
 /// a server future.
 #[component]
@@ -1249,61 +1342,9 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                             }
                         }
                     }
-                    if !view.notations.is_empty() {
-                        section { class: "card",
-                            h2 { "Your agreements" }
-                            div { class: "portal-agreements",
-                                for n in view.notations.iter() {
-                                    div { class: "portal-agreement", key: "{n.id}",
-                                        span {
-                                            "{n.title}"
-                                            span { class: "status-chip", " {n.status}" }
-                                        }
-                                        if let Some(href) = n.contact_href.as_ref() {
-                                            p { a { href: "{href}", "Contact the firm" } }
-                                        }
-                                        p { class: "nav-muted", "{n.whats_next}" }
-                                        span { class: "portal-agreement__links",
-                                            if n.signable {
-                                                a {
-                                                    class: "nav-btn nav-btn--primary",
-                                                    href: "/app/notations/{n.id}/sign",
-                                                    role: "button",
-                                                    "Review and sign"
-                                                }
-                                            }
-                                            a {
-                                                class: "nav-link",
-                                                href: "{crate::notation_outline::notation_outline_href(&view.code, &n.id)}",
-                                                "Outline"
-                                            }
-                                            if n.rendered_ready {
-                                                a {
-                                                    class: "nav-link",
-                                                    href: "/app/notations/{n.id}/documents/retainer",
-                                                    "Agreement"
-                                                }
-                                            }
-                                            if n.signed_ready {
-                                                a {
-                                                    class: "nav-link",
-                                                    href: "/app/notations/{n.id}/documents/signed",
-                                                    "Signed copy"
-                                                }
-                                            }
-                                            if n.certificate_ready {
-                                                a {
-                                                    class: "nav-link",
-                                                    href: "/app/notations/{n.id}/documents/certificate",
-                                                    "Certificate"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    {agreements(&view, AgreementPhase::Onboarding, "Onboarding")}
+                    {agreements(&view, AgreementPhase::Other, "Other agreements")}
+                    {agreements(&view, AgreementPhase::Offboarding, "Offboarding")}
                     if has_review_docs {
                         section { class: "card",
                             h2 { "Documents to review" }
@@ -1794,6 +1835,78 @@ mod render_tests {
         assert!(html.contains("app-footer--client-portal"), "{html}");
     }
 
+    fn agreement(id: &str, title: &str, phase: AgreementPhase) -> NotationRow {
+        NotationRow {
+            id: id.into(),
+            title: title.into(),
+            status: "Signed".into(),
+            phase,
+            ..NotationRow::default()
+        }
+    }
+
+    /// Onboarding and offboarding letters each sit under their own heading, in matter order, with any other
+    /// agreement between them; a phase with no letters shows no heading.
+    #[test]
+    fn agreements_are_grouped_into_onboarding_and_offboarding() {
+        let html = render_page(ProjectDetailView {
+            notations: vec![
+                agreement("n3", "Closing letter", AgreementPhase::Offboarding),
+                agreement("n2", "Scope amendment", AgreementPhase::Other),
+                agreement("n1", "Engagement letter", AgreementPhase::Onboarding),
+            ],
+            ..ProjectDetailView::default()
+        });
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {html}"))
+        };
+        assert!(at("<h2>Onboarding</h2>") < at("Engagement letter"));
+        assert!(at("Engagement letter") < at("<h2>Other agreements</h2>"));
+        assert!(at("<h2>Other agreements</h2>") < at("Scope amendment"));
+        assert!(at("Scope amendment") < at("<h2>Offboarding</h2>"));
+        assert!(at("<h2>Offboarding</h2>") < at("Closing letter"));
+
+        let opening_only = render_page(ProjectDetailView {
+            notations: vec![agreement(
+                "n1",
+                "Engagement letter",
+                AgreementPhase::Onboarding,
+            )],
+            ..ProjectDetailView::default()
+        });
+        assert!(
+            opening_only.contains("<h2>Onboarding</h2>"),
+            "{opening_only}"
+        );
+        assert!(!opening_only.contains("Offboarding"), "{opening_only}");
+        assert!(!opening_only.contains("Other agreements"), "{opening_only}");
+    }
+
+    /// A recorded signature whose PDF has not been filed yet reads "Signed" but offers no link that would 404.
+    #[test]
+    fn the_signed_copy_link_waits_for_the_filed_pdf() {
+        let pending = agreement("n1", "Engagement letter", AgreementPhase::Onboarding);
+        let html = render_page(ProjectDetailView {
+            notations: vec![pending.clone()],
+            ..ProjectDetailView::default()
+        });
+        assert!(html.contains("Signed"), "{html}");
+        assert!(!html.contains("/documents/signed"), "{html}");
+
+        let html = render_page(ProjectDetailView {
+            notations: vec![NotationRow {
+                signed_copy_ready: true,
+                ..pending
+            }],
+            ..ProjectDetailView::default()
+        });
+        assert!(
+            html.contains(r#"href="/app/notations/n1/documents/signed""#),
+            "{html}"
+        );
+    }
+
     #[test]
     fn obsolete_form_class_names_are_gone() {
         let source = include_str!("portal_project_detail.rs")
@@ -1808,11 +1921,25 @@ mod render_tests {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::{
-        notation_kind_visible_to_lens, notation_status_label, COUNTERSIGNATURE_LABEL,
-        DECLINED_LABEL, EXPIRED_LABEL, VOIDED_LABEL,
+        agreement_phase, notation_kind_visible_to_lens, notation_status_label, AgreementPhase,
+        COUNTERSIGNATURE_LABEL, DECLINED_LABEL, EXPIRED_LABEL, VOIDED_LABEL,
     };
 
     use store::signatures::SignatureState;
+
+    #[test]
+    fn a_notation_kind_picks_its_agreement_phase() {
+        assert_eq!(
+            agreement_phase(Some("onboarding")),
+            AgreementPhase::Onboarding
+        );
+        assert_eq!(
+            agreement_phase(Some("offboarding")),
+            AgreementPhase::Offboarding
+        );
+        assert_eq!(agreement_phase(Some("agreement")), AgreementPhase::Other);
+        assert_eq!(agreement_phase(None), AgreementPhase::Other);
+    }
 
     #[test]
     fn client_portal_listing_hides_trial_prep_notations() {
