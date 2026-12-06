@@ -4019,11 +4019,24 @@ async fn upload_and_file_eml(
         }
         if land {
             crate::projects::pointer_land::land(root, &selected).await?;
+            print_filing_receipt(&filed, evidence.source.as_deref(), &selected);
         } else {
             println!("Pointers are staged; use --land or project repository push to land them.");
         }
     }
     Ok(filed)
+}
+
+fn print_filing_receipt(filed: &serde_json::Value, source: Option<&str>, pointers: &[PathBuf]) {
+    if let Some(id) = filed["communication_id"].as_str() {
+        let thread = source.and_then(|source| source.strip_prefix("Gmail thread "));
+        println!(
+            "{}",
+            json!({
+                "filing_receipt": { "communication_id": id, "gmail_thread_id": thread, "pointers": pointers }
+            })
+        );
+    }
 }
 
 /// One local `.eml` parsed for filing — the shape the reference request
