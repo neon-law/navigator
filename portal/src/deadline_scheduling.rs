@@ -14,6 +14,7 @@ use crate::integrations::IntegrationProviders;
 const MARKER: &str = "navigator_deadline_work";
 const VERSION: &str = "v1";
 const KEY: &str = "deadline_work_interval";
+const BODY: &str = "deadline_work_body";
 
 #[derive(serde::Serialize)]
 pub(crate) struct Plan {
@@ -242,8 +243,19 @@ pub(crate) async fn sync(
         .verify_booking_calendar(&target)
         .await
         .map_err(|e| e.to_string())?;
+    reconcile_work_blocks(&writer, &target, &plan, base_url).await?;
+    plan.booked = true;
+    Ok(plan)
+}
+
+async fn reconcile_work_blocks(
+    writer: &dyn CalendarService,
+    target: &str,
+    plan: &Plan,
+    base_url: Option<&str>,
+) -> PlanResult<()> {
     let stored = writer
-        .mirrored_events(&target, MARKER, VERSION)
+        .mirrored_events(target, MARKER, VERSION)
         .await
         .map_err(|e| e.to_string())?;
     if stored
@@ -254,52 +266,59 @@ pub(crate) async fn sync(
     }
     let mut keep = BTreeSet::new();
     for (id, blocks) in &plan.schedule.blocks {
+        let (code, row) = plan
+            .deadlines
+            .get(id)
+            .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
+        let summary = focus_summary(code, row);
+        let description = focus_description(code, row, base_url);
+        let body = store::deadline_calendar::body_sha(row, code, base_url);
         for block in blocks {
             let key = format!("{id}/{}/{}", block.start.timestamp(), block.end.timestamp());
+            let event = CalendarEvent {
+                summary: summary.clone(),
+                description: Some(description.clone()),
+                location: None,
+                color_id: None,
+                start: block.start.fixed_offset(),
+                timing: EventTiming::BusyUntil(block.end.fixed_offset()),
+                sequence: 0,
+                cancelled: false,
+                reminder_minutes: Vec::new(),
+                private_properties: BTreeMap::from([
+                    (MARKER.into(), VERSION.into()),
+                    (KEY.into(), key.clone()),
+                    (BODY.into(), body.clone()),
+                ]),
+            };
             if let Some(row) = stored
                 .iter()
                 .find(|row| row.private_properties.get(KEY) == Some(&key))
             {
+                if row.private_properties.get(BODY) != Some(&body) {
+                    writer
+                        .patch_event(target, row, &event)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
                 keep.insert(row.id.as_str());
-                continue;
+            } else {
+                writer
+                    .insert_event(target, &event)
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
-            let (code, row) = plan
-                .deadlines
-                .get(id)
-                .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
-            writer
-                .insert_event(
-                    &target,
-                    &CalendarEvent {
-                        summary: focus_summary(code, row),
-                        description: Some(focus_description(code, row, base_url)),
-                        location: None,
-                        color_id: None,
-                        start: block.start.fixed_offset(),
-                        timing: EventTiming::BusyUntil(block.end.fixed_offset()),
-                        sequence: 0,
-                        cancelled: false,
-                        reminder_minutes: Vec::new(),
-                        private_properties: BTreeMap::from([
-                            (MARKER.into(), VERSION.into()),
-                            (KEY.into(), key),
-                        ]),
-                    },
-                )
-                .await
-                .map_err(|e| e.to_string())?;
         }
     }
     for row in &stored {
         if !keep.contains(row.id.as_str()) {
             writer
-                .delete_event(&target, row)
+                .delete_event(target, row)
                 .await
                 .map_err(|e| e.to_string())?;
         }
     }
-    plan.booked = true;
-    Ok(plan)
+    Ok(())
 }
 
 /// A focus block names the Project and what the time is for.
@@ -478,6 +497,59 @@ mod tests {
             reminder_minutes: Vec::new(),
             private_properties: BTreeMap::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn focus_block_refreshes_its_details_and_retires_when_work_closes() {
+        let writer = cloud::calendar::FakeCalendar::default();
+        let target = writer
+            .create_calendar("Synthetic booking", "UTC")
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let start = "2030-07-16T17:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = start + TimeDelta::hours(2);
+        let deadline: store::project_deadlines::Deadline = serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": Uuid::now_v7(), "title": "Synthetic filing", "due_at": end,
+            "authority_kind": "internal", "authority": "Review", "calendar_role": "firm", "status": "open",
+            "source": "lawyer", "inserted_at": start, "updated_at": start,
+        })).unwrap();
+        let mut plan = Plan {
+            schedule: WorkSchedule {
+                blocks: BTreeMap::from([(id, vec![Window { start, end }])]),
+                ..WorkSchedule::default()
+            },
+            deadlines: BTreeMap::from([(id, ("sample-litigation".into(), deadline))]),
+            working_hours: Vec::new(),
+            busy: Vec::new(),
+            booked: false,
+        };
+        reconcile_work_blocks(&writer, &target.id, &plan, None)
+            .await
+            .unwrap();
+        let initial = writer.events(&target.id);
+        assert_eq!(initial.len(), 1);
+
+        plan.deadlines.get_mut(&id).unwrap().1.title = Some("Reviewed filing".into());
+        reconcile_work_blocks(&writer, &target.id, &plan, None)
+            .await
+            .unwrap();
+        let updated = writer
+            .events_in_window(&target.id, start.fixed_offset(), end.fixed_offset())
+            .await
+            .unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].id, initial[0].id);
+        assert_eq!(
+            updated[0].summary.as_deref(),
+            Some("sample-litigation: Focus — Reviewed filing")
+        );
+
+        plan.schedule.blocks.clear();
+        reconcile_work_blocks(&writer, &target.id, &plan, None)
+            .await
+            .unwrap();
+        assert!(writer.events(&target.id).is_empty());
     }
 
     #[tokio::test]
