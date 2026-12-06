@@ -183,7 +183,6 @@ pub fn sitemap_for(
             .collect(),
         BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
-        | BrandKey::Summons
         | BrandKey::IepDefenders => ["/", "/services", "/contact", "/testimonials"]
             .iter()
             .map(|path| (*path).to_string())
@@ -329,7 +328,6 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         key @ (BrandKey::Vesta
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
-        | BrandKey::Summons
         | BrandKey::Daybridge
         | BrandKey::LexTecnica
         | BrandKey::IepDefenders) => practice_brand_llms_txt(key),

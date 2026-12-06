@@ -312,12 +312,6 @@ Recording a DeleteYourData removal request does not promise compliance or preven
 
 See [`gate.md`](gate.md) for `Y002` and [`gitops.md`](gitops.md) for the conditional rust job.
 
-Summons Defense publishes its OATH hearing offer on `/` and `/services`: $100 per telephone hearing and a one-time $500
-in-person appearance fee. Its `summons` home block carries the intake process, expandable agency preparation guides,
-public OATH appeal examples, and government-only resource links. The home form uses the shared Lead capture handler to
-request contact; document collection and assistant-led intake follow separately. The page does not run an AI intake
-session or accept document uploads. `/contact` provides the shared contact surface.
-
 Neon's `/services` brand cards resolve their registered logos through the shared asset resolver. The directory lists
 every house brand except Neon Law and Guieb & Shook, and those cards carry no practice-area pills. Website design uses
 descriptive labels without decorative zero-padded numbering; see

@@ -245,8 +245,8 @@ pub async fn resolve_brand_and_enforce_host(
     // `www.vestaestateplanning.com` publishes the association — it confirms
     // the unlaunched domain is the firm's, hands crawlers a permanent
     // redirect they cache and that has to be undone on launch day, and for
-    // the NYC summons practice, pointing a not-yet-admitted practice's
-    // domain at the firm's site is itself a form of holding out. A `404`
+    // a not-yet-admitted practice, pointing its domain at the firm's site
+    // is itself a form of holding out. A `404`
     // says nothing, which is the correct amount to say about a site that
     // does not exist yet.
     //

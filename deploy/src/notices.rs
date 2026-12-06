@@ -367,7 +367,6 @@ fn firm_paragraphs() -> Vec<String> {
             | BrandKey::DeleteYourDebt
             | BrandKey::Vesta
             | BrandKey::Abhaya
-            | BrandKey::Summons
             | BrandKey::Daybridge
             | BrandKey::LexTecnica
             | BrandKey::IepDefenders
