@@ -173,8 +173,35 @@ website:
       ## Who we represent
 
       Businesses of every size, and the individuals who sign on their behalf.
+  - path: /practice/family-law
+    title: Family Law & Divorce
+    description: Divorce, custody, support and the agreements that settle them.
+    summary: Divorce, custody, support and the agreements that settle them.
+    photo: practice/family-law.jpg
+    alt: ''
+    lead: Divorce, custody, support and the agreements that settle them.
+    body: |-
+      A divorce or custody case changes a family’s daily life. We explain where you stand, what the court weighs and what each path is likely to cost.
+
+      When spouses agree, we prepare the papers and see the case to a decree. When they do not, we prepare for trial and keep negotiating.
+
+      Our flat-fee divorce service, with prices published for each stage, is [Daybridge Divorce](https://www.daybridgedivorce.com/).
+
+      ## What we handle
+
+      - Uncontested and contested divorce
+      - Annulment
+      - Child custody and parenting plans
+      - Child and spousal support
+      - Property and debt division
+      - Prenuptial and postnuptial agreements
+      - Custody and support modifications
+
+      ## Who we represent
+
+      Spouses, domestic partners and parents.
   - path: /practice/estate-planning-trusts
-    title: Estate Planning & Trusts
+    title: Estate Planning
     description: Wills, trusts and succession planning for families and business owners.
     summary: Wills, trusts and succession planning for families and business owners.
     photo: practice/estate-planning-trusts.jpg
@@ -184,6 +211,8 @@ website:
       A good plan protects the people you care about and spares them uncertainty later. We listen first, then put in place the documents that carry out your wishes.
 
       For business owners, we coordinate the estate plan with the company’s own agreements, so ownership passes the way you intend.
+
+      We offer estate planning through [Vesta Estate Planning](https://www.vestaestateplanning.com/).
 
       ## What we handle
 
@@ -197,6 +226,32 @@ website:
       ## Who we represent
 
       Individuals, families and business owners.
+  - path: /practice/probate
+    title: Probate & Trust Administration
+    description: Settling estates and administering trusts after a death.
+    summary: Settling estates and administering trusts after a death.
+    photo: practice/probate.jpg
+    alt: ''
+    lead: Settling estates and administering trusts after a death.
+    body: |-
+      After a death, someone must gather what the person owned, pay what they owed and pass on the rest as the will, the trust or the law directs. We guide personal representatives and trustees through each step.
+
+      We also litigate will and trust contests.
+
+      For estate planning, see [Vesta Estate Planning](https://www.vestaestateplanning.com/).
+
+      ## What we handle
+
+      - Whether an estate needs probate
+      - Opening probate and having a personal representative appointed
+      - Inventory, creditor claims and final distribution
+      - Trust administration
+      - Will and trust contests
+      - Small estates and summary administration
+
+      ## Who we represent
+
+      Personal representatives, trustees, heirs and beneficiaries.
   - path: /practice/real-estate
     title: Real Estate
     description: Residential and commercial transactions, leasing and title matters.
@@ -299,39 +354,44 @@ website:
     email: waleed@guiebshook.com
   - path: /attorneys/nicholas-shook
     title: Nicholas Shook
-    description: Nicholas Shook, Founding Partner, Guieb & Shook P.C. Business litigator and former software engineer
-      at Apple.
+    description: Nicholas Shook, Founding Partner, Guieb & Shook P.C. Family law, probate and estate planning attorney.
+      Former Apple software engineer.
     role: Founding Partner
     portrait: portraits/nick-shook.jpg
     body: |-
       ## Overview
 
-      Nicholas Shook is a business litigator whose practice also covers privacy, technology and estate planning. He represents businesses across the full range of commercial disputes, including disputes involving cryptocurrency, and has argued appeals and handled hearings. He has also been involved in more than $100 million in mergers and acquisitions.
+      Nicholas Shook practices family law, probate and estate planning. He handles divorce, custody and support cases, guides personal representatives and heirs through probate, and prepares wills and trusts. He also takes on business disputes, real estate matters and privacy questions, and appeals.
 
-      During years as a software engineer at Apple, he helped Apple’s finance organization comply with the GDPR, China’s Personal Information Protection Law and the California Consumer Privacy Act, and migrated 20 petabytes of financial data to the cloud. Earlier, he built an accounts receivable system used by a national bank.
+      He leads [Daybridge Divorce](https://www.daybridgedivorce.com/), the firm’s flat-fee divorce service, and [Vesta Estate Planning](https://www.vestaestateplanning.com/), its estate planning service.
 
-      That engineering background lets him work fluently with technical teams and spot privacy risks early, and it shapes the systems the firm uses to run its matters.
+      Before founding Guieb & Shook, he litigated business disputes, worked on mergers and acquisitions and obtained cannabis business licenses. His pro bono work has included criminal and civil rights matters.
+
+      He is also a software engineer. He spent years at Apple, in finance data and platform engineering and then teaching programming. There he helped the finance organization comply with the GDPR, China’s Personal Information Protection Law and the California Consumer Privacy Act, and helped migrate a 30-petabyte finance data warehouse to the cloud. Before Apple, he built an accounts receivable system used by national banks.
 
       ## Representative experience
 
       Before founding Guieb & Shook, Nicholas:
 
       - Won an appeal in Nevada in a civil rights action under [42 U.S.C. § 1983](https://uscode.house.gov/us/usc/119-118/t42/s1983/) alleging [Eighth Amendment](https://www.archives.gov/founding-docs/bill-of-rights-transcript) violations arising from the abuse of an incarcerated person.
-      - Obtained cannabis business licenses for clients in Nevada and Illinois.
       - Litigated business disputes involving cryptocurrency.
+      - Worked on mergers and acquisitions totaling more than $100 million.
+      - Obtained cannabis business licenses for clients in California, Nevada and Illinois.
     facts:
     - label: Practice areas
       entries:
-      - text: Business Litigation
-        href: /practice/business-litigation
-      - text: Corporate & Governance
-        href: /practice/corporate-governance
-      - text: Startups & Venture
-        href: /practice/startups-venture
+      - text: Dispute Resolution
+        href: /practice/dispute-resolution
+      - text: Estate Planning
+        href: /practice/estate-planning-trusts
+      - text: Family Law & Divorce
+        href: /practice/family-law
       - text: Privacy & Data Protection
         href: /practice/privacy-data-protection
-      - text: Estate Planning & Trusts
-        href: /practice/estate-planning-trusts
+      - text: Probate & Trust Administration
+        href: /practice/probate
+      - text: Real Estate
+        href: /practice/real-estate
     - label: Bar admissions
       entries:
       - text: New York
