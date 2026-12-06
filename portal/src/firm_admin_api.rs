@@ -9,7 +9,7 @@
 //! Project — is a `409` carrying the store's own message. A scoped session
 //! reaches none of these doors.
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -136,20 +136,45 @@ pub(crate) async fn set_hearing_policy(
     }
 }
 
-/// Resolve the serving Brand to the Firm this account is admitted to read.
+#[derive(Deserialize)]
+pub(crate) struct MailProviderQuery {
+    project: Option<Uuid>,
+}
+
+/// Resolve a participating Project's owning Firm, or the serving Brand for mailbox setup.
 pub(crate) async fn mail_provider(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     brand: Option<axum::Extension<views::brand::BrandKey>>,
+    Query(query): Query<MailProviderQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if session.scope.is_some() || session.viewing_as_dri.is_some() {
         return Err(ApiError::Forbidden);
     }
-    let brand = brand.ok_or(ApiError::NotFound)?;
-    let firm = store::firms::firm_id_for_brand_key(&state.application_store, brand.0.as_str())
+    let firm = if let Some(project) = query.project {
+        let lens = store::access::matter_lens(
+            &state.application_store,
+            session.person_id,
+            session.role,
+            project,
+        )
         .await
-        .map_err(|error| ApiError::Db(error.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+        .map_err(ApiError::Db)?;
+        if !matches!(lens, Some(store::access::ProjectLens::Lawyer)) {
+            return Err(ApiError::NotFound);
+        }
+        store::projects::find_by_id(&state.application_store, project)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .and_then(|project| project.firm_id)
+            .ok_or(ApiError::NotFound)?
+    } else {
+        let brand = brand.ok_or(ApiError::NotFound)?;
+        store::firms::firm_id_for_brand_key(&state.application_store, brand.0.as_str())
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .ok_or(ApiError::NotFound)?
+    };
     let allowed = store::firm_capability::FirmCapability::ViewDirectory
         .resolve(
             &state.application_store,
@@ -167,8 +192,11 @@ pub(crate) async fn mail_provider(
         .map_err(|error| ApiError::Db(error.to_string()))?;
     // Read the enrolled Person address. Microsoft sign-in deliberately
     // does not mark its mutable email claim as verified.
-    let mailbox = match (&settings, session.person_id) {
-        (model::mail_provider::MailProvider::Outlook { .. }, Some(person_id)) => {
+    let mailbox = match session.person_id {
+        Some(person_id)
+            if query.project.is_some()
+                || matches!(settings, model::mail_provider::MailProvider::Outlook { .. }) =>
+        {
             store::persons::find_by_id(&state.application_store, person_id)
                 .await?
                 .map(|person| person.email)
@@ -176,7 +204,7 @@ pub(crate) async fn mail_provider(
         _ => None,
     };
     Ok(Json(
-        serde_json::json!({"firm_id": firm, "mail": settings, "mailbox": mailbox}),
+        serde_json::json!({"firm_id": firm, "mail": settings, "mailbox": mailbox, "project": query.project}),
     ))
 }
 
@@ -479,6 +507,29 @@ mod tests {
             assert_eq!(body["firm_id"], firm.to_string());
             assert_eq!(body["mail"]["provider"], "outlook");
             assert_eq!(body["mailbox"], "lawyer@example.test");
+
+            let application_store = ApplicationStore::uninitialized();
+            let project = store::test_support::seed_project_on_firm(
+                &application_store, Some(other_firm), "Synthetic Other Matter",
+            ).await;
+            let project_path = format!("{read_path}?project={}", project.id);
+            for (person, participation) in [(lawyer, "lawyer"), (outsider, "client")] {
+                sqlx::query("INSERT INTO person_project_role (person_id, project_id, participation) VALUES ($1,$2,$3)")
+                    .bind(person).bind(project.id).bind(participation).execute(db.pool()).await.unwrap();
+            }
+            assert_eq!(request("GET", &project_path, lawyer, Role::Lawyer).await.status(), StatusCode::NOT_FOUND);
+            assert_eq!(request("GET", &project_path, outsider, Role::Lawyer).await.status(), StatusCode::NOT_FOUND);
+            sqlx::query("UPDATE person_project_role SET participation='lawyer' WHERE person_id=$1 AND project_id=$2")
+                .bind(outsider).bind(project.id).execute(db.pool()).await.unwrap();
+            let response = request("GET", &project_path, outsider, Role::Lawyer).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let route: serde_json::Value = serde_json::from_slice(
+                &to_bytes(response.into_body(), 4_096).await.unwrap(),
+            ).unwrap();
+            assert_eq!(route["firm_id"], other_firm.to_string());
+            assert_eq!(route["project"], project.id.to_string());
+            assert_eq!(route["mail"]["provider"], "gmail");
+            assert_eq!(route["mailbox"], "other@example.test");
         }).await;
     }
 }

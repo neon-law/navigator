@@ -13,6 +13,12 @@ or a local file through the document-upload lane — and `save` writes a message
 git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and exporting use
 Gmail reads; draft commands save unsent drafts.
 
+From a Project checkout, run `navigator mail route` for the Project's live Firm Mail Provider, the signed-in Person's
+enrolled mailbox, and the draft interface. Outside a checkout, pass `--project <code> --host <host>`. The live route
+applies when one host serves Projects from multiple Firms and changes immediately with the owning Firm's settings.
+Agents use the Gmail connector for Gmail mailbox actions and the designated Outlook mailbox for Microsoft 365. Navigator
+files the original into the Project. Compose and edit leave the message in Drafts for the lawyer.
+
 Parsing a saved `.eml` in its Project checkout writes a pointer for the message and one for each attachment in the same
 directory under `blobs/mail/`. Each attachment uses the message's date and the original filename in the
 `YYYY.MM.DD_name.ext` convention. Attachments with the same normalized name receive distinct suffixes. Each pointer

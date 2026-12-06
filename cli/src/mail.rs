@@ -134,6 +134,15 @@ impl DraftSignatureOptions {
 
 #[derive(Subcommand)]
 pub enum MailAction {
+    /// Read the authorized Project's mailbox and unsent-draft interface.
+    Route {
+        /// Project code. Defaults to the checkout manifest.
+        #[arg(long)]
+        project: Option<String>,
+        /// Navigator deployment. Defaults to the checkout manifest.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Search mail in the Firm provider's native syntax. Gmail searches the
     /// current Project's client and dockets when a manifest defines them.
     Search {
@@ -2171,6 +2180,9 @@ pub async fn run(action: MailAction) -> ExitCode {
 }
 
 async fn run_selected(action: MailAction) -> Result<()> {
+    if let MailAction::Route { .. } = action {
+        return run_inner(action, &|| client().boxed()).await;
+    }
     let host = match &action {
         MailAction::Parse { reference, .. } if Path::new(reference).is_file() => {
             return run_inner(action, &|| client().boxed()).await
@@ -2192,12 +2204,55 @@ async fn run_selected(action: MailAction) -> Result<()> {
         }
         _ => None,
     };
-    let settings = provider_settings::selected(host).await?;
+    let project = match &action {
+        MailAction::File { project, .. }
+        | MailAction::Parse { project, .. }
+        | MailAction::Draft { project, .. }
+        | MailAction::Drafts { project }
+        | MailAction::Sync { project, .. } => project.as_deref(),
+        _ => None,
+    };
+    let local = crate::projects::manifest::read(Path::new("."));
+    let has_project = project.is_some() || local.as_ref().is_some_and(|m| m.project.is_some());
+    let (settings, project_host) = if has_project {
+        let target = FilingProject::resolve((project, host)).await?;
+        let setting = provider_settings::for_project(&target).await?;
+        (Some(setting), Some(target.base))
+    } else {
+        (provider_settings::selected(host).await?, None)
+    };
+    let reference = match &action {
+        MailAction::Draft { thread, .. } => thread.as_deref(),
+        MailAction::File { thread, .. } | MailAction::Read { thread } => Some(thread.as_str()),
+        MailAction::Parse { reference, .. }
+        | MailAction::Save { reference, .. }
+        | MailAction::Attachments { reference, .. } => Some(reference.as_str()),
+        _ => None,
+    };
+    if let (Some(settings), Some(reference)) = (&settings, reference) {
+        provider_settings::check_reference(settings.mail, reference)?;
+    }
     if let Some(binding) = outlook_auth::Binding::from_site(settings.as_ref())? {
-        let host = provider_settings::selected_host(host);
+        let host = project_host.or_else(|| provider_settings::selected_host(host));
         return outlook::run(action, binding, host.as_deref()).await;
     }
-    run_inner(action, &|| client().boxed()).await
+    let expected_mailbox = settings.and_then(|setting| setting.mailbox);
+    run_inner(action, &move || {
+        let expected_mailbox = expected_mailbox.clone();
+        async move {
+            let gmail = client().await?;
+            if let Some(expected) = expected_mailbox {
+                let profile = gmail.profile().await?;
+                anyhow::ensure!(
+                    profile.email_address.eq_ignore_ascii_case(&expected),
+                    "the selected Project requires Gmail mailbox {expected}"
+                );
+            }
+            Ok(gmail)
+        }
+        .boxed()
+    })
+    .await
 }
 
 /// The label `inbox process --apply` removes to archive a Gmail copy.
@@ -2327,6 +2382,12 @@ async fn save_plan_first_contact_on(
 #[allow(clippy::too_many_lines)] // one dispatch arm per verb; each arm delegates
 async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
     match action {
+        MailAction::Route { project, host } => {
+            let project = FilingProject::resolve((project.as_deref(), host.as_deref())).await?;
+            let settings = provider_settings::for_project(&project).await?;
+            println!("{}", settings.route_summary());
+            Ok(())
+        }
         MailAction::Search {
             query,
             unscoped,
