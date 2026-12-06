@@ -2599,6 +2599,14 @@ pub enum DeadlineCmd {
         #[arg(long)]
         all_hosts: bool,
     },
+    /// Read the recorded attendance evidence for one court hearing.
+    AppearancePlan {
+        deadline: uuid::Uuid,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Brief the signed-in lawyer on deadlines across visible open matters.
     Brief {
         /// Include every host with a stored Navigator session.
@@ -3659,6 +3667,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     timezone,
                     as_json: json,
                 })
+                .await
+            }
+            DeadlineCmd::AppearancePlan {
+                host,
+                project,
+                deadline,
+            } => {
+                projects::deadline::appearance::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                )
                 .await
             }
             DeadlineCmd::Brief {
