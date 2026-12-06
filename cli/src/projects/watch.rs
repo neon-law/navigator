@@ -227,15 +227,6 @@ fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, v
     }
 }
 
-pub(super) async fn active_codes(base: &str, token: &str) -> Result<Vec<String>> {
-    Ok(visible_projects(base, token)
-        .await?
-        .into_iter()
-        .filter(|p| matches!(p.status.as_str(), "open" | "pitch"))
-        .map(|p| p.code)
-        .collect())
-}
-
 /// Keep polling until Ctrl-C. An unavailable Project does not stop the others.
 pub async fn run(dir: Option<&Path>, host: Option<&str>, checkouts_only: bool) -> ExitCode {
     let dir = match super::workspace_root::selected(dir) {
@@ -1333,11 +1324,6 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert!(!root.exists(), "a dry run writes nothing");
-        assert_eq!(
-            active_codes(&host, "test-token").await.unwrap(),
-            vec!["sample-matter"]
-        );
-
         std::fs::create_dir_all(root.join("closed-matter")).unwrap();
         let issues = sync_once(&host, None, &root, false, None).await.unwrap();
         assert!(issues.contains_key("sample-matter"));

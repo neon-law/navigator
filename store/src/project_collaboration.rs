@@ -77,6 +77,7 @@ pub async fn quarantine(
     firm_id: Uuid,
     actor_id: Uuid,
     provider: Provider,
+    private_only: bool,
 ) -> Result<bool, sqlx::Error> {
     let pg = crate::postgres::matter::authority_for("project")
         .await
@@ -85,22 +86,26 @@ pub async fn quarantine(
     let (sql, action) = match provider {
         Provider::Slack => (
             "UPDATE project SET internal_slack_channel_id = NULL, internal_slack_channel_url = NULL,
-                 external_slack_channel_url = NULL, updated_at = now()
+                 external_slack_channel_url = CASE WHEN $3 THEN external_slack_channel_url END,
+                 updated_at = now()
              WHERE id = $1 AND firm_id = $2 AND (internal_slack_channel_id IS NOT NULL
-                OR internal_slack_channel_url IS NOT NULL OR external_slack_channel_url IS NOT NULL)",
+                OR internal_slack_channel_url IS NOT NULL
+                OR (NOT $3 AND external_slack_channel_url IS NOT NULL))",
             "slack_references_quarantined",
         ),
         Provider::Notion => (
-            "UPDATE project SET private_notion_page_url = NULL, shared_notion_page_url = NULL,
+            "UPDATE project SET private_notion_page_url = NULL,
+                 shared_notion_page_url = CASE WHEN $3 THEN shared_notion_page_url END,
                  updated_at = now()
              WHERE id = $1 AND firm_id = $2 AND (private_notion_page_url IS NOT NULL
-                OR shared_notion_page_url IS NOT NULL)",
+                OR (NOT $3 AND shared_notion_page_url IS NOT NULL))",
             "notion_references_quarantined",
         ),
     };
     let changed = sqlx::query(sql)
         .bind(project_id)
         .bind(firm_id)
+        .bind(private_only)
         .execute(&mut *transaction)
         .await?
         .rows_affected()
