@@ -1,10 +1,13 @@
 //! `navigator project time`: record, edit, review, and backfill a Project's
 //! time from the CLI (LAW-583, LAW-584).
 //!
-//! Recorded and backfilled time waits as a Time Entry Proposal until a lawyer
-//! approves it; approval prices it into a Time Entry. Staged Jujutsu time
-//! appears in the same review list and takes the same `approve` and
-//! `discard` verbs.
+//! `add` saves time as a Time Entry at once, exactly like a lawyer's own entry
+//! in the portal (Waleed, 2026-12-05: the review happens before the invoice,
+//! not at entry); `--review` keeps it pending instead. Backfilled time waits
+//! as a Time Entry Proposal until a lawyer approves it; approval prices it
+//! into a Time Entry. Staged Jujutsu time appears in the same review list and
+//! takes the same `approve` and `discard` verbs. `delete` removes an unbilled
+//! entry recorded by mistake.
 use std::fmt::Write;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -19,22 +22,39 @@ use crate::{legal_plans, remote};
 
 #[derive(Subcommand)]
 pub enum TimeCmd {
-    /// Record time for review. A past date marks the entry backfilled.
+    /// Record time. It is saved as a Time Entry at once and shows everywhere; a past date marks it backfilled.
     Add {
         /// The day the work was done (YYYY-MM-DD).
         #[arg(long)]
         performed_on: NaiveDate,
-        /// Whole minutes, 1 to 1440.
+        /// Hours in tenths (0.5 is 30 minutes; partial tenths round up). 0 only with `--charge no-charge`.
+        #[arg(long, required_unless_present = "minutes", conflicts_with = "minutes")]
+        hours: Option<String>,
+        /// Whole minutes, 0 to 1440, instead of `--hours`.
         #[arg(long)]
-        minutes: i32,
+        minutes: Option<i32>,
         /// What the work was, as the invoice should read.
-        #[arg(long)]
+        #[arg(long, visible_alias = "description")]
         narrative: String,
+        /// The kind of work: Research, Drafting, Call, …
+        #[arg(long)]
+        activity: Option<String>,
+        /// Whether the time bills. `no-charge` records it without billing.
+        #[arg(long, value_enum, default_value_t = AddCharge::Bill)]
+        charge: AddCharge,
+        /// Leave the time pending for review instead of saving it at once.
+        #[arg(long)]
+        review: bool,
         /// The Person who did the work, by email or UUID. Defaults to you.
         #[arg(long)]
         timekeeper: Option<String>,
         #[command(flatten)]
         request: RequestId,
+    },
+    /// Delete an unbilled Time Entry recorded by mistake. Its history keeps it; billed time is never deleted.
+    Delete {
+        /// The Time Entry's id (the "Time Entry" id `time list` prints).
+        entry_id: Uuid,
     },
     /// Change a pending entry's minutes, narrative, or date.
     Edit {
@@ -103,6 +123,34 @@ pub enum Charge {
     PlanClaim,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AddCharge {
+    Bill,
+    NoCharge,
+}
+
+/// Hours as a lawyer writes them (0.5, 1.2, 2) into whole minutes, rounded up to the next tenth of an hour.
+fn hours_to_minutes(hours: &str) -> Result<i32> {
+    let hours = hours.trim();
+    let (whole, fraction) = hours.split_once('.').unwrap_or((hours, ""));
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty())
+        || !digits(whole)
+        || !digits(fraction)
+        || whole.len() > 2
+    {
+        return Err(anyhow!("--hours takes a number like 0.5 or 1.2"));
+    }
+    let whole: i32 = if whole.is_empty() { 0 } else { whole.parse()? };
+    let first = fraction.chars().next().map_or(0, |c| c as i32 - '0' as i32);
+    let rest = fraction.chars().skip(1).any(|c| c != '0');
+    let tenths = whole * 10 + first + i32::from(rest);
+    if tenths > 240 {
+        return Err(anyhow!("--hours is at most 24"));
+    }
+    Ok(tenths * 6)
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Status {
     PendingReview,
@@ -132,49 +180,46 @@ impl TimeCmd {
         Ok(match self {
             Self::Add {
                 performed_on,
+                hours,
                 minutes,
                 narrative,
+                activity,
+                charge,
+                review,
                 timekeeper,
                 request,
-            } => (
+            } => {
+                let (minutes, charge) =
+                    add_minutes_and_charge(hours.as_deref(), *minutes, *charge, *review)?;
+                (
+                    Method::POST,
+                    ROOT.into(),
+                    Some(json!({
+                        "request_id": request.request_id.unwrap_or_else(Uuid::now_v7),
+                        "performed_on": performed_on,
+                        "minutes": minutes,
+                        "narrative": narrative,
+                        "timekeeper": timekeeper,
+                        "activity": activity,
+                        "charge": charge,
+                    })),
+                )
+            }
+            Self::Delete { entry_id } => (
                 Method::POST,
-                ROOT.into(),
-                Some(json!({
-                    "request_id": request.request_id.unwrap_or_else(Uuid::now_v7),
-                    "performed_on": performed_on,
-                    "minutes": minutes,
-                    "narrative": narrative,
-                    "timekeeper": timekeeper,
-                })),
+                format!("time-entries/{entry_id}/delete"),
+                None,
             ),
             Self::Edit {
                 id,
                 minutes,
                 narrative,
                 performed_on,
-            } => {
-                let mut body = serde_json::Map::new();
-                for (key, value) in [
-                    ("minutes", minutes.map(Value::from)),
-                    ("narrative", narrative.clone().map(Value::from)),
-                    (
-                        "performed_on",
-                        performed_on.map(|day| Value::from(day.to_string())),
-                    ),
-                ] {
-                    if let Some(value) = value {
-                        body.insert(key.into(), value);
-                    }
-                }
-                if body.is_empty() {
-                    return Err(anyhow!("name --minutes, --narrative, or --performed-on"));
-                }
-                (
-                    Method::PATCH,
-                    format!("{ROOT}/{id}"),
-                    Some(Value::Object(body)),
-                )
-            }
+            } => (
+                Method::PATCH,
+                format!("{ROOT}/{id}"),
+                Some(edit_body(*minutes, narrative.as_deref(), *performed_on)?),
+            ),
             Self::Approve {
                 id,
                 charge,
@@ -221,6 +266,56 @@ impl TimeCmd {
             ),
         })
     }
+}
+
+/// An added entry's minutes and charge: hours or minutes, zero only when no charge, no charge chosen under review.
+fn add_minutes_and_charge(
+    hours: Option<&str>,
+    minutes: Option<i32>,
+    charge: AddCharge,
+    review: bool,
+) -> Result<(i32, Value)> {
+    let minutes = match (hours, minutes) {
+        (Some(hours), None) => hours_to_minutes(hours)?,
+        (None, Some(minutes)) => minutes,
+        _ => return Err(anyhow!("name --hours or --minutes")),
+    };
+    if minutes == 0 && charge == AddCharge::Bill {
+        return Err(anyhow!(
+            "0 hours is only for --charge no-charge; billable time needs at least 0.1"
+        ));
+    }
+    let charge = match (review, charge) {
+        (true, _) => Value::Null,
+        (false, AddCharge::Bill) => Value::from("bill"),
+        (false, AddCharge::NoCharge) => Value::from("no_charge"),
+    };
+    Ok((minutes, charge))
+}
+
+/// The fields an edit changes; at least one.
+fn edit_body(
+    minutes: Option<i32>,
+    narrative: Option<&str>,
+    performed_on: Option<NaiveDate>,
+) -> Result<Value> {
+    let mut body = serde_json::Map::new();
+    for (key, value) in [
+        ("minutes", minutes.map(Value::from)),
+        ("narrative", narrative.map(Value::from)),
+        (
+            "performed_on",
+            performed_on.map(|day| Value::from(day.to_string())),
+        ),
+    ] {
+        if let Some(value) = value {
+            body.insert(key.into(), value);
+        }
+    }
+    if body.is_empty() {
+        return Err(anyhow!("name --minutes, --narrative, or --performed-on"));
+    }
+    Ok(Value::Object(body))
 }
 
 /// Run one `navigator project time` verb against the Project's site.
@@ -291,6 +386,14 @@ fn row_line(text: &mut String, row: &Value) -> std::fmt::Result {
 
 fn render_rows(value: &Value) -> Result<String> {
     let mut text = String::new();
+    if value["deleted"].as_bool() == Some(true) {
+        writeln!(
+            text,
+            "Deleted Time Entry {}",
+            value["id"].as_str().unwrap_or_default()
+        )?;
+        return Ok(text);
+    }
     match value.as_array() {
         Some(rows) if rows.is_empty() => text.push_str("No time\n"),
         Some(rows) => {
@@ -357,6 +460,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn each_verb_names_its_door_and_body() {
         let request = Uuid::now_v7().to_string();
         let (method, path, body) = parse(&[
@@ -376,7 +480,67 @@ mod tests {
             (method.as_str(), path.as_str()),
             ("POST", "time-entry-proposals")
         );
-        assert_eq!(body.unwrap()["request_id"], request.as_str());
+        let body = body.unwrap();
+        assert_eq!(body["request_id"], request.as_str());
+        assert_eq!(body["charge"], "bill", "time is saved at once by default");
+        let (_, _, body) = parse(&[
+            "add",
+            "--performed-on",
+            "2026-11-20",
+            "--hours",
+            "0",
+            "--charge",
+            "no-charge",
+            "--activity",
+            "Research",
+            "--description",
+            "Test",
+        ])
+        .request()
+        .unwrap();
+        let body = body.unwrap();
+        assert_eq!(
+            (body["minutes"].clone(), body["charge"].clone()),
+            (json!(0), json!("no_charge"))
+        );
+        assert_eq!(body["activity"], "Research");
+        assert!(
+            parse(&[
+                "add",
+                "--performed-on",
+                "2026-11-20",
+                "--hours",
+                "0",
+                "--narrative",
+                "x"
+            ])
+            .request()
+            .is_err(),
+            "0 billable hours is refused"
+        );
+        let (_, _, body) = parse(&[
+            "add",
+            "--performed-on",
+            "2026-11-20",
+            "--hours",
+            "1",
+            "--narrative",
+            "x",
+            "--review",
+        ])
+        .request()
+        .unwrap();
+        assert_eq!(
+            body.unwrap()["charge"],
+            Value::Null,
+            "--review leaves it pending"
+        );
+        let entry = Uuid::now_v7();
+        let (method, path, body) = parse(&["delete", &entry.to_string()]).request().unwrap();
+        assert_eq!(
+            (method.as_str(), path, body),
+            ("POST", format!("time-entries/{entry}/delete"), None)
+        );
         let id = Uuid::now_v7();
         let (method, path, body) = parse(&["edit", &id.to_string(), "--minutes", "18"])
             .request()
@@ -414,6 +578,24 @@ mod tests {
         );
         let (_, _, body) = parse(&["backfill", "--dry-run"]).request().unwrap();
         assert_eq!(body, Some(json!({"since": null, "dry_run": true})));
+    }
+
+    #[test]
+    fn hours_are_tenths_rounded_up() {
+        for (hours, minutes) in [
+            ("0", 0),
+            ("0.5", 30),
+            ("1.2", 72),
+            (".1", 6),
+            ("1.25", 78),
+            ("2", 120),
+            ("24", 1440),
+        ] {
+            assert_eq!(hours_to_minutes(hours).unwrap(), minutes, "{hours}");
+        }
+        for bad in ["", ".", "abc", "1:15", "-1", "25", "100"] {
+            assert!(hours_to_minutes(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

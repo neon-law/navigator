@@ -521,7 +521,7 @@ fn setup_step() -> Element {
                 }
             }
             p { class: "small muted", style: "margin:10px 0 0",
-                "Overnight items come from the Nightly Project Update. The matter opens on its own page, where the engagement letter is the next step."
+                "Overnight items come from the nightly matter update. The matter opens on its own page, where the engagement letter is the next step."
             }
         },
     )

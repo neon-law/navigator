@@ -1,7 +1,7 @@
 //! The firm's Documents page in the prototype's layout (`guieb-shook/navigator/v1/docs.js`, `hub` and `render`).
 //!
 //! - **By matter:** every matter as a folder, with its folders, subfolders and files beneath, each folder folding
-//!   open like Finder, with Expand all, Collapse all and search. The five standard folders always show. A folder
+//!   open like Finder, with Expand all, Collapse all and search. The six standard folders always show. A folder
 //!   outside the standard set, a top folder nested inside another, and a file loose at the top level are flagged, so
 //!   the tree can be checked against each matter's `documents/` folder.
 //! - **Recent:** the newest documents across the matters, filtered by matter, folder, file type and visibility.
@@ -18,10 +18,11 @@ use crate::redesign::ic;
 
 pub const DOCUMENTS: &str = "/app/documents";
 
-/// The five standard top folders, in the order the tree shows them.
-pub(crate) const TOP: [&str; 5] = [
+/// The six standard top folders (Costs among them since 2026-12-05), in the order the tree shows them.
+pub(crate) const TOP: [&str; 6] = [
     "Client Production",
     "Correspondence (Served)",
+    "Costs",
     "Docket Filings",
     "Engagement",
     "Work Product",
@@ -118,7 +119,7 @@ impl Folder {
     }
 }
 
-/// A matter's tree: the five standard folders always, then every folder that holds a document.
+/// A matter's tree: the six standard folders always, then every folder that holds a document.
 pub(crate) fn tree(docs: &[DocRow]) -> Folder {
     let mut root = Folder::default();
     for top in TOP {
@@ -466,7 +467,7 @@ fn matter_fold(matter: &MatterDocs, filters: &DocFilters) -> Element {
 }
 
 /// A matter's Documents tab (`NAV_DOCS.render(m)`): the same tree as the Documents page for this one matter, its
-/// five standard folders at the top, with search, Expand all and Upload. `end` renders each file's menu.
+/// six standard folders at the top, with search, Expand all and Upload. `end` renders each file's menu.
 pub(crate) fn matter_tree(
     code: &str,
     docs: &[DocRow],
@@ -658,11 +659,16 @@ mod tests {
     }
 
     #[test]
-    fn the_five_standard_folders_always_show_and_lead_in_order() {
+    fn the_six_standard_folders_always_show_and_lead_in_order() {
         let root = tree(&[doc("Research", "a.pdf")]);
         let names: Vec<&str> = root.kids.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(&names[..5], &TOP);
-        assert_eq!(names[5], "Research");
+        assert_eq!(&names[..6], &TOP);
+        assert_eq!(names[6], "Research");
+        assert_eq!(
+            flag("Costs", 0),
+            None,
+            "Costs is a standard folder, never flagged"
+        );
     }
 
     #[test]

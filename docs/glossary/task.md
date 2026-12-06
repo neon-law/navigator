@@ -28,6 +28,16 @@ changes, and deletion record the actor and before and after values in immutable 
 
 The table is `project_task`.
 
+**Calendar and reminders.** An open Task with a due date shows on its matter's Google Calendar as a free all-day item,
+unless the matter keeps its Tasks off the calendar.
+
+The table is `project_task_calendar_opt_out`.
+
+A Task has no reminder until one is chosen: up to five, at most four weeks before, written to its Google Calendar event.
+A change a lawyer makes there is adopted back.
+
+The table is `project_task_reminders`.
+
 Schema: [`project_task`](../../store/postgres/schema.sql). Store: [`store::tasks`](../../store/src/tasks.rs).
 
 A handoff is an internal Task with a responsible role and optional references to an internal Communication, a Deadline,

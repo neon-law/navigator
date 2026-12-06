@@ -173,6 +173,13 @@ or Clerks can reply while their Project participation remains active. A particip
 an unassigned Firm conversation to a same-Firm Project in a separate operation after intake. The operation records the
 actor and reassignment history. Once assigned, message bodies stay with the Project.
 
+A Firm's intake inbox (unassigned conversations, the triage queue, mailbox previews, and plan intake) is granted, not
+implied by membership (security review S9 and S11, 2026-12-06). The Firm's admins and principals reach it; any other
+Lawyer or Clerk member reaches it only after a Firm admin grants intake on the Firm page
+(`person_firm_role.intake_access`). Owner keeps cross-Firm visibility. Every door applies the same test as
+`store::firm_membership_records::reaches_intake` (the mailbox preview in its SQL), so removing the grant takes effect on
+the next request.
+
 There is no separate Clerk route: the shared matter route selects this supervised lens from the Clerk's role and
 participation. The Clerk's access is therefore the same matter-surface participation fact described below, not a second
 coordination-surface grant.
@@ -248,8 +255,10 @@ The anonymous allowlist is explicit, small, and pinned by `portal/tests/router_c
   reports sampled PostgreSQL and DBOS degradation with elapsed milliseconds. Both probes bypass canonical-host
   enforcement because Kubernetes dials a pod IP. A redirect would mark every backend unhealthy.
 - webhook ingress whose sender authenticates by signature or path secret — SendGrid inbound mail and delivery events,
-  and the e-signature completion callback. The GitHub webhook receiver is not on this list: it lives on
-  `workflows-service`, a separate host, and `web` answers `404` for it
+  and the e-signature completion callback. Google Calendar change notifications on `/webhook/google-calendar`
+  authenticate by a per-channel token, kept only as a hash, and carry no event data: a verified post only schedules a
+  reconcile of that matter's calendar. The GitHub webhook receiver is not on this list: it lives on `workflows-service`,
+  a separate host, and `web` answers `404` for it
   (`portal/tests/router_contract.rs::web_does_not_serve_the_github_webhook_receiver`);
 - the DocuSign consent callback, the provider's return leg of an admin-initiated consent grant;
 - the two contributor reference surfaces, `/design` and the glossary at `/glossary`. Both render their own `200` for a

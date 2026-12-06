@@ -202,9 +202,9 @@ fn firm_new_form(view: &FirmNewView) -> Element {
         .required()
         .help(ENTITY_HELP),
         Field::person_picker(
-            "Admin DRI",
+            "Firm administrator",
             "admin_dri_person_id",
-            "— pick the Admin DRI —",
+            "— pick the firm administrator —",
             view.admins.clone(),
             selected_admin,
         )
@@ -451,14 +451,16 @@ mod tests {
     #[test]
     fn a_refused_create_names_the_rule_and_echoes_the_typed_fields() {
         let html = render(&view(FirmNewQuery {
-            error: Some("The Admin DRI must be a person whose role is admin or owner.".to_string()),
+            error: Some(
+                "The firm administrator must be a person whose role is admin or owner.".to_string(),
+            ),
             name: Some("Acme Legal".to_string()),
             entity_id: Some(ENTITY_ID.to_string()),
             admin_dri_person_id: Some(ADMIN_ID.to_string()),
             ..FirmNewQuery::default()
         }));
         assert!(
-            html.contains("The Admin DRI must be a person whose role is admin or owner."),
+            html.contains("The firm administrator must be a person whose role is admin or owner."),
             "{html}"
         );
         assert!(html.contains(r#"value="Acme Legal""#), "{html}");

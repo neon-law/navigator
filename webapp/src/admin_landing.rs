@@ -22,6 +22,11 @@ const ADMIN_SECTIONS: &[(&str, &[AdminLink])] = &[
         "People and entities",
         &[
             (
+                "Firm",
+                crate::firm_show::MY_FIRM_PATH,
+                "Your firm’s members: who added them, last sign-in and intake access",
+            ),
+            (
                 "People",
                 "/app/admin/people",
                 "Every person: roles, records, deactivation and removal",
@@ -297,6 +302,7 @@ mod tests {
             assert!(out.contains(&format!("<h2>{title}</h2>")), "{title}: {out}");
         }
         for href in [
+            crate::firm_show::MY_FIRM_PATH,
             "/app/admin/people",
             "/app/admin/entities",
             "/app/social",

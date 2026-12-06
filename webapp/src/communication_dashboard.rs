@@ -179,7 +179,7 @@ pub fn communications_body(page: &CommunicationsPage) -> Element {
                 }
                 section { class: "card table-wrap", "aria-label": "Parked calls",
                     div { class: "card-head", h2 { "Parked calls" }
-                        span { class: "sub", "Open a conversation and link it to a Project. Duration and billed tenths stay unchanged." }
+                        span { class: "sub", "Open a conversation and link it to a matter. Duration and billed tenths stay unchanged." }
                     }
                     if page.parked.is_empty() {
                         div { class: "empty", "No parked calls." }

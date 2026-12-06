@@ -1111,6 +1111,8 @@
 .billing-app .drawer.bulk .drawer-head {flex-wrap: wrap; }
 .billing-app .drawer.bulk .drawer-head .seg:not(.mode-seg) {margin-left: 6px; }
 .billing-app .bulk-head, .billing-app .bulk-row {display: grid; grid-template-columns: 22px 140px minmax(170px, 1.3fr) 150px minmax(200px, 2fr) 76px 64px 86px; gap: 8px; align-items: start; }
+/* A firm principal also sees a rate for each row. */
+.billing-app .drawer.bulk.priced .bulk-head, .billing-app .drawer.bulk.priced .bulk-row {grid-template-columns: 22px 140px minmax(160px, 1.2fr) 140px minmax(190px, 2fr) 76px 64px 84px 86px; }
 .billing-app .bulk-head {font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); padding: 0 0 6px; border-bottom: 1px solid var(--rule); margin-bottom: 8px; }
 .billing-app .bulk-head .r {text-align: right; }
 .billing-app .bulk-rows {display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
@@ -1126,6 +1128,7 @@
 @media (max-width: 820px) {
   .billing-app .bulk-head {display: none; }
   .billing-app .bulk-row {grid-template-columns: 22px 1fr 1fr; border: 1px solid var(--rule); margin: 0; padding: 10px; }
+  .billing-app .drawer.bulk.priced .bulk-row {grid-template-columns: 22px 1fr 1fr; }
   .billing-app .bulk-row .combo, .billing-app .bulk-row textarea {grid-column: 2 / -1; }
   .billing-app .bulk-n {grid-row: span 4; }
 }

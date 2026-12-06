@@ -897,6 +897,13 @@ pub async fn grant_membership(
         firm_id,
     ))
     .await?;
+    if let Some(actor) = actor_person_id {
+        if let Err(error) =
+            crate::firm_membership_records::record_added_by(person_id, firm_id, actor).await
+        {
+            tracing::warn!(%error, %person_id, "recording who added a firm member failed");
+        }
+    }
     Box::pin(crate::ssh_public_keys::after_membership_changed(
         application_store,
         person_id,

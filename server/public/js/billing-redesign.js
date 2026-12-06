@@ -23,7 +23,8 @@
       const f = m[2] || "";
       minutes = +(m[1] || 0) * 60 + (+(f.charAt(0) || 0) + (/[1-9]/.test(f.slice(1)) ? 1 : 0)) * 6;
     }
-    return minutes > 0 && minutes <= 1440 ? Math.ceil(minutes / 6) : null;
+    // 0 hours records no-charge work; the server refuses it for billable time.
+    return minutes >= 0 && minutes <= 1440 ? Math.ceil(minutes / 6) : null;
   }
   const H = (t) => (t / 10).toFixed(1);
   // The prototype's money(): whole dollars, or dollars and cents.
@@ -69,12 +70,16 @@
     if (o) o.hidden = false;
     setTimeout(() => $("select:not([disabled]), input:not([type=hidden])", d)?.focus(), 30);
   }
+  // "Record expense" on a receipt in Costs lands here with the drawer filled from it: open it at once.
+  if (document.querySelector("#expense-new[data-open]")) setTimeout(openExpense, 0);
   function openEdit(d) {
     const drawer = document.getElementById("entry-edit");
     const form = document.getElementById("edit-form");
     if (!drawer || !form) return;
     closeDrawers();
     form.action = "/app/portal/time-entries/" + encodeURIComponent(d.editId);
+    const del = document.getElementById("e-delete");
+    if (del) del.formAction = "/app/portal/time-entries/" + encodeURIComponent(d.editId) + "/delete";
     $("#e-day", form).value = d.editDay || "";
     $("#e-hours", form).value = d.editHours || "";
     $("#e-desc", form).value = d.editDesc || "";
@@ -86,6 +91,10 @@
     if (o) o.hidden = false;
     setTimeout(() => $("#e-hours", form)?.focus(), 30);
   }
+  // Deleting is final for the lawyer (the history keeps it), so it asks once.
+  document.getElementById("e-delete")?.addEventListener("click", (event) => {
+    if (!window.confirm("Delete this time entry? It leaves every list and can't go on an invoice.")) event.preventDefault();
+  });
   const preferred = () => (read(MODE_KEY) === "multi" ? "multi" : "single");
 
   // Work dates follow the lawyer's own calendar day, not the server's UTC date: an evening in Chicago is still
@@ -133,7 +142,9 @@
     visible.forEach((r) => {
       const h = tenths($("[name=hours]", r).value);
       const bill = $("input[type=checkbox][name=billable]", r)?.checked;
-      const rate = rateOf($("select", r));
+      // A principal's rate typed on the row comes before the matter's rate.
+      const own = $("[name=rate]", r), typed = own && own.value.trim() !== "" ? Math.round(parseFloat(own.value) * 100) : NaN;
+      const rate = Number.isFinite(typed) && typed >= 0 ? typed : rateOf($("select", r));
       const a = h && bill ? Math.round((h * rate) / 10) : 0;
       const cell = $("[data-amt]", r);
       if (cell) cell.textContent = h ? (bill ? (rate ? money(a, true) : "No rate") : "No charge") : "";
@@ -218,6 +229,7 @@
     if (!el) return;
     const h = tenths(v);
     el.innerHTML = !v ? "Hours in tenths: 1.2, 1:15 or 75m"
+      : h === 0 ? "<b>0.0 h</b> (no charge only)"
       : h ? (H(h) === v.trim() ? `<b>${H(h)} h</b>` : `${clean(v)} → <b>${H(h)} h</b> (rounded up to the next tenth)`)
       : '<span style="color:var(--red)">Enter hours like 1.2, 1:15 or 75m</span>';
   }

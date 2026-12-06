@@ -240,6 +240,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     let rates = store::attorney_rates::resolve_hourly_rates_cents(&pg, actor, &ids, today)
         .await
         .map_err(server_error)?;
+    let principal_of = crate::billing_entry::principal_firms(Some(actor)).await;
     let timer = store::timers::running_for_person(&pg, actor)
         .await
         .map_err(server_error)?
@@ -266,6 +267,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
                 code: p.code.clone(),
                 name: p.name.clone(),
                 rate_cents: rates.get(&p.id).copied(),
+                priceable: p.firm_id.is_some_and(|firm| principal_of.contains(&firm)),
             })
             .collect(),
         rows,
@@ -404,8 +406,8 @@ fn time_body(view: &TimeEntriesView) -> Element {
     };
     rsx! {
         document::Title { "Time entries · Navigator" }
-        document::Stylesheet { href: "/public/css/billing-redesign.css" }
-        document::Script { src: "/public/js/billing-redesign.js", defer: true }
+        document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
+        document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
         crate::redesign::Shell {
             destinations: crate::app_chrome::app_destinations(view.role),
             active: "Billing",
@@ -419,7 +421,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                     div { class: "page-head",
                         div {
                             h1 { "Time entries" }
-                            p { "Entries stay editable until their invoice goes out." }
+                            p { "Entries can be edited or deleted until their invoice goes out." }
                         }
                         div { class: "actions",
                             button { class: "btn", r#type: "button", "data-export-csv": "true", "Export CSV" }
@@ -534,6 +536,7 @@ mod tests {
                 code: "sample".into(),
                 name: "Sample matter".into(),
                 rate_cents: Some(32_500),
+                priceable: false,
             }],
             rows,
             timer: None,

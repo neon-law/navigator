@@ -142,7 +142,10 @@ pub(crate) async fn create(
         Err(message) => return back_to_tasks(&code, Some(message)),
     };
     match result {
-        Ok(_) => back_to_tasks(&code, None),
+        Ok(created) => {
+            crate::deadlines_api::mirror_soon(created.project_id);
+            back_to_tasks(&code, None)
+        }
         Err(e) => back_to_tasks(&code, Some(&flash_for(&e))),
     }
 }
@@ -289,6 +292,9 @@ pub(crate) async fn transition(
             Err(e) => Err(e),
         };
     }
+    if let Ok(task) = &result {
+        crate::deadlines_api::mirror_soon(task.project_id);
+    }
     match (result, home) {
         (Ok(_), Some(home)) => Redirect::to(&home).into_response(),
         (Ok(_), None) => back_to_tasks(&code, None),
@@ -299,6 +305,43 @@ pub(crate) async fn transition(
 /// `POST /app/projects/{code}/tasks/{task_id}/undo` — the check-off toast's Undo: put the task back where it stood,
 /// if the same person checked it off in the last few minutes. Answers 204 on success and 409 when the window has
 /// passed, for the page's script; there is no page to return to.
+/// The Tasks tab's calendar switch: whether this matter's open, dated tasks show on its Google Calendar
+/// (Waleed, 2026-12-05). They do unless a lawyer turns them off; the mirror applies the change at once.
+#[derive(Deserialize)]
+pub(crate) struct TaskCalendarForm {
+    #[serde(default)]
+    on: String,
+}
+
+/// `POST /app/projects/{code}/tasks/calendar`
+pub(crate) async fn calendar(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    Form(input): Form<TaskCalendarForm>,
+) -> Response {
+    let (project, person_id) =
+        match firm_side_matter(&application_store, session.as_ref(), &code).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return refused,
+        };
+    let on = input.on == "1";
+    let saved = match store::postgres::PostgresDb::from_env().await {
+        Ok(pg) => store::task_calendar::set_on_calendar(&pg, project.id, on, Some(person_id))
+            .await
+            .is_ok(),
+        Err(_) => false,
+    };
+    if !saved {
+        return back_to_tasks(
+            &code,
+            Some("The calendar setting could not be saved right now — try again shortly."),
+        );
+    }
+    crate::deadlines_api::mirror_soon(project.id);
+    back_to_tasks(&code, None)
+}
+
 pub(crate) async fn undo(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
@@ -317,7 +360,10 @@ pub(crate) async fn undo(
         Err(response) => return response,
     };
     match store::tasks::undo_done(&gate.pg, task_id, gate.person_id).await {
-        Ok(_) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Ok(task) => {
+            crate::deadlines_api::mirror_soon(task.project_id);
+            axum::http::StatusCode::NO_CONTENT.into_response()
+        }
         Err(store::tasks::ProjectTaskError::Invalid(message)) => {
             (axum::http::StatusCode::CONFLICT, message).into_response()
         }

@@ -101,5 +101,13 @@ navigator calendar participant-access --firm <firm-id> --person <person-id> --ho
 The report gives each open Project assignment, its eligibility, the managed grant, and available provider ACL evidence.
 Add `--project <code> --apply` to reconcile one eligible reader quietly and verify that their calendar can be read.
 
+**Changes made in Google Calendar.** The Deadline mirror opens a Google push channel on each recorded Project Calendar
+and renews it two days before it expires. When a lawyer changes an event in Google Calendar, Google notifies the
+deployment and the mirror reconciles that Project within seconds, adopting a changed date, title, or reminders. Only a
+hash of each channel’s token is kept. A deployment without an HTTPS canonical host opens no channels and picks up
+changes at the next reconcile.
+
+The table is `calendar_watch_channels`.
+
 - Provider: [`cloud::calendar`](../../cloud/src/calendar.rs) · setup and close:
   [`store::project_calendar`](../../store/src/project_calendar.rs)

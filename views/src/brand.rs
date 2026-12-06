@@ -648,7 +648,7 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
         home_href: "/",
         tagline: "Attorneys at Law.",
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
-        logo_href: "/assets/brand/guieb-shook/logo.svg",
+        logo_href: "/public/brand/guieb-shook/logo.svg",
         social_image: "/assets/brand/guieb-shook/logo.png",
         nav: &[],
         is_law_firm: true,

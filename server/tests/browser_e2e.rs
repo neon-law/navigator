@@ -1466,9 +1466,9 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
         .await
         .unwrap();
     assert_form_csrf(&c, "#entry-form").await;
-    // Only this host's matters are offered.
+    // Every matter the lawyer bills is offered, whatever Brand's host it is billed under (Waleed, 2026-12-05).
     let other_option = format!("#f-matter option[value='{}']", other_host.code);
-    assert!(c
+    assert!(!c
         .find_all(Locator::Css(&other_option))
         .await
         .unwrap()
@@ -1688,9 +1688,10 @@ async fn the_finances_tab_opens_and_preserves_existing_billing_links() {
             .is_empty(),
         "the Finances tab landed on an error page: {source}"
     );
-    c.find(Locator::XPath("//h2[normalize-space(.)='Finances']"))
+    // The tab keeps its `finances` address; the redesign names it Billing, as the prototype does.
+    c.find(Locator::XPath("//h2[normalize-space(.)='Billing']"))
         .await
-        .expect("the Finances heading is visible");
+        .expect("the Billing heading is visible");
     for text in [
         "No hourly rate is on file",
         "Nothing to invoice yet",
@@ -3147,6 +3148,51 @@ async fn lawyer_walks_the_whole_questionnaire_with_the_keyboard_alone() {
         store::answers::primitive_str(&latest.value),
         Some("Keyboard answer 6 corrected corrected")
     );
+}
+
+#[tokio::test]
+async fn the_phone_menu_opens_and_its_links_take_the_tap() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    viewport::set_viewport(&c, 390, 844).await;
+    c.goto(&format!("{}/app/home", base_url())).await.unwrap();
+    c.wait()
+        .for_element(Locator::Css("[data-act=nav-open]"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    // The overlay sits behind the open menu: the point at the centre of a menu link is that link, not the overlay.
+    // The menu slides in (a 0.2 s transition): wait until the link sits fully on screen before testing the tap.
+    for _ in 0..40 {
+        let settled = c
+            .execute(
+                "const link = document.querySelector('.shell.nav-open .sidebar a[href=\"/app/projects\"]'); \
+                 return !!link && link.getBoundingClientRect().left >= 0;",
+                vec![],
+            )
+            .await
+            .unwrap();
+        if settled == serde_json::Value::Bool(true) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let hit = c
+        .execute(
+            "const link = document.querySelector('.shell.nav-open .sidebar a[href=\"/app/projects\"]'); \
+             if (!link) return 'no open menu'; \
+             const r = link.getBoundingClientRect(); \
+             const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); \
+             return top && link.contains(top) ? 'link' : (top ? top.id || top.className : 'nothing');",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(hit, "link");
 }
 
 #[tokio::test]
@@ -5342,7 +5388,7 @@ async fn admin_edits_matter_participation_from_the_project_workbench() {
     )
     .await
     .expect("designate client DRI");
-    wait_for_text(&c, "Project people", Duration::from_secs(10)).await;
+    wait_for_text(&c, "Matter people", Duration::from_secs(10)).await;
     // Drive the "Add person" link through the shared click-and-navigate
     // helper. A native WebDriver `.click()` here flaked in CI: the request
     // never reached `web` (empty pod logs, issue #512), meaning the element

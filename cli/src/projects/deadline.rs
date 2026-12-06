@@ -1001,6 +1001,7 @@ pub async fn create(
     category: Option<String>,
     internal_lead_days: Option<i64>,
     client_lead_days: Option<i64>,
+    reminders: Option<String>,
     replay_key: Option<String>,
     ics_path: Option<&Path>,
     location: Option<&str>,
@@ -1036,6 +1037,9 @@ pub async fn create(
             insert(object, "owner_person_id", owner);
             insert(object, "internal_lead_days", internal_lead_days);
             insert(object, "client_lead_days", client_lead_days);
+            if let Some(raw) = reminders.as_deref() {
+                object.insert("reminder_minutes".into(), reminder_field(raw, false)?);
+            }
             let key = replay_key
                 .as_deref()
                 .map(str::trim)
@@ -1059,6 +1063,50 @@ pub async fn create(
     )
 }
 
+/// `--reminders` as the API takes it: `1w,4d,1d,5h,30m` or bare minutes, `none` for no reminder, and on update
+/// `default` (null) for the deadline kind's default.
+fn reminder_field(raw: &str, update: bool) -> anyhow::Result<Value> {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("default") {
+        return if update {
+            Ok(Value::Null)
+        } else {
+            Err(anyhow!("--reminders default is the same as leaving it out"))
+        };
+    }
+    if raw.eq_ignore_ascii_case("none") {
+        return Ok(json!([]));
+    }
+    let mut minutes = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (number, unit) = part.split_at(
+            part.find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len()),
+        );
+        let n: i64 = number
+            .parse()
+            .map_err(|_| anyhow!("--reminders: {part:?} is not like 1w, 4d, 5h or 30m"))?;
+        let unit = match unit.trim() {
+            "" | "m" | "min" => "minutes",
+            "h" => "hours",
+            "d" => "days",
+            "w" => "weeks",
+            _ => {
+                return Err(anyhow!(
+                    "--reminders: {part:?} is not like 1w, 4d, 5h or 30m"
+                ))
+            }
+        };
+        minutes.push(
+            model::reminders::from_amount(n, unit)
+                .ok_or_else(|| anyhow!("--reminders: {part:?} is too large"))?,
+        );
+    }
+    let list =
+        model::reminders::clean(&minutes).map_err(|reason| anyhow!("--reminders: {reason}"))?;
+    Ok(json!(list))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
     host: Option<&str>,
@@ -1080,6 +1128,7 @@ pub async fn update(
     category: Option<String>,
     internal_lead_days: Option<i64>,
     client_lead_days: Option<i64>,
+    reminders: Option<String>,
     ics_path: Option<&Path>,
     location: Option<&str>,
 ) -> ExitCode {
@@ -1107,6 +1156,9 @@ pub async fn update(
             insert(object, "internal_lead_days", internal_lead_days);
             insert(object, "client_lead_days", client_lead_days);
             insert(object, "description", description);
+            if let Some(raw) = reminders.as_deref() {
+                object.insert("reminder_minutes".into(), reminder_field(raw, true)?);
+            }
             apply_visibility(object, visibility.as_deref(), client_lead_days, false)?;
             let row = call(
                 reqwest::Client::new()
@@ -1572,6 +1624,7 @@ mod tests {
                 Some(category.into()),
                 Some(7),
                 Some(3),
+                None,
                 Some("replay-1".into()),
                 Some(&calendar),
                 Some("Courtroom 4"),
@@ -1645,6 +1698,7 @@ mod tests {
                 Some(category.into()),
                 Some(5),
                 Some(2),
+                None,
                 None,
                 None,
             )

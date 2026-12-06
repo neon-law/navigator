@@ -15,12 +15,7 @@ use super::{Agenda, Entry};
 use crate::redesign::ic;
 
 /// The four item types, in the prototype's order, with their names in the Show card.
-const TYPES: [(&str, &str); 4] = [
-    ("deadline", "Deadlines"),
-    ("hearing", "Court dates"),
-    ("meeting", "Meetings"),
-    ("task", "Tasks"),
-];
+use super::home::KINDS as TYPES;
 
 /// The week grid's first and last hour, and the height of one hour, as in the prototype.
 const FIRST_HOUR: u32 = 7;
@@ -82,10 +77,17 @@ impl Query {
         next.href()
     }
 
-    /// The same view moved one step back (`-1`) or forward (`1`): a month for Month and Agenda, a week for Week.
+    /// The same view moved one step back (`-1`) or forward (`1`): a day for Day, a week for Week, a month for Month
+    /// and Agenda.
     fn step(&self, by: i32) -> String {
         self.with(|q| {
-            q.day = if q.mode == "week" {
+            q.day = if q.mode == "day" {
+                if by < 0 {
+                    q.day - Days::new(1)
+                } else {
+                    q.day + Days::new(1)
+                }
+            } else if q.mode == "week" {
                 if by < 0 {
                     q.day - Days::new(7)
                 } else {
@@ -127,9 +129,12 @@ fn minutes(time: &str) -> Option<u32> {
     Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
 }
 
-/// An item's length on the week grid: an hour and a half for a court date, three quarters otherwise.
-fn span_minutes(kind: &str) -> u32 {
-    if kind == "hearing" {
+/// An item's length on the week grid: an appearance's own length, an hour and a half for a docket court date, three
+/// quarters otherwise.
+fn span_minutes(e: &Entry) -> u32 {
+    if let Some(minutes) = e.slot.minutes {
+        minutes.clamp(15, 24 * 60)
+    } else if item_type(e).0 == "hearing" {
         90
     } else {
         45
@@ -169,7 +174,7 @@ pub(super) fn calendar(view: &Agenda) -> Element {
         .filters
         .mode
         .as_deref()
-        .filter(|m| matches!(*m, "week" | "agenda"))
+        .filter(|m| matches!(*m, "day" | "week" | "agenda"))
         .unwrap_or("month");
     let q = Query {
         firm: view.firm.map(|f| f.to_string()),
@@ -180,7 +185,9 @@ pub(super) fn calendar(view: &Agenda) -> Element {
         skip: split(view.filters.skip.as_deref()),
     };
     let list = visible(view, &q);
-    let title = if mode == "week" {
+    let title = if mode == "day" {
+        q.day.format("%A, %B %-d, %Y").to_string()
+    } else if mode == "week" {
         let s = week_start(q.day);
         let e = s + Days::new(6);
         if s.month() == e.month() {
@@ -203,7 +210,7 @@ pub(super) fn calendar(view: &Agenda) -> Element {
             a { class: "icon-btn", href: "{q.step(1)}", "aria-label": "Next", {ic("right")} }
             h2 { "{title}" }
             div { class: "seg", role: "group", "aria-label": "View",
-                for v in ["month", "week", "agenda"] {
+                for v in ["day", "week", "month", "agenda"] {
                     a { class: if v == mode { "on" } else if v == "week" { "hide-sm" } else { "" },
                         href: "{q.with(|x| x.mode = v.to_owned())}", "aria-current": (v == mode).then_some("page"),
                         {format!("{}{}", v[..1].to_uppercase(), &v[1..])}
@@ -223,9 +230,15 @@ pub(super) fn calendar(view: &Agenda) -> Element {
         }
         div { class: "cal-layout",
             {side(view, &q)}
-            div { class: "card", style: "overflow:hidden",
+            div { class: "card", style: "overflow:hidden", "data-calendar": "{mode}", "data-csrf": "{view.csrf}",
+                "data-matter": "{q.matter}", "data-first-hour": "{FIRST_HOUR}", "data-hour-px": "{HOUR_PX}",
                 match mode {
-                    "week" => week_grid(view, &q, &list),
+                    "day" => time_grid(view, &list, &[q.day], &q),
+                    "week" => {
+                        let start = week_start(q.day);
+                        let days: Vec<NaiveDate> = (0..7u64).map(|k| start + Days::new(k)).collect();
+                        time_grid(view, &list, &days, &q)
+                    }
                     "agenda" => agenda(view, &q, &list),
                     _ => month_grid(view, &q, &list),
                 }
@@ -395,6 +408,9 @@ fn chip(e: &Entry, timed: bool) -> Element {
     let code = code_of(e).unwrap_or_default().to_owned();
     rsx! {
         a { class: "{class}", href: "{e.href}", title: "{e.title} · {code}",
+            "data-move": e.slot.item.clone(), "data-needs-time": e.slot.needs_time.then_some("true"),
+            "data-time": if e.slot.all_day { None } else { e.time.clone() },
+            draggable: e.slot.item.as_ref().map(|_| "false"),
             if timed {
                 if let Some(t) = &e.time { span { class: "t", "{short_time(t)}" } }
             }
@@ -426,7 +442,7 @@ fn month_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
                     let more = items.len().saturating_sub(3);
                     let day_href = q.with(|x| { x.mode = "agenda".into(); x.day = d; });
                     rsx! {
-                        div { class: "{class}",
+                        div { class: "{class}", "data-day": "{d}",
                             a { class: "n", href: "{day_href}", "aria-label": "{d.format(\"%A, %B %-d\")}", "{d.day()}" }
                             for e in items.iter().take(3) { {chip(e, true)} }
                             if more > 0 { a { class: "more", href: "{day_href}", "+{more} more" } }
@@ -445,7 +461,7 @@ fn lanes(items: &[&Entry]) -> Vec<(usize, usize)> {
         .iter()
         .map(|e| {
             let start = e.time.as_deref().and_then(minutes).unwrap_or(0);
-            (start, start + span_minutes(item_type(e).0))
+            (start, start + span_minutes(e))
         })
         .collect();
     let mut out = vec![(0, 1); items.len()];
@@ -478,19 +494,24 @@ fn lanes(items: &[&Entry]) -> Vec<(usize, usize)> {
 }
 
 fn in_hours(e: &Entry) -> bool {
-    e.time
-        .as_deref()
-        .and_then(minutes)
-        .is_some_and(|m| (FIRST_HOUR * 60..LAST_HOUR * 60).contains(&m))
+    !e.slot.all_day
+        && e.time
+            .as_deref()
+            .and_then(minutes)
+            .is_some_and(|m| (FIRST_HOUR * 60..LAST_HOUR * 60).contains(&m))
 }
 
-fn week_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
-    let start = week_start(q.day);
-    let days: Vec<NaiveDate> = (0..7u64).map(|k| start + Days::new(k)).collect();
+/// The week (seven days from Sunday) or day (one) grid: an all-day row over the working hours.
+fn time_grid(view: &Agenda, list: &[&Entry], days: &[NaiveDate], q: &Query) -> Element {
     let by = by_day(list);
     let height = (LAST_HOUR - FIRST_HOUR) * HOUR_PX;
+    let class = if days.len() == 1 {
+        "week one-day"
+    } else {
+        "week"
+    };
     rsx! {
-        div { class: "week",
+        div { class: "{class}",
             div { class: "wh" }
             for d in days.iter().copied() {
                 div { class: if d == view.today { "wh today" } else { "wh" }, {d.format("%a").to_string()} b { "{d.day()}" } }
@@ -502,7 +523,7 @@ fn week_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
                     let more = all.len().saturating_sub(4);
                     let day_href = q.with(|x| { x.mode = "agenda".into(); x.day = d; });
                     rsx! {
-                        div { class: "allday",
+                        div { class: "allday", "data-day": "{d}",
                             for e in all.iter().take(4) { {chip(e, true)} }
                             if more > 0 { a { class: "more", href: "{day_href}", "+{more} more" } }
                         }
@@ -522,13 +543,13 @@ fn week_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
                         let timed: Vec<&Entry> = by.get(&d).map(|v| v.iter().copied().filter(|e| in_hours(e)).collect()).unwrap_or_default();
                         let placed = lanes(&timed);
                         rsx! {
-                            div { class: "col", style: "height:{height}px", "data-today": (d == view.today).then_some("true"),
+                            div { class: "col", style: "height:{height}px", "data-today": (d == view.today).then_some("true"), "data-day": "{d}",
                                 "data-first-hour": "{FIRST_HOUR}", "data-hour-px": "{HOUR_PX}",
                                 for (e, (lane, width)) in timed.iter().zip(placed) {
                                     {
                                         let start = e.time.as_deref().and_then(minutes).unwrap_or(FIRST_HOUR * 60);
                                         let top = (start - FIRST_HOUR * 60) * HOUR_PX / 60;
-                                        let tall = (span_minutes(item_type(e).0) * HOUR_PX / 60).saturating_sub(3).max(24);
+                                        let tall = (span_minutes(e) * HOUR_PX / 60).saturating_sub(3).max(24);
                                         let kind = item_type(e).0;
                                         let class = if done(e) { format!("ev {kind} done") } else { format!("ev {kind}") };
                                         let code = code_of(e).unwrap_or_default().to_owned();
@@ -537,11 +558,17 @@ fn week_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
                                         rsx! {
                                             a { class: "{class}", href: "{e.href}",
                                                 style: "top:{top}px;height:{tall}px;left:calc({left}% + 2px);right:auto;width:calc({pct}% - 4px)",
+                                                "data-move": e.slot.item.clone(), "data-time": e.time.clone(), "data-needs-time": e.slot.needs_time.then_some("true"),
+                                                "data-minutes": e.slot.minutes.map(|m| m.to_string()),
+                                                draggable: e.slot.item.as_ref().map(|_| "false"),
                                                 b { "{e.title}" }
                                                 br {}
                                                 span { class: "t",
                                                     {super::super::matter_redesign::time_label(e.time.as_deref().unwrap_or_default())}
                                                     if !code.is_empty() { " · {code}" }
+                                                }
+                                                if e.slot.item.is_some() && e.slot.minutes.is_some() {
+                                                    span { class: "resize", "data-resize": "true", "aria-hidden": "true" }
                                                 }
                                             }
                                         }

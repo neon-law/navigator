@@ -7683,3 +7683,262 @@ CREATE TABLE restricted_legal_plan_claim_draft (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     UNIQUE (claim_id, request_id)
 );
+
+-- Migration: 20261206161000_time_entry_deleted.sql
+-- A lawyer deletes time they recorded by mistake, as long as it has not been billed (Waleed, 2026-12-05: lawyers keep
+-- full control). The row stays, marked `deleted`, with a `deleted` audit event holding its whole before and after
+-- state, so the history survives; every read leaves deleted entries out. The database keeps it narrow:
+--   * only an unbilled entry; one drawn into a billing batch, invoiced or written off stays as it is;
+--   * a delete changes the status and nothing else;
+--   * a deleted entry is never changed again.
+ALTER TABLE time_entry DROP CONSTRAINT time_entry_billing_status_check;
+ALTER TABLE time_entry ADD CONSTRAINT time_entry_billing_status_check CHECK (billing_status IN ('unbilled', 'reserved', 'invoiced', 'written_off', 'deleted'));
+ALTER TABLE time_entry DROP CONSTRAINT time_entry_status_evidence;
+ALTER TABLE time_entry ADD CONSTRAINT time_entry_status_evidence CHECK ((billing_status IN ('unbilled', 'reserved', 'deleted') AND matter_invoice_id IS NULL AND written_off_reason IS NULL) OR (billing_status = 'invoiced' AND matter_invoice_id IS NOT NULL AND written_off_reason IS NULL) OR (billing_status = 'written_off' AND matter_invoice_id IS NULL AND written_off_reason IS NOT NULL));
+ALTER TABLE time_entry_events DROP CONSTRAINT time_entry_events_event_kind_check;
+ALTER TABLE time_entry_events ADD CONSTRAINT time_entry_events_event_kind_check CHECK (event_kind IN ('created', 'reserved', 'unreserved', 'invoiced', 'written_off', 'stage_changed', 'edited', 'deleted'));
+
+CREATE OR REPLACE FUNCTION enforce_time_entry_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    actor_id UUID;
+    event_kind_value TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Time entries are retained; a write-off, never a delete';
+    END IF;
+    actor_id := nullif(current_setting('navigator.time_entry_actor', true), '')::UUID;
+    event_kind_value := current_setting('navigator.time_entry_event_kind', true);
+    IF actor_id IS NULL
+        OR event_kind_value NOT IN ('reserved', 'unreserved', 'invoiced', 'written_off', 'stage_changed', 'edited', 'deleted')
+    THEN
+        RAISE EXCEPTION 'Time entry updates require an actor and audit event';
+    END IF;
+    IF OLD.billing_status = 'deleted' THEN
+        RAISE EXCEPTION 'A deleted time entry is never changed again';
+    END IF;
+    IF (event_kind_value = 'deleted') <> (NEW.billing_status = 'deleted') THEN
+        RAISE EXCEPTION 'Only a deleted audit event marks a time entry deleted';
+    END IF;
+    IF event_kind_value = 'deleted' THEN
+        IF OLD.billing_status <> 'unbilled' THEN
+            RAISE EXCEPTION 'Only an unbilled time entry can be deleted';
+        END IF;
+        IF (to_jsonb(NEW) - ARRAY['billing_status', 'updated_at']) IS DISTINCT FROM
+           (to_jsonb(OLD) - ARRAY['billing_status', 'updated_at'])
+        THEN
+            RAISE EXCEPTION 'A delete changes only the status';
+        END IF;
+    END IF;
+    IF event_kind_value = 'stage_changed' AND OLD.stage IS NOT DISTINCT FROM NEW.stage THEN
+        RAISE EXCEPTION 'A stage_changed audit event requires a stage change';
+    END IF;
+    IF event_kind_value = 'edited' THEN
+        IF OLD.billing_status <> 'unbilled' OR NEW.billing_status <> 'unbilled' THEN
+            RAISE EXCEPTION 'Only an unbilled time entry can be edited';
+        END IF;
+        IF NEW.project_id IS DISTINCT FROM OLD.project_id
+            OR NEW.attorney_id IS DISTINCT FROM OLD.attorney_id
+            OR NEW.source IS DISTINCT FROM OLD.source
+            OR NEW.stage IS DISTINCT FROM OLD.stage
+            OR NEW.matter_invoice_id IS DISTINCT FROM OLD.matter_invoice_id
+            OR NEW.written_off_reason IS DISTINCT FROM OLD.written_off_reason
+            OR NEW.inserted_at IS DISTINCT FROM OLD.inserted_at
+        THEN
+            RAISE EXCEPTION 'An edit changes only the date, minutes, description, activity and billable flag';
+        END IF;
+        IF NEW.rate_cents_per_hour IS DISTINCT FROM OLD.rate_cents_per_hour
+            AND NOT (NEW.billable AND NOT OLD.billable)
+        THEN
+            RAISE EXCEPTION 'An edited entry keeps the rate it was saved at';
+        END IF;
+        IF NEW.performed_on IS NOT DISTINCT FROM OLD.performed_on
+            AND NEW.minutes IS NOT DISTINCT FROM OLD.minutes
+            AND NEW.description IS NOT DISTINCT FROM OLD.description
+            AND NEW.activity IS NOT DISTINCT FROM OLD.activity
+            AND NEW.billable IS NOT DISTINCT FROM OLD.billable
+        THEN
+            RAISE EXCEPTION 'An edited audit event requires a change';
+        END IF;
+    END IF;
+    INSERT INTO time_entry_events(id,time_entry_id,actor_person_id,event_kind,before_state,after_state,occurred_at)
+    VALUES(gen_random_uuid(),NEW.id,actor_id,event_kind_value,to_jsonb(OLD),to_jsonb(NEW),now());
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261206162000_time_zero_no_charge.sql
+-- A lawyer may record 0 hours of no-charge time, to note work on a matter without billing for it (Waleed, 2026-12-05).
+-- Billable time still needs at least one minute; a pending proposal takes 0 too, and its approval decides whether it
+-- bills.
+ALTER TABLE time_entry DROP CONSTRAINT time_entry_minutes_check;
+ALTER TABLE time_entry ADD CONSTRAINT time_entry_minutes_check CHECK (minutes BETWEEN 0 AND 1440 AND (minutes > 0 OR NOT billable));
+ALTER TABLE time_entry_proposal DROP CONSTRAINT time_entry_proposal_minutes_check;
+ALTER TABLE time_entry_proposal ADD CONSTRAINT time_entry_proposal_minutes_check CHECK (minutes BETWEEN 0 AND 1440);
+
+-- Migration: 20261206163000_participation_role_label.sql
+-- The firm names each person's role on a matter (Waleed, 2026-12-05): Paralegal, Legal assistant, Co-counsel, or any
+-- other words it types. The label is display only; access still follows the person's tier and participation.
+ALTER TABLE person_project_role ADD COLUMN role_label TEXT;
+ALTER TABLE person_project_role ADD CONSTRAINT person_project_role_label_check CHECK (role_label IS NULL OR char_length(btrim(role_label)) BETWEEN 1 AND 60);
+
+-- Migration: 20261206164000_deadline_history.sql
+-- Every change to a deadline is kept, so its drawer can show its history and a deleted deadline keeps its record
+-- (Waleed, 2026-12-05). A trigger records each insert and each change to what a lawyer sees: the title, the
+-- description, the date, the status, the kind and the owner. The writer may name itself in the transaction setting
+-- `navigator.actor` (a person id) and where the change came from in `navigator.change_source` ("google" for an edit
+-- made in Google Calendar); both are optional.
+CREATE TABLE project_deadline_events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    deadline_id UUID NOT NULL REFERENCES project_deadlines(id) ON DELETE CASCADE,
+    actor_person_id UUID,
+    source TEXT,
+    before_state JSONB,
+    after_state JSONB NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX project_deadline_events_deadline_time ON project_deadline_events (deadline_id, occurred_at, id);
+
+CREATE FUNCTION record_deadline_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE after_value JSONB;
+        before_value JSONB;
+BEGIN
+    after_value := jsonb_build_object('title', NEW.title, 'description', NEW.description, 'due_at', NEW.due_at, 'due_on', NEW.due_on, 'status', NEW.status, 'category', NEW.category, 'owner_person_id', NEW.owner_person_id, 'hearing', NEW.hearing);
+    IF TG_OP = 'UPDATE' THEN
+        before_value := jsonb_build_object('title', OLD.title, 'description', OLD.description, 'due_at', OLD.due_at, 'due_on', OLD.due_on, 'status', OLD.status, 'category', OLD.category, 'owner_person_id', OLD.owner_person_id, 'hearing', OLD.hearing);
+        IF before_value = after_value THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    INSERT INTO project_deadline_events (deadline_id, actor_person_id, source, before_state, after_state)
+    VALUES (NEW.id, nullif(current_setting('navigator.actor', true), '')::UUID, nullif(current_setting('navigator.change_source', true), ''), before_value, after_value);
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER record_deadline_event
+AFTER INSERT OR UPDATE ON project_deadlines
+FOR EACH ROW EXECUTE FUNCTION record_deadline_event();
+
+-- Migration: 20261206165000_task_calendar_opt_out.sql
+-- Dated, open tasks appear on their matter's Google Calendar as Free all-day events (Waleed, 2026-12-05). A matter
+-- listed here keeps its tasks off its calendar.
+CREATE TABLE project_task_calendar_opt_out (
+    project_id UUID PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
+    actor_person_id UUID,
+    opted_out_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Migration: 20261206170000_item_reminders.sql
+-- Reminders a lawyer chose for one deadline or task (Waleed, 2026-12-05), in minutes before it, written to its Google
+-- Calendar event. A deadline with no row takes its kind's default reminders; a task with no row has none.
+CREATE TABLE project_deadline_reminders (
+    deadline_id UUID PRIMARY KEY REFERENCES project_deadlines(id) ON DELETE CASCADE,
+    minutes BIGINT[] NOT NULL CHECK (cardinality(minutes) <= 5 AND 0 <= ALL(minutes) AND 40320 >= ALL(minutes)),
+    actor_person_id UUID,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE project_task_reminders (
+    task_id UUID PRIMARY KEY REFERENCES project_task(id) ON DELETE CASCADE,
+    minutes BIGINT[] NOT NULL CHECK (cardinality(minutes) <= 5 AND 0 <= ALL(minutes) AND 40320 >= ALL(minutes)),
+    actor_person_id UUID,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Migration: 20261206171000_task_event_source.sql
+-- Where a task change came from when it was not made in Navigator: 'google' for a date or title a lawyer changed on
+-- the task's event in Google Calendar (Waleed, 2026-12-05). The writer sets navigator.project_task_source.
+ALTER TABLE project_task_events ADD COLUMN source TEXT CHECK (source IN ('google'));
+
+CREATE OR REPLACE FUNCTION enforce_project_task_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE actor_id UUID;
+        event_kind_value TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' OR OLD.deleted_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Deleted Project tasks are retained for audit';
+    END IF;
+    actor_id := nullif(current_setting('navigator.project_task_actor', true), '')::UUID;
+    event_kind_value := current_setting('navigator.project_task_event_kind', true);
+    IF actor_id IS NULL OR event_kind_value IS NULL
+       OR event_kind_value NOT IN ('assignee_changed', 'state_changed', 'details_changed', 'deleted')
+       OR (NEW.deleted_at IS NOT NULL) <> (event_kind_value = 'deleted') THEN
+        RAISE EXCEPTION 'Project task updates require an actor and matching audit event';
+    END IF;
+    INSERT INTO project_task_events(id,project_task_id,actor_person_id,event_kind,before_state,after_state,occurred_at,source)
+    VALUES(gen_random_uuid(),NEW.id,actor_id,event_kind_value,to_jsonb(OLD),to_jsonb(NEW),now(),
+           nullif(current_setting('navigator.project_task_source', true), ''));
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261206172000_calendar_watch_channels.sql
+-- Google Calendar push channels, one live per matter calendar (Waleed, 2026-12-05: a change made in Google reaches
+-- Navigator at once). Google posts to the webhook with the channel id and token; only the token's hash is kept.
+CREATE TABLE calendar_watch_channels (
+    id UUID PRIMARY KEY,
+    project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    calendar_id TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL CHECK (token_sha256 ~ '^[0-9a-f]{64}$'),
+    expires_at TIMESTAMPTZ NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX calendar_watch_channels_project ON calendar_watch_channels (project_id, expires_at DESC);
+
+-- Migration: 20261206173000_deadline_history_effort.sql
+-- A deadline's history records a change to its effort too, now that a lawyer edits it in the drawer (Waleed,
+-- 2026-12-05).
+CREATE OR REPLACE FUNCTION record_deadline_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE after_value JSONB;
+        before_value JSONB;
+BEGIN
+    after_value := jsonb_build_object('title', NEW.title, 'description', NEW.description, 'due_at', NEW.due_at, 'due_on', NEW.due_on, 'status', NEW.status, 'category', NEW.category, 'owner_person_id', NEW.owner_person_id, 'hearing', NEW.hearing, 'effort_minutes', NEW.effort_minutes);
+    IF TG_OP = 'UPDATE' THEN
+        before_value := jsonb_build_object('title', OLD.title, 'description', OLD.description, 'due_at', OLD.due_at, 'due_on', OLD.due_on, 'status', OLD.status, 'category', OLD.category, 'owner_person_id', OLD.owner_person_id, 'hearing', OLD.hearing, 'effort_minutes', OLD.effort_minutes);
+        IF before_value = after_value THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    INSERT INTO project_deadline_events (deadline_id, actor_person_id, source, before_state, after_state)
+    VALUES (NEW.id, nullif(current_setting('navigator.actor', true), '')::UUID, nullif(current_setting('navigator.change_source', true), ''), before_value, after_value);
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261206174000_firm_principals.sql
+-- A firm's principals: its owners or managing members, the only people who set or change rates for the firm's people
+-- (Waleed, 2026-12-05). A per-firm designation on the membership, not a deployment tier and not a list of names, so
+-- each firm using Navigator controls its own rates. Each firm starts with its Admin DRI as its principal; a principal
+-- names the others.
+ALTER TABLE person_firm_role ADD COLUMN is_principal BOOLEAN NOT NULL DEFAULT false;
+DO $$
+BEGIN
+UPDATE person_firm_role SET is_principal = true WHERE is_dri;
+END $$;
+CREATE INDEX person_firm_role_principal ON person_firm_role (firm_id) WHERE is_principal;
+
+-- Migration: 20261206175000_firm_membership_record.sql
+-- Firm membership is deliberate and visible (Waleed, 2026-12-05): each membership records who added it, and each
+-- person's last sign-in is kept, so the firm's member list shows who is on it, who put them there, when, and whether
+-- they still use it. Memberships made before this change show no one as having added them.
+ALTER TABLE person_firm_role ADD COLUMN added_by UUID REFERENCES person(id) ON DELETE SET NULL;
+CREATE TABLE person_sign_in (
+    person_id UUID PRIMARY KEY REFERENCES person(id) ON DELETE CASCADE,
+    last_signed_in_at TIMESTAMPTZ NOT NULL
+);
+-- Intake is granted, not implied by membership (security review S9 and S11; Waleed, 2026-12-06). A firm's admins and
+-- principals reach its intake inbox; any other member only once a firm admin grants `intake_access`.
+ALTER TABLE person_firm_role ADD COLUMN intake_access BOOLEAN NOT NULL DEFAULT false;
+
+-- Migration: 20261206180000_admin_principals.sql
+-- A firm's principals are its owners or managing members, and at Guieb & Shook P.C. both are firm admins (Waleed and
+-- Nicholas, equal owners; Waleed, 2026-12-06), while only one admin carries the Admin DRI marker the first backfill
+-- used. Every admin member becomes a principal; from here on a principal names or removes the others.
+DO $$
+BEGIN
+UPDATE person_firm_role SET is_principal = true WHERE membership = 'admin' AND NOT is_principal;
+END $$;
+
+-- Migration: 20261206181000_person_calendar_matter_invites.sql
+-- A person's own choice, from their profile: invitations to every event on every matter they work, timed and
+-- all-day, including tasks, so the events land on their own calendar. Off by default.
+ALTER TABLE person ADD COLUMN calendar_matter_invites BOOLEAN NOT NULL DEFAULT false;

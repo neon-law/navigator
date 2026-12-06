@@ -1055,6 +1055,32 @@ pub async fn set_folder(
     Ok(Some(true))
 }
 
+/// Store a receipt's expense details on the document's metadata (its `receipt` key), keeping every other key.
+///
+/// # Errors
+/// [`AssetError::Db`] if the write fails; [`AssetError::WriteReturnedNothing`] when the document is gone or on another
+/// Project.
+pub async fn set_receipt_metadata(
+    db: &ApplicationStore,
+    project_id: Uuid,
+    asset_id: Uuid,
+    receipt: &model::documents::ReceiptMetadata,
+) -> Result<(), AssetError> {
+    let asset = find_by_id(db, asset_id)
+        .await?
+        .filter(|asset| asset.project_id == Some(project_id))
+        .ok_or(AssetError::WriteReturnedNothing)?;
+    let mut metadata = match asset.metadata {
+        Some(Json::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    metadata.insert(
+        "receipt".into(),
+        serde_json::to_value(receipt).map_err(|_| AssetError::WriteReturnedNothing)?,
+    );
+    patch_postgres(asset_id, json!({ "metadata": Json::Object(metadata) })).await
+}
+
 /// Days a soft-deleted document stays recoverable before the purge may
 /// expunge it.
 pub const RETENTION_DAYS: i64 = 180;

@@ -128,6 +128,16 @@ pub(crate) struct AddInput {
     /// A Person UUID or email. Defaults to the caller.
     #[serde(default)]
     timekeeper: Option<String>,
+    /// The kind of work (Research, Drafting, …), apart from the narrative.
+    #[serde(default)]
+    activity: Option<String>,
+    /// `bill` or `no_charge` saves the time as a Time Entry at once, the way a lawyer's own entry is saved (Waleed,
+    /// 2026-12-05: the review happens before the invoice, not at entry). Absent, the time waits for review.
+    #[serde(default)]
+    charge: Option<store::billing_annotations::Decision>,
+    /// An hourly rate for this one entry, in cents, in place of the timekeeper's rate on the matter.
+    #[serde(default)]
+    rate_cents: Option<i32>,
 }
 
 async fn timekeeper(
@@ -162,6 +172,18 @@ pub(crate) async fn add(
     Json(input): Json<AddInput>,
 ) -> Result<Response, ApiError> {
     let actor = authorize(&state, &session, project).await?;
+    // A rate on one entry overrides the matter's and the default; only the firm's principals set one.
+    if input.rate_cents.is_some()
+        && !store::firm_principals::may_price_entry(actor, project)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+    {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "only the firm's principals set a rate on an entry; leave rate_cents out to use the rate that applies"})),
+        )
+            .into_response());
+    }
     let timekeeper_id = match timekeeper(&state, actor, input.timekeeper.as_deref()).await? {
         Ok(id) => id,
         Err(response) => return Ok(response),
@@ -176,10 +198,43 @@ pub(crate) async fn add(
         performed_on: input.performed_on,
         minutes: input.minutes,
         narrative: input.narrative,
-        activity: None,
+        activity: input.activity,
+    };
+    let added = time_proposals::add(&pg, project, actor, &proposal).await;
+    let Some(decision) = input.charge else {
+        return Ok(reply(added, true, "add_time", project));
+    };
+    if matches!(
+        decision,
+        store::billing_annotations::Decision::PlanClaim
+            | store::billing_annotations::Decision::Deny
+    ) {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "charge is bill or no_charge; plan-claim time is approved with its claim"})),
+        )
+            .into_response());
+    }
+    let row = match added {
+        Ok(row) => row,
+        Err(error) => {
+            return Ok(reply(
+                Err::<time_proposals::TimeRow, _>(error),
+                true,
+                "add_time",
+                project,
+            ))
+        }
+    };
+    let approval = store::time_proposals::Approval {
+        decision,
+        claim_id: None,
+        narrative: None,
+        minutes: None,
+        rate_cents: input.rate_cents,
     };
     Ok(reply(
-        time_proposals::add(&pg, project, actor, &proposal).await,
+        time_proposals::approve(&pg, project, actor, row.id, &approval).await,
         true,
         "add_time",
         project,

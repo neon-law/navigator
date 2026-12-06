@@ -46,6 +46,9 @@ pub struct ParticipationQuery {
     /// `client`), echoed back so the radio keeps it.
     #[serde(default)]
     pub dri: Option<String>,
+    /// The role label a refused submit had typed, echoed back.
+    #[serde(default)]
+    pub role_label: Option<String>,
 }
 
 /// The rendered participation form.
@@ -67,6 +70,9 @@ pub struct ParticipationView {
     pub person_id_search: Option<String>,
     /// The accountability radio's value: `none`, `lawyer`, or `client`.
     pub dri: String,
+    /// The firm's own name for this person's role on the matter, as typed; empty when none.
+    #[serde(default)]
+    pub role_label: String,
     /// Everyone who currently carries each marker, named so an operator sees who
     /// is already accountable before adding another. Empty on the lawyer side
     /// means the matter is missing the marker it must always have.
@@ -252,6 +258,11 @@ async fn load(
 
     let (lawyer_dris, client_dris) = dri_holders(&application_store, project_id, &people).await?;
     let dri = seeded_dri(query.dri.clone(), existing.as_ref());
+    let role_label = query
+        .role_label
+        .clone()
+        .or_else(|| existing.as_ref().and_then(|row| row.role_label.clone()))
+        .unwrap_or_default();
 
     Ok(ParticipationView {
         firm_name: crate::app_chrome::firm_name_from_context().await,
@@ -264,6 +275,7 @@ async fn load(
         person_id,
         person_id_search: query.person_id_search,
         dri,
+        role_label,
         lawyer_dris,
         client_dris,
         csrf_token,
@@ -321,23 +333,23 @@ fn dri_field(view: &ParticipationView) -> Field {
         "Accountability",
         "dri",
         vec![
-            Choice::new("none", "Not a DRI"),
+            Choice::new("none", "No designation"),
             Choice::new(
                 "lawyer",
-                dri_choice("Lawyer DRI (accountable lawyer)", &view.lawyer_dris),
+                dri_choice("Lead attorney", &view.lawyer_dris),
             ),
             Choice::new(
                 "client",
-                dri_choice("Client DRI (client contact)", &view.client_dris),
+                dri_choice("Primary client", &view.client_dris),
             ),
         ],
         Some(view.dri.clone()),
     )
     .help(
-        "A project can have more than one DRI on each side, so this adds this person to that side \
-         rather than replacing anyone. Lawyer DRIs are the accountable lawyers and close the \
-         project; client DRIs are the client-side contacts. Only a firm-side lawyer can hold the \
-         lawyer marker.",
+        "A matter can have more than one lead attorney and more than one primary client, so this adds \
+         this person rather than replacing anyone. Lead attorneys are accountable for the matter and \
+         close it; primary clients are the client’s contacts. Only a firm-side attorney can be a lead \
+         attorney.",
     )
 }
 
@@ -356,9 +368,9 @@ fn participation_body(view: &ParticipationView) -> Element {
         Some(role_id) => format!("/app/projects/{}/people/{role_id}/edit", view.project_code),
         None => format!("/app/projects/{}/people", view.project_code),
     };
-    // Person and accountability are the only controls: the matter-side
-    // participation follows from the tier already on the person's account, so
-    // there is nothing left to type.
+    // Person, role label and accountability are the only controls: the
+    // matter-side participation follows from the tier already on the person's
+    // account, and the label is display only.
     let mut fields = vec![Field::person_picker(
         "Person",
         "person_id",
@@ -369,10 +381,19 @@ fn participation_body(view: &ParticipationView) -> Element {
     .person_search(view.person_id_search.clone())
     .help("Their participation on this project follows the system tier shown beside each name.")
     .required()];
+    fields.push(
+        Field::text("Role on this matter", "role_label", view.role_label.clone())
+            .placeholder("Paralegal, Legal assistant, Co-counsel…")
+            .maxlength(60)
+            .help(
+                "How the matter names this person. Any words work; it changes only the label, not what they can reach. \
+                 Leave it blank to show Lead attorney, Attorney, Client or Staff.",
+            ),
+    );
     fields.push(dri_field(view));
 
     rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Projects | {title}" }
+        document::Title { "{view.firm_name} | Lawyer | Matters | {title}" }
         header { class: "page-header",
             h1 { "{title}" }
             p { a { href: "{project_href}", "← Back to project" } }
@@ -485,6 +506,7 @@ mod tests {
             person_id: None,
             person_id_search: None,
             dri: "none".to_string(),
+            role_label: String::new(),
             lawyer_dris: Vec::new(),
             client_dris: Vec::new(),
             csrf_token: "TOK".to_string(),
@@ -575,6 +597,17 @@ mod tests {
     /// Accountability is a radio, not free text: three mutually exclusive
     /// choices, and the copy names what each marker means.
     #[test]
+    fn the_form_takes_any_role_label_and_echoes_it_back() {
+        let mut edit = view(Some("00000000-0000-0000-0000-0000000000bb"), None);
+        edit.role_label = "Paralegal".into();
+        let html = render(&edit);
+        assert!(html.contains("Role on this matter"), "{html}");
+        assert!(html.contains(r#"name="role_label""#), "{html}");
+        assert!(html.contains(r#"value="Paralegal""#), "{html}");
+        assert!(html.contains(r#"maxlength="60""#), "{html}");
+    }
+
+    #[test]
     fn the_form_offers_the_two_markers_as_a_radio() {
         let html = render(&view(None, None));
         assert!(html.contains(r#"type="radio""#), "{html}");
@@ -584,8 +617,8 @@ mod tests {
                 "the {value} choice is missing: {html}"
             );
         }
-        assert!(html.contains("Lawyer DRI (accountable lawyer)"), "{html}");
-        assert!(html.contains("Client DRI (client contact)"), "{html}");
+        assert!(html.contains("Lead attorney"), "{html}");
+        assert!(html.contains("Primary client"), "{html}");
         // Nobody holds either marker in this fixture, so nothing is locked.
         assert!(!html.contains("nav-radio--locked"), "{html}");
         assert!(!html.contains("disabled"), "{html}");
@@ -607,15 +640,12 @@ mod tests {
             "nothing is locked once a side is a set: {html}"
         );
         assert!(
-            html.contains("Lawyer DRI (accountable lawyer) — currently Aries Attorney"),
+            html.contains("Lead attorney — currently Aries Attorney"),
             "{html}"
         );
+        assert!(html.contains("Primary client — nobody yet"), "{html}");
         assert!(
-            html.contains("Client DRI (client contact) — nobody yet"),
-            "{html}"
-        );
-        assert!(
-            !html.contains("Reassign the lawyer DRI"),
+            !html.contains("Reassign the lead attorney"),
             "reassignment is retired: {html}"
         );
     }

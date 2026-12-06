@@ -317,8 +317,34 @@ test_lawyer_reaches_admin_reference_listings if {
 	authz.allow with input as {"path": ["app", "admin", "entities"], "method": "GET", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "admin", "entity-types"], "method": "GET", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "admin", "playbooks", "new"], "method": "POST", "session": lawyer_session}
-	authz.allow with input as {"path": ["app", "admin", "people.csv"], "method": "GET", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "admin", "schedules", "archives", "run"], "method": "POST", "session": lawyer_session}
+}
+
+# Security review S2, S5 and S10: the deployment-wide people and entities
+# exports, every address and the mailrooms are Admin-only. A Lawyer sees
+# addresses and entities through matters.
+test_lawyer_denied_people_export_addresses_and_mailrooms if {
+	not authz.allow with input as {"path": ["app", "admin", "people.csv"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "entities.csv"], "method": "GET", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "admin", "entities.csv"], "method": "GET", "session": admin_session}
+	not authz.allow with input as {"path": ["app", "admin", "addresses"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "addresses", "a1"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "mailrooms"], "method": "GET", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "admin", "people.csv"], "method": "GET", "session": admin_session}
+	authz.allow with input as {"path": ["app", "admin", "addresses"], "method": "GET", "session": admin_session}
+}
+
+# Entity forms under Admin: a Lawyer may list and create, but not edit or delete.
+test_lawyer_denied_admin_entity_edit_forms if {
+	authz.allow with input as {"path": ["app", "admin", "entities"], "method": "POST", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "admin", "entities", "new"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "entities", "e1"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "entities", "e1", "edit"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "entities", "e1", "delete"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "admin", "entities", "e1", "avatar"], "method": "POST", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "admin", "entities", "e1", "avatar"], "method": "GET", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "admin", "entities", "e1"], "method": "POST", "session": admin_session}
+	authz.allow with input as {"path": ["app", "admin", "entities", "e1", "delete"], "method": "POST", "session": admin_session}
 }
 
 test_clauses_are_lawyer_tier_only if {
@@ -610,8 +636,9 @@ test_anonymous_denied_entity_write if {
 	not authz.allow with input as {"path": ["app", "api", "entities"], "method": "POST", "session": null}
 }
 
-test_lawyer_can_update_entity if {
-	authz.allow with input as {"path": ["app", "api", "entities", "e1"], "method": "PATCH", "session": lawyer_session}
+# Security review S4: renaming, retyping or deleting an entity is Admin-only.
+test_lawyer_denied_entity_update if {
+	not authz.allow with input as {"path": ["app", "api", "entities", "e1"], "method": "PATCH", "session": lawyer_session}
 }
 
 test_admin_can_update_entity if {
@@ -630,8 +657,8 @@ test_anonymous_denied_entity_update if {
 	not authz.allow with input as {"path": ["app", "api", "entities", "e1"], "method": "PATCH", "session": null}
 }
 
-test_lawyer_can_delete_entity if {
-	authz.allow with input as {"path": ["app", "api", "entities", "e1"], "method": "DELETE", "session": lawyer_session}
+test_lawyer_denied_entity_delete if {
+	not authz.allow with input as {"path": ["app", "api", "entities", "e1"], "method": "DELETE", "session": lawyer_session}
 }
 
 test_admin_can_delete_entity if {
@@ -3978,6 +4005,47 @@ test_contact_profile_and_avatar_follow_directory_admission if {
     }
 }
 
+test_time_entry_edit_and_delete_require_a_lawyer if {
+    authz.allow with input as {"path":["app","portal","time-entries","e1"],"method":"POST","session":lawyer_session}
+    authz.allow with input as {"path":["app","portal","time-entries","e1","delete"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","portal","time-entries","e1","other"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","portal","time-entries","e1","delete"],"method":"GET","session":lawyer_session}
+    not authz.allow with input as {"path":["app","portal","time-entries","e1","delete"],"method":"POST","session":clerk_session}
+    not authz.allow with input as {"path":["app","portal","time-entries","e1"],"method":"POST","session":client_session}
+    authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"POST","session":client_session}
+    not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"DELETE","session":lawyer_session}
+}
+
+test_app_lands_any_signed_in_person_at_home if {
+    authz.allow with input as {"path":["app","start"],"method":"GET","session":lawyer_session}
+    authz.allow with input as {"path":["app","start"],"method":"GET","session":client_session}
+    not authz.allow with input as {"path":["app","start"],"method":"GET","session":null}
+    not authz.allow with input as {"path":["app","start"],"method":"DELETE","session":lawyer_session}
+}
+
+test_saving_an_expense_requires_a_lawyer if {
+    authz.allow with input as {"path":["app","portal","expenses"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","portal","expenses"],"method":"POST","session":clerk_session}
+    not authz.allow with input as {"path":["app","portal","expenses"],"method":"POST","session":client_session}
+    not authz.allow with input as {"path":["app","portal","expenses","x"],"method":"POST","session":lawyer_session}
+}
+
+test_the_item_drawer_is_for_lawyers if {
+    authz.allow with input as {"path":["app","items","deadline","x"],"method":"GET","session":lawyer_session}
+    authz.allow with input as {"path":["app","items","task","x","edit"],"method":"POST","session":lawyer_session}
+    authz.allow with input as {"path":["app","items","deadline","x","delete"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","items","deadline","x"],"method":"GET","session":client_session}
+    not authz.allow with input as {"path":["app","items","task","x","delete"],"method":"POST","session":clerk_session}
+    authz.allow with input as {"path":["app","items","task","x","move"],"method":"POST","session":lawyer_session}
+    authz.allow with input as {"path":["app","items","new"],"method":"GET","session":lawyer_session}
+    authz.allow with input as {"path":["app","items","new"],"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":["app","items","new"],"method":"POST","session":client_session}
+    not authz.allow with input as {"path":["app","items","deadline","x","move"],"method":"POST","session":clerk_session}
+    not authz.allow with input as {"path":["app","items","invoice","x"],"method":"GET","session":lawyer_session}
+    not authz.allow with input as {"path":["app","items","task","x","purge"],"method":"POST","session":lawyer_session}
+}
+
 test_manual_time_submission_requires_a_lawyer if {
     authz.allow with input as {"path":["app","portal"],"method":"POST","session":lawyer_session}
     not authz.allow with input as {"path":["app","portal"],"method":"POST","session":client_session}
@@ -3988,6 +4056,29 @@ test_only_lawyer_tier_can_reconcile_a_retainer if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": lawyer_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": clerk_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": client_session}
+}
+
+# ---------- Billing's own pages ----------
+# Every lawyer reaches Billing's pages (only Owners and Admins did, through the bypass); clerks and clients do not.
+
+test_a_lawyer_reaches_every_billing_page if {
+	every page in ["matters", "expenses", "invoices", "reports", "settings", "rates"] {
+		authz.allow with input as {"path": ["app", "portal", page], "method": "GET", "session": lawyer_session}
+	}
+}
+
+test_a_lawyer_posts_billing_settings_and_rates if {
+	every page in ["settings", "rates"] {
+		authz.allow with input as {"path": ["app", "portal", page], "method": "POST", "session": lawyer_session}
+	}
+	not authz.allow with input as {"path": ["app", "portal", "reports"], "method": "POST", "session": lawyer_session}
+}
+
+test_clerks_and_clients_do_not_reach_billing_pages if {
+	every session in [clerk_session, client_session, null] {
+		not authz.allow with input as {"path": ["app", "portal", "rates"], "method": "GET", "session": session}
+		not authz.allow with input as {"path": ["app", "portal", "settings"], "method": "POST", "session": session}
+	}
 }
 
 test_assistant_chat_allows_signed_in_people_and_denies_ci if {

@@ -352,12 +352,9 @@ pub async fn list_for_review(
         crate::persons::Role::Admin | crate::persons::Role::Lawyer | crate::persons::Role::Clerk
     ) {
         Some(
-            crate::firms::memberships_for_person(db, actor_id)
+            crate::firm_membership_records::intake_firm_ids(actor_id)
                 .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
-                .into_iter()
-                .map(|membership| membership.firm_id)
-                .collect(),
+                .map_err(|error| InboxError::Db(error.to_string()))?,
         )
     } else {
         return Err(InboxError::Denied);
@@ -1692,6 +1689,8 @@ let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
         )
         .await
         .unwrap();
+        // These members work the firm's intake, which a firm admin grants (security review S9/S11).
+        crate::firm_membership_records::grant_intake_for_test(person_id, firm_id, true).await;
     }
 
     /// Give the lawyer a firm-side participation row on the Project — the

@@ -46,6 +46,9 @@ pub const PROFILE_SSH_KEYS_PATH: &str = "/app/profile/ssh-keys";
 /// so a relative resolution from that page still lands here.
 pub const PROFILE_MAIL_SIGNATURE_PATH: &str = "/app/profile/mail-signature";
 
+/// The calendar invitation card's native form posts here.
+pub const PROFILE_CALENDAR_INVITES_PATH: &str = "/app/profile/calendar-invites";
+
 /// The `?ssh_key=` / `?signature=` outcome the profile page's forms redirect
 /// back with — fixed codes, never the submitted text.
 #[derive(Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
@@ -60,6 +63,26 @@ pub struct ProfileQuery {
     pub signature_error: Option<String>,
     #[serde(default)]
     pub birth_details: Option<String>,
+    #[serde(default)]
+    pub calendar_invites: Option<String>,
+}
+
+/// The calendar invitation card: whether the person gets invitations to every event on their matters.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct CalendarInvitesCard {
+    pub every_event: bool,
+    pub notice: Option<String>,
+}
+
+/// The sentence for a `?calendar_invites=` outcome code.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+fn calendar_invites_notice(code: &str) -> Option<&'static str> {
+    match code {
+        "on" => Some("Saved. Events on your matters will arrive as invitations; your matters are updating now."),
+        "off" => Some("Saved. You will no longer get invitations unless a matter or an event invites you."),
+        "unavailable" => Some("Your choice could not be saved right now. Try again later."),
+        _ => None,
+    }
 }
 
 /// The signature card: the attorney's stored block plus the outcome flash.
@@ -243,6 +266,9 @@ pub struct ProfileFields {
     pub signature: Option<SignatureCard>,
     #[serde(default)]
     birth_details: Option<BirthDetailsCard>,
+    /// The calendar invitation card, for a Firm-tier viewer only.
+    #[serde(default)]
+    pub calendar_invites: Option<CalendarInvitesCard>,
 }
 
 /// Read the viewer's SSH keys for the card. A store that cannot be reached
@@ -385,6 +411,24 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
             .map(|axum::extract::Query(query)| query)
             .unwrap_or_default();
     let birth_details = load_birth_details(&application_store, query.birth_details.clone()).await;
+    let calendar_invites = if firm_tier {
+        let every_event = match store::postgres::PostgresDb::application().await {
+            Ok(db) => store::project_calendar::matter_invites(&db, person_id)
+                .await
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        Some(CalendarInvitesCard {
+            every_event,
+            notice: query
+                .calendar_invites
+                .as_deref()
+                .and_then(calendar_invites_notice)
+                .map(str::to_string),
+        })
+    } else {
+        None
+    };
     let (ssh_keys, signature) = if firm_tier {
         (
             Some(load_ssh_keys(person_id, query.clone()).await),
@@ -406,6 +450,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
             ssh_keys,
             signature,
             birth_details,
+            calendar_invites,
         }),
         logo,
         account_settings_href: account_settings_href(),
@@ -620,6 +665,40 @@ fn signature_card(card: &SignatureCard, csrf_token: &str) -> Element {
     }
 }
 
+/// The person's own invitation choice for every event on their matters.
+fn calendar_invites_card(card: &CalendarInvitesCard, csrf_token: &str) -> Element {
+    rsx! {
+        section { id: "calendar-invites",
+            h2 { "Calendar invitations" }
+            p { class: "nav-muted",
+                "Every matter’s events are on its matter calendar. Turn this on to also get an invitation at your \
+                 email for every hearing, deposition, meeting, call, deadline and task on the matters you work, so \
+                 your day shows on your own calendar without adding each matter calendar."
+            }
+            if let Some(notice) = card.notice.as_ref() {
+                p { role: "status", "{notice}" }
+            }
+            FormCard {
+                title: "Your choice".to_string(),
+                action: PROFILE_CALENDAR_INVITES_PATH.to_string(),
+                submit_label: "Save".to_string(),
+                heading: Heading::H2,
+                csrf_token: Some(csrf_token.to_string()),
+                fields: vec![
+                    Field::checkbox(
+                        "Invite me to every event on my matters",
+                        "invites",
+                        "on",
+                        card.every_event,
+                    )
+                    .id("profile-calendar-invites")
+                    .help("Applies to every matter you work, including new ones. A matter’s or an event’s own invitation choice still applies."),
+                ],
+            }
+        }
+    }
+}
+
 fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str) -> Element {
     rsx! {
         section { id: "birth-details",
@@ -710,6 +789,9 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
                     }
                     {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public)}
                     {contact_card(fields)}
+                    if let Some(card) = fields.calendar_invites.as_ref() {
+                        {calendar_invites_card(card, &fields.csrf_token)}
+                    }
                     if let Some(card) = fields.signature.as_ref() {
                         {signature_card(card, &fields.csrf_token)}
                     }
@@ -745,7 +827,46 @@ mod tests {
             ssh_keys: None,
             signature: None,
             birth_details: None,
+            calendar_invites: None,
         }
+    }
+
+    fn calendar_invites_on_app() -> Element {
+        let card = CalendarInvitesCard {
+            every_event: true,
+            notice: calendar_invites_notice("on").map(str::to_string),
+        };
+        calendar_invites_card(&card, "csrf-token")
+    }
+
+    fn calendar_invites_off_app() -> Element {
+        calendar_invites_card(&CalendarInvitesCard::default(), "csrf-token")
+    }
+
+    #[test]
+    fn the_calendar_invitation_card_posts_the_viewers_own_choice() {
+        let on = ssr(calendar_invites_on_app);
+        assert!(
+            on.contains(r#"action="/app/profile/calendar-invites""#),
+            "{on}"
+        );
+        assert!(
+            on.contains(r#"name="invites""#) && on.contains(r#"value="on""#),
+            "{on}"
+        );
+        assert!(on.contains("checked"), "a saved choice shows checked: {on}");
+        assert!(on.contains("your matters are updating now"), "{on}");
+        assert!(
+            on.contains("deadline and task on the matters you work"),
+            "{on}"
+        );
+        assert!(
+            !on.contains("person_id"),
+            "no subject field on the form: {on}"
+        );
+        let off = ssr(calendar_invites_off_app);
+        assert!(!off.contains("checked"), "off by default: {off}");
+        assert!(!off.contains(r#"role="status""#), "{off}");
     }
 
     fn signature_app() -> Element {

@@ -583,7 +583,7 @@ route_allow if {
 
 # Time tracking: the Billing tab's time surface. GET/POST at
 # /app/api/projects/{id}/time-entries, POST .../time-entries/{entry_id}/
-# {invoice,write-off} on one entry, the durable Timer at
+# {invoice,write-off,delete} on one entry, the durable Timer at
 # .../timer[/stop|/discard], and the matter's agreed flat fee. Lawyer tier,
 # the same gate the `LawyerSession` extractor applies; the handler resolves
 # `store::access::matter_viewer` and answers 404 for a caller with no
@@ -676,7 +676,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "time-entries"
-    input.path[6] in {"invoice", "write-off"}
+    input.path[6] in {"invoice", "write-off", "delete"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -1345,6 +1345,92 @@ route_allow if {
     is_clerk(input.session)
 }
 
+# Billing's own pages, for every lawyer (Waleed, 2026-12-06: only Owners and Admins reached them, through the bypass,
+# so a Lawyer-tier attorney got 403 on Matters, Expenses, Invoices, Reports and Settings). Each handler shows only the
+# matters the caller may bill. POST on Settings sets a matter's billing cycle; POST on Rates sets a rate or names a
+# principal, which the handler refuses for anyone who is not a principal of the firm.
+route_allow if {
+    count(input.path) == 3
+    input.path[0] == "app"
+    input.path[1] == "portal"
+    input.path[2] in {"matters", "expenses", "invoices", "reports", "settings", "rates"}
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    count(input.path) == 3
+    input.path[0] == "app"
+    input.path[1] == "portal"
+    input.path[2] in {"settings", "rates"}
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# Edit or delete one unbilled time entry from the Billing drawer. Lawyer tier; the handler answers 404 unless the
+# caller may see the entry's matter, and refuses anyone but the attorney who did the work or an admin of the firm.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "portal"
+    input.path[2] == "time-entries"
+    portal_time_entry_action(input.path)
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+portal_time_entry_action(path) if count(path) == 4
+
+# Save an expense from the New expense drawer, or record one from a receipt filed in Costs. Lawyer tier; the handler
+# answers 404 for a matter the caller cannot bill.
+route_allow if {
+    input.path == ["app", "portal", "expenses"]
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# The deadline and task drawer: GET /app/items/{deadline|task}/{id} reads one item; POST .../edit saves it,
+# POST .../move moves it from the calendar, and POST .../delete deletes it (a deadline is cancelled and leaves Google Calendar; a task is soft-deleted). Lawyer tier;
+# the handler answers 404 for a matter the caller is not on.
+route_allow if {
+    count(input.path) == 4
+    input.path[0] == "app"
+    input.path[1] == "items"
+    input.path[2] in {"deadline", "task"}
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "items"
+    input.path[2] in {"deadline", "task"}
+    input.path[4] in {"edit", "delete", "move"}
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# The Calendar's new-item drawer: GET /app/items/new opens it and POST /app/items/new creates the deadline or task on a
+# matter the lawyer is on (the handler answers 404 otherwise). POST .../move above is the calendar's drag.
+route_allow if {
+    input.path == ["app", "items", "new"]
+    input.method in {"GET", "POST"}
+    is_lawyer(input.session)
+}
+
+portal_time_entry_action(path) if {
+    count(path) == 5
+    path[4] == "delete"
+}
+
+# `/app/start` sends a signed-in person to their own home; the handler picks it from the session's tier. A browser's
+# plain GET on `/app` (the MCP endpoint's address) is sent here.
+route_allow if {
+    input.path == ["app", "start"]
+    input.method == "GET"
+    is_authenticated(input.session)
+}
+
 # The authenticated viewer's own avatar is safe for every tier and never
 # accepts a person id from the caller. The handler resolves the id from the
 # signed session, so this route cannot become a directory read by accident.
@@ -1424,18 +1510,41 @@ admin_lawyer_resources := {
 	"letters",
 	"clauses",
 	"email-log",
-	"addresses",
-	"entities",
 	"entity-types",
 	"git-repositories",
 	"jurisdictions",
-	"mailrooms",
 	"playbooks",
 	"questions",
 	"templates",
 	"drafts",
 	"schedules",
-	"people.csv",
+}
+
+# Security review S2 and S5: `people.csv` (every person in the deployment),
+# every address and the mailrooms stay with Owner and Admin through the
+# bypass. A Lawyer reaches addresses through the matters they are on.
+#
+# Security review S4: a Lawyer may list entities, export them, read an
+# avatar and create one, but renaming, retyping, deleting or replacing the
+# avatar of an entity is Admin-only.
+route_allow if {
+	input.path[0] == "app"
+	input.path[1] == "admin"
+	input.path[2] == "entities"
+	input.method == "GET"
+	not lawyer_entity_edit_page
+	is_lawyer(input.session)
+}
+
+route_allow if {
+	input.path == ["app", "admin", "entities"]
+	input.method == "POST"
+	is_lawyer(input.session)
+}
+
+lawyer_entity_edit_page if {
+	count(input.path) == 5
+	input.path[4] == "edit"
 }
 
 route_allow if {
@@ -1744,12 +1853,13 @@ route_allow if {
 # `api_write_methods` set. Each verb was added here in the same change
 # that added its handler, never ahead of it.
 route_allow if {
-    input.path[0] == "app"
-    input.path[1] == "api"
-    input.path[2] == "entities"
-    api_write_methods[input.method]
+    input.path == ["app", "api", "entities"]
+    input.method == "POST"
     is_lawyer(input.session)
 }
+
+# Security review S4: update and delete are Admin-only and ride the
+# Owner/Admin bypass.
 
 # Seed reconciliation: POST /app/api/seed accepts the same YAML envelope as
 # the checked-in seed files. The handler maps its model name through the typed

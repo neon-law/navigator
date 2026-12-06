@@ -139,12 +139,12 @@ fn PromoteHandoff(code: String, csrf: String) -> Element {
             FormCard {
                 title: "Promote a reviewed handoff".to_string(),
                 action: "/app/projects/{code}/tasks",
-                submit_label: "Save handoff on this Project".to_string(),
+                submit_label: "Save handoff on this matter".to_string(),
                 disclosure: Some(false),
                 csrf_token: Some(csrf),
                 fields: vec![
                     Field::text("Title", "title", "").id("handoff-title").required(),
-                    Field::textarea("Handoff for this Project", "body", "", 5).id("handoff-body").required(),
+                    Field::textarea("Handoff for this matter", "body", "", 5).id("handoff-body").required(),
                     Field::select("Responsible role", "responsible_role", vec![
                         Choice::new("lawyer", "Lawyer"),
                         Choice::new("clerk", "Clerk"),
@@ -153,7 +153,7 @@ fn PromoteHandoff(code: String, csrf: String) -> Element {
                     ], None).required(),
                     Field::input("Due date", "due_on", "", "date").id("handoff-due-on"),
                     Field::text("Retry on installed release (YY.M.D)", "retry_on_release", "")
-                        .help("This condition is checked when someone reads the Project."),
+                        .help("This condition is checked when someone reads the matter."),
                     Field::text("Internal note Communication ID", "communication_id", ""),
                     Field::text("Deadline ID", "deadline_id", ""),
                     Field::text("Engineering issue identifier", "issue", ""),
@@ -315,11 +315,15 @@ pub fn TasksTab(
     tasks: Vec<TaskRow>,
     today: String,
     assignees: Vec<AssigneeChoice>,
+    /// A lawyer turned this matter's tasks off its Google Calendar.
+    #[props(default)]
+    off_calendar: bool,
     /// The `?error=` flash a refused write redirected back with.
     #[props(default)]
     error: Option<String>,
 ) -> Element {
     let here = format!("/app/projects/{code}/tasks");
+    let calendar_action = format!("{here}/calendar");
     let today_date = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap_or_default();
     let tomorrow = today_date + chrono::Days::new(1);
     let name_of = |row: &TaskRow| -> Option<String> {
@@ -379,6 +383,19 @@ pub fn TasksTab(
                             }
                         }
                     }
+                }
+            }
+            form { class: "task-calendar small muted", method: "post", action: "{calendar_action}",
+                style: "display:flex;gap:8px;align-items:center;margin:10px 2px",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                if off_calendar {
+                    input { r#type: "hidden", name: "on", value: "1" }
+                    span { "This matter’s tasks stay off its Google Calendar." }
+                    button { class: "nav-btn", r#type: "submit", "Show them on the calendar" }
+                } else {
+                    input { r#type: "hidden", name: "on", value: "0" }
+                    span { "Open tasks with a due date show on this matter’s Google Calendar as all-day items." }
+                    button { class: "nav-btn", r#type: "submit", "Keep them off the calendar" }
                 }
             }
             PromoteHandoff { code: code.clone(), csrf: csrf.clone() }
@@ -585,6 +602,34 @@ mod tests {
                 )],
             }
         })
+    }
+
+    /// The calendar switch posts to the matter's own door and offers the opposite of where the tasks are now.
+    #[test]
+    fn the_tab_offers_the_calendar_switch_both_ways() {
+        let html = tab(vec![]);
+        assert!(
+            html.contains(r#"action="/app/projects/acme/tasks/calendar""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"name="on" value="0""#) && html.contains("Keep them off the calendar"),
+            "{html}"
+        );
+        let off = dioxus_ssr::render_element(rsx! {
+            TasksTab {
+                code: "acme".to_string(),
+                csrf: "token".to_string(),
+                today: "2026-11-16".to_string(),
+                tasks: vec![],
+                assignees: vec![],
+                off_calendar: true,
+            }
+        });
+        assert!(
+            off.contains(r#"name="on" value="1""#) && off.contains("Show them on the calendar"),
+            "{off}"
+        );
     }
 
     /// The prototype's `quickTask`: one line — title, who holds it, a due date (tomorrow unless changed) — posting

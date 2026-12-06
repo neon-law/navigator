@@ -130,7 +130,7 @@ pub async fn list_gov_forms() -> Result<GovFormsView, ServerFnError> {
 /// Every current template the viewer's matters can use (the shared catalog, each Firm's library and each matter's
 /// own), with the runs of it on those matters.
 #[cfg(feature = "server")]
-async fn template_rows() -> Result<Vec<TemplateRow>, ServerFnError> {
+pub(crate) async fn template_rows() -> Result<Vec<TemplateRow>, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use std::collections::{BTreeMap, BTreeSet};
     let db = consume_context::<store::application_store::ApplicationStore>();
@@ -321,8 +321,8 @@ fn notation_list(view: &GovFormsView) -> Element {
                     thead { tr { th { "Notation" } th { class: "hide-sm", "From" } th { class: "hide-sm", "Fills" } th { "Last used" } } }
                     tbody {
                         for row in rows {
-                            tr { key: "{row.code}", style: "cursor:default",
-                                td { b { style: "font-weight:600", "{row.title}" }
+                            tr { key: "{row.code}", "data-href": "{crate::notation_show::href(&row.code)}",
+                                td { a { class: "link", style: "font-weight:600", href: "{crate::notation_show::href(&row.code)}", "{row.title}" }
                                     div { span { class: "code", "{row.code}" }
                                         if let Some(kind) = &row.kind { " " span { class: "small muted", "{kind}" } } }
                                 }
@@ -424,7 +424,7 @@ pub fn GovForms() -> Element {
     };
 
     rsx! {
-        document::Title { "Forms · Navigator" }
+        document::Title { "Notations · Navigator" }
         crate::redesign::Shell {
             destinations: view.shell.counts.destinations(view.role, None, true),
             active: "Notations",

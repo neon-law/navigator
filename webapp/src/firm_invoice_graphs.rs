@@ -179,7 +179,7 @@ fn CurrencySection(view: CurrencyInvoiceGraphsView, show_currency: bool) -> Elem
                 h3 { class: "firm-invoice-currency__code", "{view.currency}" }
             }
             BarChart { bars: view.by_brand, heading: "By brand".to_string() }
-            BarChart { bars: view.by_lawyer_dri, heading: "By lawyer DRI".to_string() }
+            BarChart { bars: view.by_lawyer_dri, heading: "By lead attorney".to_string() }
         }
     }
 }
@@ -258,7 +258,7 @@ mod tests {
             }],
         });
         assert!(html.contains("By brand"), "{html}");
-        assert!(html.contains("By lawyer DRI"), "{html}");
+        assert!(html.contains("By lead attorney"), "{html}");
         assert!(html.contains("Neon Law invoiced: $100"), "{html}");
         assert!(html.contains("Neon Law paid: $50"), "{html}");
         assert!(html.contains("Neon Law due: $30"), "{html}");

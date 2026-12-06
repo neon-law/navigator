@@ -30,13 +30,22 @@ form.seg, form.right, form.filters { margin: 0; }
 .billing-embed { height: auto; min-height: calc(100vh - var(--topbar)); }
 .billing-embed .billing-app { min-height: inherit; }
 
-/* Billing Settings: each attorney's rate form sits under their name, every one at the same indent and widths. */
+/* Billing Rates: each person's rate form sits under their name, every one at the same indent and widths; the
+   one-matter form spans its card. */
 .billing-app .rate-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0 40px;
   font-size: 12.5px; }
 .billing-app .rate-form > span { white-space: nowrap; }
 .billing-app .rate-form .field { height: 32px; flex: none; }
 .billing-app .rate-form .field.num { width: 88px; text-align: right; }
 .billing-app .rate-form .field[type=date] { width: 140px; }
+.billing-app .card-body > .rate-form { margin-left: 0; }
+.billing-app .rates-table b.num { white-space: nowrap; }
+.billing-app .rate-history { margin: 6px 0 0 40px; font-size: 12.5px; }
+.billing-app .rate-history ul { margin: 4px 0 0; padding-left: 16px; }
+@media (max-width: 860px) {
+  .billing-app .rate-form, .billing-app .rate-history { margin-left: 0; }
+  .billing-app .rates-table b.num { white-space: normal; }
+}
 
 /* The timer menus (Start timer and Stop): the prototype's "Start a timer on" popover, as a real form. */
 .popover .timer-menu { display: grid; gap: 8px; width: 300px; padding: 4px; }
@@ -180,20 +189,20 @@ a.ev, a.more { text-decoration: none; }
 /* A document's SHA-256 is one unbroken word; let it wrap on a phone. */
 #shell .document-integrity { overflow-wrap: anywhere; }
 #shell .nav-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-#shell .nav-btn {
+:is(#shell, #item-drawer-host) .nav-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px;
   border-radius: 8px; border: 1px solid var(--rule-2); background: var(--surface); font: inherit; font-weight: 550;
   font-size: 13px; white-space: nowrap; color: var(--ink); cursor: pointer;
 }
-#shell .nav-btn:hover { background: var(--surface-2); }
-#shell .nav-btn--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-#shell .nav-btn--primary:hover { background: var(--accent-2); }
-#shell .nav-input, #shell .nav-select {
+:is(#shell, #item-drawer-host) .nav-btn:hover { background: var(--surface-2); }
+:is(#shell, #item-drawer-host) .nav-btn--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+:is(#shell, #item-drawer-host) .nav-btn--primary:hover { background: var(--accent-2); }
+:is(#shell, #item-drawer-host) :is(.nav-input, .nav-select) {
   height: 36px; padding: 0 11px; border: 1px solid var(--rule-2); border-radius: 8px; background: var(--surface);
   font: inherit; font-size: 13px; color: var(--ink); width: 100%; min-width: 0;
 }
-#shell textarea.nav-input { height: auto; padding: 9px 11px; min-height: 96px; resize: vertical; }
-#shell .nav-input:focus, #shell .nav-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
+:is(#shell, #item-drawer-host) textarea.nav-input { height: auto; padding: 9px 11px; min-height: 96px; resize: vertical; }
+:is(#shell, #item-drawer-host) :is(.nav-input, .nav-select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
 #shell .nav-label { display: block; font-size: 12.5px; font-weight: 550; color: var(--ink-2); margin-bottom: 5px; }
 #shell .nav-required { color: var(--red); }
 #shell .nav-field { margin-bottom: 12px; }
@@ -513,3 +522,58 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 /* On a phone a wide billing table scrolls inside its card instead of widening the page. */
 @media (max-width: 640px) { .billing-app .card { overflow-x: auto; } }
 .billing-app nav.seg a.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+
+/* The deadline and task drawer (item_drawer.rs): the whole item over the page, from the right, like the billing
+   drawers. Above the shell's #overlay and phone menu. */
+.item-drawer-scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.32); z-index: 80; }
+.item-drawer { position: fixed; z-index: 90; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); background: var(--surface, #fff);
+  box-shadow: var(--shadow-2, 0 10px 30px rgba(15, 23, 42, 0.2)); display: flex; flex-direction: column; }
+.item-drawer__head { display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--rule, #e5e7eb); }
+.item-drawer__head .x { margin-left: auto; font-size: 22px; line-height: 1; background: none; border: 0; cursor: pointer; padding: 4px 8px; color: inherit; }
+.item-drawer__body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 14px; }
+.item-drawer__body h2 { margin: 0; font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
+.item-drawer__description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.item-drawer__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.item-drawer__actions form { display: contents; }
+.item-drawer__edit summary { cursor: pointer; font-weight: 600; }
+.item-drawer__edit form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.item-drawer__edit label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.item-drawer__edit label.check-label { flex-direction: row; align-items: center; gap: 6px; }
+.item-drawer__edit input[type=text], .item-drawer__edit input[type=date], .item-drawer__edit input[type=time], .item-drawer__edit textarea {
+  font: inherit; padding: 7px 9px; border: 1px solid var(--rule, #d1d5db); border-radius: 8px; }
+.item-drawer__edit .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.item-drawer__history h3 { margin: 0 0 6px; font-size: 14px; }
+.item-drawer__history ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.item-drawer__foot { padding: 12px 20px; border-top: 1px solid var(--rule, #e5e7eb); }
+.item-drawer__foot form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#item-drawer-host .item-drawer .nav-btn--danger { color: var(--red, #c53030); border-color: currentColor; }
+#item-drawer-host .item-drawer__head .x.nav-btn { height: auto; border: 0; background: none; font-size: 22px; padding: 4px 8px; }
+.item-drawer__edit .nav-checkbox { width: auto; height: auto; }
+.item-drawer__reminders { border: 1px solid var(--rule, #e5e7eb); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.item-drawer__reminders legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
+.item-drawer__reminders .reminder-picks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.item-drawer__reminders .reminder-custom { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#item-drawer-host .reminder-custom :is(.nav-input, .nav-select) { width: auto; height: 32px; }
+body.drawer-open { overflow: hidden; }
+
+/* The new-item drawer's choice of deadline or task. */
+#item-drawer-host .item-drawer__choice { border: 0; padding: 0; margin: 0 0 10px; display: flex; gap: 18px; flex-wrap: wrap; }
+#item-drawer-host .item-drawer__choice legend { font-size: 12px; font-weight: 600; color: var(--ink-3, #5b6474); margin-bottom: 6px; }
+#item-drawer-host [data-deadline-only][hidden] { display: none; }
+
+/* The day view: one column under the gutter (Waleed, 2026-12-05). */
+.week.one-day, .week.one-day .hours { grid-template-columns: 54px minmax(0, 1fr); }
+/* Moving and resizing on the calendar: a draggable item, its resize edge, the slot under the pointer and the label
+   that follows it. Empty slots open a new item. */
+[data-calendar] [data-move] { cursor: grab; -webkit-user-drag: none; user-select: none; }
+[data-calendar] .col, [data-calendar] .allday { cursor: cell; }
+body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-select: none; }
+[data-calendar] .ev.dragging { opacity: .55; box-shadow: var(--shadow-2); }
+[data-calendar] .drop-target { background: color-mix(in srgb, var(--accent) 9%, transparent); outline: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: -2px; }
+[data-calendar] .col .ev .resize { position: absolute; left: 0; right: 0; bottom: 0; height: 7px; cursor: ns-resize; }
+[data-calendar] .col .ev .resize::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 16px; height: 2px; margin-left: -8px; border-radius: 1px; background: currentColor; opacity: .35; }
+.cal-drag-hint { position: fixed; z-index: 90; pointer-events: none; background: #0f172a; color: #fff; font-size: 12px; font-weight: 550; padding: 5px 9px; border-radius: 7px; box-shadow: var(--shadow-2); white-space: nowrap; }
+@media (max-width: 860px) {
+  .week.one-day, .week.one-day .hours { grid-template-columns: 40px minmax(0, 1fr); }
+  .week.one-day .col .ev { font-size: 12px; }
+}
