@@ -334,6 +334,111 @@ fn attachment_views(
     attachments
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CallPreviewRequest {
+    to: Option<String>,
+    person_email: Option<String>,
+    #[serde(default)]
+    record: bool,
+    #[serde(default)]
+    confirm_consent: bool,
+}
+
+fn require_recording_consent(request: &CallPreviewRequest) -> Result<(), ApiError> {
+    if request.record && !request.confirm_consent {
+        return Err(ApiError::CommunicationInvalid(
+            "confirm that every party has consented before choosing call recording".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Describe the lawyer's phone and the proposed destination for review.
+pub(crate) async fn preview_call(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(project): Path<Uuid>,
+    Json(request): Json<CallPreviewRequest>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    require_recording_consent(&request)?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let db = &state.application_store;
+    let actor = store::persons::find_by_id(db, actor)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let lawyer_phone = actor
+        .phone
+        .as_deref()
+        .filter(|n| store::brand_phone_numbers::is_e164(n))
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid("add an E.164 phone to your Person record first".into())
+        })?;
+    let person_phone = if let Some(email) = request.person_email.as_deref() {
+        let recipient = store::persons::find_by_any_email(db, email)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        if store::projects::participation_for_person(db, recipient.id, project)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .is_none()
+        {
+            return Err(ApiError::NotFound);
+        }
+        Some(recipient.phone.ok_or_else(|| {
+            ApiError::CommunicationInvalid("the selected Person has no phone on file".into())
+        })?)
+    } else {
+        None
+    };
+    if request
+        .to
+        .as_ref()
+        .zip(person_phone.as_ref())
+        .is_some_and(|(entered, recorded)| entered != recorded)
+    {
+        return Err(ApiError::CommunicationInvalid(
+            "the supplied number differs from the Project participant's number".into(),
+        ));
+    }
+    let destination = request
+        .to
+        .or(person_phone)
+        .filter(|n| store::brand_phone_numbers::is_e164(n) && n != lawyer_phone)
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid(
+                "choose an E.164 destination different from your own phone".into(),
+            )
+        })?;
+    Ok(Json(serde_json::json!({
+        "bridge_to_lawyer": lawyer_phone,
+        "destination": destination,
+        "record": request.record,
+        "state": "preview",
+    }))
+    .into_response())
+}
+
+#[cfg(test)]
+mod outbound_call_preview_tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_plan_requires_confirmation_and_defaults_to_off() {
+        let mut request: CallPreviewRequest =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!request.record);
+        assert!(require_recording_consent(&request).is_ok());
+        request.record = true;
+        assert!(require_recording_consent(&request).is_err());
+        request.confirm_consent = true;
+        assert!(require_recording_consent(&request).is_ok());
+    }
+}
+
 /// Record a filed certified-mail receipt against a sent packet.
 pub(crate) async fn record_mailing_proof(
     State(state): State<ApiState>,

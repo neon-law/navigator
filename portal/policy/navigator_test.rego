@@ -3978,3 +3978,17 @@ test_assistant_chat_allows_signed_in_people_and_denies_ci_and_dri_views if {
         }
     }
 }
+
+test_mailing_proof_admits_a_lawyer_but_refuses_other_callers if {
+    route := ["app", "api", "projects", "p1", "communications", "c1", "mailing-proof"]
+    authz.allow with input as {"path": route, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": route, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": route, "method": "POST", "session": clerk_session}
+}
+
+test_call_preview_admits_a_lawyer_but_refuses_other_callers if {
+    route := ["app", "api", "projects", "p1", "communications", "call-preview"]
+    authz.allow with input as {"path": route, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": route, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": route, "method": "POST", "session": clerk_session}
+}

@@ -128,6 +128,25 @@ pub async fn list(
     )
 }
 
+pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            call(
+                reqwest::Client::new()
+                    .post(format!(
+                        "{base}/app/api/projects/{id}/communications/call-preview"
+                    ))
+                    .bearer_auth(token)
+                    .json(&input),
+                "preview call",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
 pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason: &str) -> ExitCode {
     finish(
         async {
