@@ -422,6 +422,64 @@ pub(crate) async fn events_door(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StaffAccessRequest {
+    firm_id: Uuid,
+    person_id: Uuid,
+    project_code: Option<String>,
+    #[serde(default)]
+    apply: bool,
+}
+
+pub(crate) async fn staff_access_door(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Json(request): Json<StaffAccessRequest>,
+) -> Result<Response, ApiError> {
+    let db = &state.application_store;
+    crate::api::require_firm_administration(db, &session, request.firm_id).await?;
+    let code = request.project_code.as_deref().map(str::trim);
+    if request.apply && code.is_none_or(str::is_empty) {
+        return Err(ApiError::MalformedBody(
+            "Specify one Project code to apply a reader grant.".into(),
+        ));
+    }
+    let assignments = store::project_calendar::staff_calendar_assignments(
+        request.firm_id,
+        request.person_id,
+        code,
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    if request.apply && assignments.len() != 1 {
+        return Err(ApiError::NotFound);
+    }
+    let mut projects = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let calendar = state
+            .integration_providers
+            .calendar(db, assignment.project_id)
+            .await
+            .ok();
+        let row = store::project_calendar::staff_calendar_access(
+            request.firm_id,
+            request.person_id,
+            assignment,
+            calendar.as_deref(),
+            request.apply,
+        )
+        .await
+        .map_err(|error| match error {
+            store::project_calendar::ProjectCalendarError::NotFound => ApiError::NotFound,
+            other => ApiError::Db(other.to_string()),
+        })?;
+        projects.push(row);
+    }
+    let complete = !request.apply || projects.iter().all(|row| row.verified());
+    Ok(Json(serde_json::json!({"projects": projects, "complete": complete})).into_response())
+}
+
 /// `GET` is not used: the access report is a POST so a Project code stays out
 /// of a URL. `POST /app/api/calendars/access`.
 pub(crate) async fn access_door(

@@ -19,6 +19,8 @@ pub use invitations::{
 };
 mod retirement;
 pub use retirement::confirm_archived_calendars;
+mod staff_access;
+pub use staff_access::{staff_calendar_access, staff_calendar_assignments};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -428,24 +430,16 @@ async fn reconcile_reader_grants(
         let Some(email) = desired.get(&row.person_id) else {
             continue;
         };
-        if !current.contains_key(email) {
-            // Record intent before making a side effect. On a lost response
-            // the next pass checks the ACL before inserting another grant.
-            sqlx::query(
-                "INSERT INTO project_calendar_grant (project_id, firm_id, calendar_id, email)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-            )
-            .bind(project_id)
-            .bind(firm_id)
-            .bind(calendar_id)
-            .bind(email)
-            .execute(db.pool())
-            .await
-            .map_err(sync_db)?;
-            if !calendar.grant_reader(calendar_id, email).await? && !managed.contains(email) {
-                delete_grant(db, project_id, firm_id, calendar_id, email).await?;
-            }
-        }
+        ensure_direct_reader_grant(
+            db,
+            calendar,
+            project_id,
+            firm_id,
+            calendar_id,
+            email,
+            current.contains_key(email),
+        )
+        .await?;
         let error_for = |source| ProjectCalendarError::Participant {
             person_id: row.person_id,
             source,
@@ -463,6 +457,38 @@ async fn reconcile_reader_grants(
         row.access = "verified".into();
     }
 
+    Ok(())
+}
+
+async fn ensure_direct_reader_grant(
+    db: &crate::postgres::PostgresDb,
+    calendar: &dyn CalendarService,
+    project_id: Uuid,
+    firm_id: Uuid,
+    calendar_id: &str,
+    email: &str,
+    already_shared: bool,
+) -> Result<(), ProjectCalendarError> {
+    if already_shared {
+        return Ok(());
+    }
+    // Record intent before calling the provider. A retry reads the ACL first.
+    let inserted = sqlx::query(
+        "INSERT INTO project_calendar_grant (project_id, firm_id, calendar_id, email)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(firm_id)
+    .bind(calendar_id)
+    .bind(email)
+    .execute(db.pool())
+    .await
+    .map_err(sync_db)?
+    .rows_affected()
+        != 0;
+    if !calendar.grant_reader(calendar_id, email).await? && inserted {
+        delete_grant(db, project_id, firm_id, calendar_id, email).await?;
+    }
     Ok(())
 }
 
@@ -1059,6 +1085,16 @@ mod tests {
                 )
                 .await
                 .unwrap();
+                if name == "supervisor" {
+                    assert_staff_calendar_repair(
+                        firm_id,
+                        person.id,
+                        &calendar,
+                        &calendar_id,
+                        &email,
+                    )
+                    .await;
+                }
                 super::sync_membership(&db, project_id, &calendar)
                     .await
                     .unwrap();
@@ -1103,6 +1139,49 @@ mod tests {
             }
         })
         .await;
+    }
+
+    async fn assert_staff_calendar_repair(
+        firm_id: uuid::Uuid,
+        person_id: uuid::Uuid,
+        calendar: &FakeCalendar,
+        calendar_id: &str,
+        email: &str,
+    ) {
+        use super::{staff_calendar_access, staff_calendar_assignments};
+
+        let mut assignments = staff_calendar_assignments(firm_id, person_id, Some("calendar-test"))
+            .await
+            .unwrap();
+        assert_eq!(assignments.len(), 1);
+        let audit = staff_calendar_access(
+            firm_id,
+            person_id,
+            assignments.remove(0),
+            Some(calendar),
+            false,
+        )
+        .await
+        .unwrap();
+        let audit = serde_json::to_value(audit).unwrap();
+        assert_eq!(audit["managed_grant"], false);
+        assert_eq!(audit["provider_access"], "no_direct_acl");
+        for _ in 0..2 {
+            let assignment = staff_calendar_assignments(firm_id, person_id, Some("calendar-test"))
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            let result =
+                staff_calendar_access(firm_id, person_id, assignment, Some(calendar), true)
+                    .await
+                    .unwrap();
+            assert!(result.verified());
+            assert_eq!(
+                calendar.sharing(calendar_id).get(email),
+                Some(&CalendarRole::Reader)
+            );
+        }
     }
 
     #[test]
