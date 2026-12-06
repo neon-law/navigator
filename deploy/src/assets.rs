@@ -2102,7 +2102,6 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
     }
 
     const EXPECTED_WORKSHOP_ASSETS: &[&str] = &[
-        "img/guieb-shook/brooklyn-bridge-autumn-street.jpg",
         "img/guieb-shook/manhattan-1.jpg",
         "img/guieb-shook/portraits/nick-shook-square.jpg",
         "img/guieb-shook/portraits/waleed-amer-square.jpg",
