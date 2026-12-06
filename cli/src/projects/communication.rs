@@ -147,6 +147,30 @@ pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Valu
     )
 }
 
+pub async fn freshness(host: Option<&str>, project: Option<&str>) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            let mut status = call(
+                reqwest::Client::new()
+                    .get(format!("{base}/app/api/projects/{id}/status"))
+                    .bearer_auth(token),
+                "read client update",
+            )
+            .await?;
+            let freshness = status
+                .as_object_mut()
+                .and_then(|fields| fields.remove("client_update"))
+                .context("the deployment did not return client update freshness")?;
+            if let Some(error) = freshness.get("error").and_then(Value::as_str) {
+                return Err(anyhow!("{error}"));
+            }
+            Ok(freshness)
+        }
+        .await,
+    )
+}
+
 pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason: &str) -> ExitCode {
     finish(
         async {

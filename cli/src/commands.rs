@@ -2323,6 +2323,13 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Read the freshness of the Project's last client update.
+    Freshness {
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Link a filed certified-mail receipt or return to the sent packet.
     MailingProof {
         packet: uuid::Uuid,
@@ -3537,6 +3544,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     }),
                 )
                 .await
+            }
+            CommunicationCmd::Freshness { project, host } => {
+                projects::communication::freshness(host.host.as_deref(), project.as_deref()).await
             }
             CommunicationCmd::MailingProof {
                 packet,

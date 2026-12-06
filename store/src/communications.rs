@@ -199,6 +199,7 @@ impl Communication {
     }
 }
 
+pub mod client_update;
 pub mod filing;
 pub mod mailing_proof;
 
