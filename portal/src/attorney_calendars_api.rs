@@ -670,27 +670,7 @@ async fn project_busy(
 ) -> Result<(Vec<UnreadableCalendar>, Vec<SourceBlock>), ApiError> {
     let mut unreadable = Vec::new();
     let mut blocks = Vec::new();
-    match project_events(state, project, start, end).await? {
-        Ok(events) => {
-            for event in events {
-                if let Some((event_start, event_end)) = event_bounds(&event) {
-                    blocks.push(SourceBlock {
-                        source: event.summary.unwrap_or_else(|| "project calendar".into()),
-                        role: "project".into(),
-                        calendar_id: project.calendar_id.clone(),
-                        start: event_start,
-                        end: event_end,
-                    });
-                }
-            }
-        }
-        Err(missing) => unreadable.push(UnreadableCalendar {
-            email: project.code.clone(),
-            role: "project".into(),
-            calendar_id: project.calendar_id.clone(),
-            missing,
-        }),
-    }
+    let mut recorded = BTreeMap::new();
     let policy = store::project_deadlines::scheduling_policy(project.firm_id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
@@ -715,6 +695,7 @@ async fn project_busy(
             Some((due, due))
         });
         if let Some((start, end)) = bounds {
+            recorded.insert(deadline.id, (start, end));
             blocks.push(SourceBlock {
                 source: deadline.title.unwrap_or_else(|| "deadline".into()),
                 role: "deadline".into(),
@@ -724,7 +705,44 @@ async fn project_busy(
             });
         }
     }
+    match project_events(state, project, start, end).await? {
+        Ok(events) => blocks.extend(events.into_iter().filter_map(|event| {
+            project_event_block(event, project.calendar_id.as_deref(), &recorded)
+        })),
+        Err(missing) => unreadable.push(UnreadableCalendar {
+            email: project.code.clone(),
+            role: "project".into(),
+            calendar_id: project.calendar_id.clone(),
+            missing,
+        }),
+    }
     Ok((unreadable, blocks))
+}
+
+fn project_event_block(
+    event: cloud::ProjectCalendarEvent,
+    calendar_id: Option<&str>,
+    recorded: &BTreeMap<Uuid, (DateTime<FixedOffset>, DateTime<FixedOffset>)>,
+) -> Option<SourceBlock> {
+    use store::deadline_calendar::{DEADLINE_ID_KEY, MARKER_KEY, MARKER_VALUE};
+
+    let (start, end) = event_bounds(&event)?;
+    if event.private_property(MARKER_KEY) == Some(MARKER_VALUE)
+        && event
+            .private_property(DEADLINE_ID_KEY)
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .and_then(|id| recorded.get(&id))
+            == Some(&(start, end))
+    {
+        return None;
+    }
+    Some(SourceBlock {
+        source: event.summary.unwrap_or_else(|| "project calendar".into()),
+        role: "project".into(),
+        calendar_id: calendar_id.map(str::to_owned),
+        start,
+        end,
+    })
 }
 
 async fn signed_in_titles(
@@ -1133,6 +1151,38 @@ fn unavailable() -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_availability_collapses_same_time_mirrors_but_retains_moved_events() {
+        use super::*;
+        use store::deadline_calendar::{DEADLINE_ID_KEY, MARKER_KEY, MARKER_VALUE};
+
+        let id = Uuid::now_v7();
+        let parse = |at| DateTime::parse_from_rfc3339(at).unwrap();
+        let recorded = BTreeMap::from([(
+            id,
+            (parse("2030-07-16T16:00:00Z"), parse("2030-07-16T17:00:00Z")),
+        )]);
+        let event = |start, end, marker: Option<Uuid>| {
+            let private = marker
+                .map(|id| serde_json::json!({(MARKER_KEY): MARKER_VALUE, (DEADLINE_ID_KEY): id}));
+            serde_json::from_value(serde_json::json!({
+                "id": "synthetic", "summary": "Hearing", "start": {"dateTime": start},
+                "end": {"dateTime": end}, "extendedProperties": {"private": private.unwrap_or_else(|| serde_json::json!({}))}
+            }))
+            .unwrap()
+        };
+        let duplicate = event(
+            "2030-07-16T09:00:00-07:00",
+            "2030-07-16T10:00:00-07:00",
+            Some(id),
+        );
+        assert!(project_event_block(duplicate, Some("synthetic"), &recorded).is_none());
+        let moved = event("2030-07-16T16:05:00Z", "2030-07-16T17:05:00Z", Some(id));
+        let consultation = event("2030-07-16T16:00:00Z", "2030-07-16T17:00:00Z", None);
+        assert!(project_event_block(moved, Some("synthetic"), &recorded).is_some());
+        assert!(project_event_block(consultation, Some("synthetic"), &recorded).is_some());
+    }
+
     use super::*;
 
     #[test]

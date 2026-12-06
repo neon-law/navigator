@@ -2669,10 +2669,10 @@ pub enum DeadlineCmd {
         /// Who is taking the deposition: firm or opponent.
         #[arg(long, requires = "deponent_role")]
         taken_by: Option<model::project_deadlines::TakenBy>,
-        /// Save the deposition and the displayed or edited preparation Deadlines.
+        /// Save the deposition and the displayed or edited preparation Tasks.
         #[arg(long)]
         confirm: bool,
-        /// JSON array of preparation Deadlines. Use an empty array to drop every suggestion.
+        /// JSON array of preparation Tasks. Use an empty array to drop every suggestion.
         #[arg(long, requires = "deponent_role")]
         prep_file: Option<PathBuf>,
         /// Estimated work, such as 30m, 4h, 3d, or 0. A day is eight hours.

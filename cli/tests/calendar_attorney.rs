@@ -595,12 +595,10 @@ fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool, hear
                 .find(|row| row["project_code"] == "second-firm-project")
                 .unwrap();
             assert_eq!(hearing["title"], "Synthetic hearing");
-            let expected = if hearing_policy {
-                ["2099-03-08T15:35:00+00:00", "2099-03-08T17:25:00+00:00"]
-            } else {
-                ["2099-03-08T15:15:00+00:00", "2099-03-08T17:45:00+00:00"]
-            };
-            assert_eq!(hearing["busy_window"], json!(expected));
+            assert_eq!(
+                hearing["busy_window"],
+                json!(["2099-03-08T15:15:00+00:00", "2099-03-08T17:45:00+00:00"])
+            );
         }
     }
 }

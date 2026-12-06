@@ -323,7 +323,17 @@ pub(crate) async fn create_deadline(
         }
     }
 
-    let row = store::project_deadlines::create(
+    let prep_actor = if input
+        .hearing
+        .as_ref()
+        .and_then(|hearing| hearing.prep.as_ref())
+        .is_some_and(|prep| !prep.is_empty())
+    {
+        Some(disposition_actor(&state, &session, id).await?)
+    } else {
+        None
+    };
+    let row = store::project_deadlines::create_as(
         &state.application_store,
         &store::project_deadlines::NewDeadline {
             project_id: id,
@@ -344,6 +354,7 @@ pub(crate) async fn create_deadline(
             client_lead_days: input.client_lead_days,
             replay_key: input.replay_key,
         },
+        prep_actor,
     )
     .await
     .map_err(map_deadline)?;

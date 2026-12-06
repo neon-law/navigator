@@ -960,8 +960,8 @@ fn prepare_deposition(
         taken_by: options.taken_by.context("specify --taken-by")?,
     });
     let prep: Vec<PreparationDeadline> = if let Some(path) = options.prep_file {
-        serde_json::from_slice(&std::fs::read(path).context("read preparation Deadlines")?)
-            .context("parse preparation Deadlines")?
+        serde_json::from_slice(&std::fs::read(path).context("read preparation Tasks")?)
+            .context("parse preparation Tasks")?
     } else {
         details.preparation(start)
     };

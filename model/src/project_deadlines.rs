@@ -500,7 +500,9 @@ impl SchedulingPolicy {
         appearance_window(
             start,
             details.map_or(60, Hearing::minutes),
-            self.hearing.buffer_minutes(details),
+            self.hearing
+                .buffer_minutes(details)
+                .max(self.buffer_minutes),
         )
     }
 
@@ -768,6 +770,23 @@ pub fn reminder_days(status: &str, category: Option<Category>, lead: Option<i64>
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    #[test]
+    fn court_hearings_respect_the_ordinary_buffer_when_it_is_longer() {
+        let start = DateTime::parse_from_rfc3339("2026-12-10T10:00:00-08:00").unwrap();
+        let policy = SchedulingPolicy::new(45, SchedulingPolicy::default().end_of_business())
+            .unwrap()
+            .with_hearing_policy(HearingPolicy {
+                remote_buffer_minutes: 5,
+                ..HearingPolicy::default()
+            });
+        let (from, until) = policy.hearing(start, None).unwrap();
+        assert_eq!(from.to_rfc3339(), "2026-12-10T09:15:00-08:00");
+        assert_eq!(until.to_rfc3339(), "2026-12-10T11:45:00-08:00");
+        let (from, until) = SchedulingPolicy::default().hearing(start, None).unwrap();
+        assert_eq!(from.to_rfc3339(), "2026-12-10T09:30:00-08:00");
+        assert_eq!(until.to_rfc3339(), "2026-12-10T11:30:00-08:00");
+    }
 
     #[test]
     fn buffered_windows_preserve_the_appearance_and_filing_times() {

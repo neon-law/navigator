@@ -180,6 +180,7 @@ fn append_tasks(report: &mut Value, base: &str, day: NaiveDate, tasks: Result<ta
         Err(error) => json!({"complete": false, "error": format!("{error:#}")}),
         Ok(tasks) => {
             let coverage = tasks.coverage();
+            deadline_brief::append_appearance_tasks(report, &tasks.rows);
             for mut row in tasks.rows.into_iter().filter(task::is_open) {
                 let Some(code) = row["project_code"].as_str() else {
                     continue;

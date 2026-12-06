@@ -140,6 +140,23 @@ async fn assert_confirm_explains_calendar_sync(client: &Client) {
     );
 }
 
+async fn assert_trial_preparation_rendered(client: &Client) {
+    wait_for_text(
+        client,
+        "Confirm trial dates and preparation",
+        Duration::from_secs(5),
+    )
+    .await;
+    let detail = client
+        .find(Locator::Css("[data-detail]"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("Preparation Tasks") && detail.contains("Prepare witness outline"));
+}
+
 async fn capture(client: &Client, name: &str) {
     let dir = std::path::Path::new("/tmp/navigator-screenshots/court-date-review");
     std::fs::create_dir_all(dir).unwrap();
@@ -250,8 +267,10 @@ async fn returned_clerk_proposal_exposes_its_revision_without_confirm_or_authori
 #[tokio::test]
 async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_revision() {
     let server=fixture(false,json!([
-        {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Status hearing","timezone":"America/New_York",
-         "due_at":"2030-07-16T10:00:00-04:00","category":"hearing","hearing":{"duration_minutes":60,"location":"Courtroom 2"},"evidence":[page("signed_order")]},
+        {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Trial setting","timezone":"America/New_York",
+         "due_at":"2030-07-16T10:00:00-04:00","category":"trial_day","hearing":{"duration_minutes":60,"location":"Courtroom 2",
+         "appearance":{"kind":"trial_day","additional_starts":["2030-07-17T10:00:00-04:00"]},
+         "prep":[{"title":"Prepare witness outline","due_at":"2030-07-15T12:00:00-04:00","effort_minutes":45}]},"evidence":[page("signed_order")]},
         {"id":"response","status":"pending","revision":3,"kind":"calculated","title":"Response deadline","timezone":"America/New_York","due_on":"2030-07-16",
          "calculation":{"trigger":"Service","trigger_on":"2030-07-02","offset_days":14,"counting_basis":"calendar_days"},"evidence":[page("trigger"),page("authority")]}
     ])).await;
@@ -263,7 +282,7 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
             "order",
             0,
             "Signed scheduling order",
-            "The status hearing is set for July 16, 2030 at 10:00 a.m. Eastern.",
+            "Trial is set for July 16 and 17, 2030 at 10:00 a.m. Eastern.",
         ),
         (
             "response",
@@ -300,12 +319,7 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
         .for_element(Locator::Css("[data-detail] canvas"))
         .await
         .unwrap();
-    wait_for_text(
-        &client,
-        "Confirm signed order and date",
-        Duration::from_secs(5),
-    )
-    .await;
+    assert_trial_preparation_rendered(&client).await;
     capture(&client, "lawyer-signed-order.png").await;
     assert_confirm_explains_calendar_sync(&client).await;
     client

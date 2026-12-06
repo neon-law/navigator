@@ -1062,6 +1062,29 @@ fn upcoming_appearances(rows: &[Value], now: DateTime<Utc>) -> Value {
         .collect::<Vec<_>>())
 }
 
+pub(super) fn append_appearance_tasks(report: &mut Value, tasks: &[Value]) {
+    let mut by_deadline = HashMap::<_, Vec<_>>::new();
+    for task in tasks.iter().filter(|task| super::task::is_open(task)) {
+        if let Some(id) = task["deadline_id"].as_str() {
+            by_deadline.entry(id).or_default().push(task);
+        }
+    }
+    for group in report["appearances"].as_array_mut().into_iter().flatten() {
+        let linked = group["days"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["id"].as_str())
+            .filter_map(|id| by_deadline.get(id))
+            .flatten()
+            .map(|task| (*task).clone())
+            .collect::<Vec<_>>();
+        if let Some(preparation) = group["preparation"].as_array_mut() {
+            preparation.extend(linked);
+        }
+    }
+}
+
 fn add_schedule(report: &mut Value, mut plan: Value, zone: Tz) {
     use model::deadline_schedule::{capacity, Window};
     let parse =
@@ -1181,7 +1204,10 @@ pub(super) fn scheduling_console(report: &Value) -> String {
         for row in group["preparation"].as_array().into_iter().flatten() {
             lines.push(format!(
                 "  Prepare by {} · {}",
-                row["due_local"].as_str().unwrap_or_default(),
+                row["due_on"]
+                    .as_str()
+                    .or_else(|| row["due_local"].as_str())
+                    .unwrap_or_default(),
                 row["title"].as_str().unwrap_or("Preparation")
             ));
         }
@@ -1341,6 +1367,28 @@ mod tests {
         let after_cutoff = "2028-07-13T07:00:00Z".parse().unwrap();
         assert!(!selected(&row, &filters, after_cutoff, zone));
         assert_eq!(band(&row, after_cutoff, zone), Some("Overdue"));
+    }
+
+    #[test]
+    fn open_tasks_appear_with_their_linked_trial_day_or_deposition() {
+        let mut report = json!({"appearances": [
+            {"days": [{"id": "first"}, {"id": "second"}], "preparation": [{"id": "legacy"}]},
+            {"days": [{"id": "third"}], "preparation": []},
+        ]});
+        let tasks = [
+            json!({"id": "brief", "deadline_id": "second", "state": "todo"}),
+            json!({"id": "witness", "deadline_id": "first", "state": "done"}),
+            json!({"id": "outline", "deadline_id": "third", "state": "in_progress"}),
+            json!({"id": "unrelated", "deadline_id": "other", "state": "todo"}),
+        ];
+
+        append_appearance_tasks(&mut report, &tasks);
+
+        assert_eq!(
+            report["appearances"][0]["preparation"],
+            json!([{"id": "legacy"}, tasks[0]])
+        );
+        assert_eq!(report["appearances"][1]["preparation"], json!([tasks[2]]));
     }
 
     #[test]
