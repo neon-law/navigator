@@ -46,9 +46,11 @@ Use `navigator project calendar invitations` to inspect the setting and eligible
 change the default. Use `navigator project calendar guests <event-id>` with repeated `--staff <person-id>` flags to
 choose staff, with no staff flags for an empty override, or with `--inherit` to restore the Project setting.
 
-The membership job corrects upcoming organizer event titles and reconciles guest choices. It removes only invitations
-Navigator manages and preserves retained guests' responses, calendar resources, and manually invited guests. External
-invitations require lawyer review. Busy events on the shared calendar contribute to availability in either mode.
+The membership job corrects upcoming organizer event titles and reconciles guest choices. For recurring events it
+updates individual occurrences, looking 366 days ahead on each pass for a series without an end. It removes only
+invitations Navigator manages and preserves retained guests' responses, calendar resources, and manually invited guests.
+External invitations require lawyer review. Busy events on the shared calendar contribute to availability in either
+mode.
 
 When an assignment ends, the job revokes its reader grant and any event access it marked for that participant. It
 refuses automatic sharing on calendars with public or domain-wide access. An hourly [event

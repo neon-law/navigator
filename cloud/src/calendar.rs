@@ -324,7 +324,7 @@ struct InvitationReminder {
 
 impl ProjectCalendarEvent {
     #[must_use]
-    pub fn can_choose_guests<T: chrono::TimeZone>(&self, now: chrono::DateTime<T>) -> bool {
+    pub fn can_choose_guests<T: chrono::TimeZone>(&self, now: &chrono::DateTime<T>) -> bool {
         !self.locked
             && self.organizer.as_ref().is_some_and(|org| org.own_calendar)
             && self.status.as_deref() != Some("cancelled")
@@ -333,7 +333,7 @@ impl ProjectCalendarEvent {
                 .date_time
                 .as_deref()
                 .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                .is_some_and(|end| end > now)
+                .is_some_and(|end| end > *now)
                 || self
                     .end
                     .date

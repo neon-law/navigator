@@ -238,15 +238,15 @@ fn invitation_forms(settings: &super::CalendarInvitations, query: &Query, csrf: 
     let action = "/app/api/calendars/invitations";
     let return_to = query.href();
     rsx! {
-        details { class: "card",
-            summary { "Staff invitations" }
-            p { "Saved changes apply when Navigator next reconciles the calendar." }
-            form { action: "{action}", method: "post",
+        details { class: "card card-body",
+            summary { class: "strong", "Staff invitations" }
+            p { class: "small muted", "Saved changes apply when Navigator next reconciles the calendar." }
+            form { class: "filters", action: "{action}", method: "post",
                 input { r#type: "hidden", name: "project_code", value: "{query.matter}" }
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 input { r#type: "hidden", name: "return_to", value: "{return_to}" }
-                label { "Project Calendar invitations"
-                    select { name: "mode",
+                label { class: "stack", "Project Calendar invitations"
+                    select { class: "field", name: "mode",
                         option { value: "shared", selected: !settings.invite_staff, "Shared access only" }
                         option { value: "invite", selected: settings.invite_staff, "Invite eligible Project staff" }
                     }
@@ -256,14 +256,14 @@ fn invitation_forms(settings: &super::CalendarInvitations, query: &Query, csrf: 
             for (event, title) in &settings.events {
                 details {
                     summary { "{title}" }
-                    form { action: "{action}", method: "post",
-                input { r#type: "hidden", name: "project_code", value: "{query.matter}" }
+                    form { class: "filters", action: "{action}", method: "post",
+                        input { r#type: "hidden", name: "project_code", value: "{query.matter}" }
                         input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                         input { r#type: "hidden", name: "return_to", value: "{return_to}" }
                         input { r#type: "hidden", name: "event", value: "{event}" }
                         input { r#type: "hidden", name: "calendar", value: settings.calendar_id.as_deref().unwrap_or_default() }
-                        label { "Staff guests"
-                            select { name: "mode",
+                        label { class: "stack", "Staff guests"
+                            select { class: "field", name: "mode",
                                 option { value: "inherit", selected: !settings.overrides.contains_key(event), "Use Project setting" }
                                 option { value: "choose", selected: settings.overrides.contains_key(event), "Invite only selected staff" }
                             }

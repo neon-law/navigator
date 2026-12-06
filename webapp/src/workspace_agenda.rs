@@ -753,9 +753,10 @@ async fn load_selected_calendar(
                 let zone = store::projects::calendar_timezone(db, project)
                     .await
                     .map_err(server_error)?;
+                let local_now = now.with_timezone(&zone);
                 options = events
                     .iter()
-                    .filter(|event| event.can_choose_guests(now.with_timezone(&zone)))
+                    .filter(|event| event.can_choose_guests(&local_now))
                     .map(|event| {
                         let title = if matches!(
                             event.visibility.as_deref(),
