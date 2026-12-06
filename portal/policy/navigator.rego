@@ -1954,7 +1954,7 @@ route_allow if {
 	input.path[0] == "app"
 	input.path[1] == "api"
 	input.path[2] == "calendars"
-	input.path[3] in {"freebusy", "events", "check", "access", "register", "invitation-check"}
+	input.path[3] in {"freebusy", "events", "check", "access", "register", "invitation-check", "invitations"}
 	count(input.path) == 4
 	input.method == "POST"
 	is_lawyer(input.session)

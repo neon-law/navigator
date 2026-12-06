@@ -151,6 +151,20 @@ enum ProjectAction {
     Check(Availability),
     /// Check access to the Project and its attorney calendars.
     Access,
+    /// Read the Project invitation policy or set its default.
+    Invitations {
+        #[arg(value_parser = ["show", "shared", "invite"], default_value = "show")]
+        mode: String,
+    },
+    /// Override one event's staff guests. Omit staff to save an empty list.
+    Guests {
+        event: String,
+        #[arg(long, conflicts_with = "staff")]
+        inherit: bool,
+        /// Eligible Person ID from the invitations command. Repeat for multiple guests.
+        #[arg(long)]
+        staff: Vec<uuid::Uuid>,
+    },
     /// Compare local invitation files with your signed-in agenda.
     ReconcileInvitation {
         /// Local .ics or Gmail MCP-exported .eml files.
@@ -231,6 +245,23 @@ impl ProjectCalendarArgs {
             ProjectAction::Freebusy(window) => availability(host, project, window, false).await,
             ProjectAction::Check(window) => availability(host, project, window, true).await,
             ProjectAction::Access => access(host, project).await,
+            ProjectAction::Invitations { mode } => {
+                guest_policy(host, &target_code, &mode, None, &[]).await
+            }
+            ProjectAction::Guests {
+                event,
+                inherit,
+                staff,
+            } => {
+                guest_policy(
+                    host,
+                    &target_code,
+                    if inherit { "inherit" } else { "choose" },
+                    Some(&event),
+                    &staff,
+                )
+                .await
+            }
             ProjectAction::ReconcileInvitation { files } => {
                 invitation::run(host, &target_code, files).await
             }
@@ -445,6 +476,38 @@ fn access_blocked(value: &Value) -> bool {
         .pointer("/project_calendar/readable")
         .is_some_and(|readable| readable == &Value::Bool(false));
     attorneys || project
+}
+
+async fn guest_policy(
+    host: Option<&str>,
+    project: &str,
+    mode: &str,
+    event: Option<&str>,
+    staff: &[uuid::Uuid],
+) -> ExitCode {
+    let result = async {
+        let (base, token) = remote::resolve(host)?;
+        let mut fields = vec![
+            ("project_code".to_string(), project),
+            ("mode".to_string(), mode),
+        ];
+        if let Some(event) = event {
+            fields.push(("event".into(), event));
+        }
+        fields.extend(staff.iter().map(|id| (format!("staff_{id}"), "on")));
+        let response = remote::authenticated_client_builder(&base)?
+            .build()?
+            .post(format!("{base}/app/api/calendars/invitations"))
+            .bearer_auth(token)
+            .form(&fields)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(response.json().await?)
+    }
+    .await;
+    finish("navigator project calendar invitations", result, false)
 }
 
 async fn register(host: Option<&str>, calendar_id: Option<&str>, kind: &str) -> ExitCode {

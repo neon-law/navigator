@@ -135,6 +135,29 @@ pub struct CalendarEvent {
 const INVITED_GUEST_PREFIX: &str = "nv_invited_";
 const PROJECT_GUESTS: &str = "nv_project_guests";
 
+/// A missing event entry inherits the Project setting. A present, empty entry suppresses staff invitations.
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectGuestPolicy {
+    pub invite_staff: bool,
+    pub overrides: BTreeMap<String, Vec<uuid::Uuid>>,
+}
+
+impl ProjectGuestPolicy {
+    #[must_use]
+    pub fn guests<'a>(
+        &self,
+        event_id: Option<&str>,
+        eligible: &'a BTreeMap<uuid::Uuid, String>,
+    ) -> BTreeMap<uuid::Uuid, &'a str> {
+        let selected = event_id.and_then(|id| self.overrides.get(id));
+        eligible
+            .iter()
+            .filter(|(id, _)| selected.map_or(self.invite_staff, |ids| ids.contains(id)))
+            .map(|(id, email)| (*id, email.as_str()))
+            .collect()
+    }
+}
+
 impl CalendarEvent {
     /// Record the verified Project roster on a Deadline event.
     pub fn set_project_guests<'a, K: std::fmt::Display>(
@@ -142,12 +165,19 @@ impl CalendarEvent {
         guests: impl IntoIterator<Item = (K, &'a str)>,
     ) {
         self.private_properties
-            .insert(PROJECT_GUESTS.into(), "1".into());
+            .insert(PROJECT_GUESTS.into(), "open".into());
         self.private_properties.extend(
             guests
                 .into_iter()
                 .map(|(key, email)| (format!("{INVITED_GUEST_PREFIX}{key}"), email.to_owned())),
         );
+    }
+    /// Keep a completed mirror redacted and suppress membership invitations.
+    pub fn close_project_guests(&mut self) {
+        self.private_properties
+            .retain(|key, _| !key.starts_with(INVITED_GUEST_PREFIX));
+        self.private_properties
+            .insert(PROJECT_GUESTS.into(), "closed".into());
     }
 }
 
@@ -176,10 +206,22 @@ pub struct StoredEvent {
     pub id: String,
     /// Present only when the event still matches Navigator’s last confirmed write.
     writable_etag: Option<String>,
+    attendees: Vec<serde_json::Value>,
     pub private_properties: BTreeMap<String, String>,
 }
 
 impl StoredEvent {
+    pub fn copy_guest_policy(&self, event: &mut CalendarEvent) {
+        event.private_properties.extend(
+            self.private_properties
+                .iter()
+                .filter(|(key, _)| {
+                    key.as_str() == PROJECT_GUESTS || key.starts_with(INVITED_GUEST_PREFIX)
+                })
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+
     #[must_use]
     pub fn has_project_guests(&self) -> bool {
         self.private_properties.contains_key(PROJECT_GUESTS)
@@ -218,6 +260,8 @@ impl StoredEvent {
 /// An event returned by an authorized Project Calendar read.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ProjectCalendarEvent {
+    #[serde(default, skip_serializing)]
+    locked: bool,
     pub id: String,
     #[serde(rename = "iCalUID", skip_serializing)]
     pub ical_uid: Option<String>,
@@ -279,6 +323,25 @@ struct InvitationReminder {
 }
 
 impl ProjectCalendarEvent {
+    #[must_use]
+    pub fn can_choose_guests<T: chrono::TimeZone>(&self, now: chrono::DateTime<T>) -> bool {
+        !self.locked
+            && self.organizer.as_ref().is_some_and(|org| org.own_calendar)
+            && self.status.as_deref() != Some("cancelled")
+            && (self
+                .end
+                .date_time
+                .as_deref()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .is_some_and(|end| end > now)
+                || self
+                    .end
+                    .date
+                    .as_deref()
+                    .and_then(|d| d.parse::<chrono::NaiveDate>().ok())
+                    .is_some_and(|end| end > now.date_naive()))
+    }
+
     /// Private comparison data for a matching invitation on the caller's own Calendar.
     #[must_use]
     pub fn invitation_evidence(&self) -> serde_json::Value {
@@ -450,13 +513,13 @@ pub trait CalendarService: Send + Sync {
         email: &str,
     ) -> Result<bool, CalendarError>;
 
-    /// Correct owned event titles, remove internal guests from upcoming open-Project events, and revoke expired grants.
+    /// Reconcile upcoming organizer events against the verified roster and saved guest choices.
     async fn reconcile_project_events(
         &self,
         calendar_id: &str,
         open_project_code: Option<&str>,
-        members: &BTreeSet<&str>,
-        internal_domains: &BTreeSet<&str>,
+        members: &BTreeMap<uuid::Uuid, String>,
+        policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError>;
 
     /// Read the complete iCalendar resources on a verified private calendar.
@@ -865,6 +928,16 @@ impl GoogleCalendar {
         action: &'static str,
         options: &[(&str, &str)],
     ) -> Result<Vec<T>, CalendarError> {
+        self.list_event_resources(&["calendars", calendar_id, "events"], action, options)
+            .await
+    }
+
+    async fn list_event_resources<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &[&str],
+        action: &'static str,
+        options: &[(&str, &str)],
+    ) -> Result<Vec<T>, CalendarError> {
         let mut events = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
@@ -875,7 +948,7 @@ impl GoogleCalendar {
             }
             let page = Self::checked(
                 self.http
-                    .get(self.url(&["calendars", calendar_id, "events"]))
+                    .get(self.url(path))
                     .bearer_auth(token)
                     .query(&query)
                     .send()
@@ -938,46 +1011,56 @@ impl CalendarService for GoogleCalendar {
         &self,
         calendar_id: &str,
         open_project_code: Option<&str>,
-        members: &BTreeSet<&str>,
-        internal_domains: &BTreeSet<&str>,
+        members: &BTreeMap<uuid::Uuid, String>,
+        policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError> {
-        let events = self
+        let now = chrono::Utc::now();
+        let from = now.to_rfc3339();
+        let fields = "nextPageToken,items(id,etag,summary,organizer(email,self),status,locked,recurrence,attendees,attendeesOmitted,extendedProperties/private)";
+        let read = "reading upcoming Project Calendar events";
+        let upcoming = self
             .list_events::<MembershipEvent>(
                 calendar_id,
-                "reading Project Calendar events",
-                &[(
-                    "fields",
-                    "nextPageToken,items(id,etag,summary,organizer(email,self),status,locked,attendees,attendeesOmitted,extendedProperties/private)",
-                )],
+                read,
+                &[("fields", fields), ("timeMin", &from)],
             )
             .await?;
-        let upcoming: BTreeSet<_> = if open_project_code.is_some()
-            && !internal_domains.is_empty()
-            && events.iter().any(|event| !event.attendees.is_empty())
-        {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            self.list_events::<ProviderEventId>(
-                calendar_id,
-                "reading upcoming Project Calendar events",
-                &[("fields", "nextPageToken,items(id)"), ("timeMin", &now)],
-            )
-            .await?
-            .into_iter()
-            .map(|event| event.id)
-            .collect()
-        } else {
-            BTreeSet::new()
-        };
-        for event in events {
-            let guest_domains = upcoming.contains(&event.id).then_some(internal_domains);
-            let Some(patch) = event.membership_patch(open_project_code, members, guest_domains)?
-            else {
+        let mut events = BTreeMap::new();
+        for event in upcoming {
+            if event.recurrence.is_empty() {
+                events.insert(event.id.clone(), event);
                 continue;
+            }
+            // A master patch would also change past occurrences. Read finite series to their
+            // end, and advance a rolling window on each pass for rules that repeat forever.
+            let until = (now + chrono::Duration::days(366)).to_rfc3339();
+            let mut options = vec![("fields", fields), ("timeMin", &from[..])];
+            if event.recurrence.iter().any(|rule| {
+                rule.starts_with("RRULE:") && !rule.contains("UNTIL=") && !rule.contains("COUNT=")
+            }) {
+                options.push(("timeMax", &until));
+            }
+            let path = ["calendars", calendar_id, "events", &event.id, "instances"];
+            for instance in self
+                .list_event_resources::<MembershipEvent>(&path, read, &options)
+                .await?
+            {
+                events.insert(instance.id.clone(), instance);
+            }
+        }
+        let mut incomplete = None;
+        for event in events.into_values() {
+            let desired = policy.guests(Some(&event.id), members);
+            let patch = match event.membership_patch(open_project_code, &desired) {
+                Ok(Some(patch)) => patch,
+                Ok(None) => continue,
+                Err(error) => {
+                    incomplete = Some(error);
+                    continue;
+                }
             };
-            let private = &event.extended_properties.private;
-            let marked = invited_guests(private);
-            let notify = private.contains_key(PROJECT_GUESTS)
-                && patch.get("attendees").is_some()
+            let marked = invited_guests(&event.extended_properties.private);
+            let notify = patch.get("attendees").is_some()
                 && event.attendees.iter().all(|guest| {
                     guest["organizer"] == true
                         || guest["email"]
@@ -1000,7 +1083,7 @@ impl CalendarService for GoogleCalendar {
                 "updating a Project Calendar event",
             )?;
         }
-        Ok(())
+        incomplete.map_or(Ok(()), Err)
     }
 
     async fn event_backups(
@@ -1028,7 +1111,7 @@ impl CalendarService for GoogleCalendar {
                 ("orderBy", "startTime"),
                 (
                     "fields",
-                    "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,extendedProperties/private)",
+                    "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,organizer/self,status,locked,extendedProperties/private)",
                 ),
             ],
         )
@@ -1592,8 +1675,25 @@ impl CalendarService for GoogleCalendar {
             if let Some(body) = body.as_object_mut() {
                 body.remove("attendees");
             }
-        } else if after.is_empty() {
-            body["attendees"] = serde_json::json!([]);
+        } else {
+            let mut attendees = previous.attendees.clone();
+            attendees.retain(|guest| {
+                guest["resource"] == true
+                    || guest["organizer"] == true
+                    || guest["email"]
+                        .as_str()
+                        .is_none_or(|email| !before.contains(email) || after.contains(email))
+            });
+            for email in after.difference(&before) {
+                if !attendees.iter().any(|g| {
+                    g["email"]
+                        .as_str()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(email))
+                }) {
+                    attendees.push(serde_json::json!({"email":email}));
+                }
+            }
+            body["attendees"] = attendees.into();
         }
         for key in previous
             .private_properties
@@ -1756,15 +1856,12 @@ struct EventOrganizer {
 }
 
 #[derive(Deserialize)]
-struct ProviderEventId {
-    id: String,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MembershipEvent {
     id: String,
     etag: String,
+    #[serde(default)]
+    recurrence: Vec<String>,
     summary: Option<String>,
     organizer: Option<EventOrganizer>,
     status: Option<String>,
@@ -1782,8 +1879,7 @@ impl MembershipEvent {
     fn membership_patch(
         &self,
         code: Option<&str>,
-        members: &BTreeSet<&str>,
-        internal_domains: Option<&BTreeSet<&str>>,
+        desired: &BTreeMap<uuid::Uuid, &str>,
     ) -> Result<Option<serde_json::Value>, CalendarError> {
         let Some(organizer) = self
             .organizer
@@ -1819,55 +1915,56 @@ impl MembershipEvent {
                 .is_some_and(|owner| owner.eq_ignore_ascii_case(&email)))
             .then_some(email)
         };
-        let mut removed = BTreeSet::new();
-        let managed_guests = self
-            .extended_properties
-            .private
-            .contains_key(PROJECT_GUESTS);
-        if let Some(domains) = internal_domains.filter(|_| attendees_writable) {
-            let marked = invited_guests(&self.extended_properties.private);
-            removed.extend(
-                self.attendees
-                    .iter()
-                    .filter_map(person_address)
-                    .filter(|email| !managed_guests || !marked.contains(email.as_str()))
-                    .filter(|email| {
-                        matches!(
-                            email.rsplit_once('@').and_then(|(_, domain)| url::Host::parse(domain).ok()),
-                            Some(url::Host::Domain(domain)) if domains.contains(domain.as_str())
-                        )
-                    }),
-            );
-        }
-
-        // A marked guest can retain event access after losing the calendar grant.
+        let private = &self.extended_properties.private;
+        // The mirror redacts source details before enabling guest invitations.
+        let invite = private
+            .get("navigator_mirror")
+            .is_none_or(|kind| kind != "deadline")
+            || private
+                .get(PROJECT_GUESTS)
+                .is_some_and(|value| value == "open");
+        let wanted: BTreeSet<_> = desired.values().copied().collect();
         let mut markers = serde_json::Map::new();
-        for (key, email) in &self.extended_properties.private {
-            let address = email.trim().to_ascii_lowercase();
-            if key.starts_with(INVITED_GUEST_PREFIX)
-                && (!members.contains(address.as_str()) || removed.contains(&address))
-            {
-                removed.insert(address);
+        let mut removed = BTreeSet::new();
+        for (key, email) in private {
+            if key.starts_with(INVITED_GUEST_PREFIX) && !wanted.contains(email.as_str()) {
+                removed.insert(email.to_ascii_lowercase());
                 markers.insert(key.clone(), serde_json::Value::Null);
             }
         }
-        if !removed.is_empty() {
-            if !attendees_writable {
-                return Err(CalendarError::Api {
-                    action: "revoking expired Project event access",
-                    status: 409,
-                });
+        let mut guests: Vec<_> = self
+            .attendees
+            .iter()
+            .filter(|guest| !person_address(guest).is_some_and(|email| removed.contains(&email)))
+            .cloned()
+            .collect();
+        let mut present: BTreeSet<_> = guests
+            .iter()
+            .filter_map(|g| g["email"].as_str())
+            .chain(organizer.email.as_deref())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if invite {
+            for (id, email) in desired {
+                if present.insert(email.to_ascii_lowercase()) {
+                    guests.push(serde_json::json!({"email":email}));
+                    markers.insert(
+                        format!("{INVITED_GUEST_PREFIX}{}", id.simple()),
+                        (*email).into(),
+                    );
+                }
             }
-            let guests: Vec<_> = self
-                .attendees
-                .iter()
-                .filter(|guest| {
-                    !person_address(guest).is_some_and(|email| removed.contains(&email))
-                })
-                .collect();
-            if guests.len() != self.attendees.len() {
-                patch.insert("attendees".into(), serde_json::json!(guests));
-            }
+        }
+        if guests != self.attendees {
+            patch.insert("attendees".into(), serde_json::Value::Array(guests));
+        }
+        if !attendees_writable
+            && (!markers.is_empty() || (self.attendees_omitted && !wanted.is_empty()))
+        {
+            return Err(CalendarError::Api {
+                action: "verifying Project event guests",
+                status: 409,
+            });
         }
         if !markers.is_empty() {
             patch.insert(
@@ -1962,6 +2059,17 @@ pub enum CalendarSlot {
 }
 
 impl CalendarEvent {
+    #[must_use]
+    pub fn upcoming(&self) -> bool {
+        let now = chrono::Utc::now();
+        match self.slot() {
+            CalendarSlot::Timed(_, end) => end > now,
+            CalendarSlot::AllDay(date) => {
+                date >= now.with_timezone(self.start.offset()).date_naive()
+            }
+        }
+    }
+
     #[must_use]
     pub fn slot(&self) -> CalendarSlot {
         match self.timing {
@@ -2083,7 +2191,10 @@ fn event_etag(resource: &serde_json::Value) -> Option<&str> {
 /// fields. Only the baseline stamp and Google's write bookkeeping may change on our stamp.
 fn event_fingerprint(resource: &serde_json::Value) -> String {
     let mut content = resource.clone();
-    let managed_guests = resource["extendedProperties"]["private"][PROJECT_GUESTS] == "1";
+    let managed_guests = matches!(
+        resource["extendedProperties"]["private"][PROJECT_GUESTS].as_str(),
+        Some("1" | "open")
+    );
     if let Some(object) = content.as_object_mut() {
         for field in ["etag", "updated", "sequence"] {
             object.remove(field);
@@ -2119,7 +2230,7 @@ fn event_fingerprint(resource: &serde_json::Value) -> String {
 /// A provider can add conferencing or a recording even to a Navigator-created event.
 fn contains_meeting_material(resource: &serde_json::Value) -> bool {
     let private = &resource["extendedProperties"]["private"];
-    let unsafe_guests = if private[PROJECT_GUESTS] == "1" {
+    let unsafe_guests = if matches!(private[PROJECT_GUESTS].as_str(), Some("1" | "open")) {
         let marked = private
             .as_object()
             .into_iter()
@@ -2254,6 +2365,10 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         id: id.to_string(),
         private_properties,
         writable_etag,
+        attendees: resource["attendees"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
     })
 }
 
@@ -2478,18 +2593,38 @@ impl CalendarService for FakeCalendar {
         &self,
         calendar_id: &str,
         open_project_code: Option<&str>,
-        members: &BTreeSet<&str>,
-        _: &BTreeSet<&str>,
+        members: &BTreeMap<uuid::Uuid, String>,
+        policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError> {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
         if let Some(events) = state.events.get_mut(calendar_id) {
-            for event in events.values_mut().filter(|event| !event.cancelled) {
+            for (id, event) in events
+                .iter_mut()
+                .filter(|(_, event)| !event.cancelled && event.upcoming())
+            {
                 if let Some(code) = open_project_code {
                     event.summary = model::projects::calendar_event_title(code, &event.summary);
                 }
-                event.private_properties.retain(|key, email| {
-                    !key.starts_with(INVITED_GUEST_PREFIX) || members.contains(email.as_str())
-                });
+                let desired = policy.guests(Some(id), members);
+                if event
+                    .private_properties
+                    .get("navigator_mirror")
+                    .is_none_or(|kind| kind != "deadline")
+                    || event
+                        .private_properties
+                        .get(PROJECT_GUESTS)
+                        .is_some_and(|value| value == "open")
+                {
+                    event
+                        .private_properties
+                        .retain(|key, _| !key.starts_with(INVITED_GUEST_PREFIX));
+                    for (id, email) in desired {
+                        event.private_properties.insert(
+                            format!("{INVITED_GUEST_PREFIX}{}", id.simple()),
+                            email.into(),
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -2535,6 +2670,7 @@ impl CalendarService for FakeCalendar {
                 events.push((
                     event.start,
                     ProjectCalendarEvent {
+                        locked: false,
                         id: id.clone(),
                         ical_uid: None,
                         invitation: InvitationEventFields::default(),
@@ -2544,7 +2680,7 @@ impl CalendarService for FakeCalendar {
                         end: body.end.into(),
                         visibility: None,
                         attendees: Vec::new(),
-                        organizer: None,
+                        organizer: Some(CalendarEventOrganizer { own_calendar: true }),
                         status: None,
                         created: None,
                         extended_properties: EventExtendedProperties {
@@ -3297,6 +3433,7 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
             })
             .enumerate()
             .map(|(index, row)| ProjectCalendarEvent {
+                locked: false,
                 id: format!("synthetic-{index}"),
                 ical_uid: None,
                 invitation: InvitationEventFields::default(),
@@ -3338,7 +3475,7 @@ fn overlaps(
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -3782,72 +3919,130 @@ mod tests {
             .mount(&server)
             .await;
         google(&server)
-            .reconcile_project_events("shared", Some("acme"), &BTreeSet::new(), &BTreeSet::new())
+            .reconcile_project_events(
+                "shared",
+                Some("acme"),
+                &BTreeMap::new(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn an_existing_manual_guest_is_preserved_on_a_shared_calendar() {
+        let event: super::MembershipEvent = serde_json::from_value(serde_json::json!({
+            "id":"direct","etag":"one","summary":"sample: Meeting","organizer":{"self":true},
+            "attendees":[{"email":"staff@example.test","responseStatus":"accepted"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            event
+                .membership_patch(Some("sample"), &BTreeMap::new())
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn bookings_merge_managed_staff_with_approved_guests_and_resources() {
+        let server = MockServer::start().await;
+        let clerk = uuid::Uuid::from_u128(1);
+        let lawyer = uuid::Uuid::from_u128(2);
+        let roster = [
+            (clerk, "clerk@example.test".into()),
+            (lawyer, "lawyer@example.test".into()),
+        ]
+        .into();
+        let booking = serde_json::json!({
+            "id":"booking","etag":"one","summary":"sample: Booking","organizer":{"self":true},
+            "attendees":[{"email":"guest@outside.test","responseStatus":"accepted"},
+                {"email":"room@example.test","resource":true},{"email":"lawyer@example.test","responseStatus":"tentative"}]
+        });
+        Mock::given(method("GET"))
+            .and(path("/calendars/shared/events"))
+            .and(wiremock::matchers::query_param_contains("timeMin", "T"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"items":[booking]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH")).and(path("/calendars/shared/events/booking"))
+            .and(wiremock::matchers::header("if-match","one"))
+            .and(body_json(serde_json::json!({"attendees":[
+                {"email":"guest@outside.test","responseStatus":"accepted"},
+                {"email":"room@example.test","resource":true},{"email":"lawyer@example.test","responseStatus":"tentative"},
+                {"email":"clerk@example.test"}],
+                "extendedProperties":{"private":{format!("nv_invited_{}",clerk.simple()):"clerk@example.test"}}
+            }))).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
+        google(&server)
+            .reconcile_project_events(
+                "shared",
+                Some("sample"),
+                &roster,
+                &super::ProjectGuestPolicy {
+                    invite_staff: true,
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
     }
 
     #[tokio::test]
-    async fn upcoming_owned_events_drop_only_firm_and_brand_guests() {
+    async fn a_recurring_booking_changes_only_upcoming_occurrences() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/calendars/shared/events"))
-            .and(wiremock::matchers::query_param_is_missing("timeMin"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": [
-                {"id":"upcoming","etag":"one","summary":"sample: Meeting",
-                 "organizer":{"self":true,"email":"owner@firm.example"},
-                 "attendees":[{"email":"owner@firm.example","organizer":true},
-                              {"email":"colleague@FIRM.EXAMPLE","optional":true},
-                              {"email":"team@brand.example"},
-                              {"email":"room@firm.example","resource":true},
-                              {"email":"client@otherfirm.example","responseStatus":"accepted"}],
-                 "extendedProperties":{"private":{"nv_invited_current":"team@brand.example"}}},
-                {"id":"past","etag":"two","summary":"sample: Past","organizer":{"self":true},
-                 "attendees":[{"email":"colleague@firm.example"}]},
-                {"id":"external","etag":"three","organizer":{"self":false},
-                 "attendees":[{"email":"colleague@firm.example"}]},
-                {"id":"incomplete","etag":"four","summary":"sample: Hidden","organizer":{"self":true},
-                 "attendeesOmitted":true,"attendees":[{"email":"colleague@firm.example"}]}
-            ]})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/calendars/shared/events"))
-            .and(query_param("fields", "nextPageToken,items(id)"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": [
-                    {"id":"upcoming"},{"id":"external"},{"id":"incomplete"}
-                ]})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).and(path("/calendars/shared/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"items":[
+                {"id":"series","etag":"master","organizer":{"self":true},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}
+            ]}))).expect(1).mount(&server).await;
+        Mock::given(method("GET")).and(path("/calendars/shared/events/series/instances"))
+            .and(wiremock::matchers::query_param_contains("timeMin","T"))
+            .and(wiremock::matchers::query_param_is_missing("timeMax"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"items":[
+                {"id":"next","etag":"one","summary":"sample: Booking","organizer":{"self":true}},
+                {"id":"private-choice","etag":"two","summary":"sample: Booking","organizer":{"self":true}}
+            ]}))).expect(1).mount(&server).await;
         Mock::given(method("PATCH"))
-            .and(path("/calendars/shared/events/upcoming"))
-            .and(query_param("sendUpdates", "none"))
+            .and(path("/calendars/shared/events/next"))
             .and(wiremock::matchers::header("if-match", "one"))
-            .and(body_json(serde_json::json!({
-                "attendees":[{"email":"owner@firm.example","organizer":true},
-                             {"email":"room@firm.example","resource":true},
-                             {"email":"client@otherfirm.example","responseStatus":"accepted"}],
-                "extendedProperties":{"private":{"nv_invited_current":null}}
-            })))
+            .and(query_param("sendUpdates", "all"))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
             .mount(&server)
             .await;
-
+        let policy = super::ProjectGuestPolicy {
+            invite_staff: true,
+            overrides: [("private-choice".into(), vec![])].into(),
+        };
+        let members = [(uuid::Uuid::nil(), "lawyer@example.test".into())].into();
         google(&server)
-            .reconcile_project_events(
-                "shared",
-                Some("sample"),
-                &["team@brand.example"].into_iter().collect(),
-                &["firm.example", "brand.example"].into_iter().collect(),
-            )
+            .reconcile_project_events("shared", Some("sample"), &members, &policy)
             .await
             .unwrap();
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn unreadable_events_leave_guest_reconciliation_unknown() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/calendars/shared/events"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            google(&server)
+                .reconcile_project_events(
+                    "shared",
+                    Some("sample"),
+                    &BTreeMap::new(),
+                    &Default::default()
+                )
+                .await,
+            Err(CalendarError::Api { status: 503, .. })
+        ));
     }
 
     #[test]
@@ -3857,9 +4052,9 @@ mod tests {
             "extendedProperties":{"private":{"nv_invited_old":"old@example.com","nv_invited_current":"current@example.com"}},
             "attendees":[{"email":"old@example.com"},{"email":"manual@example.com"},{"email":"current@example.com","responseStatus":"accepted"}]
         })).unwrap();
-        let members = ["current@example.com"].into_iter().collect();
+        let members = [(uuid::Uuid::nil(), "current@example.com")].into();
         assert_eq!(
-            event.membership_patch(None, &members, None).unwrap(),
+            event.membership_patch(None, &members).unwrap(),
             Some(serde_json::json!({
                 "attendees":[{"email":"manual@example.com"},{"email":"current@example.com","responseStatus":"accepted"}],
                 "extendedProperties":{"private":{"nv_invited_old":null}}
@@ -4172,6 +4367,7 @@ mod tests {
 
     fn previous() -> StoredEvent {
         StoredEvent {
+            attendees: Vec::new(),
             id: "evt_1".into(),
             private_properties: BTreeMap::new(),
             writable_etag: Some("original".into()),
@@ -4552,7 +4748,7 @@ mod tests {
             .and(query_param("singleEvents", "true"))
             .and(query_param(
                 "fields",
-                "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,extendedProperties/private)",
+                "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,organizer/self,status,locked,extendedProperties/private)",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "items": [{
@@ -5082,7 +5278,7 @@ mod tests {
             .await
             .unwrap();
         calendar
-            .reconcile_project_events(&restored.id, None, &BTreeSet::new(), &BTreeSet::new())
+            .reconcile_project_events(&restored.id, None, &BTreeMap::new(), &Default::default())
             .await
             .unwrap();
         let mut held = event();
@@ -5092,8 +5288,8 @@ mod tests {
             .reconcile_project_events(
                 &restored.id,
                 Some("matter-7"),
-                &BTreeSet::new(),
-                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &Default::default(),
             )
             .await
             .unwrap();
@@ -5201,12 +5397,12 @@ mod tests {
         }))
         .expect("membership fixture");
         let error = event
-            .membership_patch(Some("sample"), &BTreeSet::new(), None)
+            .membership_patch(Some("sample"), &BTreeMap::new())
             .unwrap_err();
         assert!(matches!(
             error,
             CalendarError::Api {
-                action: "revoking expired Project event access",
+                action: "verifying Project event guests",
                 status: 409
             }
         ));

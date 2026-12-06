@@ -7708,3 +7708,49 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
     assert_form_csrf(&browser, "form").await;
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_lawyer_changes_the_sample_project_calendar_invitation_setting() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&browser).await;
+    browser
+        .goto(&format!(
+            "{}/app/calendar?calendar=sample-litigation",
+            base_url()
+        ))
+        .await
+        .unwrap();
+    let form = "form[action='/app/api/calendars/invitations']";
+    let select = format!("{form} select[name='mode']");
+    for mode in ["invite", "shared"] {
+        let summary = browser
+            .wait()
+            .for_element(Locator::XPath("//summary[.='Staff invitations']"))
+            .await
+            .unwrap();
+        summary.click().await.unwrap();
+        browser
+            .find(Locator::Css(&select))
+            .await
+            .unwrap()
+            .select_by_value(mode)
+            .await
+            .unwrap();
+        browser
+            .find(Locator::Css(&format!("{form} button[type='submit']")))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        let saved = format!("{select} option[value='{mode}'][selected]");
+        browser
+            .wait()
+            .for_element(Locator::Css(&saved))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}

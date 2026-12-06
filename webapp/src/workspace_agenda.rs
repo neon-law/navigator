@@ -153,6 +153,15 @@ fn optional_date<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct CalendarInvitations {
+    calendar_id: Option<String>,
+    invite_staff: bool,
+    staff: std::collections::BTreeMap<Uuid, String>,
+    overrides: std::collections::BTreeMap<String, Vec<Uuid>>,
+    events: Vec<(String, String)>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Agenda {
     csrf: String,
     person: Option<Uuid>,
@@ -166,6 +175,8 @@ pub struct Agenda {
     receipts: Vec<(String, chrono::DateTime<chrono::Utc>)>,
     bookings: Vec<(String, String)>,
     calendar_unavailable: bool,
+    #[serde(default)]
+    invitations: Option<CalendarInvitations>,
     review: Vec<(String, String, String, Uuid)>,
     filters: Filters,
     matters: Vec<(String, String)>,
@@ -399,6 +410,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     let now = chrono::Utc::now();
     let mut entries = recorded_agenda_entries(&db, &pg, &ids, &by_id, actor, now).await?;
     let mut calendar_unavailable = false;
+    let mut invitations = None;
     if let Some(code) = filters.calendar.as_deref().filter(|code| !code.is_empty()) {
         let matter_path = format!("/app/projects/{code}");
         entries.retain(|entry| {
@@ -408,18 +420,10 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
                     .strip_prefix(&matter_path)
                     .is_some_and(|tail| tail.starts_with('/'))
         });
-        if let Some(project) = projects
-            .iter()
-            .find(|p| p.code == code && p.calendar_id.is_some())
-        {
-            let day = filters
-                .day
-                .unwrap_or_else(|| chrono::Utc::now().date_naive());
-            let read = project_calendar_entries(project, day);
-            match tokio::time::timeout(std::time::Duration::from_secs(8), read).await {
-                Ok(Some(events)) => entries.extend(events),
-                _ => calendar_unavailable = true,
-            }
+        if let Some(project) = projects.iter().find(|p| p.code == code) {
+            let day = filters.day.unwrap_or(now.date_naive());
+            (calendar_unavailable, invitations) =
+                load_selected_calendar(&db, &pg, project, day, now, &mut entries).await?;
         }
     }
     entries.sort_by(|a, b| {
@@ -435,6 +439,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     Ok(Agenda {
         csrf: csrf.0,
         calendar_unavailable,
+        invitations,
         receipts: detailed_receipts(&pg, &ids, &filters).await?,
         person: actor,
         role,
@@ -730,10 +735,76 @@ fn task_and_court_entries(
 }
 
 #[cfg(feature = "server")]
+async fn load_selected_calendar(
+    db: &store::application_store::ApplicationStore,
+    pg: &store::postgres::PostgresDb,
+    project: &store::projects::Project,
+    day: NaiveDate,
+    now: chrono::DateTime<chrono::Utc>,
+    entries: &mut Vec<Entry>,
+) -> Result<(bool, Option<CalendarInvitations>), ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let mut options = Vec::new();
+    let mut unavailable = false;
+    if project.calendar_id.is_some() {
+        let read = project_calendar_entries(project, day);
+        match tokio::time::timeout(std::time::Duration::from_secs(8), read).await {
+            Ok(Some(events)) => {
+                let zone = store::projects::calendar_timezone(db, project)
+                    .await
+                    .map_err(server_error)?;
+                options = events
+                    .iter()
+                    .filter(|event| event.can_choose_guests(now.with_timezone(&zone)))
+                    .map(|event| {
+                        let title = if matches!(
+                            event.visibility.as_deref(),
+                            Some("private" | "confidential")
+                        ) {
+                            "Busy"
+                        } else {
+                            event.summary.as_deref().unwrap_or("Calendar event")
+                        };
+                        let start = event
+                            .start
+                            .date_time
+                            .as_ref()
+                            .or(event.start.date.as_ref())
+                            .map_or("", String::as_str);
+                        (event.id.clone(), format!("{title} · {start}"))
+                    })
+                    .collect();
+                entries.extend(calendar_rows(&project.code, &project.name, events));
+            }
+            _ => unavailable = true,
+        }
+    }
+    if project.status != "open" {
+        return Ok((unavailable, None));
+    }
+    let policy = store::project_calendar::invitation_policy(pg, project)
+        .await
+        .map_err(server_error)?;
+    let staff = store::project_calendar::invitation_candidates(pg, project)
+        .await
+        .map_err(server_error)?;
+    Ok((
+        unavailable,
+        Some(CalendarInvitations {
+            calendar_id: project.calendar_id.clone(),
+            invite_staff: policy.invite_staff,
+            overrides: policy.overrides,
+            events: options,
+            staff,
+        }),
+    ))
+}
+
+#[cfg(feature = "server")]
 async fn project_calendar_entries(
     project: &store::projects::Project,
     day: NaiveDate,
-) -> Option<Vec<Entry>> {
+) -> Option<Vec<cloud::calendar::ProjectCalendarEvent>> {
     use dioxus_fullstack_core::FullstackContext;
     let axum::Extension(provider) =
         FullstackContext::extract::<axum::Extension<CalendarProvider>, _>()
@@ -758,7 +829,7 @@ async fn project_calendar_entries(
         )
         .await
         .ok()??;
-    Some(calendar_rows(&project.code, &project.name, events))
+    Some(events)
 }
 
 #[cfg(feature = "server")]
@@ -1230,6 +1301,7 @@ pub(super) mod tests {
             receipts: Vec::new(),
             bookings: Vec::new(),
             calendar_unavailable: false,
+            invitations: None,
             review: Vec::new(),
             matters: Vec::new(),
             shell_person: None,

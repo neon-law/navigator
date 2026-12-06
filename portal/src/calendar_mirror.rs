@@ -284,3 +284,93 @@ fn sync_error(phase: &str) -> SyncError {
         attempts: 0,
     }
 }
+
+/// Save intent under the same Project lock used by the membership and Deadline workers.
+pub(crate) async fn save_invitations(
+    axum::extract::State(state): axum::extract::State<crate::api::ApiState>,
+    crate::api::LawyerSession(session): crate::api::LawyerSession,
+    axum::Form(form): axum::Form<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    use axum::{
+        http::StatusCode,
+        response::{IntoResponse, Redirect},
+    };
+    use store::project_calendar::{set_guest_override, set_invite_staff};
+    let Some(code) = form.get("project_code") else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let project = match crate::project_tasks_forms::firm_side_matter(
+        &state.application_store,
+        Some(&axum::Extension(session)),
+        code,
+    )
+    .await
+    {
+        Ok((project, _)) if project.status == "open" => project,
+        Ok(_) => return StatusCode::CONFLICT.into_response(),
+        Err(response) => return response,
+    };
+    let Ok(_guard) = crate::integrations_api::calendar_lock(project.id).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(pg) = store::postgres::PostgresDb::application().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mode = form.get("mode").map(String::as_str);
+    if mode == Some("show") {
+        let Ok(policy) = store::project_calendar::invitation_policy(&pg, &project).await else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let Ok(staff) = store::project_calendar::invitation_candidates(&pg, &project).await else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        return axum::Json(
+            serde_json::json!({"policy":policy,"eligible":staff,"calendar":project.calendar_id}),
+        )
+        .into_response();
+    }
+    let result = match (form.get("event"), mode) {
+        (None, Some("shared" | "invite")) => {
+            set_invite_staff(&pg, project.id, mode == Some("invite")).await
+        }
+        (Some(event), Some("choose" | "inherit"))
+            if !event.is_empty()
+                && event.len() <= 1024
+                && project.calendar_id.is_some()
+                && form
+                    .get("calendar")
+                    .is_none_or(|id| Some(id) == project.calendar_id.as_ref()) =>
+        {
+            let Ok(staff) = form
+                .keys()
+                .filter_map(|key| key.strip_prefix("staff_"))
+                .map(str::parse::<Uuid>)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            set_guest_override(
+                &pg,
+                &project,
+                event,
+                (mode == Some("choose")).then_some(staff.as_slice()),
+            )
+            .await
+        }
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if result.is_err() {
+        return (
+            StatusCode::CONFLICT,
+            "Could not save staff invitations. Reload the calendar and try again.",
+        )
+            .into_response();
+    }
+    match form
+        .get("return_to")
+        .and_then(|path| webapp::workspace_agenda::return_path(path))
+    {
+        Some(destination) => Redirect::to(destination).into_response(),
+        None => axum::Json(serde_json::json!({"saved":true})).into_response(),
+    }
+}
