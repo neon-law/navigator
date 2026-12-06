@@ -31,7 +31,9 @@ use gateway::ModelProvider;
 use serde::Deserialize;
 use store::access::MatterViewer;
 use store::application_store::ApplicationStore;
-use store::matter_workspace::{self as ledger, NewWorkspaceTurn, NewWorkspaceUsage, TurnKind};
+use store::matter_workspace::{
+    self as ledger, NewWorkspaceTurn, NewWorkspaceUsage, TurnKind, UsageRates,
+};
 use store::postgres::PostgresDb;
 use store::projects::Project;
 use uuid::Uuid;
@@ -171,10 +173,16 @@ fn current_period() -> String {
     store::sandbox_usage::billing_period(now.year(), now.month())
 }
 
+/// The Vertex location the workspace completes at: the US multi-region, so
+/// client confidences stay in the US.
+pub const WORKSPACE_LOCATION: &str = "us";
+
 async fn model(state: &WorkspaceState) -> Option<Arc<dyn ModelProvider>> {
+    static VERTEX: tokio::sync::OnceCell<Arc<dyn ModelProvider>> =
+        tokio::sync::OnceCell::const_new();
     match &state.model {
         Some(model) => Some(model.clone()),
-        None => crate::legal_sandbox::production_model().await,
+        None => crate::legal_sandbox::vertex_model(&VERTEX, WORKSPACE_LOCATION).await,
     }
 }
 
@@ -334,7 +342,13 @@ async fn exchange(
         };
         // Billed only on success: a failed completion records no usage.
         let result = provider.complete(request).await?;
-        let rates = provider.rates();
+        let row = provider.rates();
+        let rates = row.rates_for(
+            result.input_tokens
+                + result.cache_write_5m_tokens
+                + result.cache_write_1h_tokens
+                + result.cache_read_tokens,
+        );
         ledger::record_usage(
             &pg,
             &NewWorkspaceUsage {
@@ -344,8 +358,17 @@ async fn exchange(
                 model: provider.model_id().to_string(),
                 input_tokens: result.input_tokens,
                 output_tokens: result.output_tokens,
-                input_rate_cents_per_mtok: rates.input_cents_per_mtok,
-                output_rate_cents_per_mtok: rates.output_cents_per_mtok,
+                cache_write_5m_tokens: result.cache_write_5m_tokens,
+                cache_write_1h_tokens: result.cache_write_1h_tokens,
+                cache_read_tokens: result.cache_read_tokens,
+                rates: UsageRates {
+                    input: rates.input,
+                    output: rates.output,
+                    cache_write_5m: rates.cache_write_5m,
+                    cache_write_1h: rates.cache_write_1h,
+                    cache_read: rates.cache_read,
+                },
+                cost_micros: row.cost_micros(&result),
             },
         )
         .await?;

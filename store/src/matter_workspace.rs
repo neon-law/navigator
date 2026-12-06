@@ -8,10 +8,9 @@
 //! The caller decides who may read it (`store::access::matter_viewer`); this
 //! module only scopes every read and write to one Project.
 //!
-//! Usage is one row per completion, carrying the rates the provider charged.
-//! [`statement`] prices a month's summed usage and rounds to the whole cent
-//! once, so the client pays the provider's price for the month rather than a
-//! rounded-up cent on every answer.
+//! Usage is one row per completion, carrying its token counts, the rates the
+//! provider charged in USD micros per million tokens, and its cost rounded up
+//! once to the whole micro.
 
 use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgRow, Row};
@@ -76,6 +75,16 @@ pub struct NewWorkspaceTurn {
     pub tool_name: Option<String>,
 }
 
+/// The rates one completion was charged at, in USD micros per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageRates {
+    pub input: u64,
+    pub output: u64,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+    pub cache_read: u64,
+}
+
 /// One completion's usage, at the rates the provider charged for it.
 #[derive(Clone, Debug)]
 pub struct NewWorkspaceUsage {
@@ -86,8 +95,12 @@ pub struct NewWorkspaceUsage {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub input_rate_cents_per_mtok: u64,
-    pub output_rate_cents_per_mtok: u64,
+    pub cache_write_5m_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub rates: UsageRates,
+    /// The completion's cost in USD micros, rounded up once.
+    pub cost_micros: u64,
 }
 
 /// A Project's model usage for one billing month.
@@ -96,8 +109,8 @@ pub struct UsageStatement {
     pub completions: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
-    /// The month's pass-through cost: summed usage at each completion's
-    /// rates, rounded up to the whole cent once.
+    /// The month's pass-through cost: each completion's cost in micros,
+    /// summed, rounded up to the whole cent once.
     pub cents: i64,
 }
 
@@ -182,8 +195,11 @@ pub async fn record_usage(
     let big = |value: u64| i64::try_from(value).map_err(|_| MatterWorkspaceError::UsageOverflow);
     sqlx::query(
         "INSERT INTO matter_workspace_usage (id, project_id, person_id, period, model, \
-         input_tokens, output_tokens, input_rate_cents_per_mtok, output_rate_cents_per_mtok) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         input_tokens, output_tokens, cache_write_5m_tokens, cache_write_1h_tokens, \
+         cache_read_tokens, input_rate_micros_per_mtok, output_rate_micros_per_mtok, \
+         cache_write_5m_rate_micros_per_mtok, cache_write_1h_rate_micros_per_mtok, \
+         cache_read_rate_micros_per_mtok, cost_micros) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(Uuid::now_v7())
     .bind(usage.project_id)
@@ -192,8 +208,15 @@ pub async fn record_usage(
     .bind(&usage.model)
     .bind(big(usage.input_tokens)?)
     .bind(big(usage.output_tokens)?)
-    .bind(big(usage.input_rate_cents_per_mtok)?)
-    .bind(big(usage.output_rate_cents_per_mtok)?)
+    .bind(big(usage.cache_write_5m_tokens)?)
+    .bind(big(usage.cache_write_1h_tokens)?)
+    .bind(big(usage.cache_read_tokens)?)
+    .bind(big(usage.rates.input)?)
+    .bind(big(usage.rates.output)?)
+    .bind(big(usage.rates.cache_write_5m)?)
+    .bind(big(usage.rates.cache_write_1h)?)
+    .bind(big(usage.rates.cache_read)?)
+    .bind(big(usage.cost_micros)?)
     .execute(&pg.0)
     .await?;
     Ok(())
@@ -209,15 +232,12 @@ pub async fn statement(
     project_id: Uuid,
     period: &str,
 ) -> Result<UsageStatement, MatterWorkspaceError> {
-    // NUMERIC keeps the token-times-rate products exact before the one
-    // rounding; a million micro-cents is one cent.
+    // Ten thousand micros is one cent.
     let row = sqlx::query(
         "SELECT count(*) AS completions, \
                 coalesce(sum(input_tokens), 0)::BIGINT AS input_tokens, \
                 coalesce(sum(output_tokens), 0)::BIGINT AS output_tokens, \
-                ceil(coalesce(sum(input_tokens::NUMERIC * input_rate_cents_per_mtok \
-                                + output_tokens::NUMERIC * output_rate_cents_per_mtok), 0) \
-                     / 1000000)::BIGINT AS cents \
+                ceil(coalesce(sum(cost_micros), 0) / 10000.0)::BIGINT AS cents \
          FROM matter_workspace_usage WHERE project_id = $1 AND period = $2",
     )
     .bind(project_id)
@@ -239,8 +259,8 @@ pub struct UsageLine {
     pub completions: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
-    pub input_rate_cents_per_mtok: i64,
-    pub output_rate_cents_per_mtok: i64,
+    pub input_rate_micros_per_mtok: i64,
+    pub output_rate_micros_per_mtok: i64,
 }
 
 /// A month's usage grouped by model and rates, for the statement's lines.
@@ -255,11 +275,11 @@ pub async fn usage_lines(
 ) -> Result<Vec<UsageLine>, MatterWorkspaceError> {
     let rows = sqlx::query(
         "SELECT model, count(*) AS completions, sum(input_tokens)::BIGINT AS input_tokens, \
-                sum(output_tokens)::BIGINT AS output_tokens, input_rate_cents_per_mtok, \
-                output_rate_cents_per_mtok \
+                sum(output_tokens)::BIGINT AS output_tokens, input_rate_micros_per_mtok, \
+                output_rate_micros_per_mtok \
          FROM matter_workspace_usage WHERE project_id = $1 AND period = $2 \
-         GROUP BY model, input_rate_cents_per_mtok, output_rate_cents_per_mtok \
-         ORDER BY model, input_rate_cents_per_mtok, output_rate_cents_per_mtok",
+         GROUP BY model, input_rate_micros_per_mtok, output_rate_micros_per_mtok \
+         ORDER BY model, input_rate_micros_per_mtok, output_rate_micros_per_mtok",
     )
     .bind(project_id)
     .bind(period)
@@ -272,8 +292,8 @@ pub async fn usage_lines(
                 completions: row.try_get("completions")?,
                 input_tokens: row.try_get("input_tokens")?,
                 output_tokens: row.try_get("output_tokens")?,
-                input_rate_cents_per_mtok: row.try_get("input_rate_cents_per_mtok")?,
-                output_rate_cents_per_mtok: row.try_get("output_rate_cents_per_mtok")?,
+                input_rate_micros_per_mtok: row.try_get("input_rate_micros_per_mtok")?,
+                output_rate_micros_per_mtok: row.try_get("output_rate_micros_per_mtok")?,
             })
         })
         .collect::<Result<_, sqlx::Error>>()
@@ -421,6 +441,19 @@ fn dollars(cents: i64) -> String {
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
+/// A per-million-token rate in micros as dollars, keeping every significant
+/// digit: 2,200,000 is `$2.20`, 110,000 is `$0.11`, 125,000 is `$0.125`.
+fn rate_dollars(micros: i64) -> String {
+    let fraction = format!("{:06}", micros % 1_000_000);
+    let trimmed = fraction.trim_end_matches('0');
+    let fraction = if trimmed.len() < 2 {
+        &fraction[..2]
+    } else {
+        trimmed
+    };
+    format!("${}.{fraction}", micros / 1_000_000)
+}
+
 /// The statement's text: one line per model and rate pair, and the total.
 #[must_use]
 pub fn render_statement(
@@ -439,9 +472,9 @@ pub fn render_statement(
             model = line.model,
             completions = line.completions,
             input = line.input_tokens,
-            in_rate = dollars(line.input_rate_cents_per_mtok),
+            in_rate = rate_dollars(line.input_rate_micros_per_mtok),
             output = line.output_tokens,
-            out_rate = dollars(line.output_rate_cents_per_mtok),
+            out_rate = rate_dollars(line.output_rate_micros_per_mtok),
         );
     }
     let _ = writeln!(
@@ -515,8 +548,16 @@ mod tests {
             model: "stub-model".into(),
             input_tokens: input,
             output_tokens: output,
-            input_rate_cents_per_mtok: 200,
-            output_rate_cents_per_mtok: 1_000,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_read_tokens: 0,
+            rates: UsageRates {
+                input: 2_000_000,
+                output: 10_000_000,
+                ..UsageRates::default()
+            },
+            // Whole micros at $2 / $10 per million tokens.
+            cost_micros: (input * 2_000_000 + output * 10_000_000).div_ceil(1_000_000),
         }
     }
 
@@ -574,8 +615,8 @@ mod tests {
         let Some(pg) = database().await else { return };
         let client = person(&pg).await;
         let matter = project(&pg).await;
-        // Each completion alone costs 0.4¢ and would round up to 1¢;
-        // three of them cost 1.2¢ and round up to 2¢, not 3¢.
+        // Each completion alone costs 4,000 micros (0.4¢) and would round
+        // up to 1¢; three of them cost 1.2¢ and round up to 2¢, not 3¢.
         for _ in 0..3 {
             record_usage(&pg, &usage(matter, client, 2_000, 0))
                 .await
@@ -687,8 +728,8 @@ mod tests {
                 completions: 3,
                 input_tokens: 2_000_000,
                 output_tokens: 100_000,
-                input_rate_cents_per_mtok: 200,
-                output_rate_cents_per_mtok: 1_000,
+                input_rate_micros_per_mtok: 2_200_000,
+                output_rate_micros_per_mtok: 11_000_000,
             }],
             UsageStatement {
                 completions: 3,
@@ -699,8 +740,11 @@ mod tests {
             "vertex-usage::x::2026-11",
         );
         assert!(
-            text.contains("claude-sonnet-5-5: 3 answers; 2000000 tokens read at $2.00 per million")
+            text.contains("claude-sonnet-5-5: 3 answers; 2000000 tokens read at $2.20 per million")
         );
+        assert!(text.contains("written at $11.00 per million"));
+        assert_eq!(rate_dollars(110_000), "$0.11");
+        assert_eq!(rate_dollars(125_000), "$0.125");
         assert!(text.contains("Charge: $5.00"));
         assert_eq!(
             last_day("2026-12"),

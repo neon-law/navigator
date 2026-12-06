@@ -1393,12 +1393,19 @@ erDiagram
         string tool_name
     }
     matter_workspace_usage {
+        int cache_read_rate_micros_per_mtok
+        int cache_read_tokens
+        int cache_write_1h_rate_micros_per_mtok
+        int cache_write_1h_tokens
+        int cache_write_5m_rate_micros_per_mtok
+        int cache_write_5m_tokens
+        int cost_micros
         uuid id
-        int input_rate_cents_per_mtok
+        int input_rate_micros_per_mtok
         int input_tokens
         datetime inserted_at
         string model
-        int output_rate_cents_per_mtok
+        int output_rate_micros_per_mtok
         int output_tokens
         string period
         uuid person_id
