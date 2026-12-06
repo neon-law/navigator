@@ -55,14 +55,20 @@ navigator mail search 'subject:example'
 navigator mail headers 'from:example.test'
 navigator mail read <outlook-message-id-or-link>
 navigator mail draft --thread <outlook-message-id-or-link> --body-file mail/reply.txt
+navigator mail draft --to <address> --subject <subject> --body-file mail/draft.txt --attach <file>
+navigator mail draft --draft-id <outlook-draft-id> --body-file mail/revised.txt
 navigator mail drafts
 navigator mail read <outlook-draft-id>
 ```
 
 Outlook search uses Microsoft Graph mailbox query syntax. `headers` reports exact From, To, and Cc addresses from the
 matched messages together with the verified mailbox and source message IDs. An unsent reply uses the selected message's
-Reply-To or From header. Navigator reads the result back for recipients, text, conversation, and draft state. Review and
-send the draft in Outlook.
+Reply-To or From header. The draft body uses plain text and the enrolled attorney's signature. Set
+`NAVIGATOR_OUTLOOK_SIGNATURE` as the fallback or pass `--no-signature` to omit it explicitly. Each local attachment is
+under 3 MB. An explicit attachment list replaces the draft's files, otherwise they stay in place. When editing a reply,
+Navigator uses Outlook's identification of the draft's own text to keep the quoted history. It reads the draft back by
+ID to verify recipients, text, conversation and draft state. It verifies the bytes of a replacement attachment list. If
+verification fails, reopen the reported draft ID before retrying. Review and send the draft in Outlook.
 
 `save` and `attachments` read the original MIME without replacing existing files. `file` checks the entire Outlook
 conversation for attachments before writing. Use `parse <message-id-or-link>` to file a message and its attachments on a

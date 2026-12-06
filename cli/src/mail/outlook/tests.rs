@@ -325,6 +325,121 @@ async fn outlook_reply_refuses_a_readback_that_is_already_sent() {
 }
 
 #[tokio::test]
+async fn outlook_draft_edit_requires_fresh_readback_and_preserves_quoted_history() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let mut draft = record("existing-draft");
+    draft["isDraft"] = json!(true);
+    draft["body"] = json!({"contentType":"text","content":"Old reply\r\n\r\nQuoted text"});
+    draft["uniqueBody"] = json!({"contentType":"text","content":"Old reply"});
+    let route = "/v1.0/me/messages/existing-draft";
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft.clone()))
+        .expect(2)
+        .mount(&graph)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(route))
+        .and(wiremock::matchers::body_json(json!({
+            "body":{"contentType":"Text","content":"Revised reply\n\nQuoted text"}
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let changes =
+        drafts::DraftChanges::prepare(Some("Revised reply".into()), None, &[], &[], &[], &[])
+            .unwrap();
+    let error = client
+        .update_draft("existing-draft", changes)
+        .await
+        .err()
+        .unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("existing-draft"));
+    assert!(message.contains("body differs"));
+}
+
+#[tokio::test]
+async fn outlook_new_draft_verifies_attachment_bytes_without_a_send_call() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let fixture = tempfile::tempdir().unwrap();
+    let attachment = fixture.path().join("example.txt");
+    std::fs::write(&attachment, b"synthetic").unwrap();
+    let fields = json!({
+        "body":{"contentType":"Text","content":"Synthetic draft\n\n-- \nExample Attorney"},
+        "subject":"Example", "toRecipients":[{"emailAddress":{"address":"sender@example.test"}}]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages"))
+        .and(wiremock::matchers::body_json(fields))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"draft"})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let mut draft = record("draft");
+    draft["isDraft"] = json!(true);
+    draft["body"] =
+        json!({"contentType":"text","content":"Synthetic draft\r\n\r\n-- \r\nExample Attorney"});
+    draft["toRecipients"] = json!([{"emailAddress":{"address":"sender@example.test"}}]);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/draft"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft))
+        .expect(2)
+        .mount(&graph)
+        .await;
+    let route = "/v1.0/me/messages/draft/attachments";
+    let inline = json!({"id":"inline-image", "name":"signature.png", "isInline":true});
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[inline]})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let file = json!({
+        "id":"attachment-id", "name":"example.txt", "contentType":"text/plain",
+        "contentBytes":"c3ludGhldGlj"
+    });
+    Mock::given(method("POST"))
+        .and(path(route))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "name":"example.txt", "contentBytes":"c3ludGhldGlj"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(&file))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[file, inline]})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let changes = drafts::DraftChanges::prepare(
+        Some("Synthetic draft\n\n-- \nExample Attorney".into()),
+        Some("Example"),
+        &["sender@example.test".into()],
+        &[],
+        &[],
+        std::slice::from_ref(&attachment),
+    )
+    .unwrap();
+    assert!(client.create_draft(changes).await.unwrap().is_draft);
+    assert_eq!(graph.received_requests().await.unwrap().len(), 6);
+
+    std::fs::File::options()
+        .write(true)
+        .open(&attachment)
+        .unwrap()
+        .set_len(3_000_000)
+        .unwrap();
+    assert!(drafts::DraftChanges::prepare(None, None, &[], &[], &[], &[attachment]).is_err());
+}
+
+#[tokio::test]
 async fn header_search_returns_only_addresses_from_matched_message_headers() {
     let graph = MockServer::start().await;
     let client = client(&graph);
