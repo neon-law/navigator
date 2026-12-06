@@ -576,7 +576,9 @@ fn document_brand_assets(
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if workspace.is_some() || rendered.contains(r#"id="guieb-shook-website""#) {
+    let font_head = if workspace.is_some() {
+        WORKSPACE_FONT_HEAD.to_string()
+    } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
     } else if brand_fonts.contains("EB Garamond") {
         brand_fonts.to_string()
@@ -706,6 +708,23 @@ static GORP_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
+/// The workspace uses all six GORP weights and preloads its reading face.
+static WORKSPACE_FONT_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let regular_url = views::assets::asset_url("fonts/gorp-serif/GORPSerif-Regular.woff2");
+    let mut head = font_preload(&regular_url);
+    head.push_str("<style>");
+    for (name, weight) in views::assets::GORP_SERIF_WEIGHTS {
+        let url = views::assets::asset_url(&format!("fonts/gorp-serif/GORPSerif-{name}.woff2"));
+        head.push_str(&views::assets::weighted_font_face_css(
+            "GORP Serif",
+            &url,
+            weight,
+        ));
+    }
+    head.push_str("</style>");
+    head
+});
+
 /// DeleteYourData.com's Plus Jakarta Sans, built from the process asset
 /// origin exactly as GORP's is: the faces are bucket-served on the same
 /// operator-upload lane, so a fresh clone carries no font bytes. The family
@@ -820,9 +839,13 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
 /// already CSS-string-escaped from `views::assets::font_face_css`.
 fn font_head_fragment(family: &str, regular_url: &str, bold_url: &str) -> String {
     let faces = views::assets::font_face_css(family, regular_url, bold_url);
+    format!("{}<style>{faces}</style>", font_preload(regular_url))
+}
+
+fn font_preload(url: &str) -> String {
     format!(
-        "<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"{}\"><style>{faces}</style>",
-        webapp::html_escape::escape_attr(regular_url),
+        "<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"{}\">",
+        webapp::html_escape::escape_attr(url),
     )
 }
 
@@ -5926,6 +5949,34 @@ mod tests {
             ),
             "the reading face must be preloaded: {fragment}",
         );
+    }
+
+    #[test]
+    fn authenticated_workspaces_declare_the_complete_gorp_family() {
+        for workspace in ["firm", "client"] {
+            let head = document_brand_assets("", "/app/projects", Some(workspace), false);
+            assert_eq!(head.matches("font-family:'GORP Serif'").count(), 6);
+            assert_eq!(head.matches("rel=\"preload\"").count(), 1);
+            assert!(head.contains("GORPSerif-Regular.woff2\">"));
+            for (name, weight) in [
+                ("ExtraLight", 200),
+                ("Light", 300),
+                ("Regular", 400),
+                ("Medium", 500),
+                ("Semibold", 600),
+                ("Bold", 700),
+            ] {
+                assert!(
+                    head.contains(&format!(
+                        "font-weight:{weight};font-display:swap;src:url('{}')",
+                        views::assets::asset_url(&format!(
+                            "fonts/gorp-serif/GORPSerif-{name}.woff2"
+                        )),
+                    )),
+                    "{head}"
+                );
+            }
+        }
     }
 
     #[test]

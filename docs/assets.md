@@ -243,9 +243,10 @@ navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com im
 ## Licensed webfonts
 
 The public asset origin also serves GORP Serif. The WOFF2 bytes are never committed or baked into an image: each
-operator supplies the fonts from its own TrashType delivery and uploads the initial Regular and Bold faces under
-`fonts/gorp-serif/`. `PageLayout` resolves those URLs through `NAVIGATOR_ASSET_BASE_URL`; without that setting, local
-development falls back to `/public/fonts/gorp-serif/` for a licensed operator's ignored local copies.
+operator supplies ExtraLight, Light, Regular, Medium, Semibold, and Bold from its TrashType webfont delivery and uploads
+them under `fonts/gorp-serif/`. The authenticated portal uses all six weights and preloads Regular. The portal resolves
+these URLs through `NAVIGATOR_ASSET_BASE_URL`; without that setting, local development uses `/public/fonts/gorp-serif/`
+for a licensed operator's ignored local copies.
 
 ```bash
 cargo run -p hudson -- ops assets fonts upload \

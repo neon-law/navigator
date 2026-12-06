@@ -51,12 +51,10 @@ pub struct FontFamily {
     dir: &'static str,
     /// Filename stem the faces share (e.g. `EBGaramond`).
     stem: &'static str,
+    weights: &'static [(&'static str, &'static str)],
 }
 
 impl FontFamily {
-    /// The weights every family provides; `upload_font_family` requires both.
-    const WEIGHTS: [&'static str; 2] = ["Regular", "Bold"];
-
     /// The bucket prefix this family's objects publish under.
     fn prefix(&self) -> String {
         format!("fonts/{}", self.dir)
@@ -65,21 +63,21 @@ impl FontFamily {
     /// The WOFF2 filenames the operator's delivery directory must hold, which
     /// are also the object basenames.
     fn files(&self) -> impl Iterator<Item = String> + '_ {
-        Self::WEIGHTS
+        self.weights
             .iter()
-            .map(|weight| format!("{}-{weight}.woff2", self.stem))
+            .map(|(name, _)| format!("{}-{name}.woff2", self.stem))
     }
 }
 
-/// The initial GORP Serif faces the web design system serves. The licensed
-/// WOFF2 bytes are operator assets, uploaded to the public assets bucket and
-/// deliberately never committed to this repository. That mattered when the tree
-/// was private and matters more now that it is public: the Firm's GORP licence
-/// covers the Firm's deployments, not redistribution to everyone who clones.
+const REGULAR_AND_BOLD: &[(&str, &str)] = &[("Regular", "400"), ("Bold", "700")];
+
+/// The full GORP Serif family the portal serves. Licensed operators publish
+/// the WOFF2 files to the public assets bucket under their webfont license.
 pub const GORP_SERIF: FontFamily = FontFamily {
     label: "GORP",
     dir: "gorp-serif",
     stem: "GORPSerif",
+    weights: views::assets::GORP_SERIF_WEIGHTS,
 };
 
 /// DeleteYourData.com's Plus Jakarta Sans faces. Unlike GORP, the font itself
@@ -92,6 +90,7 @@ pub const PLUS_JAKARTA_SANS: FontFamily = FontFamily {
     label: "Plus Jakarta Sans",
     dir: "plus-jakarta-sans",
     stem: "PlusJakartaSans",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// Vesta Estate Planning's single face for headings and body copy.
@@ -99,6 +98,7 @@ pub const EB_GARAMOND: FontFamily = FontFamily {
     label: "EB Garamond",
     dir: "eb-garamond",
     stem: "EBGaramond",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// IEP Defenders' body face.
@@ -106,6 +106,7 @@ pub const SOURCE_SANS_3: FontFamily = FontFamily {
     label: "Source Sans 3",
     dir: "source-sans-3",
     stem: "SourceSans3",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// IEP Defenders' display face; also Daybridge's single face.
@@ -113,6 +114,7 @@ pub const SOURCE_SERIF_4: FontFamily = FontFamily {
     label: "Source Serif 4",
     dir: "source-serif-4",
     stem: "SourceSerif4",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// Abhaya Immigration's single face. The bucket holds latin instances while
@@ -123,6 +125,7 @@ pub const MUKTA: FontFamily = FontFamily {
     label: "Mukta",
     dir: "mukta",
     stem: "Mukta",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// DeleteYourDebt.com's single face.
@@ -130,6 +133,7 @@ pub const PUBLIC_SANS: FontFamily = FontFamily {
     label: "Public Sans",
     dir: "public-sans",
     stem: "PublicSans",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// Libre Franklin, a catalog typeface any Brand may choose.
@@ -137,6 +141,7 @@ pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     label: "Libre Franklin",
     dir: "libre-franklin",
     stem: "LibreFranklin",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// The Lex Tecnica brand kit's small-capital display face, worn by Lex
@@ -145,6 +150,7 @@ pub const CORMORANT_SC: FontFamily = FontFamily {
     label: "Cormorant SC",
     dir: "cormorant-sc",
     stem: "CormorantSC",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// Same Day Legal's body face, the OFL stand-in for the brand kit's Avenir.
@@ -152,6 +158,7 @@ pub const NUNITO_SANS: FontFamily = FontFamily {
     label: "Nunito Sans",
     dir: "nunito-sans",
     stem: "NunitoSans",
+    weights: REGULAR_AND_BOLD,
 };
 
 /// Every family this binary publishes and verifies — the one list both halves
@@ -192,11 +199,8 @@ static SLIDE_CONTENT: Dir<'static> =
 /// font.
 const GORP_OTF_ZIP_KEY: &str = "fonts/gorp-serif/gorp-serif-otf.zip";
 
-/// The six `.otf` weights the licensed GORP Serif desktop delivery ships — the
-/// full installable family, not the two-weight WOFF2 web subset. The upload
-/// refuses a directory missing any of these rather than overwriting the
-/// canonical bundle with a partial family that a firm worker would download
-/// expecting every weight.
+/// The six `.otf` weights the licensed GORP Serif desktop delivery ships.
+/// The upload requires every weight before replacing the installable bundle.
 const GORP_OTF_FILES: [&str; 6] = [
     "GORPSerif-Bold.otf",
     "GORPSerif-ExtraLight.otf",
@@ -3689,10 +3693,22 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
     }
 
     #[tokio::test]
-    async fn upload_gorp_fonts_requires_both_faces_and_uses_the_font_prefix() {
+    async fn upload_gorp_fonts_publishes_all_six_faces_under_the_font_prefix() {
         let source = TempDir::new().unwrap();
-        fs::write(source.path().join("GORPSerif-Regular.woff2"), b"regular").unwrap();
-        fs::write(source.path().join("GORPSerif-Bold.woff2"), b"bold").unwrap();
+        for name in [
+            "ExtraLight",
+            "Light",
+            "Regular",
+            "Medium",
+            "Semibold",
+            "Bold",
+        ] {
+            fs::write(
+                source.path().join(format!("GORPSerif-{name}.woff2")),
+                name.as_bytes(),
+            )
+            .unwrap();
+        }
 
         let bucket = TempDir::new().unwrap();
         let storage = FsStorage::new(bucket.path().to_path_buf()).await.unwrap();
@@ -3700,14 +3716,14 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
             upload_font_family(&storage, source.path(), &GORP_SERIF)
                 .await
                 .unwrap(),
-            2
+            6
         );
 
         let regular = storage
             .get("fonts/gorp-serif/GORPSerif-Regular.woff2")
             .await
             .unwrap();
-        assert_eq!(regular.bytes, b"regular");
+        assert_eq!(regular.bytes, b"Regular");
         assert_eq!(regular.content_type, "font/woff2");
         assert_eq!(
             storage
@@ -3715,7 +3731,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
                 .await
                 .unwrap()
                 .bytes,
-            b"bold"
+            b"Bold"
         );
     }
 
@@ -3739,7 +3755,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         let err = upload_font_family(&storage, source.path(), &GORP_SERIF)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("GORPSerif-Bold.woff2"));
+        assert!(err.to_string().contains("GORPSerif-ExtraLight.woff2"));
         assert!(storage
             .get("fonts/gorp-serif/GORPSerif-Regular.woff2")
             .await

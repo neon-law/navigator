@@ -24,8 +24,7 @@ form.seg, form.right, form.filters { margin: 0; }
 /* Billing's drawers start closed; the billing stylesheet's display rules must not reopen them. */
 .billing-app [hidden] { display: none !important; }
 .billing-app label.erow { cursor: pointer; }
-/* Billing names plain "Inter", the variable cut with optical sizing; the rest of the portal draws the prototype's
-   fixed-weight Inter. Point billing at the same face so its text matches every other section. */
+/* Billing shares the workspace typeface. */
 .billing-embed .billing-app { --body: var(--font); --wide: var(--font); }
 /* In the prototype billing fills a fixed-height frame; here it is part of the page and grows with it. */
 .billing-embed { height: auto; min-height: calc(100vh - var(--topbar)); }
@@ -104,7 +103,11 @@ html:has(#shell) {
   --nav-chart-6: #8a6206;
   --nav-chart-grid: #dceaed;
 }
-html:has(#shell), html:has(#shell) body { background: var(--canvas); color: var(--ink); font-family: var(--font); line-height: 1.45; }
+html:has(#shell), html:has(#shell) body {
+  background: var(--canvas); color: var(--ink); font-family: var(--font); line-height: 1.45;
+  /* GORP's default figures keep dates and counts easy to scan. */
+  font-feature-settings: normal;
+}
 
 /* The matter page: the earlier theme colours every link inside `.nav-theme`; the redesign's cards keep ink. */
 .matter-body a.kd, .matter-body .item .what a, .matter-body .feed a { color: inherit; text-decoration: none; }
@@ -126,31 +129,21 @@ html:has(#shell), html:has(#shell) body { background: var(--canvas); color: var(
 .tl-view:has(#tl-f-activity:not(:checked)) .k-activity { display: none; }
 .tl-row .tl-dk { width: 10px; height: 10px; border-radius: 50%; justify-self: center; }
 
-/* One typeface inside the shell. The earlier theme sets its own family ("Plus Jakarta Sans") on the workspace body,
-   headings and controls; under the shell the redesign's Inter is the only one. */
-html:has(#shell), html:has(#shell) body[data-navigator-workspace] {
-  --nav-font-family: var(--font); --brand-font-display: var(--font); --brand-font-ui: var(--font);
-}
-html:has(#shell) body[data-navigator-workspace],
-html:has(#shell) body[data-navigator-workspace] :is(h1, h2, h3, h4, h5, h6, input, select, textarea, button) {
-  font-family: var(--font);
-}
+/* Use the workspace family throughout the shell and its embedded views. */
+html:has(#shell) { --font: "GORP Serif", Georgia, serif; }
 
-/* The prototype's Inter, exactly. The prototype loads Google's Inter in four fixed weights (400, 500, 600, 700) at
-   text size, so a 550 or 650 rounds up to 600 or 700 and a 24px heading keeps the text design. Navigator serves the
-   variable Inter 4.1, which would draw those in-between weights and switch large text to Inter's display design.
-   Declaring the variable file once per fixed weight, and turning optical sizing off, makes it render as the
-   prototype's does. */
-@font-face { font-family: "Inter Prototype"; src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
-  font-style: normal; font-weight: 400; font-display: swap; }
-@font-face { font-family: "Inter Prototype"; src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
-  font-style: normal; font-weight: 500; font-display: swap; }
-@font-face { font-family: "Inter Prototype"; src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
-  font-style: normal; font-weight: 600; font-display: swap; }
-@font-face { font-family: "Inter Prototype"; src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
-  font-style: normal; font-weight: 700; font-display: swap; }
-:root { --font: "Inter Prototype", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif; }
-html:has(#shell) body { font-optical-sizing: none; }
+#shell :is(.page-head, .matter-title) h1 {
+  font-size: clamp(1.625rem, 2.2vw, 2rem);
+  font-weight: 300;
+  letter-spacing: -.01em;
+}
+#shell .stat .v { font-weight: 200; }
+#shell .card-head h2 { font-weight: 600; }
+
+@media (max-width: 860px) {
+  #shell .item .what > span { flex-wrap: wrap; }
+  #shell .item .what > span > :is(.tag, .code) { flex-shrink: 0; max-width: 100%; }
+}
 
 /* The More menu's tab list: each tab beyond the fixed nine, with its pin. */
 .popover .pop-h { padding: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--ink-3); }
@@ -374,7 +367,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
    (`page-header`, `nav-table`, `nav-card`); inside the shell they take the prototype's page head, card and table. */
 #shell .nav-theme { font-family: var(--font); color: var(--ink); }
 #shell .nav-theme :is(h1, h2, h3) { font-family: var(--font); color: var(--ink); }
-#shell .nav-theme > h1, #shell .page-header h1 { margin: 0 0 20px; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
+#shell .nav-theme > h1, #shell .page-header h1 { margin: 0 0 20px; font-size: clamp(1.625rem, 2.2vw, 2rem);
+  font-weight: 300; letter-spacing: -.01em; line-height: 1.2; }
 #shell .page-header { display: flex; align-items: flex-end; gap: 8px 16px; margin-bottom: 20px; flex-wrap: wrap; }
 #shell .page-header h1 { margin: 0; flex: 1 1 auto; }
 #shell .page-header p { margin: 4px 0 0; color: var(--ink-2); }
@@ -435,7 +429,7 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
   position: fixed; inset: 12vh auto auto 50%; transform: translateX(-50%); margin: 0; padding: 0; border: 0;
   width: min(640px, calc(100vw - 32px)); max-height: 76vh; overflow: hidden; display: none; flex-direction: column;
   background: var(--surface); color: var(--ink); border-radius: 14px; box-shadow: var(--shadow-2);
-  font-family: var(--font); font-size: 14px; font-feature-settings: "cv11", "ss01";
+  font-family: var(--font); font-size: 14px;
 }
 /* The dialogs rise without fading in: a fade leaves the text at low contrast for its first frames, which is what an
    accessibility audit (and a quick reader) catches. */

@@ -76,6 +76,16 @@ pub fn weighted_font_face_css(family: &str, url: &str, weight: &str) -> String {
     format!("@font-face{{font-family:'{family}';font-style:normal;font-weight:{weight};font-display:swap;src:url('{url}') format('woff2')}}")
 }
 
+/// Weight names from the licensed GORP Serif web delivery and their CSS weights.
+pub const GORP_SERIF_WEIGHTS: &[(&str, &str)] = &[
+    ("ExtraLight", "200"),
+    ("Light", "300"),
+    ("Regular", "400"),
+    ("Medium", "500"),
+    ("Semibold", "600"),
+    ("Bold", "700"),
+];
+
 #[must_use]
 pub fn gorp_font_face_css(regular_url: &str, bold_url: &str) -> String {
     font_face_css("GORP Serif", regular_url, bold_url)

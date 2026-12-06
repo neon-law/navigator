@@ -73,7 +73,7 @@ async fn authorize(
     session: &crate::SessionData,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
     if FirmCapability::ManageIntegrationSecrets
