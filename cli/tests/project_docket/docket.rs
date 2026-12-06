@@ -105,6 +105,27 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
     assert!(!dir.path().join("documents").exists());
 }
 
+#[test]
+fn an_ingest_rerun_can_skip_the_service_list_and_keep_the_docket_entry() {
+    let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 9:26-cv-00042\n");
+    let output = ingest(
+        dir.path(),
+        &dir.path().join("absent.json"),
+        &[
+            fixture("district-motion.eml").to_str().unwrap(),
+            "--dry-run",
+            "--skip-service-list",
+        ],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    let out = stdout(&output);
+    assert!(out.contains("service list: skipped"), "{out}");
+    assert!(!out.contains("gus.gavel@example.com"), "{out}");
+    assert!(out.contains("docket entry"), "{out}");
+    assert!(!dir.path().join("documents").exists());
+}
+
 /// A notice whose free-look link points at `base`, the mock court.
 fn local_notice(dir: &Path, base: &str) -> PathBuf {
     let template = std::fs::read_to_string(fixture("bankruptcy-transfer.eml")).unwrap();
