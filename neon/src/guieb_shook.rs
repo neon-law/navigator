@@ -102,11 +102,37 @@ mod tests {
 
     #[test]
     fn all_mockup_pages_are_published_by_guieb_shook_only() {
-        assert_eq!(public_pages().count(), 15);
+        assert_eq!(public_pages().count(), 17);
         for (path, _) in public_pages() {
             assert!(BrandKey::GuiebShook.publishes_firm_path(path), "{path}");
             assert!(!BrandKey::Neon.publishes_firm_path(path), "{path}");
         }
         assert!(WEBSITE.home.about.contains("Navigator"));
+    }
+
+    #[test]
+    fn nicholas_shook_lists_practice_areas_alphabetically() {
+        let catalog: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../locales/en/guieb-shook/home.yaml")).unwrap();
+        let attorneys = catalog["website"]["attorneys"].as_sequence().unwrap();
+        let profile = attorneys
+            .iter()
+            .find(|attorney| attorney["path"] == "/attorneys/nicholas-shook")
+            .expect("Nicholas Shook has a profile");
+        let areas = profile["facts"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["label"] == "Practice areas")
+            .expect("the profile lists practice areas");
+        let titles: Vec<&str> = areas["entries"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap())
+            .collect();
+        let mut sorted = titles.clone();
+        sorted.sort_by_key(|title| title.to_lowercase());
+        assert_eq!(titles, sorted);
     }
 }
