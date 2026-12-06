@@ -110,6 +110,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "contingency_term_tier",
     "legal_plan",
     "legal_plan_claim_form",
+    "claim_member_birth_date",
+    "restricted_legal_plan_claim_draft",
     "legal_plan_claim",
     "legal_plan_claim_event",
     "legal_plan_filing_rule",

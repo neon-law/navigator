@@ -43,7 +43,8 @@ brief to read every stored session. The report names expired sessions and failed
 
 Use `navigator project status --all` for readiness across participating open and pitch Projects on one host. It lists
 the next seven days of Deadlines across Projects and indexes each Project’s drafts. Use `--json` to inspect the recorded
-agreements for each scope, billing and calendar access, and the sources that could not be read.
+agreements for each scope, billing and calendar access, and the sources that could not be read. The shared blockers
+count access refusals, missing records and unavailable services separately.
 
 ## Set up local recording transcription
 

@@ -1393,6 +1393,35 @@ mod database {
     }
 
     #[tokio::test]
+    async fn practice_economics_counts_current_receipts_without_leaking_another_firm() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let a = seed_firm(&pg).await;
+            let b = seed_firm(&pg).await;
+            for fixture in [&a, &b] {
+                let plan = plan(&pg, fixture.firm_id, "ARAG").await;
+                let project = matter(&pg, fixture, &Uuid::new_v4().to_string(), Some(plan),
+                    Some("document_review"), Some("nv"), Some(day(11, 1)), Some(day(11, 2)), None,
+                ).await;
+                let invoice = Uuid::new_v4();
+                sqlx::query("INSERT INTO matter_invoice(id,project_id,source,reference,status,amount_cents,currency,issued_on)
+                             VALUES ($1,$2,'check','Synthetic invoice','sent',10000,'USD',$3)")
+                    .bind(invoice).bind(project).bind(day(10, 31)).execute(pg.pool()).await.unwrap();
+                sqlx::query("INSERT INTO matter_invoice_payment(id,invoice_id,amount_cents,received_on,source)
+                             VALUES ($1,$2,4000,$3,'check')")
+                    .bind(Uuid::new_v4()).bind(invoice).bind(day(11, 5)).execute(pg.pool()).await.unwrap();
+            }
+            let all = serde_json::to_value(crate::practice_economics::read(&pg, a.firm_id, day(11, 1), day(11, 30)).await.unwrap()).unwrap();
+            assert_eq!(all["activity"].as_array().unwrap().len(), 1);
+            assert_eq!(all["activity"][0]["source"], "ARAG");
+            assert_eq!(all["activity"][0]["opened"], 1);
+            assert_eq!(all["revenue"][0]["collected_cents"], 4000);
+            assert_eq!(all["revenue"][0]["billed_cents"], 0);
+            assert_eq!(all["plan_work"], serde_json::json!([]));
+        }).await;
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)] // One pricing-to-margin scenario, fixtures and assertions together.
     async fn economics_resolve_the_effective_fee_and_the_entry_pieces() {
         let Some((options, database)) = fresh_schema().await else {

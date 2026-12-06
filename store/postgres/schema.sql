@@ -7584,3 +7584,35 @@ CREATE TABLE project_calendar_guest_override (
     person_ids UUID[] NOT NULL,
     PRIMARY KEY (project_id, calendar_id, event_id)
 );
+
+-- Migration: 20261206160000_claim_member_birth_date.sql
+-- A claim member's date of birth belongs to the Firm holding the case.
+CREATE TABLE claim_member_birth_date (
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    person_id UUID NOT NULL REFERENCES person(id),
+    ciphertext BYTEA NOT NULL,
+    wrapped_key BYTEA NOT NULL,
+    key_version TEXT NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES person(id),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (firm_id, person_id)
+);
+
+-- Migration: 20261206160100_restricted_legal_plan_claim_draft.sql
+-- Claim drafts have a human download door and no generic Asset storage key.
+CREATE TABLE restricted_legal_plan_claim_draft (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_id UUID NOT NULL,
+    claim_id UUID NOT NULL REFERENCES legal_plan_claim(id),
+    form_id UUID NOT NULL REFERENCES legal_plan_claim_form(id),
+    project_id UUID NOT NULL REFERENCES project(id),
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    member_id UUID NOT NULL REFERENCES person(id),
+    ciphertext BYTEA NOT NULL,
+    wrapped_key BYTEA NOT NULL,
+    key_version TEXT NOT NULL,
+    missing_fields TEXT[] NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES person(id),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (claim_id, request_id)
+);

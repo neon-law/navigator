@@ -1588,6 +1588,8 @@ mod tests {
             ("20261205083000_firm_mail_provider.sql", include_str!("../postgres/migrations/20261205083000_firm_mail_provider.sql")),
             ("20261205084000_create_assistant_chat.sql", include_str!("../postgres/migrations/20261205084000_create_assistant_chat.sql")),
             ("20261206010000_project_calendar_invitations.sql", include_str!("../postgres/migrations/20261206010000_project_calendar_invitations.sql")),
+            ("20261206160000_claim_member_birth_date.sql", include_str!("../postgres/migrations/20261206160000_claim_member_birth_date.sql")),
+            ("20261206160100_restricted_legal_plan_claim_draft.sql", include_str!("../postgres/migrations/20261206160100_restricted_legal_plan_claim_draft.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
