@@ -73,6 +73,57 @@ fn graph_body_text_handles_html_messages() {
 }
 
 #[tokio::test]
+async fn outlook_archive_moves_the_immutable_message_into_archive_once() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/mailFolders/archive"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"archive-folder"})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let mut inbox = record("message-one");
+    inbox["parentFolderId"] = json!("inbox-folder");
+    inbox["internetMessageId"] = json!("<synthetic@example.test>");
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(inbox))
+        .expect(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let mut archived = record("message-one");
+    archived["parentFolderId"] = json!("archive-folder");
+    archived["internetMessageId"] = json!("<synthetic@example.test>");
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&archived))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/message-one/move"))
+        .and(header("Prefer", IMMUTABLE))
+        .and(wiremock::matchers::body_json(
+            json!({"destinationId":"archive"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(&archived))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client
+        .archive_message("message-one", "synthetic@example.test")
+        .await
+        .unwrap();
+    client
+        .archive_message("message-one", "synthetic@example.test")
+        .await
+        .unwrap();
+    server.verify().await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
+#[tokio::test]
 async fn graph_returns_exact_conversation_and_mime_with_immutable_ids() {
     let server = MockServer::start().await;
     let client = client(&server);

@@ -2308,6 +2308,49 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Preview a lawyer-authorized outbound call without dialing.
+    CallPreview {
+        #[arg(long, required_unless_present = "person_email")]
+        to: Option<String>,
+        #[arg(long)]
+        person_email: Option<String>,
+        #[arg(long)]
+        record: bool,
+        #[arg(long, requires = "record")]
+        confirm_consent: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Read the freshness of the Project's last client update.
+    Freshness {
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Link a filed certified-mail receipt or return to the sent packet.
+    MailingProof {
+        packet: uuid::Uuid,
+        #[arg(long)]
+        receipt_message: uuid::Uuid,
+        #[arg(long)]
+        document: uuid::Uuid,
+        #[arg(long)]
+        article_number: String,
+        #[arg(long)]
+        mailed_on: chrono::NaiveDate,
+        #[arg(long, value_parser = ["mailing_receipt", "return_receipt", "unclaimed"])]
+        kind: String,
+        /// When to check delivery after the first mailing receipt.
+        #[arg(long)]
+        check_on: Option<chrono::NaiveDate>,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Import the Project's private Notion meeting records.
     ImportMeetings {
         #[arg(long)]
@@ -2336,6 +2379,15 @@ pub enum CommunicationCmd {
         /// Only Communications with a filed attachment.
         #[arg(long)]
         attachments: bool,
+        /// Group by the attributed provider Conversation and show filing evidence.
+        #[arg(long)]
+        by_thread: bool,
+        /// List provider Messages on the Project that have no filed Communication.
+        #[arg(long)]
+        unfiled: bool,
+        /// Filter by the recorded counterparty role.
+        #[arg(long)]
+        role: Option<String>,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -3473,6 +3525,55 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            CommunicationCmd::CallPreview {
+                to,
+                person_email,
+                record,
+                confirm_consent,
+                project,
+                host,
+            } => {
+                projects::communication::preview_call(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    serde_json::json!({
+                        "to": to,
+                        "person_email": person_email,
+                        "record": record,
+                        "confirm_consent": confirm_consent,
+                    }),
+                )
+                .await
+            }
+            CommunicationCmd::Freshness { project, host } => {
+                projects::communication::freshness(host.host.as_deref(), project.as_deref()).await
+            }
+            CommunicationCmd::MailingProof {
+                packet,
+                receipt_message,
+                document,
+                article_number,
+                mailed_on,
+                kind,
+                check_on,
+                project,
+                host,
+            } => {
+                projects::communication::record_mailing_proof(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    packet,
+                    projects::communication::MailingProof {
+                        article_number,
+                        mailed_on,
+                        check_on,
+                        kind,
+                        receipt_message,
+                        document,
+                    },
+                )
+                .await
+            }
             CommunicationCmd::ImportMeetings { project, host } => {
                 projects::communication::meeting_command(
                     host.host.as_deref(),
@@ -3498,6 +3599,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 channel,
                 direction,
                 attachments,
+                by_thread,
+                unfiled,
+                role,
                 host,
                 project,
             } => {
@@ -3507,6 +3611,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     channel.as_deref(),
                     direction.as_deref(),
                     attachments,
+                    projects::communication::ThreadFilter {
+                        by_thread,
+                        unfiled,
+                        role: role.as_deref(),
+                    },
                 )
                 .await
             }

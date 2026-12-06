@@ -199,6 +199,10 @@ impl Communication {
     }
 }
 
+pub mod client_update;
+pub mod filing;
+pub mod mailing_proof;
+
 /// A PostgreSQL row as `row`, `occurred_at` rendered as RFC 3339 text the
 /// way the SurrealDB rows carry it.
 macro_rules! pg_communication {

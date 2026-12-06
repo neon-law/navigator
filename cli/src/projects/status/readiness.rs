@@ -85,8 +85,11 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
     .collect::<Vec<_>>()
     .await;
     rows.sort_by(|a, b| {
-        (a["practice_area"].as_str(), a["code"].as_str())
-            .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
+        let stale = |value: &Value| value["client_update"]["stale"] == true;
+        stale(b).cmp(&stale(a)).then_with(|| {
+            (a["practice_area"].as_str(), a["code"].as_str())
+                .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
+        })
     });
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
@@ -167,6 +170,7 @@ async fn read_project(
             return row;
         }
     };
+    row["client_update"] = status["client_update"].clone();
     let (billing, calendar, open, inventory) = tokio::join!(
         deadlines::list::<Value>(client, format!("{route}/billing"), token),
         calendar::post(
@@ -366,6 +370,16 @@ fn billing_exceptions(code: &str, billing: &Value, lines: &mut Vec<String>) {
     );
 }
 
+fn client_update_summary(update: &Value) -> String {
+    match update["days_since"].as_i64() {
+        Some(days) if update["stale"] == true => format!("Overdue · {days} days"),
+        Some(days) => format!("{days} days ago"),
+        None if update["stale"] == true => "Overdue · no update on file".into(),
+        None if update.is_object() && update.get("error").is_none() => "No update on file".into(),
+        None => "Unavailable".into(),
+    }
+}
+
 fn print(report: &Value) {
     let mut table = Table::new();
     let mut exceptions = Vec::new();
@@ -377,6 +391,7 @@ fn print(report: &Value) {
         "Envelope",
         "Calendar",
         "Billing",
+        "Client update",
     ]);
     for project in report["projects"].as_array().into_iter().flatten() {
         let next = next_deadline(project);
@@ -403,6 +418,7 @@ fn print(report: &Value) {
                 billing["other_claims"].as_array().map_or(0, Vec::len)
             )
         };
+        let update = client_update_summary(&project["client_update"]);
         table.add_row([
             project["practice_area"].as_str().unwrap_or("Unassigned"),
             code,
@@ -421,6 +437,7 @@ fn print(report: &Value) {
                 calendar["missing"].as_str().unwrap_or("Unavailable")
             },
             &fees,
+            &update,
         ]);
     }
     println!("{table}");

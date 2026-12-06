@@ -72,7 +72,9 @@ verification fails, reopen the reported draft ID before retrying. Review and sen
 
 `save` and `attachments` read the original MIME without replacing existing files. `file` checks the entire Outlook
 conversation for attachments before writing. Use `parse <message-id-or-link>` to file a message and its attachments on a
-Project belonging to the same Firm. `navigator site mail file` files inbound attachments.
+Project belonging to the same Firm. `navigator site mail file` files inbound attachments. After recording an attributed
+Inbox message and filing its attachments, `navigator inbox process <message> --apply --outlook <message-id>` moves the
+Outlook copy to that mailbox's Archive folder. Repeating the command recognizes a copy already there.
 
 ## Automatic matter filing
 
@@ -207,9 +209,9 @@ Every later refresh checks the granted scopes again. A stored token carrying any
 Keychain, and the command fails until `navigator mail login` runs again.
 
 Gmail offers no narrower scope that creates drafts, and `gmail.compose` can send at Google's level; the guard is that
-this CLI has no send verb and calls no send endpoint (a test pins the endpoint list). `inbox process --apply` archives
-through Gmail's modify endpoint. That endpoint needs `gmail.modify`, so a token from `navigator mail login` cannot
-archive.
+this CLI has no send verb and calls no send endpoint (a test pins the endpoint list). Removing the Gmail INBOX label
+needs `gmail.modify`. After recording the message, remove INBOX with the Gmail connector or archive it in Gmail. The CLI
+reports that action when an existing command passes `inbox process --apply --gmail`.
 
 Use `--all` to follow Gmail pagination. By default, search returns the first page.
 
