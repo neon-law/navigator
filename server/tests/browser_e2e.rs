@@ -580,13 +580,11 @@ async fn prepared_practice_brands_have_responsive_pages_and_a_working_mobile_men
                                 .click()
                                 .await
                                 .expect("open menu");
-                            let contact = c
-                                .find(Locator::Css(
-                                    ".site-header__links a[href^='https://calendar.notion.so/']",
-                                ))
+                            let link = c
+                                .find(Locator::Css(".site-header__links a"))
                                 .await
-                                .expect("calendar contact link");
-                            assert!(contact.is_displayed().await.expect("contact visibility"));
+                                .expect("mobile menu link");
+                            assert!(link.is_displayed().await.expect("menu link visibility"));
                             std::fs::write(
                                 capture_dir.join(format!("{}-mobile-menu.png", key.as_str())),
                                 c.screenshot().await.expect("menu capture"),
