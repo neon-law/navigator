@@ -19,8 +19,10 @@ pub use invitations::{
 };
 mod retirement;
 pub use retirement::confirm_archived_calendars;
-mod staff_access;
-pub use staff_access::{staff_calendar_access, staff_calendar_assignments, StaffCalendarAccess};
+mod participant_access;
+pub use participant_access::{
+    participant_calendar_access, participant_calendar_assignments, ParticipantCalendarAccess,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1028,7 +1030,7 @@ mod tests {
             .unwrap();
     }
 
-    async fn create_calendar_staff(
+    async fn create_calendar_participant(
         db: &crate::application_store::ApplicationStore,
         firm_id: uuid::Uuid,
         name: &str,
@@ -1088,7 +1090,7 @@ mod tests {
                 };
                 let email = format!("participant-{name}@calendar.test");
                 let person =
-                    create_calendar_staff(&db, firm_id, name, &email, role, membership).await;
+                    create_calendar_participant(&db, firm_id, name, &email, role, membership).await;
                 let row = add_participant(
                     &db,
                     &AddParticipantCommand {
@@ -1101,7 +1103,7 @@ mod tests {
                 .await
                 .unwrap();
                 if name == "supervisor" {
-                    assert_staff_calendar_repair(
+                    assert_participant_calendar_repair(
                         firm_id,
                         person.id,
                         &calendar,
@@ -1156,20 +1158,21 @@ mod tests {
         .await;
     }
 
-    async fn assert_staff_calendar_repair(
+    async fn assert_participant_calendar_repair(
         firm_id: uuid::Uuid,
         person_id: uuid::Uuid,
         calendar: &FakeCalendar,
         calendar_id: &str,
         email: &str,
     ) {
-        use super::{staff_calendar_access, staff_calendar_assignments};
+        use super::{participant_calendar_access, participant_calendar_assignments};
 
-        let mut assignments = staff_calendar_assignments(firm_id, person_id, Some("calendar-test"))
-            .await
-            .unwrap();
+        let mut assignments =
+            participant_calendar_assignments(firm_id, person_id, Some("calendar-test"))
+                .await
+                .unwrap();
         assert_eq!(assignments.len(), 1);
-        let audit = staff_calendar_access(
+        let audit = participant_calendar_access(
             firm_id,
             person_id,
             assignments.remove(0),
@@ -1182,13 +1185,14 @@ mod tests {
         assert_eq!(audit["managed_grant"], false);
         assert_eq!(audit["provider_access"], "no_direct_acl");
         for _ in 0..2 {
-            let assignment = staff_calendar_assignments(firm_id, person_id, Some("calendar-test"))
-                .await
-                .unwrap()
-                .pop()
-                .unwrap();
+            let assignment =
+                participant_calendar_assignments(firm_id, person_id, Some("calendar-test"))
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap();
             let result =
-                staff_calendar_access(firm_id, person_id, assignment, Some(calendar), true)
+                participant_calendar_access(firm_id, person_id, assignment, Some(calendar), true)
                     .await
                     .unwrap();
             assert!(result.verified());

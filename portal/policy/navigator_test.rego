@@ -1229,10 +1229,10 @@ test_lawyer_can_read_attorney_calendars if {
 	authz.allow with input as {"path": ["app", "api", "calendars", "register"], "method": "POST", "session": owner_session}
 }
 
-test_staff_calendar_audit_is_admin_only if {
-	authz.allow with input as {"path": ["app", "api", "calendars", "staff-access"], "method": "POST", "session": owner_session}
-	not authz.allow with input as {"path": ["app", "api", "calendars", "staff-access"], "method": "POST", "session": lawyer_session}
-	not authz.allow with input as {"path": ["app", "api", "calendars", "staff-access"], "method": "POST", "session": clerk_session}
+test_participant_calendar_audit_is_admin_only if {
+	authz.allow with input as {"path": ["app", "api", "calendars", "participant-access"], "method": "POST", "session": owner_session}
+	not authz.allow with input as {"path": ["app", "api", "calendars", "participant-access"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "api", "calendars", "participant-access"], "method": "POST", "session": clerk_session}
 }
 
 test_client_clerk_and_ci_cannot_read_attorney_calendars if {

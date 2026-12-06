@@ -1961,7 +1961,7 @@ route_allow if {
 }
 
 route_allow if {
-	input.path == ["app", "api", "calendars", "staff-access"]
+	input.path == ["app", "api", "calendars", "participant-access"]
 	input.method == "POST"
 	is_admin(input.session)
 }

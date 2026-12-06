@@ -424,7 +424,7 @@ pub(crate) async fn events_door(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StaffAccessRequest {
+pub(crate) struct ParticipantAccessRequest {
     firm_id: Uuid,
     person_id: Uuid,
     project_code: Option<String>,
@@ -432,10 +432,10 @@ pub(crate) struct StaffAccessRequest {
     apply: bool,
 }
 
-pub(crate) async fn staff_access_door(
+pub(crate) async fn participant_access_door(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
-    Json(request): Json<StaffAccessRequest>,
+    Json(request): Json<ParticipantAccessRequest>,
 ) -> Result<Response, ApiError> {
     let db = &state.application_store;
     crate::api::require_firm_administration(db, &session, request.firm_id).await?;
@@ -445,7 +445,7 @@ pub(crate) async fn staff_access_door(
             "Specify one Project code to apply a reader grant.".into(),
         ));
     }
-    let assignments = store::project_calendar::staff_calendar_assignments(
+    let assignments = store::project_calendar::participant_calendar_assignments(
         request.firm_id,
         request.person_id,
         code,
@@ -462,7 +462,7 @@ pub(crate) async fn staff_access_door(
             .calendar(db, assignment.project_id)
             .await
             .ok();
-        let row = store::project_calendar::staff_calendar_access(
+        let row = store::project_calendar::participant_calendar_access(
             request.firm_id,
             request.person_id,
             assignment,
@@ -479,7 +479,7 @@ pub(crate) async fn staff_access_door(
     let complete = !request.apply
         || projects
             .iter()
-            .all(store::project_calendar::StaffCalendarAccess::verified);
+            .all(store::project_calendar::ParticipantCalendarAccess::verified);
     Ok(Json(serde_json::json!({"projects": projects, "complete": complete})).into_response())
 }
 

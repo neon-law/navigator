@@ -1,4 +1,4 @@
-//! One staff member's Project Calendar access within one authorized Firm.
+//! One participant's Project Calendar access within one authorized Firm.
 
 use cloud::calendar::{CalendarRole, CalendarService};
 use serde::Serialize;
@@ -20,7 +20,7 @@ pub struct Assignment {
 ///
 /// # Errors
 /// Returns a database error if assignments cannot be read.
-pub async fn staff_calendar_assignments(
+pub async fn participant_calendar_assignments(
     firm_id: Uuid,
     person_id: Uuid,
     project_code: Option<&str>,
@@ -48,7 +48,7 @@ pub async fn staff_calendar_assignments(
 }
 
 #[derive(Debug, Serialize)]
-pub struct StaffCalendarAccess {
+pub struct ParticipantCalendarAccess {
     project: String,
     calendar_id: Option<String>,
     assigned_role: String,
@@ -64,13 +64,13 @@ pub struct StaffCalendarAccess {
 ///
 /// # Errors
 /// Returns an error when roster or grant evidence cannot be read.
-pub async fn staff_calendar_access(
+pub async fn participant_calendar_access(
     firm_id: Uuid,
     person_id: Uuid,
     assignment: Assignment,
     calendar: Option<&dyn CalendarService>,
     apply: bool,
-) -> Result<StaffCalendarAccess, ProjectCalendarError> {
+) -> Result<ParticipantCalendarAccess, ProjectCalendarError> {
     let _write_lock = if apply {
         lock_writes(assignment.project_id).await.map_err(sync_db)?
     } else {
@@ -177,7 +177,7 @@ async fn current_assignment(
     firm_id: Uuid,
     person_id: Uuid,
     apply: bool,
-) -> Result<StaffCalendarAccess, ProjectCalendarError> {
+) -> Result<ParticipantCalendarAccess, ProjectCalendarError> {
     let (project, calendar_id, assigned_role) =
         sqlx::query_as::<_, (String, Option<String>, String)>(
             "SELECT p.code, p.calendar_id, r.participation
@@ -193,7 +193,7 @@ async fn current_assignment(
         .await
         .map_err(sync_db)?
         .ok_or(ProjectCalendarError::NotFound)?;
-    Ok(StaffCalendarAccess {
+    Ok(ParticipantCalendarAccess {
         project,
         calendar_id,
         assigned_role,
@@ -205,7 +205,7 @@ async fn current_assignment(
     })
 }
 
-impl StaffCalendarAccess {
+impl ParticipantCalendarAccess {
     /// The provider confirmed read access after a scoped reconciliation.
     #[must_use]
     pub fn verified(&self) -> bool {

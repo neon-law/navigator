@@ -126,8 +126,8 @@ enum PersonalAction {
         #[arg(long, hide = true)]
         project: Option<String>,
     },
-    /// Report Project Calendar access for one staff member in one Firm.
-    StaffAccess {
+    /// Report Project Calendar access for one participant in one Firm.
+    ParticipantAccess {
         #[arg(long)]
         firm: uuid::Uuid,
         #[arg(long)]
@@ -226,7 +226,7 @@ impl PersonalCalendarArgs {
                 availability(host, project.as_deref(), window, true).await
             }
             Some(PersonalAction::Access { project }) => access(host, project.as_deref()).await,
-            Some(PersonalAction::StaffAccess {
+            Some(PersonalAction::ParticipantAccess {
                 firm,
                 person,
                 project,
@@ -237,13 +237,13 @@ impl PersonalCalendarArgs {
                     post(
                         &base,
                         &token,
-                        "/app/api/calendars/staff-access",
+                        "/app/api/calendars/participant-access",
                         json!({"firm_id": firm, "person_id": person, "project_code": project, "apply": apply}),
                     )
                     .await
                 }
                 .await;
-                finish("navigator calendar staff-access", result, apply)
+                finish("navigator calendar participant-access", result, apply)
             }
             Some(PersonalAction::Register {
                 calendar,

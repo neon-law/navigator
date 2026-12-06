@@ -23,7 +23,7 @@ fn credentials(root: &std::path::Path, host: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn staff_calendar_access_uses_the_requested_firm_and_person() {
+async fn participant_calendar_access_uses_the_requested_firm_and_person() {
     let server = MockServer::start().await;
     let root = TempDir::new().unwrap();
     let host = server.uri();
@@ -31,7 +31,7 @@ async fn staff_calendar_access_uses_the_requested_firm_and_person() {
     let firm = uuid::Uuid::now_v7().to_string();
     let person = uuid::Uuid::now_v7().to_string();
     Mock::given(method("POST"))
-        .and(path("/app/api/calendars/staff-access"))
+        .and(path("/app/api/calendars/participant-access"))
         .and(body_json(
             json!({"firm_id": firm, "person_id": person, "project_code": null, "apply": false}),
         ))
@@ -47,7 +47,7 @@ async fn staff_calendar_access_uses_the_requested_firm_and_person() {
         .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
         .args([
             "calendar",
-            "staff-access",
+            "participant-access",
             "--firm",
             &firm,
             "--person",
@@ -63,7 +63,7 @@ async fn staff_calendar_access_uses_the_requested_firm_and_person() {
         .unwrap()
         .args([
             "calendar",
-            "staff-access",
+            "participant-access",
             "--firm",
             &firm,
             "--person",
