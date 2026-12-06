@@ -766,7 +766,11 @@ pub async fn forgejo_for_firm(
     forgejo_for_firm_from_projection(application_store, firm_id, lookup).await
 }
 
-pub(crate) async fn forgejo_for_firm_from_projection(
+/// Resolve the authorized Firm's repository client using the deployment's mounted identity.
+///
+/// # Errors
+/// Returns an error if the Firm, Forgejo configuration or identity is unavailable.
+pub async fn forgejo_for_firm_from_projection(
     application_store: &ApplicationStore,
     firm_id: Option<Uuid>,
     lookup: impl Fn(&str) -> Option<String>,
