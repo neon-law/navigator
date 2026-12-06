@@ -13,6 +13,10 @@
 //! Project's `booking_url`. The DBOS job tracks the direct grants it creates
 //! and preserves other Google Calendar grants.
 
+mod invitations;
+pub use invitations::{
+    invitation_candidates, invitation_policy, set_guest_override, set_invite_participants,
+};
 mod retirement;
 pub use retirement::confirm_archived_calendars;
 
@@ -368,26 +372,10 @@ pub async fn sync_membership(
     )
     .await?;
 
-    let members = desired.values().map(String::as_str).collect();
     let open_project_code = (project.status == "open").then_some(project.code.as_str());
-    let brand_policy = if open_project_code.is_some() {
-        let brands = crate::brands::for_firm(application_store, firm_id)
-            .await
-            .map_err(sync_db)?;
-        crate::brand_domains::DomainPolicy::from_brands(&brands)
-    } else {
-        crate::brand_domains::DomainPolicy::default()
-    };
-    let workspace_domain = owner
-        .trim()
-        .rsplit_once('@')
-        .map(|(_, domain)| domain.to_ascii_lowercase());
-    let internal_domains = brand_policy
-        .domains()
-        .chain(workspace_domain.as_deref())
-        .collect();
+    let policy = invitation_policy(&db, &project).await?;
     calendar
-        .reconcile_project_events(&calendar_id, open_project_code, &members, &internal_domains)
+        .reconcile_project_events(&calendar_id, open_project_code, &desired, &policy)
         .await?;
     Ok(report)
 }
@@ -487,24 +475,10 @@ pub(crate) async fn deadline_guests(
     calendar_id: &str,
     calendar: &dyn CalendarService,
 ) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
-    let Some(firm_id) = project.firm_id else {
-        return Ok(BTreeMap::new());
-    };
-    let Some(owner) = crate::firms::calendar_owner(firm_id)
-        .await
-        .map_err(sync_db)?
-    else {
-        return Ok(BTreeMap::new());
-    };
     let db = crate::postgres::PostgresDb::application()
         .await
         .map_err(sync_db)?;
-    let mut rosters = load_rosters(&db, &[project.id]).await?;
-    let (desired, _) = eligible_roster(
-        rosters.remove(&project.id).unwrap_or_default(),
-        &owner,
-        CalendarPurpose::Access,
-    )?;
+    let desired = invitation_candidates(&db, project).await?;
     verify_private_calendar(calendar, &project.code, calendar_id).await?;
     for (&person_id, email) in &desired {
         calendar

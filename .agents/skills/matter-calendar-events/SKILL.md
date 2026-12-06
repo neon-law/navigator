@@ -24,9 +24,11 @@ belongs to when several matter calendars show together.
 ## Sharing and attendance
 
 Create each event once on the shared calendar. Membership gives eligible participants calendar access and includes Busy
-events in their Navigator availability. Record matter events as Navigator Deadlines so the mirror invites eligible
-clerks, lawyers, admins, and owners assigned to the Project. Before removing an existing invitation, verify calendar
-access, the scheduling result, and the organizer's intent.
+events in their Navigator availability. In Navigator's Calendar, select the Project and open **Staff invitations**. Use
+**Shared access only** (the default) for calendar access or **Invite eligible Project staff** to invite assigned
+participants. This applies to direct events, bookings, and mirrored Deadlines. For a lawyer-only event, open **Choose
+participants**, select the lawyer, and save. Leave every box clear and save to invite no participants. Keep internal
+preparation on Tasks and obtain lawyer review for external invitations.
 
 ## Event titles
 

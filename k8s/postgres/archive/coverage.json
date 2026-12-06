@@ -1523,6 +1523,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_calendar_guest_override",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_calendar_retirement",
         "kind": "table",
         "accessible": true

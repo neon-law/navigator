@@ -38,6 +38,9 @@ const ALLOWED: &[&str] = &[
     // `webapp/src/template_gallery.rs` — the gallery's reader is a nonprofit's
     // employee, who holds no role in this application at all.
     "nonprofit staffer",
+    // Calendar labels for the participating clerks, lawyers, admins, and owners.
+    "invite eligible project staff",
+    "staff invitations",
     // `server/tests/project_participation_management.rs` — "ordinary staffing
     // changes", the personnel sense again, contrasted with a DRI reassignment.
     "staffing",

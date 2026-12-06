@@ -36,9 +36,20 @@ eligible participants' free/busy checks while the Project is open. Mark an event
 Google appointment schedules have their own selection of calendars to check for conflicts.
 
 Create each event once on the shared calendar. Every title begins with the exact Project code and a colon, as in
-`sample-litigation: Hearing`. On open Projects, the membership worker corrects editable titles and removes unmanaged
-internal guests from upcoming events the Project Calendar organizes. It preserves the organizer, calendar resources, and
-external guests. Client and other external invitations require lawyer review.
+`sample-litigation: Hearing`. On the Calendar page, select a Project and open **Staff invitations**. **Shared access
+only** is the default. **Invite eligible Project staff** adds verified, assigned clerks, lawyers, admins, and owners as
+guests. The setting covers direct Google Calendar events, bookings, and mirrored Deadlines. On an event, use **Choose
+participants** to save a narrower list, including an empty list. **Use Project setting** restores inheritance.
+
+Use `navigator project calendar invitations` to inspect the setting and eligible participant IDs. Pass `shared` or
+`invite` to change the default. Use `navigator project calendar guests <event-id>` with a `--participant <person-id>`
+flag for each guest. Omit the flags to save an empty list, or pass `--inherit` to restore the Project setting.
+
+The membership job corrects upcoming organizer event titles and reconciles guest choices. For recurring events it
+updates individual occurrences, looking 366 days ahead on each pass for a series without an end. It removes only
+invitations Navigator manages and preserves retained guests' responses, calendar resources, and manually invited guests.
+External invitations require lawyer review. Busy events on the shared calendar contribute to availability in either
+mode.
 
 When an assignment ends, the job revokes its reader grant and any event access it marked for that participant. It
 refuses automatic sharing on calendars with public or domain-wide access. An hourly [event
@@ -49,10 +60,10 @@ links to the shared calendar under Resources until [Project Calendar Retirement]
 completes. The event backups remain available after the live calendar is deleted.
 
 Every open, confirmed [Deadline](deadline.md) syncs to an event on the shared calendar. Verified civil obligations are
-guest-free, all-day events and show as Free. Timed appearances reserve Busy time with the Firm's buffer and keep the
-managed Project roster. Run `navigator project deadline sync --dry-run` to inspect the linked organizer event status and
-managed guest count. Refer edited and ambiguous entries for review. The booking projection removes verified stale holds
-after a complete read of assigned calendars. If Calendar access fails, export the recorded Deadline as ICS.
+all-day events and show as Free. Timed appearances reserve Busy time with the Firm's buffer. Run `navigator project
+deadline sync --dry-run` to inspect the linked organizer event status and managed guest count. Refer edited and
+ambiguous entries for review. The booking projection removes verified stale holds after a complete read of assigned
+calendars. If Calendar access fails, export the recorded Deadline as ICS.
 
 Run `navigator project calendar` in the Project checkout or give it `--project <code>`. It lists event IDs, summaries,
 and times for the next 24 hours by default. Use `--start` and `--end` for an RFC 3339 window of up to 31 days. The

@@ -213,6 +213,9 @@ pub(super) fn calendar(view: &Agenda) -> Element {
             div { class: "spacer", style: "flex:1" }
             button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", {ic("plus")} "New" }
         }
+        if let Some(settings) = &view.invitations {
+            {invitation_forms(settings, &q, &view.csrf)}
+        }
         if view.calendar_unavailable {
             div { class: "callout warn", role: "status",
                 "This matter’s Google Calendar could not be read just now, so its meetings are missing. Its deadlines, court dates and tasks are all here."
@@ -225,6 +228,51 @@ pub(super) fn calendar(view: &Agenda) -> Element {
                     "week" => week_grid(view, &q, &list),
                     "agenda" => agenda(view, &q, &list),
                     _ => month_grid(view, &q, &list),
+                }
+            }
+        }
+    }
+}
+
+fn invitation_forms(settings: &super::CalendarInvitations, query: &Query, csrf: &str) -> Element {
+    let action = "/app/api/calendars/invitations";
+    let return_to = query.href();
+    rsx! {
+        details { class: "card card-body",
+            summary { class: "strong", "Staff invitations" }
+            p { class: "small muted", "Saved changes apply when Navigator next reconciles the calendar." }
+            form { class: "filters", action: "{action}", method: "post",
+                input { r#type: "hidden", name: "project_code", value: "{query.matter}" }
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                input { r#type: "hidden", name: "return_to", value: "{return_to}" }
+                label { class: "stack", "Project Calendar invitations"
+                    select { class: "nav-select", name: "mode",
+                        option { value: "shared", selected: !settings.invite_participants, "Shared access only" }
+                        option { value: "invite", selected: settings.invite_participants, "Invite eligible Project staff" }
+                    }
+                }
+                button { class: "nav-btn", r#type: "submit", "Save Project setting" }
+            }
+            for (event, title) in &settings.events {
+                details {
+                    summary { "{title}" }
+                    form { class: "filters", action: "{action}", method: "post",
+                        input { r#type: "hidden", name: "project_code", value: "{query.matter}" }
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        input { r#type: "hidden", name: "return_to", value: "{return_to}" }
+                        input { r#type: "hidden", name: "event", value: "{event}" }
+                        input { r#type: "hidden", name: "calendar", value: settings.calendar_id.as_deref().unwrap_or_default() }
+                        label { class: "stack", "Event guests"
+                            select { class: "nav-select", name: "mode",
+                                option { value: "inherit", selected: !settings.overrides.contains_key(event), "Use Project setting" }
+                                option { value: "choose", selected: settings.overrides.contains_key(event), "Choose participants" }
+                            }
+                        }
+                        for (id, email) in &settings.participants {
+                            label { input { class: "nav-checkbox", r#type: "checkbox", name: "person_{id}", checked: settings.overrides.get(event).is_some_and(|ids| ids.contains(id)) } "{email}" }
+                        }
+                        button { class: "nav-btn", r#type: "submit", "Save event guests" }
+                    }
                 }
             }
         }
@@ -546,6 +594,30 @@ fn agenda(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_empty_event_override_remains_selected_in_the_form() {
+        let settings = super::super::CalendarInvitations {
+            calendar_id: Some("synthetic-calendar".into()),
+            invite_participants: true,
+            events: vec![("meeting".into(), "Synthetic meeting".into())],
+            overrides: [("meeting".into(), vec![])].into(),
+            participants: [(uuid::Uuid::nil(), "lawyer@example.test".into())].into(),
+        };
+        let query = Query {
+            firm: None,
+            mode: "agenda".into(),
+            day: NaiveDate::MIN,
+            matter: "synthetic".into(),
+            hide: BTreeSet::new(),
+            skip: BTreeSet::new(),
+        };
+        let html = dioxus_ssr::render_element(invitation_forms(&settings, &query, "token"));
+        assert!(html.contains("value=\"choose\" selected"), "{html}");
+        assert!(html.contains("value=\"invite\" selected"), "{html}");
+        assert!(!html.contains(" checked"), "{html}");
+        assert!(html.contains("value=\"meeting\""), "{html}");
+    }
 
     #[test]
     fn weeks_start_on_sunday() {

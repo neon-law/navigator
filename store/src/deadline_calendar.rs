@@ -247,12 +247,18 @@ async fn reconcile_rows(
     });
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
-    let empty_roster = BTreeMap::new();
-    let roster = if rows.iter().any(|row| {
-        row.status == project_deadlines::STATUS_OPEN
-            && !row.calendar_review_pending
-            && !verified_civil_deadline(row)
-    }) {
+    let db = crate::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| MirrorError::Db(e.to_string()))?;
+    let invitations = project_calendar::invitation_policy(&db, project)
+        .await
+        .map_err(|e| MirrorError::Db(e.to_string()))?;
+    let roster = if invitations.invite_participants
+        || invitations
+            .overrides
+            .values()
+            .any(|participants| !participants.is_empty())
+    {
         project_calendar::deadline_guests(project, calendar_id, calendar).await
     } else {
         Ok(BTreeMap::new())
@@ -278,10 +284,16 @@ async fn reconcile_rows(
             }
             None => None,
         };
-        let civil = verified_civil_deadline(deadline);
-        let guests = if deadline.status == project_deadlines::STATUS_OPEN && !civil {
+        let upcoming = deadline.due_on.as_ref().map_or_else(
+            || {
+                DateTime::parse_from_rfc3339(&deadline.due_at)
+                    .is_ok_and(|at| at >= chrono::Utc::now())
+            },
+            |day| day.date >= chrono::Utc::now().with_timezone(&day.timezone).date_naive(),
+        );
+        let guests = if upcoming && deadline.status == project_deadlines::STATUS_OPEN {
             match &roster {
-                Ok(guests) => guests,
+                Ok(roster) => invitations.guests(existing.map(|stored| stored.id.as_str()), roster),
                 Err(error) => {
                     live.insert(id);
                     report
@@ -291,12 +303,10 @@ async fn reconcile_rows(
                 }
             }
         } else {
-            &empty_roster
+            BTreeMap::new()
         };
-        // Keep the payload redacted when removing the last guest, since Google
-        // may include event details in its cancellation notices.
         let invitation =
-            !civil && (!guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests));
+            !guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests);
         let mut event =
             match event_with_policy(deadline, &project.code, base_url, policy, invitation) {
                 Ok(event) => event,
@@ -310,12 +320,19 @@ async fn reconcile_rows(
             continue;
         }
         live.insert(id);
-        if invitation || (civil && existing.is_some_and(StoredEvent::has_project_guests)) {
+        if !upcoming {
+            if let Some(previous) = existing {
+                previous.copy_guest_policy(&mut event);
+            }
+        } else if invitation {
             event.set_project_guests(
                 guests
                     .iter()
-                    .map(|(person, email)| (person.simple(), email.as_str())),
+                    .map(|(person, email)| (person.simple(), *email)),
             );
+            if deadline.status != project_deadlines::STATUS_OPEN {
+                event.close_project_guests();
+            }
         }
         let adopted = if existing.is_none() {
             match calendar.deadline_slot_match(calendar_id, &event).await {
@@ -380,15 +397,6 @@ async fn reconcile_rows(
         });
     }
     Ok(report)
-}
-
-fn verified_civil_deadline(deadline: &Deadline) -> bool {
-    deadline.due_on.is_some()
-        && deadline.authority_kind != "internal"
-        && !is_appearance(
-            &deadline.calendar_role,
-            deadline.category.as_deref().and_then(|v| v.parse().ok()),
-        )
 }
 
 fn source_id(event: &StoredEvent) -> Option<Uuid> {
@@ -1028,6 +1036,7 @@ mod tests {
             let other: Uuid = sqlx::query_scalar("INSERT INTO project (code, name, status, brand, entity_id, firm_id)
                 SELECT 'another-calendar', 'Another calendar', 'open', brand, entity_id, firm_id FROM project WHERE id=$1 RETURNING id")
                 .bind(project_id).fetch_one(pg.pool()).await.unwrap();
+            super::project_calendar::set_invite_participants(&pg, project_id, true).await.unwrap();
             let mut departing = Uuid::nil();
             let mut joining = Uuid::nil();
             for (name, role, membership, confirmed, projects) in [
@@ -1037,6 +1046,7 @@ mod tests {
                 ("owner", Role::Owner, Some(FirmMembership::Admin), true, vec![project_id]),
                 ("unconfirmed", Role::Lawyer, Some(FirmMembership::Lawyer), false, vec![project_id]),
                 ("client", Role::Client, None, true, vec![project_id]),
+                ("unassigned", Role::Lawyer, Some(FirmMembership::Lawyer), true, vec![]),
                 ("elsewhere", Role::Lawyer, Some(FirmMembership::Lawyer), true, vec![other]),
             ] {
                 let person = persons::create(&db, &NewPerson::with_role(name, format!("{name}@calendar.test"), role)).await.unwrap();
@@ -1057,6 +1067,7 @@ mod tests {
             }
 
             let appearance = NewDeadline {
+                due_at: "2099-11-02T17:00:00-08:00".into(),
                 title: Some("Synthetic private title".into()),
                 description: Some("Synthetic private note".into()),
                 category: Some("call".into()),
@@ -1064,13 +1075,13 @@ mod tests {
             };
             let row = project_deadlines::create(&db, &appearance).await.unwrap();
             let civil_date = model::project_deadlines::DueOn {
-                date: "2026-11-03".parse().unwrap(), timezone: chrono_tz::UTC, cutoff: None,
+                date: "2099-11-03".parse().unwrap(), timezone: chrono_tz::UTC, cutoff: None,
             };
-            let all_day = project_deadlines::create(&db, &NewDeadline {
+            let all_day = previously_published(&db, &NewDeadline {
                 due_at: civil_date.instant().unwrap().to_rfc3339(),
                 due_on: Some(civil_date),
-                ..internal_task(project_id)
-            }).await.unwrap();
+                ..sample(project_id)
+            }).await;
             let other_row = project_deadlines::create(&db, &NewDeadline { project_id: other, ..appearance }).await.unwrap();
             let calendar = FakeCalendar::default();
             super::project_calendar::ensure(&db, project_id, &calendar).await.unwrap();
@@ -1085,7 +1096,7 @@ mod tests {
             assert_eq!(sync(other).await.unwrap().upserted, [other_row.id]);
             let second_id = super::find_project(&db, other).await.unwrap().calendar_id.unwrap();
             let saved = |calendar_id, id: Uuid| calendar.events(calendar_id).into_iter()
-                .find(|event| event.private_properties[DEADLINE_ID_KEY] == id.to_string()).unwrap();
+                .find(|event| event.private_properties.get(DEADLINE_ID_KEY) == Some(&id.to_string())).unwrap();
             let guests = |event: &cloud::calendar::StoredEvent| event.private_properties.iter()
                 .filter(|(key, _)| key.starts_with("nv_invited_")).map(|(_, email)| email.clone())
                 .collect::<std::collections::BTreeSet<_>>();
@@ -1096,13 +1107,13 @@ mod tests {
             assert_eq!(guests(&all_day_event), guests(&before));
             let events = calendar.events_in_window(
                 &first_id,
-                DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z").unwrap(),
-                DateTime::parse_from_rfc3339("2026-11-04T00:00:00Z").unwrap(),
+                DateTime::parse_from_rfc3339("2099-11-01T00:00:00Z").unwrap(),
+                DateTime::parse_from_rfc3339("2099-11-04T00:00:00Z").unwrap(),
             ).await.unwrap();
             let all_day_entry = events.iter().find(|event| event.id == all_day_event.id).unwrap();
             assert_eq!(all_day_entry.transparency.as_deref(), Some("transparent"));
-            assert_eq!(all_day_entry.summary.as_deref(), Some("calendar-test: Internal deadline"));
-            assert_eq!(guests(&saved(&second_id, other_row.id)), ["elsewhere@calendar.test".into(), "lawyer@calendar.test".into()].into());
+            assert!(all_day_entry.summary.as_deref().unwrap().contains("Court deadline"));
+            assert!(guests(&saved(&second_id, other_row.id)).is_empty());
             assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
 
             remove_participant(&db, project_id, departing, DriActor::System).await.unwrap();
@@ -1121,8 +1132,46 @@ mod tests {
             assert!(guests(&updated_all_day).contains("unconfirmed@calendar.test"));
             assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
 
+            let lawyer: Uuid = sqlx::query_scalar("SELECT id FROM person WHERE email=$1")
+                .bind("lawyer@calendar.test").fetch_one(pg.pool()).await.unwrap();
+            let direct = deadline_event(&row, &project.code, base).unwrap();
+            let mut direct = direct;
+            direct.private_properties.clear();
+            let mut past = direct.clone();
+            past.start = "2001-11-01T10:00:00Z".parse().unwrap();
+            past.set_project_guests([("old", "old@calendar.test")]);
+            calendar.put_event(&first_id, "past", past);
+            calendar.put_event(&first_id, "direct", direct.clone());
+            calendar.put_event(&second_id, "direct", direct.clone());
+            calendar.put_event(&first_id, "lawyer-only", direct.clone());
+            calendar.put_event(&first_id, "no-guests", direct);
+            for (event, participants) in [("lawyer-only",vec![lawyer]),("no-guests",vec![])] {
+                super::project_calendar::set_guest_override(&pg, &project, event, Some(&participants)).await.unwrap();
+            }
+            for id in [project_id, other, project_id] {
+                super::project_calendar::sync_membership(&db,id,&calendar).await.unwrap();
+            }
+            let direct_guests = |cal: &str, id: &str| guests(&calendar.events(cal).into_iter().find(|e| e.id == id).unwrap());
+            assert_eq!(direct_guests(&first_id,"direct"), guests(&updated_all_day));
+            assert!(direct_guests(&second_id,"direct").is_empty());
+            assert_eq!(direct_guests(&first_id,"past"), ["old@calendar.test".into()].into());
+            assert_eq!(direct_guests(&first_id,"lawyer-only"), ["lawyer@calendar.test".into()].into());
+            assert!(direct_guests(&first_id,"no-guests").is_empty());
+            let booking_calendar = calendar.create_calendar("Availability", "UTC").await.unwrap().id;
+            for source in [&first_id, &second_id] {
+                let busy = calendar.events_in_window(source,
+                    DateTime::parse_from_rfc3339("2099-11-02T00:00:00-08:00").unwrap(),
+                    DateTime::parse_from_rfc3339("2099-11-04T00:00:00-08:00").unwrap()).await.unwrap();
+                assert_eq!(crate::attorney_calendars::booking::reconcile(&calendar, &booking_calendar, busy, true).await.unwrap(), 1);
+                assert_eq!(calendar.events(&booking_calendar).len(), 1);
+            }
+            super::project_calendar::set_invite_participants(&pg, project_id, false).await.unwrap();
+            super::project_calendar::sync_membership(&db,project_id,&calendar).await.unwrap();
+            assert!(direct_guests(&first_id,"direct").is_empty());
+            assert_eq!(direct_guests(&first_id,"lawyer-only"), ["lawyer@calendar.test".into()].into());
+
             project_deadlines::update(&db, project_id, row.id, &project_deadlines::DeadlinePatch {
-                due_at: Some("2026-11-09T17:00:00-08:00".into()), ..Default::default()
+                due_at: Some("2099-11-09T17:00:00-08:00".into()), ..Default::default()
             }).await.unwrap();
             assert_eq!(sync(project_id).await.unwrap().upserted, [row.id]);
             let moved = saved(&first_id, row.id);
@@ -1130,6 +1179,16 @@ mod tests {
             assert!(!guests(&moved).contains("admin@calendar.test"));
             project_deadlines::cancel(&db, project_id, row.id).await.unwrap();
             assert_eq!(sync(project_id).await.unwrap().deleted, [before.id]);
+            super::project_calendar::set_guest_override(&pg, &project, &all_day_event.id, Some(&[lawyer])).await.unwrap();
+            assert_eq!(sync(project_id).await.unwrap().upserted, [all_day.id]);
+            super::project_calendar::sync_membership(&db, project_id, &calendar).await.unwrap();
+            let overridden = saved(&first_id, all_day.id);
+            assert_eq!(overridden.id, all_day_event.id);
+            assert_eq!(guests(&overridden), ["lawyer@calendar.test".into()].into());
+            super::project_calendar::set_guest_override(&pg, &project, &all_day_event.id, None).await.unwrap();
+            assert_eq!(sync(project_id).await.unwrap().upserted, [all_day.id]);
+            assert!(guests(&saved(&first_id, all_day.id)).is_empty());
+
         }).await;
     }
 

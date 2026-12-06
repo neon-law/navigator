@@ -20,7 +20,7 @@ The mirror records the Deadline ID, a hash of its source fields, and a fingerpri
 the last write. Before updating or deleting the event, Navigator checks that fingerprint and sends Google the version it
 just read. A direct edit or a concurrent change leaves the event in place and appears in the sync report for review. An
 older event without a fingerprint also needs review when its Deadline or guest list changes. The mirror reconciles
-invitations against the eligible [Project Calendar](project-calendar.md) roster for every open event.
+upcoming invitations against the [Project Calendar](project-calendar.md) setting and explicit event guest choices.
 
 For a verified event, completing its Deadline marks the title as complete and clears its guests and reminders.
 Cancelling or removing the Deadline clears its event. A sync with no changes leaves the event alone.
