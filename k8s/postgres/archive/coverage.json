@@ -1184,6 +1184,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "workspace_credit_movement",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_billing_cycle",
         "kind": "table",
         "accessible": true

@@ -230,6 +230,7 @@ pub mod timers;
 #[path = "runtime/tls.rs"]
 pub mod tls;
 pub mod trust;
+pub mod workspace_credit;
 pub mod workspace_search;
 
 #[cfg(feature = "test-support")]

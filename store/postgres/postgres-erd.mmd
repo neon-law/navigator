@@ -2644,6 +2644,17 @@ erDiagram
         datetime updated_at
         int visits
     }
+    workspace_credit_movement {
+        int amount_micros
+        datetime expires_at
+        uuid id
+        string idempotency_key
+        datetime inserted_at
+        string kind
+        uuid project_id
+        uuid reservation_id
+        int trust_cents
+    }
     entity }o--|| address : references
     person }o--|| address : references
     notation }o--|| answer : references
@@ -2950,3 +2961,5 @@ erDiagram
     time_entry }o--|| time_entry_proposal : references
     person }o--|| timer : references
     project }o--|| timer : references
+    project }o--|| workspace_credit_movement : references
+    workspace_credit_movement }o--|| workspace_credit_movement : references
