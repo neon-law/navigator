@@ -27,7 +27,36 @@ fn rendered_answers(
     contents: &str,
     answers: &[(String, String)],
 ) -> std::collections::BTreeMap<String, String> {
-    views::notation::display_answers(contents, answers.iter().map(|(code, value)| (code, value)))
+    let mut context = views::notation::display_answers(
+        contents,
+        answers.iter().map(|(code, value)| (code, value)),
+    );
+    if let Some(yaml) = rules::frontmatter::extract(contents) {
+        context.extend(rules::conditions::values(
+            yaml,
+            &answers.iter().cloned().collect(),
+        ));
+    }
+    context
+}
+
+fn read_render_source(file: &Path, preview: bool) -> Result<String, ExitCode> {
+    let contents = std::fs::read_to_string(file).map_err(|error| {
+        eprintln!(
+            "navigator: could not read the template file: {}",
+            error.kind()
+        );
+        ExitCode::from(2)
+    })?;
+    let composed =
+        projects::firm_workspace::compose_project_draft(file, &contents).map_err(|error| {
+            eprintln!("navigator: could not compose the Firm Clauses: {error:#}");
+            ExitCode::from(2)
+        })?;
+    if let Some(code) = render_validation_gate(file, &contents, composed.as_deref(), preview) {
+        return Err(code);
+    }
+    Ok(composed.unwrap_or(contents))
 }
 
 /// Run the validation gate for a render: print every violation and return
@@ -163,26 +192,10 @@ fn run_render_with_sources(
         eprintln!("navigator: output file extension does not match the render format");
         return ExitCode::from(2);
     }
-    let contents = match std::fs::read_to_string(file) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("navigator: could not read the template file: {}", e.kind());
-            return ExitCode::from(2);
-        }
+    let contents = match read_render_source(file, preview) {
+        Ok(contents) => contents,
+        Err(code) => return code,
     };
-
-    let composed = match projects::firm_workspace::compose_project_draft(file, &contents) {
-        Ok(composed) => composed,
-        Err(error) => {
-            eprintln!("navigator: could not compose the Firm Clauses: {error:#}");
-            return ExitCode::from(2);
-        }
-    };
-
-    if let Some(code) = render_validation_gate(file, &contents, composed.as_deref(), preview) {
-        return code;
-    }
-    let contents = composed.unwrap_or(contents);
 
     // Resolve the render frame from the document itself: the template's
     // own `output:` override first, else the default `Kind::default_output`
@@ -248,12 +261,6 @@ fn run_render_with_sources(
     // An unanswered Signer Box prints as an empty rule for the signer's
     // hand, in the preview and the final render alike.
     let mut answer_context = rendered_answers(&contents, answers);
-    if let Some(yaml) = rules::frontmatter::extract(&contents) {
-        answer_context.extend(rules::conditions::values(
-            yaml,
-            &answers.iter().cloned().collect(),
-        ));
-    }
     // LAW-466: the Firm identity is resolved exactly once — one manifest
     // read, one Brand resolution — and the letterhead and the body's
     // `{{firm.legal_name}}` are two consumers of that one answer, so the

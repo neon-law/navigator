@@ -461,6 +461,38 @@ pub struct NotationsSource<'a> {
     pub workstreams_on_page: bool,
 }
 
+#[cfg(feature = "server")]
+async fn published_workstreams<'a>(
+    application_store: &store::application_store::ApplicationStore,
+    source: &NotationsSource<'_>,
+    notations: &[store::notations::Notation],
+    template_of: impl Fn(&store::notations::Notation) -> Option<&'a store::templates::Template>,
+) -> Result<Vec<super::SectionRow>, String> {
+    if source.lens != super::PageLens::Lawyer || !source.workstreams_on_page {
+        return Ok(Vec::new());
+    }
+    let drafts = store::templates::list_for_project(application_store, source.project_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(drafts
+        .into_iter()
+        .map(|draft| {
+            let current = notations.iter().find(|notation| {
+                template_of(notation).is_some_and(|version| version.code == draft.code)
+            });
+            let phrase = current.map(|notation| workflows::client_phrase_for(&notation.state));
+            super::SectionRow {
+                label: draft.title,
+                detail: phrase.map_or_else(String::new, |phrase| phrase.whats_next.to_string()),
+                status: phrase.map_or_else(
+                    || "Draft".to_string(),
+                    |phrase| phrase.where_this_is.to_string(),
+                ),
+            }
+        })
+        .collect())
+}
+
 /// Load the Notation sections' data for `source.lens`. A clerk never
 /// receives the legal work, so the clerk lens loads nothing.
 ///
@@ -534,14 +566,12 @@ pub async fn load_notations(
     let stage_kind = activated
         .and_then(template_of)
         .and_then(|template| template.kind.as_deref());
-    let stages = read.as_ref().map_or_else(Vec::new, |(body, _)| {
-        trial_prep_stages(stage_kind, lens, body)
+    let (stages, exchanges) = read.as_ref().map_or_else(Default::default, |(body, _)| {
+        (
+            trial_prep_stages(stage_kind, lens, body),
+            trial_prep_exchanges(stage_kind, lens, body),
+        )
     });
-    let exchanges = read
-        .as_ref()
-        .map_or_else(super::ArgumentExchangeView::default, |(body, _)| {
-            trial_prep_exchanges(stage_kind, lens, body)
-        });
     let (mut document, checklist) = read.map_or_else(
         || (NotationDocumentView::default(), ChecklistView::default()),
         |(body, state)| {
@@ -554,33 +584,11 @@ pub async fn load_notations(
     if let Some(notation) = activated {
         document.seal = seal_view(application_store, storage, lens, notation).await;
     }
-    let workstreams = if lens == super::PageLens::Lawyer && source.workstreams_on_page {
-        store::templates::list_for_project(application_store, source.project_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|draft| {
-                let current = notations.iter().find(|notation| {
-                    template_of(notation).is_some_and(|version| version.code == draft.code)
-                });
-                let phrase = current.map(|notation| workflows::client_phrase_for(&notation.state));
-                super::SectionRow {
-                    label: draft.title,
-                    detail: phrase.map_or_else(String::new, |phrase| phrase.whats_next.to_string()),
-                    status: phrase.map_or_else(
-                        || "Draft".to_string(),
-                        |phrase| phrase.where_this_is.to_string(),
-                    ),
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     Ok(NotationsData {
         document,
         checklist,
-        workstreams,
+        workstreams: published_workstreams(application_store, source, &notations, template_of)
+            .await?,
         stages,
         exchanges,
         list: notations
