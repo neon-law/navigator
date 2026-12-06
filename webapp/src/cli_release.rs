@@ -58,6 +58,16 @@ pub const HOMEBREW_FORMULA: &str = homebrew_formula!();
 /// a second `brew upgrade` copy of the same formula.
 pub const HOMEBREW_INSTALL_COMMAND: &str = concat!("brew install ", homebrew_formula!());
 
+/// The tap that holds the formula: its owner and name, without the formula.
+pub const HOMEBREW_TAP: &str = "neon-law/navigator";
+
+/// Homebrew 7 refuses to load a formula from a third-party tap until the tap is
+/// trusted, so this line runs before the install command.
+pub const HOMEBREW_TRUST_COMMAND: &str = "brew trust neon-law/navigator";
+
+/// The commands a reader runs, in order, to install or upgrade the CLI.
+pub const HOMEBREW_COMMANDS: [&str; 2] = [HOMEBREW_TRUST_COMMAND, HOMEBREW_INSTALL_COMMAND];
+
 /// One platform a release publishes an archive for.
 pub struct PublicPlatform {
     /// The word that appears in the archive filename.
@@ -244,6 +254,18 @@ mod tests {
             HOMEBREW_INSTALL_COMMAND,
             format!("brew install {HOMEBREW_FORMULA}"),
             "the published command is derived from the formula, not a second spelling"
+        );
+    }
+
+    /// Homebrew 7 will not load the formula until its tap is trusted, so the
+    /// trust line names the formula's own tap and comes first.
+    #[test]
+    fn the_homebrew_commands_trust_the_tap_before_installing() {
+        assert!(HOMEBREW_FORMULA.starts_with(&format!("{HOMEBREW_TAP}/")));
+        assert_eq!(HOMEBREW_TRUST_COMMAND, format!("brew trust {HOMEBREW_TAP}"));
+        assert_eq!(
+            HOMEBREW_COMMANDS,
+            [HOMEBREW_TRUST_COMMAND, HOMEBREW_INSTALL_COMMAND]
         );
     }
 

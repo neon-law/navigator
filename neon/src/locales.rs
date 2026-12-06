@@ -507,7 +507,9 @@ fn package_install(copy: PackageInstallCopy) -> PackageInstall {
     PackageInstall {
         heading: copy.heading,
         body: paragraphs_to_marketing(copy.body),
-        commands: vec![webapp::cli_release::HOMEBREW_INSTALL_COMMAND.to_string()],
+        commands: webapp::cli_release::HOMEBREW_COMMANDS
+            .map(str::to_string)
+            .to_vec(),
     }
 }
 
