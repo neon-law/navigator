@@ -111,3 +111,56 @@ fn id_search_filters_by_class() {
         .success()
         .stdout(str::contains("ex-045-0002").and(str::contains("ex-035-0001").not()));
 }
+
+#[test]
+fn check_drafts_the_invoice_create_command_for_the_quote() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "examplemark.yaml", LICENSED);
+    trademark(&[
+        "check",
+        &path,
+        "--as-of",
+        "2026-12-01",
+        "--firm-fee-per-class",
+        "500",
+    ])
+    .assert()
+    .success()
+    .stdout(str::contains(
+        "navigator project invoice create --line 'Class 9 USPTO base application fee=350.00' \
+         --line 'Class 9 Firm fee=500.00'",
+    ));
+}
+
+#[test]
+fn sheet_renders_trademark_center_fields_in_screen_order() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "examplemark.yaml", LICENSED);
+    let output = trademark(&["sheet", &path, "--as-of", "2026-12-01"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sheet = String::from_utf8(output).unwrap();
+    let applicant = sheet.find("## 1. Applicant").unwrap();
+    let basis = sheet.find("| Class 9 date of first use anywhere | 01/15/2025 |").unwrap();
+    let stop = sheet.find("never signs, pays, or submits").unwrap();
+    assert!(applicant < basis && basis < stop, "{sheet}");
+
+    trademark(&["sheet", &path, "--as-of", "2026-12-01", "--json"])
+        .assert()
+        .success()
+        .stdout(str::contains("\"screen\": \"goods_and_services\""));
+}
+
+#[test]
+fn sheet_refuses_an_application_with_an_error_finding() {
+    let dir = TempDir::new().unwrap();
+    let unlicensed = LICENSED.split("license:").next().unwrap();
+    let path = write(&dir, "examplemark.yaml", unlicensed);
+    trademark(&["sheet", &path, "--as-of", "2026-12-01"])
+        .assert()
+        .code(1)
+        .stderr(str::contains("TM009"));
+}

@@ -6,6 +6,7 @@
 //! of, so a finding never depends on the clock it was run under.
 
 pub mod id_manual;
+pub mod sheet;
 pub mod st96;
 
 use std::collections::BTreeSet;
@@ -215,6 +216,8 @@ pub enum Rule {
     SellerNotOwner,
     /// A 1(b) class carries use dates or specimens.
     IntentToUseCarriesUse,
+    /// A specimen path is not a Pointer under `blobs/`.
+    SpecimenNotPointer,
     /// A class's identification is free-form text.
     FreeFormIdentification,
     /// The `id_manual` reference does not match the identification.
@@ -236,6 +239,7 @@ impl Rule {
             Self::SpecimenSourceRequired => "TM008",
             Self::SellerNotOwner => "TM009",
             Self::IntentToUseCarriesUse => "TM010",
+            Self::SpecimenNotPointer => "TM011",
             Self::FreeFormIdentification => "TM101",
             Self::IdManualMismatch => "TM102",
         }
@@ -463,6 +467,17 @@ fn check_specimen_sources(
 ) {
     for (index, specimen) in class.specimens.iter().enumerate() {
         let at = format!("{at}.specimens[{index}]");
+        if !is_pointer_path(&specimen.path) {
+            findings.push(Finding::new(
+                Rule::SpecimenNotPointer,
+                format!("{at}.path"),
+                format!(
+                    "`{}` is not a Pointer; stage the specimen under `documents/`, run `navigator \
+                     project sync`, and name its `blobs/<slug>.yaml` Pointer",
+                    specimen.path.trim()
+                ),
+            ));
+        }
         if specimen.kind != SpecimenKind::Physical {
             let url_missing = specimen
                 .url
@@ -481,6 +496,17 @@ fn check_specimen_sources(
             future(accessed_on, &format!("{at}.accessed_on"), today, findings);
         }
     }
+}
+
+/// Whether `path` names a Pointer: a `.yaml` or `.yml` file under `blobs/`.
+#[must_use]
+pub fn is_pointer_path(path: &str) -> bool {
+    let path = path.trim();
+    path.strip_prefix("blobs/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.split('/').any(|part| part == ".."))
+        && std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
 }
 
 fn future(date: NaiveDate, at: &str, today: NaiveDate, findings: &mut Vec<Finding>) {
@@ -599,6 +625,29 @@ pub struct FeeQuote {
     pub uspto_cents: u64,
     pub firm_cents: u64,
     pub total_cents: u64,
+}
+
+impl FeeQuote {
+    /// Each line as a `navigator project invoice create --line` value,
+    /// `<description>=<dollars>`, in quote order.
+    #[must_use]
+    pub fn invoice_lines(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .map(|line| {
+                let class = line
+                    .class
+                    .map(|class| format!("Class {class} "))
+                    .unwrap_or_default();
+                format!(
+                    "{class}{}={}.{:02}",
+                    line.description,
+                    line.cents / 100,
+                    line.cents % 100
+                )
+            })
+            .collect()
+    }
 }
 
 /// The long-text surcharge blocks one identification carries.

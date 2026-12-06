@@ -2,8 +2,8 @@ use chrono::NaiveDate;
 
 use super::id_manual::{extract, IdMatchKind};
 use super::{
-    check, dollars, long_identification_blocks, parse_dollars, parse_yaml, quote, Rule, Severity,
-    TrademarkApplication,
+    check, dollars, long_identification_blocks, parse_dollars, parse_yaml, quote, sheet, Rule,
+    Severity, TrademarkApplication,
 };
 
 const TODAY: &str = "2026-12-01";
@@ -25,7 +25,7 @@ classes:
     first_use: 2025-01-15
     first_use_in_commerce: 2025-02-01
     specimens:
-      - path: documents/specimens/app-listing.png
+      - path: blobs/specimens/2026.11.30_app-listing.png.yaml
         kind: app_store
         url: https://apps.example.com/examplemark
         accessed_on: 2026-11-30
@@ -257,4 +257,74 @@ fn dollar_amounts_parse_and_format_in_cents() {
     assert_eq!(dollars(125_050), "$1,250.50");
     assert_eq!(dollars(35_000), "$350.00");
     assert_eq!(dollars(123_456_700), "$1,234,567.00");
+}
+
+#[test]
+fn a_specimen_is_a_pointer_under_blobs() {
+    let mut application = application();
+    application.classes[0].specimens[0].path = "documents/specimens/app-listing.png".into();
+    assert_eq!(codes(&application), [Rule::SpecimenNotPointer.code()]);
+
+    application.classes[0].specimens[0].path = "blobs/specimens/app-listing.png.yml".into();
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn a_one_class_quote_with_a_firm_fee_drafts_two_invoice_lines() {
+    let application = application();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report.identifications, Some(50_000));
+    assert_eq!(
+        quote.invoice_lines(),
+        [
+            "Class 9 USPTO base application fee=350.00",
+            "Class 9 Firm fee=500.00",
+        ]
+    );
+}
+
+#[test]
+fn the_input_sheet_lists_every_screen_in_trademark_center_order() {
+    let application = application();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report.identifications, None);
+    let fields = sheet::fields(&application, &report, &quote);
+    let screens: Vec<_> = fields.iter().map(|field| field.screen).collect();
+    let mut order = screens.clone();
+    order.dedup();
+    assert_eq!(
+        order,
+        [
+            sheet::Screen::Applicant,
+            sheet::Screen::Mark,
+            sheet::Screen::GoodsAndServices,
+            sheet::Screen::Basis,
+            sheet::Screen::AdditionalStatements,
+            sheet::Screen::Fees,
+            sheet::Screen::Signature,
+        ],
+        "every screen appears once, in entry order"
+    );
+    let value = |label: &str| {
+        fields
+            .iter()
+            .find(|field| field.label == label)
+            .map_or_else(
+                || panic!("no `{label}` field"),
+                |field| field.value.as_str(),
+            )
+    };
+    assert_eq!(value("Owner name"), "Example Holdings LLC");
+    assert_eq!(value("Mark type"), "Standard characters");
+    assert_eq!(value("Class 9 basis"), "Section 1(a), use in commerce");
+    assert_eq!(value("Class 9 date of first use anywhere"), "01/15/2025");
+    assert_eq!(value("Class 9 specimen 1 URL"), "https://apps.example.com/examplemark");
+    assert_eq!(value("Signatory"), "Pat Example, Managing Member");
+    assert!(value("Stop").contains("never signs, pays, or submits"));
+
+    let markdown = sheet::render(&application, &report, &quote);
+    assert!(markdown.starts_with("# Trademark Center input sheet: EXAMPLEMARK\n"));
+    let applicant = markdown.find("## 1. Applicant").unwrap();
+    let signature = markdown.find("## 7. Signature").unwrap();
+    assert!(applicant < signature);
 }

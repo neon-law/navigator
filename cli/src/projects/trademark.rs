@@ -9,7 +9,9 @@ use std::process::ExitCode;
 
 use chrono::NaiveDate;
 use clap::Subcommand;
-use model::trademark::{self, id_manual, CheckReport, FeeQuote, Severity};
+use model::trademark::{
+    self, id_manual, sheet, CheckReport, FeeQuote, Severity, TrademarkApplication,
+};
 
 use crate::commands::diagnostic_line;
 
@@ -30,6 +32,20 @@ pub enum TrademarkCmd {
         #[arg(long, hide = true)]
         as_of: Option<NaiveDate>,
         /// Print the findings and quote as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the Trademark Center input sheet: every field, screen by screen.
+    ///
+    /// Refuses an application with any error finding, so the sheet only ever
+    /// describes an application `check` passes.
+    Sheet {
+        /// The application file, such as `trademarks/examplemark.yaml`.
+        path: PathBuf,
+        /// The date the check runs as of (default: today, local time).
+        #[arg(long, hide = true)]
+        as_of: Option<NaiveDate>,
+        /// Print the fields as a JSON array in entry order.
         #[arg(long)]
         json: bool,
     },
@@ -71,6 +87,11 @@ pub fn run(action: TrademarkCmd) -> ExitCode {
             as_of.unwrap_or_else(|| chrono::Local::now().date_naive()),
             json,
         ),
+        TrademarkCmd::Sheet { path, as_of, json } => run_sheet(
+            &path,
+            as_of.unwrap_or_else(|| chrono::Local::now().date_naive()),
+            json,
+        ),
         TrademarkCmd::ParseTsdr { path } => run_parse_tsdr(&path),
         TrademarkCmd::IdSearch { words, class, json } => {
             run_id_search(&words.join(" "), class, json)
@@ -78,23 +99,41 @@ pub fn run(action: TrademarkCmd) -> ExitCode {
     }
 }
 
+/// Read and parse one application file, printing why it cannot be read.
+pub(crate) fn load(path: &Path) -> Result<TrademarkApplication, ExitCode> {
+    let raw = std::fs::read_to_string(path).map_err(|error| {
+        eprintln!("navigator: read {}: {error}", path.display());
+        ExitCode::from(2)
+    })?;
+    trademark::parse_yaml(&raw).map_err(|error| {
+        eprintln!(
+            "navigator: {} is not a Trademark Application: {error}",
+            path.display()
+        );
+        ExitCode::from(2)
+    })
+}
+
+/// Quote one argument for a POSIX shell.
+fn shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', r"'\''"))
+}
+
+/// The `navigator project invoice create` command that drafts `quote`.
+#[must_use]
+pub(crate) fn invoice_command(quote: &FeeQuote) -> String {
+    let lines: Vec<_> = quote
+        .invoice_lines()
+        .iter()
+        .map(|line| format!("--line {}", shell_quote(line)))
+        .collect();
+    format!("navigator project invoice create {}", lines.join(" "))
+}
+
 fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -> ExitCode {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) => {
-            eprintln!("navigator: read {}: {error}", path.display());
-            return ExitCode::from(2);
-        }
-    };
-    let application = match trademark::parse_yaml(&raw) {
+    let application = match load(path) {
         Ok(application) => application,
-        Err(error) => {
-            eprintln!(
-                "navigator: {} is not a Trademark Application: {error}",
-                path.display()
-            );
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
     let report = trademark::check(&application, id_manual::extract(), today);
     let quote = trademark::quote(&application, &report.identifications, firm_fee);
@@ -106,6 +145,7 @@ fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -
             "findings": report.findings,
             "identifications": report.identifications,
             "fees": quote,
+            "invoice_lines": quote.invoice_lines(),
         });
         println!(
             "{}",
@@ -190,6 +230,13 @@ fn human_report(path: &Path, mark: &str, report: &CheckReport, quote: &FeeQuote)
         "Total",
         trademark::dollars(quote.total_cents)
     );
+    if quote.firm_cents > 0 {
+        let _ = writeln!(
+            out,
+            "\nDraft invoice (review, then run)\n  {}",
+            invoice_command(quote)
+        );
+    }
     let errors = report
         .findings
         .iter()
@@ -202,6 +249,37 @@ fn human_report(path: &Path, mark: &str, report: &CheckReport, quote: &FeeQuote)
         "\n{mark}: {verdict} to file — {errors} error(s), {warnings} warning(s)"
     );
     out
+}
+
+fn run_sheet(path: &Path, today: NaiveDate, json: bool) -> ExitCode {
+    let application = match load(path) {
+        Ok(application) => application,
+        Err(code) => return code,
+    };
+    let report = trademark::check(&application, id_manual::extract(), today);
+    if report.has_errors() {
+        eprint!(
+            "{}",
+            human_report(
+                path,
+                &application.mark.text,
+                &report,
+                &trademark::quote(&application, &report.identifications, None)
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+    let quote = trademark::quote(&application, &report.identifications, None);
+    if json {
+        let fields = sheet::fields(&application, &report, &quote);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&fields).unwrap_or_else(|_| "[]".into())
+        );
+    } else {
+        print!("{}", sheet::render(&application, &report, &quote));
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_parse_tsdr(path: &Path) -> ExitCode {
