@@ -18,6 +18,9 @@
 //! with no `?status=` the list shows `pitch` and `active`. The `?brand=`
 //! filter is a multi-select over the brand keys among the viewer's matters,
 //! comma-separated; with no `?brand=` every brand shows.
+//!
+//! `?sort=` orders the rows by `name`, `code`, `brand`, `status`, `lead`, `next` (the default) or `tasks`; a leading
+//! `-` descends. Each column header links to its own sort and flips the direction when it already holds it.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -73,6 +76,9 @@ pub struct ProjectRow {
     /// The first lawyer DRI's name: the matter's lead.
     #[serde(default)]
     pub lead: Option<String>,
+    /// The lead's profile photo (`/app/people/{id}/avatar`), when they have one; the initials show otherwise.
+    #[serde(default)]
+    pub lead_avatar: Option<String>,
     /// Whether the viewer works on this matter (holds a participation row).
     #[serde(default)]
     pub mine: bool,
@@ -325,6 +331,13 @@ fn sort_rows(rows: &mut [ProjectRow], parsed: &[(String, bool)]) {
                         "name" => a.name.cmp(&b.name),
                         "status" => a.lifecycle_label.cmp(&b.lifecycle_label),
                         "brand" => a.brand_name.cmp(&b.brand_name),
+                        // A matter with no lead goes last.
+                        "lead" => a
+                            .lead
+                            .is_none()
+                            .cmp(&b.lead.is_none())
+                            .then_with(|| a.lead.cmp(&b.lead)),
+                        "tasks" => a.open_tasks.cmp(&b.open_tasks),
                         // Soonest next deadline first; a matter with none goes last.
                         "next" => next_due(a)
                             .cmp(&next_due(b))
@@ -373,6 +386,7 @@ fn project_row(
         lifecycle_label: lifecycle.label().to_string(),
         lifecycle_title: lifecycle.title().to_string(),
         lead: None,
+        lead_avatar: None,
         mine: false,
         starred: false,
         next_deadline: None,
@@ -577,7 +591,8 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 /// works on it or starred it, its next open deadline and its open tasks.
 #[cfg(feature = "server")]
 struct MatterExtras {
-    leads: std::collections::HashMap<uuid::Uuid, String>,
+    /// Each matter's lead: name and photo href.
+    leads: std::collections::HashMap<uuid::Uuid, (String, Option<String>)>,
     mine: std::collections::HashSet<uuid::Uuid>,
     starred: std::collections::HashSet<uuid::Uuid>,
     next: std::collections::HashMap<uuid::Uuid, (String, chrono::NaiveDate)>,
@@ -612,12 +627,19 @@ impl MatterExtras {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let names: HashMap<uuid::Uuid, String> = store::persons::find_by_ids(db, &dri_ids)
-            .await
-            .map_err(loader_error)?
-            .into_iter()
-            .map(|p| (p.id, p.name))
-            .collect();
+        let names: HashMap<uuid::Uuid, (String, Option<String>)> =
+            store::persons::find_by_ids(db, &dri_ids)
+                .await
+                .map_err(loader_error)?
+                .into_iter()
+                .map(|p| {
+                    let avatar = p
+                        .profile_image_url
+                        .as_ref()
+                        .map(|_| format!("/app/people/{}/avatar", p.id));
+                    (p.id, (p.name, avatar))
+                })
+                .collect();
         let mut leads = HashMap::new();
         for r in roles.iter().filter(|r| r.is_lawyer_dri) {
             if let Some(name) = names.get(&r.person_id) {
@@ -675,7 +697,10 @@ impl MatterExtras {
     }
 
     fn fill(&self, id: uuid::Uuid, row: &mut ProjectRow) {
-        row.lead = self.leads.get(&id).cloned();
+        if let Some((name, avatar)) = self.leads.get(&id) {
+            row.lead = Some(name.clone());
+            row.lead_avatar.clone_from(avatar);
+        }
         row.mine = self.mine.contains(&id);
         row.starred = self.starred.contains(&id);
         row.next_deadline = self.next.get(&id).cloned();
@@ -861,13 +886,45 @@ fn matters_href(view: &ProjectListView, key: &str, value: &str) -> String {
 }
 
 /// The sorts the select offers: the prototype's two, then Navigator's columns.
-const SORTS: [(&str, &str); 5] = [
+const SORTS: [(&str, &str); 7] = [
     ("next", "Sort: next deadline"),
     ("name", "Sort: name"),
     ("code", "Sort: code"),
     ("brand", "Sort: brand"),
     ("status", "Sort: status"),
+    ("lead", "Sort: lead"),
+    ("tasks", "Sort: open tasks"),
 ];
+
+/// The table's sortable columns: `(sort key, header, class)`.
+const SORT_COLUMNS: [(&str, &str, &str); 5] = [
+    ("name", "Matter", ""),
+    ("brand", "Practice area", "hide-sm"),
+    ("lead", "Lead", ""),
+    ("next", "Next deadline", ""),
+    ("tasks", "Open tasks", "hide-xs r"),
+];
+
+/// One sortable header: a link that sorts by `key`, flipping the direction when it already does.
+fn sort_header(view: &ProjectListView, key: &str, label: &str, class: &str) -> Element {
+    use crate::components::data_table::SortState;
+    let state = SortState::parse(Some(&view.sort));
+    let href = matters_href(view, "sort", &state.toggling(key).encoded());
+    let direction = state.direction_for(key);
+    let aria_sort = match direction {
+        Some(crate::components::data_table::Direction::Ascending) => "ascending",
+        Some(crate::components::data_table::Direction::Descending) => "descending",
+        None => "none",
+    };
+    rsx! {
+        th { class: "sortable {class}", "aria-sort": "{aria_sort}",
+            a { href: "{href}", style: "color:inherit;text-decoration:none",
+                "{label}"
+                if let Some(d) = direction { " {d.arrow()}" }
+            }
+        }
+    }
+}
 
 fn matters_body(view: &ProjectListView) -> Element {
     let active = view
@@ -939,8 +996,7 @@ fn matters_body(view: &ProjectListView) -> Element {
             table { class: "table",
                 thead { tr {
                     th { style: "width:34px" }
-                    th { "Matter" } th { class: "hide-sm", "Practice area" } th { "Lead" }
-                    th { "Next deadline" } th { class: "hide-xs r", "Open tasks" }
+                    for (key, label, class) in SORT_COLUMNS { {sort_header(view, key, label, class)} }
                 } }
                 tbody {
                     for row in view.rows.iter() { {matter_row(row, today, &view.csrf, &here)} }
@@ -1005,7 +1061,11 @@ fn matter_row(row: &ProjectRow, today: chrono::NaiveDate, csrf: &str, here: &str
                 }
             }
             td {
-                if let Some(lead) = &row.lead {
+                if let (Some(lead), Some(src)) = (&row.lead, &row.lead_avatar) {
+                    span { class: "avatars",
+                        img { class: "avatar sm", src: "{src}", alt: "{lead}", title: "{lead}", width: "22", height: "22", style: "object-fit:cover" }
+                    }
+                } else if let Some(lead) = &row.lead {
                     span { class: "avatars", span { class: "avatar sm", title: "{lead}", "{crate::redesign::initials(lead)}" } }
                 } else {
                     span { class: "small muted", "—" }
@@ -1126,6 +1186,7 @@ mod tests {
             lifecycle_label: status.into(),
             lifecycle_title: String::new(),
             lead: None,
+            lead_avatar: None,
             mine,
             starred,
             next_deadline: None,
@@ -1155,6 +1216,67 @@ mod tests {
             assert!(matches_term(&r, term), "{term}");
         }
         assert!(!matches_term(&r, "probate"));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn lead_and_open_task_sorts_order_rows_and_leadless_matters_go_last() {
+        let mut rows = vec![
+            row("active", true, false),
+            row("active", true, false),
+            row("active", true, false),
+        ];
+        rows[0].code = "none".into();
+        rows[1].code = "zed".into();
+        rows[1].lead = Some("Zed Lawyer".into());
+        rows[1].open_tasks = 1;
+        rows[2].code = "amy".into();
+        rows[2].lead = Some("Amy Lawyer".into());
+        rows[2].open_tasks = 5;
+        sort_rows(&mut rows, &parse_sort("lead"));
+        let codes = |rows: &[ProjectRow]| rows.iter().map(|r| r.code.clone()).collect::<Vec<_>>();
+        assert_eq!(codes(&rows), ["amy", "zed", "none"]);
+        sort_rows(&mut rows, &parse_sort("-tasks"));
+        assert_eq!(codes(&rows), ["amy", "zed", "none"]);
+        sort_rows(&mut rows, &parse_sort("tasks"));
+        assert_eq!(codes(&rows), ["none", "zed", "amy"]);
+    }
+
+    #[test]
+    fn headers_link_to_their_sort_and_the_lead_shows_their_photo() {
+        fn app() -> Element {
+            let mut photo = row("active", true, false);
+            photo.lead = Some("Nick Shook".into());
+            photo.lead_avatar = Some("/app/people/abc/avatar".into());
+            let mut plain = row("active", true, false);
+            plain.code = "other".into();
+            plain.lead = Some("Ada Lovelace".into());
+            let view = ProjectListView {
+                view: "mine".into(),
+                sort: "name".into(),
+                rows: vec![photo, plain],
+                ..Default::default()
+            };
+            matters_body(&view)
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        // The active column flips; the others sort ascending by their own key.
+        assert!(
+            html.contains(r#"href="/app/projects?sort=-name""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"aria-sort="ascending""#), "{html}");
+        assert!(html.contains(r#"href="/app/projects?sort=lead""#), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects?sort=tasks""#),
+            "{html}"
+        );
+        // The default sort leaves no `sort=` behind.
+        assert!(html.contains(r#"href="/app/projects""#), "{html}");
+        assert!(html.contains(r#"src="/app/people/abc/avatar""#), "{html}");
+        assert!(html.contains(">AL<") && !html.contains(">NS<"), "{html}");
     }
 
     #[test]
