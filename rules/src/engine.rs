@@ -982,12 +982,36 @@ pub fn blocking_violations(file: &SourceFile) -> Vec<Violation> {
 /// gate did not run.
 #[must_use]
 pub fn blocking_violations_without_checkout(file: &SourceFile) -> Vec<Violation> {
+    blocking_violations_with_expansion(file, file)
+}
+
+/// Validate a Draft against authored formatting and its expanded meaning.
+#[must_use]
+pub fn blocking_violations_with_expansion(
+    authored: &SourceFile,
+    expanded: &SourceFile,
+) -> Vec<Violation> {
     navigator_default_rules()
         .iter()
         .filter(|rule| !CHECKOUT_ONLY_RULE_CODES.contains(&rule.code()))
-        .flat_map(|rule| rule.lint(file))
+        .flat_map(|rule| rule.lint(source_for_rule(rule.code(), authored, expanded)))
         .filter(|violation| crate::severity_for_code(violation.code) == crate::Severity::Error)
         .collect()
+}
+
+/// Formatting findings point to authored text. Notation rules check the
+/// questionnaire and body after Clause composition.
+#[must_use]
+pub fn source_for_rule<'a>(
+    code: &str,
+    authored: &'a SourceFile,
+    expanded: &'a SourceFile,
+) -> &'a SourceFile {
+    if code.starts_with('M') || matches!(code, "S101" | "S102" | "S106") {
+        authored
+    } else {
+        expanded
+    }
 }
 
 fn lint_source_classified_with_codes(file: &SourceFile, valid_codes: &[String]) -> Vec<Violation> {

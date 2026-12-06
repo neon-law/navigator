@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use cloud::forge::ForgeService as _;
 use cloud::StorageService;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -34,6 +35,8 @@ pub const REPOSITORY: &str = "library";
 
 /// The library's root manifest.
 pub const MANIFEST_FILE: &str = "library.yaml";
+
+const CLAUSES_FILE: &str = "clauses/library.yaml";
 
 /// `library.yaml`. Closed: an unknown key is refused, so a misspelt
 /// `retainer` cannot silently leave the Firm on the shared default.
@@ -129,6 +132,73 @@ fn manifest_of(tree: &[(String, Vec<u8>)]) -> Result<Manifest, FirmLibraryError>
     parse_manifest(raw)
 }
 
+fn clauses_of(
+    tree: &[(String, Vec<u8>)],
+) -> Result<Vec<rules::clauses::LibraryClause>, FirmLibraryError> {
+    let Some((_, bytes)) = tree.iter().find(|(path, _)| path == CLAUSES_FILE) else {
+        return Ok(Vec::new());
+    };
+    let raw = std::str::from_utf8(bytes).map_err(|_| {
+        TemplateSourceError::Composition("Firm Clause library must be UTF-8".into())
+    })?;
+    Ok(rules::clauses::parse_library(raw).map_err(TemplateSourceError::Composition)?)
+}
+
+pub(crate) async fn clauses_from_repo(
+    application_store: &ApplicationStore,
+    repo: &repos::RepoStore,
+    firm_id: Uuid,
+) -> Result<Option<Vec<rules::clauses::LibraryClause>>, FirmLibraryError> {
+    let slug = firm_slug(application_store, firm_id).await?;
+    snapshot(repo, &slug)
+        .await?
+        .map(|snapshot| clauses_of(&snapshot.tree))
+        .transpose()
+}
+
+pub(crate) async fn clauses_from_forgejo(
+    application_store: &ApplicationStore,
+    firm_id: Uuid,
+) -> Result<Vec<rules::clauses::LibraryClause>, TemplateSourceError> {
+    if std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV).is_err()
+        || std::env::var(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR).is_err()
+    {
+        return Ok(Vec::new());
+    }
+    let forge = crate::project_surfaces::forgejo_for_firm_from_projection(
+        application_store,
+        Some(firm_id),
+        |key| std::env::var(key).ok(),
+    )
+    .await
+    .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
+    let repo = forge
+        .lookup(REPOSITORY, false)
+        .await
+        .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
+    let Some(repo) = repo else {
+        return Ok(Vec::new());
+    };
+    if !forge.verify_repository_url(REPOSITORY, &repo.url) {
+        return Err(TemplateSourceError::PublicationUnavailable);
+    }
+    let Some(head) = forge
+        .head_commit_sha(REPOSITORY)
+        .await
+        .map_err(|_| TemplateSourceError::PublicationUnavailable)?
+    else {
+        return Ok(Vec::new());
+    };
+    let source = forge
+        .read_file_at(REPOSITORY, CLAUSES_FILE, Some(&head))
+        .await
+        .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
+    source.as_deref().map_or_else(
+        || Ok(Vec::new()),
+        |source| rules::clauses::parse_library(source).map_err(TemplateSourceError::Composition),
+    )
+}
+
 /// Every Draft code directly under the blueprint directory.
 fn draft_codes(tree: &[(String, Vec<u8>)]) -> Vec<String> {
     let mut codes: Vec<String> = tree
@@ -192,16 +262,18 @@ pub async fn sync(
         return Ok(None);
     };
     let manifest = manifest_of(&snapshot.tree)?;
+    let clauses = clauses_of(&snapshot.tree)?;
     let mut templates = Vec::new();
     for code in draft_codes(&snapshot.tree) {
         let contents = crate::template_source::selected_blueprint(snapshot.tree.clone(), &code)?;
-        let persisted = crate::template_source::persist_contents_in(
+        let persisted = crate::template_source::persist_with_clauses(
             application_store,
             storage,
             Scope::Firm(firm_id),
             &code,
             contents,
             snapshot.commit_sha.clone(),
+            &clauses,
         )
         .await?;
         templates.push(persisted.template);
@@ -257,19 +329,21 @@ pub async fn persist_draft(
     let Some(snapshot) = snapshot(repo, &slug).await? else {
         return Ok(None);
     };
+    let clauses = clauses_of(&snapshot.tree)?;
     let contents = match crate::template_source::selected_blueprint(snapshot.tree, code) {
         Ok(contents) => contents,
         Err(TemplateSourceError::TemplateNotFound { .. }) => return Ok(None),
         Err(other) => return Err(other.into()),
     };
     Ok(Some(
-        crate::template_source::persist_contents_in(
+        crate::template_source::persist_with_clauses(
             application_store,
             storage,
             Scope::Firm(firm_id),
             code,
             contents,
             snapshot.commit_sha,
+            &clauses,
         )
         .await?,
     ))

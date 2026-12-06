@@ -35,6 +35,7 @@ fn rendered_answers(
 fn render_validation_gate(
     file: &std::path::Path,
     contents: &str,
+    composed: Option<&str>,
     preview: bool,
 ) -> Option<ExitCode> {
     // Gate on validation: render only when there are no blocking
@@ -46,10 +47,15 @@ fn render_validation_gate(
         path: file.to_path_buf(),
         contents: contents.to_string(),
     };
+    let expanded = composed.map(|contents| rules::SourceFile {
+        path: source.path.clone(),
+        contents: contents.to_string(),
+    });
+    let expanded = expanded.as_ref().unwrap_or(&source);
     let violations: Vec<rules::Violation> =
         rules::navigator_classified_rules_with_codes(&source, &[])
             .iter()
-            .flat_map(|r| r.lint(&source))
+            .flat_map(|r| r.lint(rules::source_for_rule(r.code(), &source, expanded)))
             .collect();
     // A preview exists to show a draft before it is final, so the one rule
     // that refuses a draft for being a draft, N131 (drafting markers), is
@@ -165,9 +171,18 @@ fn run_render_with_sources(
         }
     };
 
-    if let Some(code) = render_validation_gate(file, &contents, preview) {
+    let composed = match projects::firm_workspace::compose_project_draft(file, &contents) {
+        Ok(composed) => composed,
+        Err(error) => {
+            eprintln!("navigator: could not compose the Firm Clauses: {error:#}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if let Some(code) = render_validation_gate(file, &contents, composed.as_deref(), preview) {
         return code;
     }
+    let contents = composed.unwrap_or(contents);
 
     // Resolve the render frame from the document itself: the template's
     // own `output:` override first, else the default `Kind::default_output`
