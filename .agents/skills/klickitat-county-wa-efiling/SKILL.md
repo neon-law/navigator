@@ -1,9 +1,9 @@
 ---
 name: klickitat-county-wa-efiling
 description: >
-  File in Klickitat County Superior Court, Washington: the clerk (Renea Campbell, County Clerk), the filing route
-  (TrueFiling), and whether a remote appearance is allowed. Use when a Klickitat County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Klickitat County matter.
+  File in Klickitat County Superior Court, Washington: the county clerk, the filing route (TrueFiling), and whether a
+  remote appearance is allowed. Use when a Klickitat County superior-court paper is ready, a deadline depends on that
+  court, or the lawyer asks where to file a Klickitat County matter.
 ---
 
 # File in Klickitat County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Klickitat County Superior Court.
-- Clerk: Renea Campbell, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 205 S Columbus Ave, Rm 204, Goldendale, WA 98620-9279.
 - Directory website: <http://klickitatcounty.org/186/County-Clerk>
 - Filing route: TrueFiling. The survey treats use as likely optional.

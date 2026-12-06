@@ -1,9 +1,9 @@
 ---
 name: grant-county-wa-efiling
 description: >
-  File in Grant County Superior Court, Washington: the clerk (Kimberly A Allen, County Clerk), the filing route
-  (Laserfiche portal), and whether a remote appearance is allowed. Use when a Grant County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Grant County matter.
+  File in Grant County Superior Court, Washington: the county clerk, the filing route (Laserfiche portal), and whether a
+  remote appearance is allowed. Use when a Grant County superior-court paper is ready, a deadline depends on that court,
+  or the lawyer asks where to file a Grant County matter.
 ---
 
 # File in Grant County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Grant County Superior Court.
-- Clerk: Kimberly A Allen, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: Law & Justice Building, 35 C St NW Rm 218, Ephrata, WA 98823-1685.
 - Directory website: <https://www.grantcountywa.gov/302/Clerk>
 - Filing route: Laserfiche portal. The survey says fees are confirmed by phone with the clerk. Read

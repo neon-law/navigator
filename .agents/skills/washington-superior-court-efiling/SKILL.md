@@ -6,8 +6,8 @@ description: >
   single e-filing system: eFileWA (AOC/Tyler) covers about a dozen counties, TrueFiling another handful, and King,
   Pierce, Clark, Thurston and others run their own. Use when a matter lands in a Washington county with no filing skill
   yet, when deciding which e-filing account to register, or when asked "can we e-file in <county>". Per-court steps live
-  in the court's own skill (`clark-county-wa-efiling`, `benton-county-wa-efiling`); records are
-  `washington-court-records`.
+  in the court's own skill (`clark-county-wa-efiling`, `benton-county-wa-efiling`); records are `washington-court-
+  records`.
 ---
 
 # Washington superior-court e-filing: which system, county by county

@@ -1,10 +1,9 @@
 ---
 name: whatcom-county-wa-efiling
 description: >
-  File in Whatcom County Superior Court, Washington: the clerk (Raylene King, County Clerk), the filing route (e-filing
-  for civil and probate since 2024-04-22), and whether a remote appearance is allowed. Use when a Whatcom County
-  superior-court paper is ready, a deadline depends on that court, or the lawyer asks where to file a Whatcom County
-  matter.
+  File in Whatcom County Superior Court, Washington: the county clerk, the filing route (e-filing for civil and probate
+  since 2024-04-22), and whether a remote appearance is allowed. Use when a Whatcom County superior-court paper is
+  ready, a deadline depends on that court, or the lawyer asks where to file a Whatcom County matter.
 ---
 
 # File in Whatcom County Superior Court
@@ -16,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Whatcom County Superior Court.
-- Clerk: Raylene King, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 311 Grand Ave, Ste 301, Bellingham, WA 98225-4038.
 - Directory website: <http://www.co.whatcom.wa.us/1944/Superior-Court-Clerk>
 - Filing route: e-filing for civil and probate since 2024-04-22. Other case types stay on paper: in

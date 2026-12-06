@@ -1,9 +1,9 @@
 ---
 name: walla-walla-county-wa-efiling
 description: >
-  File in Walla Walla County Superior Court, Washington: the clerk (Kathy A Martin, County Clerk), the filing route
-  (unconfirmed), and whether a remote appearance is allowed. Use when a Walla Walla County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Walla Walla County matter.
+  File in Walla Walla County Superior Court, Washington: the county clerk, the filing route (unconfirmed), and whether a
+  remote appearance is allowed. Use when a Walla Walla County superior-court paper is ready, a deadline depends on that
+  court, or the lawyer asks where to file a Walla Walla County matter.
 ---
 
 # File in Walla Walla County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Walla Walla County Superior Court.
-- Clerk: Kathy A Martin, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 315 W Main St, Walla Walla, WA 99362-2864.
 - Directory website: <https://www.co.walla-walla.wa.us/government/clerk/index.php>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which

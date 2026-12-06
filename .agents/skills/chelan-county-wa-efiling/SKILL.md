@@ -1,9 +1,9 @@
 ---
 name: chelan-county-wa-efiling
 description: >
-  File in Chelan County Superior Court, Washington: the clerk (Martin D Young, County Clerk), the filing route
-  (TrueFiling, optional), and whether a remote appearance is allowed. Use when a Chelan County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Chelan County matter.
+  File in Chelan County Superior Court, Washington: the county clerk, the filing route (TrueFiling, optional), and
+  whether a remote appearance is allowed. Use when a Chelan County superior-court paper is ready, a deadline depends on
+  that court, or the lawyer asks where to file a Chelan County matter.
 ---
 
 # File in Chelan County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Chelan County Superior Court.
-- Clerk: Martin D Young, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 350 Orondo Ave, Wenatchee, WA 98801-2876.
 - Directory website: <http://www.co.chelan.wa.us/clerk>
 - Filing route: TrueFiling, optional. The survey does not say the portal serves parties.

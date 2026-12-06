@@ -1,9 +1,9 @@
 ---
 name: mason-county-wa-efiling
 description: >
-  File in Mason County Superior Court, Washington: the clerk (Charles G Rhodes, County Clerk), the filing route
-  (unconfirmed), and whether a remote appearance is allowed. Use when a Mason County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Mason County matter.
+  File in Mason County Superior Court, Washington: the county clerk, the filing route (unconfirmed), and whether a
+  remote appearance is allowed. Use when a Mason County superior-court paper is ready, a deadline depends on that court,
+  or the lawyer asks where to file a Mason County matter.
 ---
 
 # File in Mason County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Mason County Superior Court.
-- Clerk: Charles G Rhodes, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 419 N 4th St, Fl 2, Shelton, WA 98584-3419.
 - Directory website: <https://masoncountywa.gov/clerk/>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which

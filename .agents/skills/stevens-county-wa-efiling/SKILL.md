@@ -1,9 +1,9 @@
 ---
 name: stevens-county-wa-efiling
 description: >
-  File in Stevens County Superior Court, Washington: the clerk (Michelle M Gagnon-Enright, County Clerk), the filing
-  route (eFileWA (unconfirmed)), and whether a remote appearance is allowed. Use when a Stevens County superior-court
-  paper is ready, a deadline depends on that court, or the lawyer asks where to file a Stevens County matter.
+  File in Stevens County Superior Court, Washington: the county clerk, the filing route (eFileWA (unconfirmed)), and
+  whether a remote appearance is allowed. Use when a Stevens County superior-court paper is ready, a deadline depends on
+  that court, or the lawyer asks where to file a Stevens County matter.
 ---
 
 # File in Stevens County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Stevens County Superior Court.
-- Clerk: Michelle M Gagnon-Enright, County Clerk. Read the current counter, hours, phone, and email
-  on the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 215 S Oak St, Rm 206, Colville, WA 99114-2862.
 - Directory website: <https://stevenscountywa.municipalcms.com/pview.aspx?id=20838&catid=25>
 - Filing route: eFileWA (unconfirmed). A mandate dated 2027-01-01 was unconfirmed in the survey.

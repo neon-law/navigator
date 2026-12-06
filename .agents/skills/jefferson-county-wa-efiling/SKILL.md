@@ -1,9 +1,9 @@
 ---
 name: jefferson-county-wa-efiling
 description: >
-  File in Jefferson County Superior Court, Washington: the clerk (Amanda L Hamilton, County Clerk), the filing route
-  (LiquidFiles upload), and whether a remote appearance is allowed. Use when a Jefferson County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Jefferson County matter.
+  File in Jefferson County Superior Court, Washington: the county clerk, the filing route (LiquidFiles upload), and
+  whether a remote appearance is allowed. Use when a Jefferson County superior-court paper is ready, a deadline depends
+  on that court, or the lawyer asks where to file a Jefferson County matter.
 ---
 
 # File in Jefferson County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Jefferson County Superior Court.
-- Clerk: Amanda L Hamilton, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 1820 Jefferson St, Port Townsend, WA 98368-6951.
 - Directory website: <http://www.co.jefferson.wa.us/161/Clerk>
 - Filing route: LiquidFiles upload. Optional under the court's local rule, per the survey.

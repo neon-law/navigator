@@ -1,9 +1,9 @@
 ---
 name: whitman-county-wa-efiling
 description: >
-  File in Whitman County Superior Court, Washington: the clerk (Jill Whelchel, County Clerk), the filing route
-  (eFileWA), and whether a remote appearance is allowed. Use when a Whitman County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Whitman County matter.
+  File in Whitman County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
+  appearance is allowed. Use when a Whitman County superior-court paper is ready, a deadline depends on that court, or
+  the lawyer asks where to file a Whitman County matter.
 ---
 
 # File in Whitman County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Whitman County Superior Court.
-- Clerk: Jill Whelchel, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 400 N Main St Ste 235, Colfax, WA 99111-2031.
 - Directory website: <http://www.whitmancounty.org/214/Clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.

@@ -1,9 +1,9 @@
 ---
 name: thurston-county-wa-efiling
 description: >
-  File in Thurston County Superior Court, Washington: the clerk (Linda Myhre Enlow, County Clerk), the filing route
-  (clerk's own portal), and whether a remote appearance is allowed. Use when a Thurston County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Thurston County matter.
+  File in Thurston County Superior Court, Washington: the county clerk, the filing route (clerk's own portal), and
+  whether a remote appearance is allowed. Use when a Thurston County superior-court paper is ready, a deadline depends
+  on that court, or the lawyer asks where to file a Thurston County matter.
 ---
 
 # File in Thurston County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Thurston County Superior Court.
-- Clerk: Linda Myhre Enlow, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 2000 Lakeridge Drive SW, Bldg 2, Olympia, WA 98502-6001.
 - Directory website: <https://www.co.thurston.wa.us/clerk/>
 - Filing route: clerk's own portal. Whether attorneys must use it was unconfirmed in the survey.

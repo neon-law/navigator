@@ -1,9 +1,9 @@
 ---
 name: cowlitz-county-wa-efiling
 description: >
-  File in Cowlitz County Superior Court, Washington: the clerk (Staci L Myklebust, County Clerk), the filing route (no
-  superior-court portal found), and whether a remote appearance is allowed. Use when a Cowlitz County superior-court
-  paper is ready, a deadline depends on that court, or the lawyer asks where to file a Cowlitz County matter.
+  File in Cowlitz County Superior Court, Washington: the county clerk, the filing route (no superior-court portal
+  found), and whether a remote appearance is allowed. Use when a Cowlitz County superior-court paper is ready, a
+  deadline depends on that court, or the lawyer asks where to file a Cowlitz County matter.
 ---
 
 # File in Cowlitz County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Cowlitz County Superior Court.
-- Clerk: Staci L Myklebust, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 312 SW 1st Ave, Rm 233, Kelso, WA 98626-1724.
 - Directory website: <https://www.co.cowlitz.wa.us/clerk/>
 - Filing route: no superior-court portal found. File on paper with the superior-court clerk.

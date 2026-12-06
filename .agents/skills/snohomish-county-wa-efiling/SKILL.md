@@ -1,9 +1,9 @@
 ---
 name: snohomish-county-wa-efiling
 description: >
-  File in Snohomish County Superior Court, Washington: the clerk (Heidi Percy, County Clerk), the filing route
-  (eFileWA), and whether a remote appearance is allowed. Use when a Snohomish County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Snohomish County matter.
+  File in Snohomish County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a
+  remote appearance is allowed. Use when a Snohomish County superior-court paper is ready, a deadline depends on that
+  court, or the lawyer asks where to file a Snohomish County matter.
 ---
 
 # File in Snohomish County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Snohomish County Superior Court.
-- Clerk: Heidi Percy, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 3000 Rockefeller Ave, Mission Bldg, Fl 2, MS 605, Everett, WA 98201-4046.
 - Directory website: <http://www.snohomishcountywa.gov/177/Superior-Court-Clerk>
 - Filing route: eFileWA. Mandatory for attorneys under SCLGR 30. The survey says the portal can

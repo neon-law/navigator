@@ -1,9 +1,9 @@
 ---
 name: okanogan-county-wa-efiling
 description: >
-  File in Okanogan County Superior Court, Washington: the clerk (Susan Speiker, County Clerk), the filing route
-  (eFileWA), and whether a remote appearance is allowed. Use when an Okanogan County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file an Okanogan County matter.
+  File in Okanogan County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
+  appearance is allowed. Use when an Okanogan County superior-court paper is ready, a deadline depends on that court, or
+  the lawyer asks where to file an Okanogan County matter.
 ---
 
 # File in Okanogan County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Okanogan County Superior Court.
-- Clerk: Susan Speiker, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 149 3rd Ave N, Okanogan, WA 98840.
 - Directory website: <https://www.okanogancounty.org/Clerk/>
 - Filing route: eFileWA. The survey does not say attorneys must use it.

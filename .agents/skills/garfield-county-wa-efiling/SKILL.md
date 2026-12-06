@@ -1,10 +1,9 @@
 ---
 name: garfield-county-wa-efiling
 description: >
-  File in Garfield County Superior Court, Washington: the clerk (Marie M Gormsen, County Clerk), the filing route (none
-  published (joint local rule with Asotin)), and whether a remote appearance is allowed. Use when a Garfield County
-  superior-court paper is ready, a deadline depends on that court, or the lawyer asks where to file a Garfield County
-  matter.
+  File in Garfield County Superior Court, Washington: the county clerk, the filing route (none published (joint local
+  rule with Asotin)), and whether a remote appearance is allowed. Use when a Garfield County superior-court paper is
+  ready, a deadline depends on that court, or the lawyer asks where to file a Garfield County matter.
 ---
 
 # File in Garfield County Superior Court
@@ -16,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Garfield County Superior Court.
-- Clerk: Marie M Gormsen, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 789 Main St, Pomeroy, WA 99347.
 - Clerk page: the clerk block lists no separate website. Start at the superior court page in the
   Court Directory and confirm the filing counter.

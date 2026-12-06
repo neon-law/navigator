@@ -1,10 +1,9 @@
 ---
 name: asotin-county-wa-efiling
 description: >
-  File in Asotin County Superior Court, Washington: the clerk (McKenzie A Campbell, County Clerk), the filing route
-  (none published (joint local rule with Garfield)), and whether a remote appearance is allowed. Use when an Asotin
-  County superior-court paper is ready, a deadline depends on that court, or the lawyer asks where to file an Asotin
-  County matter.
+  File in Asotin County Superior Court, Washington: the county clerk, the filing route (none published (joint local rule
+  with Garfield)), and whether a remote appearance is allowed. Use when an Asotin County superior-court paper is ready,
+  a deadline depends on that court, or the lawyer asks where to file an Asotin County matter.
 ---
 
 # File in Asotin County Superior Court
@@ -16,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Asotin County Superior Court.
-- Clerk: McKenzie A Campbell, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: County Courthouse, 135 2nd St, Asotin, WA 99402.
 - Directory website: <https://www.co.asotin.wa.us/170/County-Clerk>
 - Filing route: none published (joint local rule with Garfield). File on paper with the clerk.

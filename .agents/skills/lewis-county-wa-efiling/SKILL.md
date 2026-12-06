@@ -1,9 +1,9 @@
 ---
 name: lewis-county-wa-efiling
 description: >
-  File in Lewis County Superior Court, Washington: the clerk (Scott A Tinney, County Clerk), the filing route (eFileWA),
-  and whether a remote appearance is allowed. Use when a Lewis County superior-court paper is ready, a deadline depends
-  on that court, or the lawyer asks where to file a Lewis County matter.
+  File in Lewis County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
+  appearance is allowed. Use when a Lewis County superior-court paper is ready, a deadline depends on that court, or the
+  lawyer asks where to file a Lewis County matter.
 ---
 
 # File in Lewis County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Lewis County Superior Court.
-- Clerk: Scott A Tinney, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: Law and Justice Center, 345 W Main St, Chehalis, WA 98532-4802.
 - Directory website: <http://lewiscountywa.gov/clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.

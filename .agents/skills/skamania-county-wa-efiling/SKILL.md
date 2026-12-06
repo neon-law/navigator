@@ -1,9 +1,9 @@
 ---
 name: skamania-county-wa-efiling
 description: >
-  File in Skamania County Superior Court, Washington: the clerk (Grace D Cross, County Clerk), the filing route
-  (TrueFiling (unconfirmed)), and whether a remote appearance is allowed. Use when a Skamania County superior-court
-  paper is ready, a deadline depends on that court, or the lawyer asks where to file a Skamania County matter.
+  File in Skamania County Superior Court, Washington: the county clerk, the filing route (TrueFiling (unconfirmed)), and
+  whether a remote appearance is allowed. Use when a Skamania County superior-court paper is ready, a deadline depends
+  on that court, or the lawyer asks where to file a Skamania County matter.
 ---
 
 # File in Skamania County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Skamania County Superior Court.
-- Clerk: Grace D Cross, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 240 Vancouver Ave, Stevenson, WA 98648-6447.
 - Directory website: <https://www.skamaniacounty.org/departments-offices/county-clerk>
 - Filing route: TrueFiling (unconfirmed). Confirm the portal on the clerk's page before relying on

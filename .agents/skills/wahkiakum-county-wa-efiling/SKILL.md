@@ -1,9 +1,9 @@
 ---
 name: wahkiakum-county-wa-efiling
 description: >
-  File in Wahkiakum County Superior Court, Washington: the clerk (Jess Reddon, Clerk), the filing route (unconfirmed),
-  and whether a remote appearance is allowed. Use when a Wahkiakum County superior-court paper is ready, a deadline
-  depends on that court, or the lawyer asks where to file a Wahkiakum County matter.
+  File in Wahkiakum County Superior Court, Washington: the county clerk, the filing route (unconfirmed), and whether a
+  remote appearance is allowed. Use when a Wahkiakum County superior-court paper is ready, a deadline depends on that
+  court, or the lawyer asks where to file a Wahkiakum County matter.
 ---
 
 # File in Wahkiakum County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Wahkiakum County Superior Court.
-- Clerk: Jess Reddon, Clerk. Read the current counter, hours, phone, and email on the clerk's page
-  the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 64 Main St, Cathlamet, WA 98612.
 - Directory website: <https://www.co.wahkiakum.wa.us/312/Superior-Court-Clerks-Office>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which

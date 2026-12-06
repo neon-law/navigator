@@ -1,9 +1,9 @@
 ---
 name: kittitas-county-wa-efiling
 description: >
-  File in Kittitas County Superior Court, Washington: the clerk (Karen Bowen, County Clerk), the filing route (county
-  registration portal), and whether a remote appearance is allowed. Use when a Kittitas County superior-court paper is
-  ready, a deadline depends on that court, or the lawyer asks where to file a Kittitas County matter.
+  File in Kittitas County Superior Court, Washington: the county clerk, the filing route (county registration portal),
+  and whether a remote appearance is allowed. Use when a Kittitas County superior-court paper is ready, a deadline
+  depends on that court, or the lawyer asks where to file a Kittitas County matter.
 ---
 
 # File in Kittitas County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Kittitas County Superior Court.
-- Clerk: Karen Bowen, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 205 W 5th Ave, Ste 210, Ellensburg, WA 98926-2887.
 - Directory website: <https://www.co.kittitas.wa.us/clerk/>
 - Filing route: county registration portal. The survey says use is not required.

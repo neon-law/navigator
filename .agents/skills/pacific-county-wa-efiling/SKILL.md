@@ -1,9 +1,9 @@
 ---
 name: pacific-county-wa-efiling
 description: >
-  File in Pacific County Superior Court, Washington: the clerk (Emma Rose, County Clerk), the filing route (eFileWA),
-  and whether a remote appearance is allowed. Use when a Pacific County superior-court paper is ready, a deadline
-  depends on that court, or the lawyer asks where to file a Pacific County matter.
+  File in Pacific County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
+  appearance is allowed. Use when a Pacific County superior-court paper is ready, a deadline depends on that court, or
+  the lawyer asks where to file a Pacific County matter.
 ---
 
 # File in Pacific County Superior Court
@@ -15,9 +15,9 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Pacific County Superior Court.
-- Clerk: Emma Rose, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
-- Office: 300 Memorial Dr, South Bend, WA 98586.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
+- Office: 300 Memorial Drive, Pacific County, WA 98586.
 - Directory website: <https://www.co.pacific.wa.us/courts/clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
 - Portal: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>

@@ -50,8 +50,8 @@ different court.
 ### Adams County
 
 - Court: Adams County Superior Court.
-- Clerk: Katie Sloan, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 210 W Broadway Ave, Ritzville, WA 99169-1860.
 - Directory website: <http://www.co.adams.wa.us/departments/superior_court/superior_court_clerk.php>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
@@ -67,8 +67,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Asotin County
 
 - Court: Asotin County Superior Court.
-- Clerk: McKenzie A Campbell, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: County Courthouse, 135 2nd St, Asotin, WA 99402.
 - Directory website: <https://www.co.asotin.wa.us/170/County-Clerk>
 - Filing route: none published (joint local rule with Garfield). File on paper with the clerk.
@@ -83,10 +83,10 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Benton County
 
 - Court: Benton County Superior Court.
-- Clerk: Josie Delvin, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
-- Office: Prosser Courthouse, 620 Market St, Prosser, WA 99350; Benton County Justice Center, 7122 W
-  Okanogan Pl, Ste A210, Kennewick, WA 99336-2359.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
+- Office: 620 Market St, Benton County, WA 99350; Benton County Justice Center, 7122 W Okanogan Pl,
+  Ste A210, Kennewick, WA 99336-2359.
 - Directory website: <https://www.co.benton.wa.us/pview.aspx?id=703&catid=47>
 - Filing route: TrueFiling, optional. Paper, mail, and the counter remain open. A Franklin County
   case uses eFileWA.
@@ -102,8 +102,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Chelan County
 
 - Court: Chelan County Superior Court.
-- Clerk: Martin D Young, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 350 Orondo Ave, Wenatchee, WA 98801-2876.
 - Directory website: <http://www.co.chelan.wa.us/clerk>
 - Filing route: TrueFiling, optional. The survey does not say the portal serves parties.
@@ -119,8 +119,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Clallam County
 
 - Court: Clallam County Superior Court.
-- Clerk: Nikki Botnen, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 223 E 4th St, Ste 9, Port Angeles, WA 98362-3015.
 - Directory website: <https://www.ClallamCountyWA.gov>
 - Filing route: eFileWA. The survey says use is not required.
@@ -136,8 +136,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Clark County
 
 - Court: Clark County Superior Court.
-- Clerk: Scott G Weber, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 1200 Franklin St, Vancouver, WA 98666-5000.
 - Directory website: <https://www.clark.wa.gov/courts/clerk>
 - Filing route: Serv-U, optional. Registration is a form to the clerk and takes weeks. Follow the
@@ -154,9 +154,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Columbia County
 
 - Court: Columbia County Superior Court.
-- Clerk: Kriston Chapman, County Clerk, as printed in the Court Directory. The clerks' association
-  directory prints Krissy Chapman. Confirm the name on the clerk's page. Read the current counter, hours, phone, and
-  email on the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 341 E Main St, Ste 2, Dayton, WA 99328-1361.
 - Directory website: <https://www.columbiaco.com/index.aspx?nid=76>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which
@@ -172,8 +171,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Cowlitz County
 
 - Court: Cowlitz County Superior Court.
-- Clerk: Staci L Myklebust, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 312 SW 1st Ave, Rm 233, Kelso, WA 98626-1724.
 - Directory website: <https://www.co.cowlitz.wa.us/clerk/>
 - Filing route: no superior-court portal found. File on paper with the superior-court clerk.
@@ -190,8 +189,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Douglas County
 
 - Court: Douglas County Superior Court.
-- Clerk: Jenn Biggar, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 203 S Rainier, Waterville, WA 98858-0516.
 - Directory website: <https://www.douglascountywa.net/266/Clerk-of-Superior-Court>
 - Filing route: TrueFiling. The survey does not say whether attorneys must use it.
@@ -207,8 +206,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Ferry County
 
 - Court: Ferry County Superior Court.
-- Clerk: Melanie Breezee, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 350 E Delaware Ave, Ste 4, Republic, WA 99166-9747.
 - Clerk page: the Court Directory's website line for this clerk is a Stevens County host. Confirm
   the Ferry County clerk's page in the directory before filing.
@@ -224,8 +223,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Franklin County
 
 - Court: Franklin County Superior Court.
-- Clerk: Michael J Killian, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 1016 N 4th Ave, Ste 306, Pasco, WA 99301-3706.
 - Directory website: <https://www.co.franklin.wa.us/clerk/>
 - Filing route: eFileWA. Benton and Franklin share a bench and have separate clerks. A Franklin
@@ -242,8 +241,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Garfield County
 
 - Court: Garfield County Superior Court.
-- Clerk: Marie M Gormsen, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 789 Main St, Pomeroy, WA 99347.
 - Clerk page: the clerk block lists no separate website. Start at the superior court page in the
   Court Directory and confirm the filing counter.
@@ -259,8 +258,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Grant County
 
 - Court: Grant County Superior Court.
-- Clerk: Kimberly A Allen, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: Law & Justice Building, 35 C St NW Rm 218, Ephrata, WA 98823-1685.
 - Directory website: <https://www.grantcountywa.gov/302/Clerk>
 - Filing route: Laserfiche portal. The survey says fees are confirmed by phone with the clerk. Read
@@ -276,8 +275,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Grays Harbor County
 
 - Court: Grays Harbor County Superior Court.
-- Clerk: Kym R Foster, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 102 W Broadway Ave, Rm 203, Montesano, WA 98563-3621.
 - Directory website: <http://www.co.grays-harbor.wa.us/government/clerk/index.php>
 - Filing route: eFileWA. Mandatory for attorneys from 2026-09-01, per the survey.
@@ -293,8 +292,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Island County
 
 - Court: Island County Superior Court.
-- Clerk: Michelle Schisler, Interim County Clerk. Read the current counter, hours, phone, and email
-  on the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 101 NE 6th St, Fl 1, Coupeville, WA 98239.
 - Directory website: <https://www.islandcountywa.gov/Clerk/Pages/Home.aspx>
 - Filing route: email a PDF. The survey says this route is optional and does not serve parties.
@@ -309,8 +308,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Jefferson County
 
 - Court: Jefferson County Superior Court.
-- Clerk: Amanda L Hamilton, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 1820 Jefferson St, Port Townsend, WA 98368-6951.
 - Directory website: <http://www.co.jefferson.wa.us/161/Clerk>
 - Filing route: LiquidFiles upload. Optional under the court's local rule, per the survey.
@@ -326,8 +325,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### King County
 
 - Court: King County Superior Court.
-- Clerk: Catherine Cornwall, Director and Superior Court Clerk. Read the current counter, hours,
-  phone, and email on the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 516 3rd Ave, Rm E609, Seattle, WA 98104-2363.
 - Directory website: <https://www.kingcounty.gov/courts/clerk.aspx>
 - Filing route: Clerk's eFiling (KC Script). Attorneys must e-file and e-serve unless King County
@@ -345,8 +344,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Kitsap County
 
 - Court: Kitsap County Superior Court.
-- Clerk: David T Lewis III, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 614 Division St, MS 34, Port Orchard, WA 98366-4692.
 - Directory website: <https://www.kitsapgov.com/clerk/Pages/default.aspx>
 - Filing route: eFileWA. Whether attorneys must use it was unconfirmed in the survey.
@@ -362,8 +361,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Kittitas County
 
 - Court: Kittitas County Superior Court.
-- Clerk: Karen Bowen, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 205 W 5th Ave, Ste 210, Ellensburg, WA 98926-2887.
 - Directory website: <https://www.co.kittitas.wa.us/clerk/>
 - Filing route: county registration portal. The survey says use is not required.
@@ -378,8 +377,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Klickitat County
 
 - Court: Klickitat County Superior Court.
-- Clerk: Renea Campbell, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 205 S Columbus Ave, Rm 204, Goldendale, WA 98620-9279.
 - Directory website: <http://klickitatcounty.org/186/County-Clerk>
 - Filing route: TrueFiling. The survey treats use as likely optional.
@@ -395,8 +394,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Lewis County
 
 - Court: Lewis County Superior Court.
-- Clerk: Scott A Tinney, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: Law and Justice Center, 345 W Main St, Chehalis, WA 98532-4802.
 - Directory website: <http://lewiscountywa.gov/clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
@@ -412,8 +411,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Lincoln County
 
 - Court: Lincoln County Superior Court.
-- Clerk: Traci A Gants, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 450 Logan St, Davenport, WA 99122.
 - Directory website: <https://www.co.lincoln.wa.us/clerk/>
 - Filing route: clerk web form. Optional. The survey says approval takes about a day, and the form
@@ -429,8 +428,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Mason County
 
 - Court: Mason County Superior Court.
-- Clerk: Charles G Rhodes, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 419 N 4th St, Fl 2, Shelton, WA 98584-3419.
 - Directory website: <https://masoncountywa.gov/clerk/>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which
@@ -446,8 +445,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Okanogan County
 
 - Court: Okanogan County Superior Court.
-- Clerk: Susan Speiker, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 149 3rd Ave N, Okanogan, WA 98840.
 - Directory website: <https://www.okanogancounty.org/Clerk/>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
@@ -463,9 +462,9 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Pacific County
 
 - Court: Pacific County Superior Court.
-- Clerk: Emma Rose, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
-- Office: 300 Memorial Dr, South Bend, WA 98586.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
+- Office: 300 Memorial Drive, Pacific County, WA 98586.
 - Directory website: <https://www.co.pacific.wa.us/courts/clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
 - Portal: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>
@@ -480,8 +479,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Pend Oreille County
 
 - Court: Pend Oreille County Superior Court.
-- Clerk: Tammie Ownbey, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 229 S Garden Ave, Newport, WA 99156.
 - Directory website: <http://pendoreilleco.org/your-government/county-clerk/>
 - Filing route: Box upload. The survey says a free Box account is the route, and the upload does not
@@ -497,8 +496,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Pierce County
 
 - Court: Pierce County Superior Court.
-- Clerk: Ivan Sandoval, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 930 Tacoma Ave S, Rm 110, Tacoma, WA 98402-2177.
 - Directory website: <http://www.co.pierce.wa.us/index.aspx?nid=95>
 - Filing route: LINX. Mandatory for attorneys, with mandatory e-service. Registration is a form and
@@ -514,8 +513,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### San Juan County
 
 - Court: San Juan County Superior Court.
-- Clerk: Lisa Henderson, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 350 Court St, #7, Friday Harbor, WA 98250-7901.
 - Directory website: <http://www.sanjuanco.com/184/County-Clerk>
 - Filing route: eFileWA. The clerk's page says filers must use it, per the survey.
@@ -531,8 +530,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Skagit County
 
 - Court: Skagit County Superior Court.
-- Clerk: Melissa A Beaton, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 205 W Kincaid St, Rm 103, Mount Vernon, WA 98273-4225.
 - Directory website: <http://www.skagitcounty.net/Departments/Clerk/main.htm>
 - Filing route: Granicus eSubmission. The survey does not say attorneys must use it, and the portal
@@ -548,8 +547,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Skamania County
 
 - Court: Skamania County Superior Court.
-- Clerk: Grace D Cross, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 240 Vancouver Ave, Stevenson, WA 98648-6447.
 - Directory website: <https://www.skamaniacounty.org/departments-offices/county-clerk>
 - Filing route: TrueFiling (unconfirmed). Confirm the portal on the clerk's page before relying on
@@ -566,8 +565,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Snohomish County
 
 - Court: Snohomish County Superior Court.
-- Clerk: Heidi Percy, County Clerk. Read the current counter, hours, phone, and email on the clerk's
-  page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 3000 Rockefeller Ave, Mission Bldg, Fl 2, MS 605, Everett, WA 98201-4046.
 - Directory website: <http://www.snohomishcountywa.gov/177/Superior-Court-Clerk>
 - Filing route: eFileWA. Mandatory for attorneys under SCLGR 30. The survey says the portal can
@@ -584,8 +583,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Spokane County
 
 - Court: Spokane County Superior Court.
-- Clerk: Timothy W Fitzgerald, County Clerk. Read the current counter, hours, phone, and email on
-  the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 1116 W Broadway Ave, Rm 300, Spokane, WA 99260-0090.
 - Directory website: <http://www.spokanecounty.org/172/County-Clerk>
 - Filing route: TrueFiling, optional. The survey says the court charges no bundle fee. E-service is
@@ -602,8 +601,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Stevens County
 
 - Court: Stevens County Superior Court.
-- Clerk: Michelle M Gagnon-Enright, County Clerk. Read the current counter, hours, phone, and email
-  on the clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 215 S Oak St, Rm 206, Colville, WA 99114-2862.
 - Directory website: <https://stevenscountywa.municipalcms.com/pview.aspx?id=20838&catid=25>
 - Filing route: eFileWA (unconfirmed). A mandate dated 2027-01-01 was unconfirmed in the survey.
@@ -620,8 +619,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Thurston County
 
 - Court: Thurston County Superior Court.
-- Clerk: Linda Myhre Enlow, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 2000 Lakeridge Drive SW, Bldg 2, Olympia, WA 98502-6001.
 - Directory website: <https://www.co.thurston.wa.us/clerk/>
 - Filing route: clerk's own portal. Whether attorneys must use it was unconfirmed in the survey.
@@ -637,8 +636,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Wahkiakum County
 
 - Court: Wahkiakum County Superior Court.
-- Clerk: Jess Reddon, Clerk. Read the current counter, hours, phone, and email on the clerk's page
-  the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 64 Main St, Cathlamet, WA 98612.
 - Directory website: <https://www.co.wahkiakum.wa.us/312/Superior-Court-Clerks-Office>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which
@@ -654,8 +653,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Walla Walla County
 
 - Court: Walla Walla County Superior Court.
-- Clerk: Kathy A Martin, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 315 W Main St, Walla Walla, WA 99362-2864.
 - Directory website: <https://www.co.walla-walla.wa.us/government/clerk/index.php>
 - Filing route: unconfirmed. The 2026-11-11 survey found no confirmed portal. Ask the clerk which
@@ -671,8 +670,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Whatcom County
 
 - Court: Whatcom County Superior Court.
-- Clerk: Raylene King, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 311 Grand Ave, Ste 301, Bellingham, WA 98225-4038.
 - Directory website: <http://www.co.whatcom.wa.us/1944/Superior-Court-Clerk>
 - Filing route: e-filing for civil and probate since 2024-04-22. Other case types stay on paper: in
@@ -689,8 +688,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Whitman County
 
 - Court: Whitman County Superior Court.
-- Clerk: Jill Whelchel, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 400 N Main St Ste 235, Colfax, WA 99111-2031.
 - Directory website: <http://www.whitmancounty.org/214/Clerk>
 - Filing route: eFileWA. The survey does not say attorneys must use it.
@@ -706,8 +705,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 ### Yakima County
 
 - Court: Yakima County Superior Court.
-- Clerk: Billie Maggard, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 128 N 2nd St, Rm 323, Yakima, WA 98901-2639.
 - Directory website: <https://www.yakimacounty.us/154/Clerk-of-Superior-Court>
 - Filing route: eFileWA. The survey says registration includes Tyler training.

@@ -1,9 +1,9 @@
 ---
 name: grays-harbor-county-wa-efiling
 description: >
-  File in Grays Harbor County Superior Court, Washington: the clerk (Kym R Foster, County Clerk), the filing route
-  (eFileWA), and whether a remote appearance is allowed. Use when a Grays Harbor County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Grays Harbor County matter.
+  File in Grays Harbor County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a
+  remote appearance is allowed. Use when a Grays Harbor County superior-court paper is ready, a deadline depends on that
+  court, or the lawyer asks where to file a Grays Harbor County matter.
 ---
 
 # File in Grays Harbor County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Grays Harbor County Superior Court.
-- Clerk: Kym R Foster, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 102 W Broadway Ave, Rm 203, Montesano, WA 98563-3621.
 - Directory website: <http://www.co.grays-harbor.wa.us/government/clerk/index.php>
 - Filing route: eFileWA. Mandatory for attorneys from 2026-09-01, per the survey.

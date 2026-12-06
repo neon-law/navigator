@@ -1,9 +1,9 @@
 ---
 name: ferry-county-wa-efiling
 description: >
-  File in Ferry County Superior Court, Washington: the clerk (Melanie Breezee, County Clerk), the filing route (no
-  portal found), and whether a remote appearance is allowed. Use when a Ferry County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Ferry County matter.
+  File in Ferry County Superior Court, Washington: the county clerk, the filing route (no portal found), and whether a
+  remote appearance is allowed. Use when a Ferry County superior-court paper is ready, a deadline depends on that court,
+  or the lawyer asks where to file a Ferry County matter.
 ---
 
 # File in Ferry County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Ferry County Superior Court.
-- Clerk: Melanie Breezee, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 350 E Delaware Ave, Ste 4, Republic, WA 99166-9747.
 - Clerk page: the Court Directory's website line for this clerk is a Stevens County host. Confirm
   the Ferry County clerk's page in the directory before filing.

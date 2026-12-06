@@ -1,9 +1,9 @@
 ---
 name: kitsap-county-wa-efiling
 description: >
-  File in Kitsap County Superior Court, Washington: the clerk (David T Lewis III, County Clerk), the filing route
-  (eFileWA), and whether a remote appearance is allowed. Use when a Kitsap County superior-court paper is ready, a
-  deadline depends on that court, or the lawyer asks where to file a Kitsap County matter.
+  File in Kitsap County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
+  appearance is allowed. Use when a Kitsap County superior-court paper is ready, a deadline depends on that court, or
+  the lawyer asks where to file a Kitsap County matter.
 ---
 
 # File in Kitsap County Superior Court
@@ -15,8 +15,8 @@ and update this skill.
 ## Where the paper goes
 
 - Court: Kitsap County Superior Court.
-- Clerk: David T Lewis III, County Clerk. Read the current counter, hours, phone, and email on the
-  clerk's page the day you file.
+- Clerk: the county clerk. Confirm the current name on the clerk's page.
+  Read the current counter, hours, phone, and email on the clerk's page the day you file.
 - Office: 614 Division St, MS 34, Port Orchard, WA 98366-4692.
 - Directory website: <https://www.kitsapgov.com/clerk/Pages/default.aspx>
 - Filing route: eFileWA. Whether attorneys must use it was unconfirmed in the survey.
