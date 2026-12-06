@@ -24,7 +24,7 @@ dispatch. Workspace CI uses the pinned image for SQLx, migration and application
 The image pins are read from the recipe and overlay:
 
 - Base digest: `sha256:0ea6700a3b4f0ae6ce746519073558aed4d88a79d8d07622a9a644946c7319c4`
-- Target digest: `sha256:0cdc46fd7ead7076f0670c7413cebec96b332bb8decf43edb61f5ebc9699cd3f`
+- Target digest: `sha256:88766d8b2e941b80a8135faecb9b590fa171baa047de35ca68e9eb71bb8052b2`
 
 Run the focused Rust tests with `NAVIGATOR_TEST_POSTGRES_PORT` set to the isolated fixture's loopback port. Build the
 test application, then run:
