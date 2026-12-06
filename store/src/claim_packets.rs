@@ -54,6 +54,8 @@ pub struct ClaimPacket {
     pub plan_case_number: String,
     pub member_id: Option<String>,
     pub member_name: Option<String>,
+    #[serde(skip)]
+    pub member_person_id: Option<Uuid>,
     /// The plan type: the benefit code the plan assigned.
     pub plan_type: Option<String>,
     pub responsible_lawyer: Option<String>,
@@ -225,6 +227,8 @@ pub async fn read(
         .ok_or(ClaimError::NotFound)?;
     let facts = sqlx::query(
         "SELECT p.name,p.code,p.plan_member_id,p.benefit_code,f.name AS firm_name,e.name AS entity_name,
+         coalesce(p.client_dri_person_id,
+             (SELECT r.person_id FROM person_project_role r WHERE r.project_id=p.id AND r.is_client_dri LIMIT 1)) AS member_person_id,
          (SELECT c.name FROM person c WHERE c.id=coalesce(p.client_dri_person_id,
              (SELECT r.person_id FROM person_project_role r WHERE r.project_id=p.id AND r.is_client_dri LIMIT 1))) AS member_name,
          (SELECT l.name FROM person_project_role r JOIN person l ON l.id=r.person_id
@@ -298,6 +302,7 @@ pub async fn read(
         plan_case_number: claim.plan_case_number,
         member_id: facts.try_get("plan_member_id")?,
         member_name: facts.try_get("member_name")?,
+        member_person_id: facts.try_get("member_person_id")?,
         plan_type: facts.try_get("benefit_code")?,
         responsible_lawyer: facts.try_get("lawyer_name")?,
         service: service_label(claim.work.service),
