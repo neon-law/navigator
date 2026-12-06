@@ -3050,20 +3050,20 @@ hayro-syntax 0.7.2
 hayro-syntax 0.9.0
 hayro-write 0.7.0
 image 0.25.10
-image-webp 0.2.4
+image-webp 0.2.5
 linebender_resource_handle 0.1.1
 miniz_oxide 0.8.9
 miniz_oxide 0.9.1
 num-conv 0.2.2
 pin-project 1.2.0
 pin-project-internal 1.2.0
-pin-project-lite 0.2.18
+pin-project-lite 0.2.19
 portable-atomic 1.15.0
 portable-atomic-util 0.2.8
 raw-window-handle 0.6.2
 resvg 0.47.0
 simdutf8 0.1.5
-sync_wrapper 1.0.2
+sync_wrapper 1.0.3
 time 0.3.55
 time-core 0.1.9
 time-macros 0.2.32
@@ -4306,7 +4306,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-backon 1.6.0
+backon 1.7.0
 
 Apache License
                            Version 2.0, January 2004
@@ -7452,6 +7452,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
+anstream 1.0.1
 clap 4.6.10
 clap_builder 4.6.10
 clap_derive 4.6.9
@@ -7666,16 +7667,15 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-ammonia 4.2.5
-anstream 1.0.0
-anstyle 1.0.14
-anstyle-parse 1.0.0
-anstyle-query 1.1.5
-anstyle-wincon 3.0.11
+ammonia 4.2.6
+anstyle 1.0.15
+anstyle-parse 1.0.1
+anstyle-query 1.1.6
+anstyle-wincon 3.0.12
 assert_cmd 2.2.2
 bytecount 0.6.9
 cobs 0.3.0
-colorchoice 1.0.5
+colorchoice 1.0.6
 cookie_store 0.22.1
 crc32fast 1.5.6
 derive_builder 0.20.2
@@ -8722,7 +8722,7 @@ quote 1.0.47
 ref-cast 1.0.27
 ref-cast-impl 1.0.27
 reqwest-middleware 0.5.2
-rustc-hash 2.1.3
+rustc-hash 2.1.4
 rustversion 1.0.23
 ryu 1.0.23
 semver 1.0.28
@@ -9977,7 +9977,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-http 1.5.0
+http 1.6.0
 
 Apache License
                         Version 2.0, January 2004
@@ -12853,7 +12853,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------------------------
 addr 0.15.6
-ahash 0.8.15
+ahash 0.8.16
 aligned 0.4.3
 arbitrary 1.5.0
 arc-swap 1.9.5
@@ -12874,7 +12874,7 @@ bstr 1.14.0
 bumpalo 3.20.4
 by_address 1.2.1
 bytes-utils 0.1.4
-cc 1.12.0
+cc 1.13.0
 cff-parser 0.2.0
 cfg-if 1.0.5
 cmake 0.1.58
@@ -12908,7 +12908,7 @@ fantoccini 0.22.2
 fastrand 2.5.0
 ff 0.14.0
 filetime 0.2.30
-find-msvc-tools 0.1.16
+find-msvc-tools 0.1.17
 flate2 1.1.11
 fnv 1.0.7
 form_urlencoded 1.2.3
@@ -12988,13 +12988,12 @@ regex-automata 0.4.19
 regex-lite 0.1.9
 regex-syntax 0.8.12
 roaring 0.11.5
-roxmltree 0.20.0
 roxmltree 0.21.2
 rsa 0.10.0
 rustc-hash 1.1.0
 rustc_version 0.4.1
 rustix 1.1.6
-rustls 0.23.46
+rustls 0.23.48
 rustls-native-certs 0.8.5
 scopeguard 1.2.0
 sealed 0.6.0
@@ -13004,7 +13003,7 @@ send_wrapper 0.6.0
 serde_with 3.25.0
 serde_with_macros 3.25.0
 servo_arc 0.5.0
-signal-hook-registry 1.4.8
+signal-hook-registry 1.4.9
 simd_cesu8 1.2.0
 simplecss 0.2.2
 smallvec 1.16.6
@@ -17653,11 +17652,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-cc 1.12.0
+cc 1.13.0
 cfg-if 1.0.5
 cmake 0.1.58
 filetime 0.2.30
-find-msvc-tools 0.1.16
+find-msvc-tools 0.1.17
 git2 0.21.0
 jobserver 0.1.35
 js-sys 0.3.107
@@ -18684,7 +18683,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ammonia 4.2.5
+ammonia 4.2.6
 
 Copyright (c) 2015-2022 The ammonia Developers
 
@@ -18964,7 +18963,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 hyper-rustls 0.27.10
-rustls 0.23.46
+rustls 0.23.48
 rustls-native-certs 0.8.5
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -19938,7 +19937,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-http 1.5.0
+http 1.6.0
 
 Copyright (c) 2017 http-rs authors
 
@@ -19996,7 +19995,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-signal-hook-registry 1.4.8
+signal-hook-registry 1.4.9
 
 Copyright (c) 2017 tokio-jsonrpc developers
 
@@ -20447,7 +20446,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ahash 0.8.15
+ahash 0.8.16
 
 Copyright (c) 2018 Tom Kaitchuck
 
@@ -22887,17 +22886,17 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-anstream 1.0.0
-anstyle 1.0.14
-anstyle-parse 1.0.0
-anstyle-query 1.1.5
-anstyle-wincon 3.0.11
+anstream 1.0.1
+anstyle 1.0.15
+anstyle-parse 1.0.1
+anstyle-query 1.1.6
+anstyle-wincon 3.0.12
 assert_cmd 2.2.2
 clap 4.6.10
 clap_builder 4.6.10
 clap_derive 4.6.9
 clap_lex 1.1.2
-colorchoice 1.0.5
+colorchoice 1.0.6
 is_terminal_polyfill 1.70.2
 once_cell_polyfill 1.70.2
 predicates 3.1.4
@@ -23256,7 +23255,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-android_system_properties 0.1.6
+android_system_properties 0.1.7
 
 Copyright 2016 Nicolas Silva
 
@@ -24029,7 +24028,7 @@ third-party/chromium/LICENSE.
 
 ----------------------------------------------------------------------------------------
 hyper-rustls 0.27.10
-rustls 0.23.46
+rustls 0.23.48
 rustls-native-certs 0.8.5
 
 ISC License (ISC)
@@ -27100,6 +27099,31 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
+fontconfig-parser 0.5.9
+
+MIT License
+
+Copyright (c) 2021 Riey
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------------------------------------------------------
 psl-types 2.0.11
 
 MIT License
@@ -27717,7 +27741,7 @@ SOFTWARE.
 ----------------------------------------------------------------------------------------
 fdeflate 0.3.7
 image 0.25.10
-image-webp 0.2.4
+image-webp 0.2.5
 
 MIT License
 
@@ -27894,31 +27918,6 @@ crossterm_winapi 0.9.1
 MIT License
 
 Copyright (c) 2019 Timon
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-----------------------------------------------------------------------------------------
-fontconfig-parser 0.5.8
-
-MIT License
-
-Copyright (c) 2021 Riey
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -29164,7 +29163,7 @@ paste 1.0.15
 pastey 0.1.1
 pin-project 1.2.0
 pin-project-internal 1.2.0
-pin-project-lite 0.2.18
+pin-project-lite 0.2.19
 portable-atomic 1.15.0
 portable-atomic-util 0.2.8
 prettyplease 0.3.0
@@ -29175,7 +29174,7 @@ ref-cast 1.0.27
 ref-cast-impl 1.0.27
 rsa 0.10.0
 rustc-hash 1.1.0
-rustc-hash 2.1.3
+rustc-hash 2.1.4
 rustix 1.1.6
 rustversion 1.0.23
 sealed 0.6.0
@@ -29973,7 +29972,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-android_system_properties 0.1.6
+android_system_properties 0.1.7
 
 The MIT License (MIT)
 
@@ -30117,16 +30116,16 @@ csv-core 0.1.13
 globset 0.4.22
 ignore 0.4.35
 jiff 0.2.46
-jiff 1.0.3
+jiff 1.1.0
 jiff-core 0.1.8
-jiff-core 1.0.2
+jiff-core 1.1.0
 jiff-static 0.2.46
-jiff-static 1.0.3
+jiff-static 1.1.0
 jiff-tzdb 0.1.10
 jiff-tzdb 1.0.0
 jiff-tzdb-platform 0.1.3
 jiff-tzdb-platform 1.0.0
-memchr 2.8.3
+memchr 2.8.4
 walkdir 2.5.1
 
 The MIT License (MIT)
@@ -30766,7 +30765,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-console 0.16.6
+console 0.16.7
 
 The MIT License (MIT)
 
@@ -30893,7 +30892,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-roxmltree 0.20.0
 roxmltree 0.21.2
 
 The MIT License (MIT)
@@ -31512,16 +31510,16 @@ csv-core 0.1.13
 globset 0.4.22
 ignore 0.4.35
 jiff 0.2.46
-jiff 1.0.3
+jiff 1.1.0
 jiff-core 0.1.8
-jiff-core 1.0.2
+jiff-core 1.1.0
 jiff-static 0.2.46
-jiff-static 1.0.3
+jiff-static 1.1.0
 jiff-tzdb 0.1.10
 jiff-tzdb 1.0.0
 jiff-tzdb-platform 0.1.3
 jiff-tzdb-platform 1.0.0
-memchr 2.8.3
+memchr 2.8.4
 same-file 1.0.6
 walkdir 2.5.1
 winapi-util 0.1.11
@@ -31660,7 +31658,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ----------------------------------------------------------------------------------------
-icu_collator 2.4.0
+icu_collator 2.4.1
 icu_collator_data 2.4.0
 icu_collections 2.4.0
 icu_locale 2.4.0
@@ -32115,6 +32113,7 @@ glidesort 0.1.2  —  MIT OR Apache-2.0
 gloo-net 0.6.0  —  MIT OR Apache-2.0
 gloo-net 0.8.0  —  MIT OR Apache-2.0
 gloo-timers 0.3.0  —  MIT OR Apache-2.0
+gloo-timers 0.4.1  —  MIT OR Apache-2.0
 gloo-utils 0.2.0  —  MIT OR Apache-2.0
 gloo-utils 0.3.1  —  MIT OR Apache-2.0
 hashify 0.3.2  —  Apache-2.0 OR MIT
@@ -32127,7 +32126,7 @@ krilla 0.8.2  —  MIT OR Apache-2.0
 krilla-svg 0.8.1  —  MIT OR Apache-2.0
 lazy-js-bundle 0.7.10  —  MIT OR Apache-2.0
 libwebp-sys 0.9.6  —  MIT
-mail-parser 1.0.3  —  Apache-2.0 OR MIT
+mail-parser 1.0.4  —  Apache-2.0 OR MIT
 manganis 0.7.10  —  MIT OR Apache-2.0
 manganis-core 0.7.10  —  MIT OR Apache-2.0
 manganis-macro 0.7.10  —  MIT OR Apache-2.0
