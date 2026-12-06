@@ -3484,7 +3484,7 @@ mod tests {
 
     use super::{
         event_body, AttorneyCalendars, CalendarError, CalendarEvent, CalendarRole, CalendarService,
-        FakeCalendar, GoogleCalendar, StoredEvent,
+        FakeCalendar, GoogleCalendar, ProjectGuestPolicy, StoredEvent,
     };
 
     #[derive(Debug)]
@@ -3923,7 +3923,7 @@ mod tests {
                 "shared",
                 Some("acme"),
                 &BTreeMap::new(),
-                &Default::default(),
+                &ProjectGuestPolicy::default(),
             )
             .await
             .unwrap();
@@ -3981,7 +3981,7 @@ mod tests {
                 "shared",
                 Some("sample"),
                 &roster,
-                &super::ProjectGuestPolicy {
+                &ProjectGuestPolicy {
                     invite_staff: true,
                     ..Default::default()
                 },
@@ -4012,7 +4012,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let policy = super::ProjectGuestPolicy {
+        let policy = ProjectGuestPolicy {
             invite_staff: true,
             overrides: [("private-choice".into(), vec![])].into(),
         };
@@ -4038,7 +4038,7 @@ mod tests {
                     "shared",
                     Some("sample"),
                     &BTreeMap::new(),
-                    &Default::default()
+                    &ProjectGuestPolicy::default()
                 )
                 .await,
             Err(CalendarError::Api { status: 503, .. })
@@ -5283,7 +5283,12 @@ mod tests {
             .await
             .unwrap();
         calendar
-            .reconcile_project_events(&restored.id, None, &BTreeMap::new(), &Default::default())
+            .reconcile_project_events(
+                &restored.id,
+                None,
+                &BTreeMap::new(),
+                &ProjectGuestPolicy::default(),
+            )
             .await
             .unwrap();
         let mut held = event();
@@ -5294,7 +5299,7 @@ mod tests {
                 &restored.id,
                 Some("matter-7"),
                 &BTreeMap::new(),
-                &Default::default(),
+                &ProjectGuestPolicy::default(),
             )
             .await
             .unwrap();
