@@ -900,21 +900,14 @@ async fn contract_review_patches_keep_findings_and_do_not_touch_another_review()
     pg.pool().close().await;
 }
 
-#[tokio::test]
-async fn testimonial_consent_requires_client_dri_and_publication_requires_matter_lawyer() {
-    use crate::{persons::Role, testimonials as testimonial};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
-    let pg = connect(&options, &database).await;
-    crate::postgres::fixtures::activate_application(&pg).await;
-    let (client, notation, _) = workflow_fixture(&pg).await;
-    let (firm, project) = firm_for_notation(&pg, notation).await;
-    crate::test_support::seed_project_brand(&pg, firm, "synthetic-brand").await;
-    let (lawyer, other_notation, _) = workflow_fixture(&pg).await;
-    let (other_firm, _) = firm_for_notation(&pg, other_notation).await;
-    crate::test_support::seed_project_brand(&pg, firm, "firm-website").await;
-    crate::test_support::seed_project_brand(&pg, other_firm, "other-website").await;
+async fn testimonial_participants(pg: &PostgresDb) -> (Uuid, Uuid, Uuid) {
+    let (client, notation, _) = workflow_fixture(pg).await;
+    let (firm, project) = firm_for_notation(pg, notation).await;
+    crate::test_support::seed_project_brand(pg, firm, "synthetic-brand").await;
+    let (lawyer, other_notation, _) = workflow_fixture(pg).await;
+    let (other_firm, _) = firm_for_notation(pg, other_notation).await;
+    crate::test_support::seed_project_brand(pg, firm, "firm-website").await;
+    crate::test_support::seed_project_brand(pg, other_firm, "other-website").await;
     sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
         .bind(lawyer)
         .execute(pg.pool())
@@ -927,6 +920,18 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
         .execute(pg.pool())
         .await
         .unwrap();
+    (client, lawyer, project)
+}
+
+#[tokio::test]
+async fn testimonial_consent_requires_client_dri_and_publication_requires_matter_lawyer() {
+    use crate::{persons::Role, testimonials as testimonial};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    let (client, lawyer, project) = testimonial_participants(&pg).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(
         pg.clone(),
