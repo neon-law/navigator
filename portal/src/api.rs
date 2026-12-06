@@ -3011,42 +3011,24 @@ async fn connect_project_mirror(
     firm_id: Uuid,
 ) -> Result<cloud::ForgejoForge, MirrorIssue> {
     use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
-    use store::project_surfaces::SurfaceError;
-
     let root = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
         .ok()
         .filter(|root| !root.trim().is_empty())
         .ok_or_else(MirrorIssue::root_configuration)?;
-    let kms = crate::integrations::runtime_kms_from_env().await;
-    store::project_surfaces::forgejo_for_firm(&state.application_store, Some(firm_id), kms.as_ref(), |key| {
-        (key == NAVIGATOR_FORGEJO_ROOT_URL_ENV).then(|| root.clone())
-    })
+    store::project_surfaces::forgejo_for_firm(
+        &state.application_store,
+        Some(firm_id),
+        &cloud::NoRuntimeKms,
+        |key| {
+            if key == NAVIGATOR_FORGEJO_ROOT_URL_ENV {
+                Some(root.clone())
+            } else {
+                std::env::var(key).ok()
+            }
+        },
+    )
     .await
-    .map_err(|error| match error {
-        SurfaceError::ForgejoUnavailable(_) => MirrorIssue::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unavailable",
-            "credential_missing",
-            "No owning Firm or active Forgejo access token could be resolved for this Project.",
-            "Check the owning Firm and save its Forgejo access token in Integration secrets.",
-        ),
-        SurfaceError::ForgejoCredential(store::firm_secrets::SecretStoreError::Kms(_)) => {
-            MirrorIssue::upstream(
-                "credential_decryption_failed",
-                "The deployment could not decrypt the Firm's Forgejo access token.",
-                "Check the deployment's runtime KMS configuration and workload permissions, then retry.",
-            )
-        }
-        SurfaceError::Forge(cloud::forge::ForgeError::InvalidConfig(
-            NAVIGATOR_FORGEJO_ROOT_URL_ENV,
-        )) => MirrorIssue::root_configuration(),
-        SurfaceError::Forge(error) => MirrorIssue::from_forge(error),
-        _ => MirrorIssue::upstream(
-            "configuration_unavailable",
-            "The deployment could not load the Project's Forgejo configuration.",
-            "Check the Firm and integration credential store, then retry.",
-        ),
-    })
+    .map_err(MirrorIssue::from_surface)
 }
 
 async fn find_forgejo_mirror(
@@ -3197,22 +3179,52 @@ impl MirrorIssue {
         )
     }
 
+    fn from_surface(error: store::project_surfaces::SurfaceError) -> Self {
+        use store::project_surfaces::SurfaceError;
+        match error {
+            SurfaceError::ForgejoUnavailable(_) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_configured",
+                "workload_identity_missing",
+                "The deployment could not find the owning Firm's projected Forgejo identity.",
+                "Configure NAVIGATOR_FORGEJO_IDENTITY_DIR and mount the owning Firm's identity.",
+            ),
+            SurfaceError::Forge(error) => Self::from_forge(error),
+            _ => Self::upstream(
+                "configuration_unavailable",
+                "The deployment could not load the Project's Forgejo configuration.",
+                "Check the owning Firm and its Forgejo organization binding, then retry.",
+            ),
+        }
+    }
+
     fn from_forge(error: cloud::forge::ForgeError) -> Self {
         use cloud::forge::ForgeError;
         match error {
+            ForgeError::InvalidConfig(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV) => {
+                Self::root_configuration()
+            }
+            ForgeError::InvalidConfig(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unavailable",
+                "workload_identity_unusable",
+                "The owning Firm's projected Forgejo identity could not be read or validated.",
+                "Check the mounted token and binding for the owning Firm and Forgejo origin.",
+            ),
+
             ForgeError::Authentication => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unavailable",
                 "credential_rejected",
-                "Forgejo rejected the Firm's stored access token. It may be invalid, expired, or revoked.",
-                "Rotate the Forgejo access token in the Firm's Integration secrets and retry.",
+                "Forgejo rejected the Firm's projected identity.",
+                "Check the projected token's expiry and the matching Forgejo integration grant, then retry.",
             ),
             ForgeError::Api { action: "creating repository", status: 403 } => Self::organization_permission(),
             ForgeError::Api { status: 403, .. } => Self::new(
                 StatusCode::FORBIDDEN,
                 "unavailable",
                 "access_denied",
-                "Forgejo denied the requested operation with the Firm's stored access token.",
+                "Forgejo denied the requested operation for the Firm's projected identity.",
                 "Check the token scopes and its account's permissions in the configured Forgejo organization, then retry.",
             ),
             ForgeError::NotPrivate { .. } => Self::identity(
@@ -13514,6 +13526,24 @@ mod tests {
         let empty = DeadlineProjectQuery::parse("").unwrap();
         assert!(empty.status.is_empty());
         assert!(!empty.include_pitch);
+    }
+
+    #[test]
+    fn project_mirror_configuration_reports_projected_identity_failures() {
+        use cloud::forgejo_organization::FORGEJO_IDENTITY_DIR;
+        use store::project_surfaces::SurfaceError;
+
+        let missing = super::MirrorIssue::from_surface(SurfaceError::ForgejoUnavailable(
+            "the Firm's projected Forgejo identity".into(),
+        ));
+        assert_eq!(missing.code, "workload_identity_missing");
+        assert!(missing.remedy.contains(FORGEJO_IDENTITY_DIR));
+
+        let invalid = super::MirrorIssue::from_forge(cloud::forge::ForgeError::InvalidConfig(
+            FORGEJO_IDENTITY_DIR,
+        ));
+        assert_eq!(invalid.code, "workload_identity_unusable");
+        assert!(invalid.remedy.contains("binding"));
     }
 
     #[tokio::test]

@@ -779,7 +779,8 @@ pub(crate) async fn forgejo_for_firm_from_projection(
             .map_err(|error| SurfaceError::Db(error.to_string()))?,
         None => None,
     };
-    let directory = lookup(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR);
+    let directory = lookup(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR)
+        .filter(|value| !value.trim().is_empty());
     let mut missing = Vec::new();
     if root.is_none() {
         missing.push(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV);
@@ -795,9 +796,7 @@ pub(crate) async fn forgejo_for_firm_from_projection(
             let directory = std::path::PathBuf::from(directory).join(firm.id.to_string());
             cloud::ForgejoForge::projected(&root, &namespace, directory)
                 .await
-                .map_err(|_| {
-                    SurfaceError::ForgejoUnavailable("the Firm's projected Forgejo identity".into())
-                })
+                .map_err(SurfaceError::from)
         }
         _ => Err(SurfaceError::ForgejoUnavailable(missing.join(", "))),
     }
