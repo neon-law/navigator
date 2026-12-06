@@ -45,7 +45,7 @@ pub struct FilingRule {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FeeScheduleEntry {
-    /// A Plan Matter Type, for example `letter` or `school_proceedings`.
+    /// A Plan Matter Type, for example `letter` or `document_review`.
     pub matter_type: String,
     /// Lowercase jurisdiction code, for example `ny`.
     pub state: String,
