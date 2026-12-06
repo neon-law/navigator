@@ -442,7 +442,7 @@ fn integration_cards(view: &FirmEditView) -> Element {
                     "Google Workspace calendar owner",
                     "google_workspace_calendar_owner",
                     view.google_workspace_calendar_owner.clone().unwrap_or_default(),
-                ).help("The Google Workspace mailbox that creates and owns the Firm’s Project Calendars. Required when Calendar is on."),
+                ).help("The Google Workspace mailbox that creates and owns the Firm’s matter calendars. Required when Calendar is on."),
             ],
         }
         FormCard {
