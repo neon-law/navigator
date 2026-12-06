@@ -25,7 +25,9 @@ use crate::postgres::PostgresDb;
 use crate::trust::{self, Movement};
 
 mod close_out;
+mod reconcile;
 pub use close_out::{close_out, CloseOut};
+pub use reconcile::{month_book, Mismatch, ModelUsage, MonthBook};
 
 /// The trust phase every Workspace Credit movement carries, so the
 /// workspace's funds are told apart from a retainer's.

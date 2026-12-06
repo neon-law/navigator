@@ -974,6 +974,8 @@ async fn dbos_schedules(
             ))
         });
     let (slack, _) = deployment_slack(rt, lookup)?;
+    let workspace_credit_reconciliation =
+        workspace_credit_reconciliation(rt, Arc::clone(&slack), lookup).await?;
     let linear_backlog = dbos_engine::linear_backlog::Context::from_lookup(slack, lookup)?;
     let daily_cost_export = workflows::flags::daily_cost_export(lookup)?;
 
@@ -1008,6 +1010,7 @@ async fn dbos_schedules(
         purchase_activation,
         relationship_graph,
         ceo_digest: ceo_digest_schedule(rt, lookup).await?,
+        workspace_credit_reconciliation,
         ..Default::default()
     })
 }
@@ -1048,6 +1051,33 @@ async fn ceo_digest_schedule(
         .await
         .context("configure DBOS CeoDigest")?;
     Ok(Some(context))
+}
+
+/// The monthly Workspace Credit reconciliation, reading the billing export
+/// when `BILLING_EXPORT_TABLE` and `BIGQUERY_PROJECT` are set.
+async fn workspace_credit_reconciliation(
+    rt: &HostRuntime,
+    slack: Arc<dyn workflows::SlackBot>,
+    lookup: impl Fn(&str) -> Option<String> + Copy,
+) -> anyhow::Result<Option<dbos_engine::workspace_credit_reconciliation::Context>> {
+    use dbos_engine::workspace_credit_reconciliation as reconciliation;
+    if !reconciliation::enabled(lookup)
+        .context("read NAVIGATOR_DBOS_WORKSPACE_CREDIT_RECONCILIATION_ENABLED")?
+    {
+        return Ok(None);
+    }
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .context("connect PostgreSQL for Workspace Credit reconciliation")?;
+    let source = Arc::new(reconciliation::StoreSource {
+        store: rt.state.application_store.clone(),
+        pg,
+        query: workflows::billing_digest::DigestConfig::from_env(lookup).query,
+    });
+    Ok(Some(
+        reconciliation::Context::from_lookup(source, slack, lookup)
+            .context("configure DBOS WorkspaceCreditReconciliation")?,
+    ))
 }
 
 /// Resolve the independent PurchaseActivation gate.

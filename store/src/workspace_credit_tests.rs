@@ -244,3 +244,46 @@ async fn closing_pays_the_outstanding_invoice_first_and_refunds_the_rest_once() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_month_book_reports_a_one_cent_difference_between_credit_and_trust() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        let (quiet_firm, quiet) = matter(&db).await;
+        let from = Utc::now() - Duration::minutes(1);
+        for (firm, project) in [(firm, project), (quiet_firm, quiet)] {
+            top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+                .await
+                .unwrap();
+            let hold = reserve(&pg, firm, project, DOLLAR, "completion-1")
+                .await
+                .unwrap();
+            settle(&db, &pg, firm, &hold, 25_000).await.unwrap();
+        }
+        // A credit movement with no trust posting: the ledgers now differ by a cent.
+        sqlx::query(
+            "INSERT INTO workspace_credit_movement (id, project_id, kind, amount_micros, idempotency_key) \
+             VALUES ($1, $2, 'adjustment', 10000, 'unposted')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        let to = Utc::now() + Duration::minutes(1);
+        let period = Utc::now().format("%Y-%m").to_string();
+        let book = month_book(&db, &pg, &period, (from, to)).await.unwrap();
+        assert_eq!(
+            book.mismatches,
+            vec![Mismatch {
+                project_id: project,
+                credit_cents: 998,
+                trust_unearned_cents: 997,
+            }]
+        );
+        assert_eq!(book.completion_debit_micros, 50_000);
+        assert_eq!(book.debit_trust_cents, 6);
+        assert_eq!(book.trust_draw_cents, book.debit_trust_cents);
+    })
+    .await;
+}

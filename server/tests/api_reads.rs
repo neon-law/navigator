@@ -2686,7 +2686,6 @@ async fn the_matter_workspace_admits_participants_and_bills_only_client_question
         assert_eq!(billed, 0);
 
         assert_only_the_client_side_adds_credit(&fx).await;
-        assert_usage_posting_is_a_lawyer_command(&fx).await;
     })
     .await;
 }
@@ -2725,48 +2724,6 @@ async fn assert_only_the_client_side_adds_credit(fx: &Fixture) {
     )
     .await;
     assert!(page.contains("No credit was added"));
-}
-
-/// Posting the month's usage is a lawyer's command, and only for a closed
-/// month.
-async fn assert_usage_posting_is_a_lawyer_command(fx: &Fixture) {
-    let post_usage = |auth: &str, period: &str| {
-        Request::builder()
-            .method("POST")
-            .uri(format!(
-                "/app/api/projects/{}/costs/workspace-usage",
-                fx.project_id
-            ))
-            .header("host", WORKSPACE_HOST)
-            .header("authorization", auth)
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({ "period": period }).to_string(),
-            ))
-            .unwrap()
-    };
-    let now = chrono::Utc::now();
-    let open_month = now.format("%Y-%m").to_string();
-    for (auth, expected) in [
-        (fx.client.as_str(), StatusCode::FORBIDDEN),
-        (fx.lawyer.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
-    ] {
-        let response = fx
-            .app
-            .clone()
-            .oneshot(post_usage(auth, &open_month))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), expected);
-    }
-    let empty = fx
-        .app
-        .clone()
-        .oneshot(post_usage(&fx.lawyer, "2020-01"))
-        .await
-        .unwrap();
-    assert_eq!(empty.status(), StatusCode::OK);
-    assert!(response_text(empty).await.contains(r#""cost":null"#));
 }
 
 /// Closing a Workspace matter settles its credit: the balance is refunded

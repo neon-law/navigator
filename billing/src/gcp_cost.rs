@@ -446,7 +446,7 @@ pub fn parse_scalar_amount(resp: &serde_json::Value) -> f64 {
 }
 
 /// Read the `v` string of the `i`th cell in a `jobs.query` `f` array.
-fn cell_str(cells: &[serde_json::Value], i: usize) -> Option<&str> {
+pub(crate) fn cell_str(cells: &[serde_json::Value], i: usize) -> Option<&str> {
     cells
         .get(i)
         .and_then(|c| c.get("v"))
