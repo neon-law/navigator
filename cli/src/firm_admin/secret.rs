@@ -6,18 +6,25 @@ use std::{
 
 use super::{HostOpt, Site};
 use anyhow::{bail, Context, Result};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use model::stripe_keys::{Account, Directory, KeyKind, Mode};
 use reqwest::Method;
+use serde::{Deserialize, Serialize};
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Store a Stripe key from standard input.
+    /// Store a Firm credential from standard input.
     Set(Target),
-    /// Show active Stripe key metadata for the Firm.
-    List(Firm),
+    /// Show active credential metadata for the Firm.
+    List(List),
     /// Revoke the selected credential in Navigator.
     Delete(Target),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Provider {
+    Stripe,
+    Notion,
 }
 
 #[derive(Args)]
@@ -29,41 +36,79 @@ pub struct Firm {
 }
 
 #[derive(Args)]
+pub struct List {
+    #[command(flatten)]
+    firm: Firm,
+    #[arg(long, value_enum, default_value = "stripe")]
+    provider: Provider,
+}
+
+#[derive(Args)]
 pub struct Target {
     #[command(flatten)]
     firm: Firm,
-    #[arg(long, value_parser = ["stripe"])]
-    provider: String,
-    #[arg(long)]
-    account: Account,
-    #[arg(long)]
-    kind: KeyKind,
-    #[arg(long)]
-    mode: Mode,
+    #[arg(long, value_enum)]
+    provider: Provider,
+    #[arg(long, required_if_eq("provider", "stripe"))]
+    account: Option<Account>,
+    #[arg(long, required_if_eq("provider", "stripe"))]
+    kind: Option<KeyKind>,
+    #[arg(long, required_if_eq("provider", "stripe"))]
+    mode: Option<Mode>,
 }
 
-fn read_key(input: impl Read, kind: KeyKind, mode: Mode) -> Result<String> {
+fn read_secret(input: impl Read, name: &str) -> Result<String> {
     let mut value = String::new();
     input
         .take(4097)
         .read_to_string(&mut value)
-        .context("read Stripe key from standard input")?;
+        .with_context(|| format!("read {name} from standard input"))?;
     if value.len() > 4096 {
-        bail!("Stripe key is too long");
+        bail!("{name} is too long");
     }
     value.truncate(value.trim_end_matches(['\r', '\n']).len());
+    if value.trim().is_empty() {
+        bail!("{name} is empty");
+    }
+    Ok(value)
+}
+
+fn read_key(input: impl Read, kind: KeyKind, mode: Mode) -> Result<String> {
+    let value = read_secret(input, "Stripe key")?;
     if !mode.accepts(kind, &value) {
         bail!("Stripe key prefix or format does not match the selected kind and mode");
     }
     Ok(value)
 }
 
+#[derive(Deserialize, Serialize)]
+struct NotionStatus {
+    runtime_kms_configured: bool,
+    active: Option<NotionVersion>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct NotionVersion {
+    version: i64,
+    updated_at: String,
+}
+
 impl Command {
     async fn execute(&self) -> Result<()> {
-        let firm = match self {
-            Self::Set(t) | Self::Delete(t) => &t.firm,
-            Self::List(f) => f,
+        let (firm, provider) = match self {
+            Self::Set(t) | Self::Delete(t) => (&t.firm, t.provider),
+            Self::List(list) => (&list.firm, list.provider),
         };
+        if provider == Provider::Notion {
+            if firm.host.host.is_none() {
+                bail!("pass --host to select the deployment for this Notion credential");
+            }
+            if let Self::Set(target) | Self::Delete(target) = self {
+                if target.account.is_some() || target.kind.is_some() || target.mode.is_some() {
+                    bail!("--account, --kind and --mode are Stripe selectors");
+                }
+            }
+        }
         let (base, token) = crate::remote::resolve(firm.host.host.as_deref())?;
         let site = Site {
             http: crate::remote::authenticated_client_builder(&base)?.build()?,
@@ -72,6 +117,9 @@ impl Command {
         };
         let id = site.firm(&firm.firm).await?.id;
         let path = format!("{}/app/api/firms/{id}/secrets", site.base);
+        if provider == Provider::Notion {
+            return self.notion(&site, format!("{path}/notion")).await;
+        }
         let response = site.http.get(&path).bearer_auth(&site.token).send().await?;
         if !response.status().is_success() {
             bail!("read Firm secret metadata refused ({})", response.status());
@@ -95,22 +143,22 @@ impl Command {
             }
             Self::Set(t) | Self::Delete(t) => t,
         };
-        if target.mode != directory.mode {
+        let account = target.account.context("pass --account for Stripe")?;
+        let kind = target.kind.context("pass --kind for Stripe")?;
+        let mode = target.mode.context("pass --mode for Stripe")?;
+        if mode != directory.mode {
             bail!(
                 "this deployment accepts only {} Stripe keys",
                 directory.mode
             );
         }
-        let path = format!(
-            "{path}/{}/{}/{}/{}",
-            target.provider, target.account, target.kind, target.mode
-        );
+        let path = format!("{path}/stripe/{account}/{kind}/{mode}");
         let request = if matches!(self, Self::Set(_)) {
             let stdin = io::stdin();
             if stdin.is_terminal() {
                 bail!("pipe the Stripe key into standard input");
             }
-            let value = read_key(stdin.lock(), target.kind, target.mode)?;
+            let value = read_key(stdin.lock(), kind, mode)?;
             site.http
                 .put(path)
                 .header("Content-Type", "application/octet-stream")
@@ -123,6 +171,41 @@ impl Command {
         let status = request.bearer_auth(&site.token).send().await?.status();
         if status != reqwest::StatusCode::NO_CONTENT {
             bail!("Firm secret operation refused ({status})");
+        }
+        Ok(())
+    }
+
+    async fn notion(&self, site: &Site, path: String) -> Result<()> {
+        let response = site.http.get(&path).bearer_auth(&site.token).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("read Firm Notion credential metadata refused ({status})");
+        }
+        let metadata: NotionStatus = response.json().await.context("read Notion status")?;
+        let request = match self {
+            Self::List(_) => {
+                println!("{}", serde_json::to_string_pretty(&metadata)?);
+                return Ok(());
+            }
+            Self::Set(_) => {
+                if !metadata.runtime_kms_configured {
+                    bail!("configure the deployment runtime encryption key before setting a Notion token");
+                }
+                let stdin = io::stdin();
+                if stdin.is_terminal() {
+                    bail!("pipe the Notion token into standard input");
+                }
+                let value = read_secret(stdin.lock(), "Notion token")?;
+                site.http
+                    .put(path)
+                    .header("Content-Type", "application/octet-stream")
+                    .body(value)
+            }
+            Self::Delete(_) => site.http.delete(path).header("Content-Length", "0"),
+        };
+        let status = request.bearer_auth(&site.token).send().await?.status();
+        if status != reqwest::StatusCode::NO_CONTENT {
+            bail!("Firm Notion credential operation refused ({status})");
         }
         Ok(())
     }
@@ -141,6 +224,16 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notion_token_can_be_piped_without_stripe_selectors() {
+        assert_eq!(
+            read_secret(&b"sample-token\r\n"[..], "Notion token").unwrap(),
+            "sample-token"
+        );
+        assert!(read_secret(&b"\n"[..], "Notion token").is_err());
+        assert!(read_secret(&[b'x'; 4097][..], "Notion token").is_err());
+    }
+
     #[test]
     fn stdin_accepts_a_clipboard_newline_and_refusals_omit_the_input() {
         assert_eq!(

@@ -31,3 +31,14 @@ See [Stripe restricted API keys](https://docs.stripe.com/keys#limit-access).
 
 Use `navigator site firm secret list --firm example` to see key metadata. Use `secret delete` with the same selectors to
 revoke the stored credential.
+
+The Firm’s Admin DRI can also set or rotate a Notion token from standard input. Select the Firm and deployment
+explicitly. The command checks runtime encryption before reading the value.
+
+```sh
+pbpaste | navigator site firm secret set --firm example --host staging.example.test --provider notion
+navigator site firm secret list --firm example --host staging.example.test --provider notion
+```
+
+Notion status includes the active version and update time, and whether the deployment has runtime encryption
+configured. It contains no credential value.

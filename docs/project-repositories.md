@@ -101,8 +101,9 @@ is an exact release tag, never `latest`, `main`, or `HEAD`. `project` must carry
 private Slack and Notion coordinates. Populate live values with `navigator project set --from-live`, or pass individual
 `--lawyer-dri`, `--client-dri`, `--private-slack-channel`, and `--private-notion-page` flags to `project set`. When the
 live Project has no private Notion page, `--from-live` records `not provisioned` in the manifest. An explicit
-`--private-notion-page` must agree with the live Project. The gate rejects missing, malformed, or placeholder values.
-Shared Slack and Notion handles are optional. `host` is a hostname; `name` is a Project code. An Owner or Admin with
+`--private-notion-page` must agree with the live Project. A Firm administrator can pass `none` to either private
+collaboration flag to clear that live coordinate and write `not provisioned` to the manifest. The gate rejects missing
+or malformed coordinates. Shared Slack and Notion handles are optional. `host` is a hostname; `name` is a Project code. An Owner or Admin with
 authority over the target Firm may also change live ownership with `navigator project set <code> --firm <firm-name>
 --brand <brand-key>`. Supply the pair together; the server checks the Firm wears that brand. This updates the live row
 and records `project.firm` (the Firm UUID) and `project.brand` (the brand key) together in the manifest. `project set

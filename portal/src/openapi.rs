@@ -1612,6 +1612,41 @@ fn canonical_document(base: &str) -> Value {
                            "404": { "description": "Firm unavailable to caller" } }
           }
         },
+        "/app/api/firms/{id}/secrets/notion": {
+          "get": {
+            "operationId": "readFirmNotionCredentialStatus",
+            "summary": "Read Firm Notion credential metadata and runtime encryption availability",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Active version and update time, with runtime encryption availability" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          },
+          "put": {
+            "operationId": "setFirmNotionCredential",
+            "summary": "Rotate a Notion token as the Firm's Admin DRI",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/octet-stream": {
+              "schema": { "type": "string", "format": "binary", "writeOnly": true } } } },
+            "responses": { "204": { "description": "Encrypted token stored" },
+                           "400": { "description": "Invalid token or runtime encryption unconfigured" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          },
+          "delete": {
+            "operationId": "revokeFirmNotionCredential",
+            "summary": "Revoke the Firm's stored Notion token",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "204": { "description": "Token revoked in Navigator" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          }
+        },
         "/app/api/firms/{id}/stripe/customers/reconcile": {
             "get": { "operationId": "reconcileFirmStripeCustomers", "summary": "Read Customer identity drift for Firm Stripe accounts",
                 "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
@@ -2733,7 +2768,9 @@ fn canonical_document(base: &str) -> Value {
             "requestBody": { "required": true, "content": { "application/json": {
               "schema": { "type": "object", "required": ["project_code", "provider"], "additionalProperties": false,
                 "properties": { "project_code": { "type": "string" },
-                  "provider": { "type": "string", "enum": ["slack", "notion"] } }
+                  "provider": { "type": "string", "enum": ["slack", "notion"] },
+                  "private_only": { "type": "boolean", "default": false,
+                    "description": "Clear only the private link and preserve the matching shared or external link" } }
               }
             } } },
             "responses": {
