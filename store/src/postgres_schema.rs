@@ -1591,6 +1591,8 @@ mod tests {
             ("20261206020000_matter_workspace_usage_micros.sql", include_str!("../postgres/migrations/20261206020000_matter_workspace_usage_micros.sql")),
             ("20261206020100_workspace_credit.sql", include_str!("../postgres/migrations/20261206020100_workspace_credit.sql")),
             ("20261206020200_credit_top_up.sql", include_str!("../postgres/migrations/20261206020200_credit_top_up.sql")),
+            ("20261206160000_claim_member_birth_date.sql", include_str!("../postgres/migrations/20261206160000_claim_member_birth_date.sql")),
+            ("20261206160100_restricted_legal_plan_claim_draft.sql", include_str!("../postgres/migrations/20261206160100_restricted_legal_plan_claim_draft.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
