@@ -274,6 +274,33 @@ pub async fn last_cost_micros(
     .await?)
 }
 
+/// How long a Matter Workspace turn is kept after it is written.
+pub const TRANSCRIPT_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
+/// Delete every turn written [`TRANSCRIPT_RETENTION`] or more before `now`,
+/// except on a Project under a Legal Hold (any Document on it held). Usage
+/// rows and Workspace Credit movements carry no prompt text and are kept.
+/// Returns how many turns this call deleted; concurrent calls delete each
+/// row once.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::Sql`] when the delete fails.
+pub async fn purge_expired_turns(
+    pg: &PostgresDb,
+    now: DateTime<Utc>,
+) -> Result<u64, MatterWorkspaceError> {
+    Ok(sqlx::query(
+        "DELETE FROM matter_workspace_turn t WHERE t.inserted_at <= $1 \
+         AND NOT EXISTS (SELECT 1 FROM asset a \
+                         WHERE a.project_id = t.project_id AND a.legal_hold_at IS NOT NULL)",
+    )
+    .bind(now - TRANSCRIPT_RETENTION)
+    .execute(&pg.0)
+    .await?
+    .rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +465,73 @@ mod tests {
         let mut bad = usage(matter, client, 1, 1);
         bad.period = "2026-13".into();
         assert!(record_usage(&pg, &bad).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_purge_deletes_turns_past_thirty_days_except_under_a_legal_hold() {
+        let Some(pg) = database().await else { return };
+        let client = person(&pg).await;
+        let (matter, held) = (project(&pg).await, project(&pg).await);
+        let say = |project_id: Uuid, content: &'static str| NewWorkspaceTurn {
+            project_id,
+            person_id: client,
+            kind: TurnKind::Prompt,
+            content: content.into(),
+            tool_name: None,
+        };
+        for (project_id, content) in [(matter, "old"), (matter, "new"), (held, "held")] {
+            append(&pg, &say(project_id, content)).await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE matter_workspace_turn SET inserted_at = now() - interval '31 days' \
+             WHERE content IN ('old', 'held')",
+        )
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset (storage_key, content_type, byte_size, sha256_hex, project_id, legal_hold_at) \
+             VALUES ('synthetic/held', 'text/plain', 1, '00', $1, now())",
+        )
+        .bind(held)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        record_usage(&pg, &usage(matter, client, 2_000, 0))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_credit_movement (id, project_id, kind, amount_micros, idempotency_key) \
+             VALUES ($1, $2, 'top_up', 10000000, 'synthetic')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(matter)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+
+        let now = Utc::now();
+        let (first, second) =
+            tokio::join!(purge_expired_turns(&pg, now), purge_expired_turns(&pg, now));
+        assert_eq!(first.unwrap() + second.unwrap(), 1);
+        for (project_id, expected) in [(matter, "new"), (held, "held")] {
+            let turns = history(&pg, project_id).await.unwrap();
+            assert_eq!(
+                turns
+                    .iter()
+                    .map(|turn| turn.content.as_str())
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        let survivors: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM matter_workspace_usage WHERE project_id = $1), \
+                    (SELECT count(*) FROM workspace_credit_movement WHERE project_id = $1)",
+        )
+        .bind(matter)
+        .fetch_one(&pg.0)
+        .await
+        .unwrap();
+        assert_eq!(survivors, (1, 1));
     }
 }

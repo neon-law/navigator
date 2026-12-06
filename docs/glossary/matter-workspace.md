@@ -32,4 +32,8 @@ passes than the credit covers stops with a message saying so. A finished call se
 the rest; a failed call releases all of it. Every participant sees the balance, rounded down to the cent, and what the
 last answer cost.
 
+Each turn is deleted 30 days after it is written, and the page says so. The daily `AssistantChatPurge` DBOS job deletes
+them alongside expired Assistant Chats (`store::matter_workspace::purge_expired_turns`), except on a Project under a
+[Legal Hold](legal-hold.md). Usage rows and Workspace Credit movements hold no prompt text and are kept.
+
 The table is `matter_workspace_turn`.

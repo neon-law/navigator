@@ -1,4 +1,6 @@
-//! The daily hard deletion of expired Assistant Chats and their turns.
+//! The daily hard deletion of expired Assistant Chats and their turns, and of
+//! Matter Workspace turns past their 30 days unless a Legal Hold stands on the
+//! Project. Returns the rows each run deleted.
 use std::time::SystemTime;
 
 use dbos::{ScheduleSpec, ScheduledWorkflowInput, WorkflowRef, DBOS};
@@ -20,8 +22,9 @@ pub(super) fn register(dbos: &DBOS, pg: PostgresDb) -> dbos::Result<Workflow> {
         let pg = pg.clone();
         async move {
             let cutoff = input.scheduled_time.into();
-            dbos::step("purge-expired-chats", move || {
-                let pg = pg.clone();
+            let chats_pg = pg.clone();
+            let chats = dbos::step("purge-expired-chats", move || {
+                let pg = chats_pg.clone();
                 async move {
                     let removed = store::assistant_chat::purge_expired(&pg, cutoff)
                         .await
@@ -33,7 +36,22 @@ pub(super) fn register(dbos: &DBOS, pg: PostgresDb) -> dbos::Result<Workflow> {
                     Ok(removed)
                 }
             })
-            .await
+            .await?;
+            let turns = dbos::step("purge-workspace-transcripts", move || {
+                let pg = pg.clone();
+                async move {
+                    let removed = store::matter_workspace::purge_expired_turns(&pg, cutoff)
+                        .await
+                        .map_err(|error| {
+                            tracing::error!(%error, "Matter Workspace transcript purge failed");
+                            dbos::Error::Application(PurgeError)
+                        })?;
+                    tracing::info!(removed, "expired Matter Workspace turns purged");
+                    Ok(removed)
+                }
+            })
+            .await?;
+            Ok(chats + turns)
         }
     })
 }

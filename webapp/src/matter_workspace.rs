@@ -242,7 +242,8 @@ pub fn workspace_body(view: &WorkspaceView) -> Element {
                 "Ask an AI model questions about your case. It can read the documents "
                 "your lawyer has shared with you. Its answers are not legal advice and "
                 "can be wrong: ask your lawyer before you act on one. Your lawyer can "
-                "read these questions and answers."
+                "read these questions and answers. Each one is deleted 30 days after "
+                "it is written."
             }
 
             {view.completion_failed.then(|| rsx! {
@@ -320,6 +321,7 @@ mod tests {
         );
         assert!(html.contains("$0.04"));
         assert!(html.contains("not legal advice"));
+        assert!(html.contains("deleted 30 days after"));
         assert!(html.contains("/app/projects/synthetic-matter/workspace/messages"));
         assert!(html.contains("/app/projects/synthetic-matter/workspace/top-up"));
     }
