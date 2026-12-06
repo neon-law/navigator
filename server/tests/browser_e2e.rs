@@ -3539,7 +3539,11 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
 
     capture_keyboard_screenshot(&c, "palette-open-filtered.png").await;
 
-    type_text(&c, "zzz").await;
+    // A three-letter miss such as "zzz" also matches an 8-letter
+    // `code_from_name` suffix (`letter_suffix` is base-26 over the Project
+    // UUID). The live search then reports "1 result" and this wait never
+    // sees the empty announcement.
+    type_text(&c, "zzz-no-matching-destination").await;
     let state = palette_state(&c).await;
     assert_eq!(state["rows"], serde_json::json!([]), "{state}");
     assert_eq!(
