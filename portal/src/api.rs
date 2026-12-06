@@ -525,7 +525,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         (
             "POST",
             "/app/api/calendars/invitations",
-            post(crate::calendar_mirror::save_invitations),
+            post(crate::attorney_calendars_api::save_invitations),
         ),
         (
             "POST",

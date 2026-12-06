@@ -4392,13 +4392,18 @@ mod tests {
             .mount(&server)
             .await;
         let calendar = google(&server);
-        let saved = calendar.insert_event("cal", &appearance).await.unwrap();
-
+        let mut saved = calendar.insert_event("cal", &appearance).await.unwrap();
+        saved.attendees[0]["responseStatus"] = "accepted".into();
+        appearance.set_project_guests([("joining", "clerk@example.test")]);
         appearance.start += chrono::TimeDelta::days(1);
         Mock::given(method("PATCH"))
             .and(path("/calendars/cal/events/evt_1"))
             .and(query_param("sendUpdates", "all"))
             .and(wiremock::matchers::header("if-match", "baselined"))
+            .and(body_partial_json(serde_json::json!({"attendees":[
+                {"email":"lawyer@example.test","responseStatus":"accepted"},
+                {"email":"clerk@example.test"}
+            ]})))
             .respond_with(mock_mirror_write(&server, "cal", "evt_1", &appearance).await)
             .expect(1)
             .mount(&server)
