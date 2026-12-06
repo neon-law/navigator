@@ -354,7 +354,7 @@ pub(super) async fn list<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&body).context("parse Navigator read response")
 }
 
-async fn project_deadlines(
+pub(super) async fn project_deadlines(
     client: &reqwest::Client,
     base: &str,
     token: &str,

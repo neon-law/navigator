@@ -92,5 +92,14 @@ needs firm-side Project access and the Firm's calendar capability.
    separately. If events are readable by ID but the calendar is absent from the list, investigate the participant's
    subscription and membership job. Keep the ID and the account details in the private administrative record.
 
+To diagnose one staff member’s access, a Firm administrator can run the following command.
+
+```sh
+navigator calendar staff-access --firm <firm-id> --person <person-id> --host <host>
+```
+
+The report gives each open Project assignment, its eligibility, the managed grant, and available provider ACL evidence.
+Add `--project <code> --apply` to reconcile one eligible reader quietly and verify that their calendar can be read.
+
 - Provider: [`cloud::calendar`](../../cloud/src/calendar.rs) · setup and close:
   [`store::project_calendar`](../../store/src/project_calendar.rs)

@@ -12,6 +12,9 @@ reason and travel time for in-person attendance, and use unknown while the court
 hearing with unknown attendance publishes, a linked Task asks the reviewer to confirm the instructions. A verified
 request cutoff sets the Task's due date before the cutoff.
 
+`navigator project deadline appearance-plan <deadline-id>` shows the recorded hearing, responsible Person, citation,
+attendance mode, and request cutoff. Registration depends on the court’s provider and requires confirmation.
+
 The Firm Owner configures hearing buffers and the per-attorney daily limit with `navigator site firm hearing-policy`.
 The Deadline brief and dated agenda show each hearing's mode and the daily count. The configured limits apply to a
 proposed or revised slot before publication.

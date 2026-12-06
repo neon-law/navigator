@@ -2156,6 +2156,9 @@ pub enum DocketCmd {
         /// Repeatable.
         #[arg(long = "skip-pattern")]
         skip_pattern: Vec<String>,
+        /// Leave service-list Persons and observations alone on a rerun.
+        #[arg(long)]
+        skip_service_list: bool,
         /// File every document as this kind instead of the suggested one.
         #[arg(long)]
         kind: Option<String>,
@@ -2595,6 +2598,14 @@ pub enum DeadlineCmd {
         /// Explicit all-stored-hosts read (the default set).
         #[arg(long)]
         all_hosts: bool,
+    },
+    /// Read the recorded attendance evidence for one court hearing.
+    AppearancePlan {
+        deadline: uuid::Uuid,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
     },
     /// Brief the signed-in lawyer on deadlines across visible open matters.
     Brief {
@@ -3327,6 +3338,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     land,
                     only,
                     skip_pattern,
+                    skip_service_list,
                     kind,
                     host,
                 },
@@ -3337,6 +3349,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     dry_run,
                     only,
                     skip_patterns: skip_pattern,
+                    skip_service_list,
                     kind,
                     host: host.host,
                 },
@@ -3654,6 +3667,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     timezone,
                     as_json: json,
                 })
+                .await
+            }
+            DeadlineCmd::AppearancePlan {
+                host,
+                project,
+                deadline,
+            } => {
+                projects::deadline::appearance::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                )
                 .await
             }
             DeadlineCmd::Brief {
