@@ -308,6 +308,10 @@ containing `origin`, `issuer`, `subject`, and `audience`. Under the absolute pat
 directory name for each Firm's credential. Mount only the identities a workload needs. Verify scopes with a synthetic
 organization before enabling a grant in the deployment repository. A missing grant stops the operation.
 
+Mirror repair reads the owning Firm's projected identity. A grant limited to existing repositories can verify or update
+those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
+grant that permits repository creation in the Firm's organization.
+
 Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.2.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.
 Before enabling Actions in a deployment, establish isolated, ephemeral execution for Project workflows, restrict

@@ -238,6 +238,33 @@ impl Manifest {
         firm_id: Option<uuid::Uuid>,
         brand: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(host_brand) = self
+            .registered_brand()
+            .filter(|key| *key != views::brand::BrandKey::Neon)
+        {
+            let host_brand = host_brand.as_str();
+            if let Some(declared_brand) = &self.brand {
+                if declared_brand != host_brand {
+                    return Err(format!(
+                        "navigator.yaml project.brand `{declared_brand}` disagrees with project.host Brand `{host_brand}`"
+                    ));
+                }
+            }
+            if brand != Some(host_brand) {
+                return Err(format!(
+                    "navigator.yaml project.host resolves to Brand `{host_brand}`, live Project brand is `{}`",
+                    brand.unwrap_or("none"),
+                ));
+            }
+            if let Some(declared_firm) = &self.firm {
+                if uuid::Uuid::parse_str(declared_firm).ok() != firm_id || firm_id.is_none() {
+                    return Err(format!(
+                        "navigator.yaml project.firm `{declared_firm}` differs from the live Project's owning Firm"
+                    ));
+                }
+            }
+            return Ok(());
+        }
         if self.firm.is_none() && self.brand.is_none() {
             return Ok(());
         }
@@ -257,6 +284,11 @@ impl Manifest {
                 brand.unwrap_or("none"),
             )),
         }
+    }
+
+    pub(super) fn registered_brand(&self) -> Option<views::brand::BrandKey> {
+        let host = self.host.as_deref()?;
+        views::brand::registered_brand_key(host).or_else(|| views::brand::brand_key_for_apex(host))
     }
 }
 
@@ -2265,6 +2297,25 @@ mod tests {
             "a version bump updates in place, not a duplicate"
         );
         assert_eq!(parsed.skills[0].version, "2");
+    }
+
+    #[test]
+    fn a_brand_specific_host_asserts_its_brand_without_redundant_fields() {
+        let mut project =
+            parse("project:\n  host: www.vestaestateplanning.com\n  name: sample\n").unwrap();
+        let firm = uuid::Uuid::from_u128(1);
+        assert!(project
+            .check_live_ownership(Some(firm), Some("vesta"))
+            .is_ok());
+        let error = project
+            .check_live_ownership(Some(firm), Some("daybridge"))
+            .unwrap_err();
+        assert!(error.contains("project.host"), "{error}");
+        project.brand = Some("daybridge".into());
+        assert!(project
+            .check_live_ownership(Some(firm), Some("vesta"))
+            .unwrap_err()
+            .contains("project.brand"));
     }
 
     /// A drifted Firm or brand names both sides, so the repair is visible

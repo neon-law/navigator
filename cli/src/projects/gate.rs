@@ -50,7 +50,12 @@ async fn check_ownership_before_fixes(dir: &Path) -> Result<()> {
     let Some(manifest) = manifest::read(dir) else {
         return Ok(());
     };
-    if manifest.firm.is_none() && manifest.brand.is_none() {
+    if manifest.firm.is_none()
+        && manifest.brand.is_none()
+        && manifest
+            .registered_brand()
+            .is_none_or(|brand| brand == views::brand::BrandKey::Neon)
+    {
         return Ok(());
     }
     let host = manifest_host(dir).map_err(anyhow::Error::msg)?;
