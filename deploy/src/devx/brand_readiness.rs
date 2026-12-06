@@ -668,12 +668,12 @@ mod tests {
     }
 
     #[test]
-    fn summons_requires_its_public_home_page() {
+    fn a_practice_brand_requires_its_public_home_page() {
         let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(404, "not found")]);
         let report = check_host(
             &mut runner,
-            BrandKey::Summons,
-            "www.summonsdefense.nyc",
+            BrandKey::Daybridge,
+            "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
             10,
         );
@@ -681,15 +681,15 @@ mod tests {
     }
 
     #[test]
-    fn summons_answering_200_in_its_own_brand_is_ready() {
+    fn a_practice_brand_answering_200_in_its_own_brand_is_ready() {
         let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(
             200,
             r#"<meta property="og:site_name" content="Guieb & Shook P.C.">"#,
         )]);
         let report = check_host(
             &mut runner,
-            BrandKey::Summons,
-            "www.summonsdefense.nyc",
+            BrandKey::Daybridge,
+            "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
             10,
         );
@@ -697,12 +697,12 @@ mod tests {
     }
 
     #[test]
-    fn summons_answering_500_fails() {
+    fn a_practice_brand_answering_500_fails() {
         let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(500, "boom")]);
         let report = check_host(
             &mut runner,
-            BrandKey::Summons,
-            "www.summonsdefense.nyc",
+            BrandKey::Daybridge,
+            "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
             10,
         );

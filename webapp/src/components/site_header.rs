@@ -259,7 +259,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![
@@ -279,7 +279,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![SiteNavLink::new("Services", "/#services")],
@@ -295,7 +295,7 @@ mod tests {
         let out = anonymous_html();
         assert!(out.contains(r#"href="/""#), "brand links home: {out}");
         assert!(
-            out.contains("Summons Defense home"),
+            out.contains("Daybridge Divorce home"),
             "brand anchor is labelled"
         );
         // The logo is decorative — the brand text and label carry the name.
@@ -307,7 +307,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: String::new(),
                     destinations: vec![SiteNavLink::new("Services", "/services")],
@@ -316,7 +316,7 @@ mod tests {
         }
         let out = ssr(app);
         assert!(
-            out.contains("Summons Defense"),
+            out.contains("Daybridge Divorce"),
             "text wordmark remains: {out}"
         );
         assert!(!out.contains("site-header__logo"), "no empty logo: {out}");
@@ -405,7 +405,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![SiteNavLink::new("Blog", "/blog")],
@@ -445,7 +445,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![
@@ -472,7 +472,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: String::new(),
                     destinations: vec![SiteNavLink::new("Blog", "/blog")],
@@ -535,13 +535,13 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![SiteNavLink::new("Blog", "/blog")],
                 }
                 SiteHeader {
-                    brand_name: "Summons Defense".to_string(),
+                    brand_name: "Daybridge Divorce".to_string(),
                     home_href: "/".to_string(),
                     logo_href: "/public/img/logo.svg".to_string(),
                     destinations: vec![SiteNavLink::new("Blog", "/blog")],

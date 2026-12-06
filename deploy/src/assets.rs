@@ -132,7 +132,7 @@ pub const PUBLIC_SANS: FontFamily = FontFamily {
     stem: "PublicSans",
 };
 
-/// The NYC summons practice's single face.
+/// Libre Franklin, a catalog typeface any Brand may choose.
 pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     label: "Libre Franklin",
     dir: "libre-franklin",

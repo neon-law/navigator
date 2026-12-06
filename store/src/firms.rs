@@ -47,7 +47,6 @@ pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "delete-your-debt",
     "vesta",
     "abhaya",
-    "summons",
     "daybridge",
     "guieb-shook",
     "iep-defenders",

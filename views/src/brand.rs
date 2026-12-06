@@ -880,45 +880,6 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
     brand_key: BrandKey::DeleteYourDebt,
 };
 
-/// The `summons` house brand. Page copy lives in `neon/locales/en/summons/`;
-/// the strings here are the chrome and crawler descriptions for the same
-/// practice. Trademark fields stay empty until that brand's registration
-/// status is decided.
-///
-/// The public masthead and domain use the Summons Defense brand. The legal
-/// entity is Guieb & Shook P.C. in the legal footer and required notices.
-pub static SUMMONS_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Summons Defense",
-        home_href: "/",
-        tagline: "A private law firm, not affiliated with the City of New York or OATH. We defend City summonses at the OATH Hearings Division.",
-        postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
-        logo_href: "/public/brand/summons/logo.svg",
-        social_image: "",
-        nav: &[],
-        is_law_firm: true,
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-    },
-    firm_email: "contact@summonsdefense.nyc",
-    support_domain: "summonsdefense.nyc",
-    firm_phone: "+1 510 800 2090",
-    firm_offices: FIRM_OFFICES,
-    firm_attorneys: &[],
-    firm_memberships: FIRM_MEMBERSHIPS,
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    consultation_url: SHOOK_CONSULTATION_URL,
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    base_url: "",
-    primary_domain: "summonsdefense.nyc",
-    firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Summons Defense represents respondents at New York City's OATH Hearings Division against summonses written by City enforcement agencies. It is a private law firm and is not affiliated with the City of New York or with OATH, which runs a free Help Center at every hearing location. Local counsel appears at your hearing by phone for $100 per hearing, or in person for a one-time $500 appearance fee. This is an attorney advertisement, not a promise about a result.",
-    service_description: "NYC summons defense from Summons Defense at the OATH Hearings Division. Local counsel appears by phone for $100 per hearing or in person for a one-time $500 appearance fee.",
-    portal_only: false,
-    brand_key: BrandKey::Summons,
-};
-
 /// The `daybridge` house brand. Page copy lives in
 /// `neon/locales/en/daybridge/`.
 pub static DAYBRIDGE_BRANDING: Branding = Branding {
@@ -1029,8 +990,6 @@ pub enum BrandKey {
     Vesta,
     Abhaya,
     DeleteYourDebt,
-    /// The NYC summons / OATH practice, presented publicly as Summons Defense.
-    Summons,
     /// The mutual-split divorce practice.
     Daybridge,
     /// The Guieb & Shook P.C. holding page.
@@ -1067,7 +1026,6 @@ impl BrandKey {
         Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
-        Self::Summons,
         Self::Daybridge,
         Self::GuiebShook,
         Self::LexTecnica,
@@ -1083,7 +1041,6 @@ impl BrandKey {
         Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
-        Self::Summons,
         Self::Daybridge,
     ];
 
@@ -1100,7 +1057,6 @@ impl BrandKey {
         Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
-        Self::Summons,
         Self::Daybridge,
         Self::GuiebShook,
         Self::LexTecnica,
@@ -1124,7 +1080,6 @@ impl BrandKey {
             Self::Vesta => "vesta",
             Self::Abhaya => "abhaya",
             Self::DeleteYourDebt => "delete-your-debt",
-            Self::Summons => "summons",
             Self::Daybridge => "daybridge",
             Self::GuiebShook => "guieb-shook",
             Self::LexTecnica => "lex-tecnica",
@@ -1209,9 +1164,7 @@ impl BrandKey {
             Self::IepDefenders | Self::LexTecnica => &["home-marketing", "services"],
             Self::SameDayLegal => &["home-marketing", "mobile-app"],
             Self::GuiebShook => &["home", "services", "team"],
-            Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt | Self::Summons => {
-                &["home", "services"]
-            }
+            Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => &["home", "services"],
         }
     }
 
@@ -1283,7 +1236,6 @@ impl BrandKey {
             // practice cards link there, so the route must resolve on this
             // host. The team directory is admitted above.
             Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
-            Self::Summons => matches!(path, "/" | "/services" | "/contact" | "/testimonials"),
             Self::Vesta
             | Self::Abhaya
             | Self::DeleteYourDebt
@@ -1329,7 +1281,6 @@ impl BrandKey {
             Self::Vesta => "vestaestateplanning.com",
             Self::Abhaya => "abhayaimmigration.com",
             Self::DeleteYourDebt => "deleteyourdebt.com",
-            Self::Summons => "summonsdefense.nyc",
             Self::Daybridge => "daybridgedivorce.com",
             Self::GuiebShook => "guiebshook.com",
             // Served on `neonlaw.com` subdomains, so there is no naked domain
@@ -1386,7 +1337,6 @@ impl BrandKey {
             ],
             Self::Abhaya => &["www.abhayaimmigration.com", "staging.abhayaimmigration.com"],
             Self::DeleteYourDebt => &["www.deleteyourdebt.com", "staging.deleteyourdebt.com"],
-            Self::Summons => &["www.summonsdefense.nyc", "staging.summonsdefense.nyc"],
             Self::Daybridge => &["www.daybridgedivorce.com", "staging.daybridgedivorce.com"],
             Self::GuiebShook => &["www.guiebshook.com", "staging.guiebshook.com"],
             Self::LexTecnica => &["lex-tecnica.neonlaw.com", "staging-lex-tecnica.neonlaw.com"],
@@ -1408,7 +1358,6 @@ impl BrandKey {
             Self::Vesta => &VESTA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
             Self::DeleteYourDebt => &DELETE_YOUR_DEBT_BRANDING,
-            Self::Summons => &SUMMONS_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
             Self::LexTecnica => &LEX_TECNICA_BRANDING,
@@ -1440,7 +1389,6 @@ impl BrandKey {
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
             Self::DeleteYourDebt => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DEBT_PORT"),
-            Self::Summons => Some("NAVIGATOR_LOCAL_SUMMONS_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
             Self::LexTecnica => Some("NAVIGATOR_LOCAL_LEX_TECNICA_PORT"),
@@ -1723,7 +1671,7 @@ pub fn carry_request_scope<R>(future: impl Future<Output = R>) -> impl Future<Ou
 static PROCESS_BRANDING: OnceLock<&'static Branding> = OnceLock::new();
 
 /// Per-Brand Twilio voice lines for this deployment, as comma-separated
-/// `brand_key=+E164` pairs (`summons=+15550100100,neon=+15550100101`). A
+/// `brand_key=+E164` pairs (`daybridge=+15550100100,neon=+15550100101`). A
 /// listed Brand publishes its pair's number — header call button, home hero,
 /// footer, `/contact` — so a staging deployment's callers dial staging's
 /// Twilio numbers rather than production's. A Brand the list omits, or every
@@ -2808,9 +2756,9 @@ mod tests {
     /// compiled number; every other Brand keeps its own.
     #[test]
     fn a_deployment_voice_number_replaces_only_its_brands() {
-        let numbers = [(BrandKey::Summons, "+1 555 010 0100")];
+        let numbers = [(BrandKey::Daybridge, "+1 555 010 0100")];
         assert_eq!(
-            super::published_phone(&numbers, &super::SUMMONS_BRANDING),
+            super::published_phone(&numbers, &super::DAYBRIDGE_BRANDING),
             "+1 555 010 0100"
         );
         assert_eq!(
@@ -2818,8 +2766,8 @@ mod tests {
             super::ABHAYA_BRANDING.firm_phone
         );
         assert_eq!(
-            super::published_phone(&[], &super::SUMMONS_BRANDING),
-            super::SUMMONS_BRANDING.firm_phone
+            super::published_phone(&[], &super::DAYBRIDGE_BRANDING),
+            super::DAYBRIDGE_BRANDING.firm_phone
         );
         assert_eq!(super::display_phone(" +15550100100 "), "+1 555 010 0100");
         assert_eq!(super::display_phone("+155501001"), "+155501001");
@@ -3602,7 +3550,7 @@ mod tests {
 
     /// A `Host:` header is not case-sensitive. A crawler sending
     /// `WWW.NEONLAW.COM` addresses the live site, and one sending
-    /// `WWW.SUMMONSDEFENSE.NYC` addresses its own hearing practice.
+    /// `WWW.DAYBRIDGEDIVORCE.COM` addresses its own divorce practice.
     #[test]
     fn the_gate_folds_host_case() {
         assert_eq!(
@@ -3610,11 +3558,11 @@ mod tests {
             Some(BrandKey::Neon)
         );
         assert_eq!(
-            super::admitted_brand_key("WWW.SUMMONSDEFENSE.NYC"),
-            Some(BrandKey::Summons)
+            super::admitted_brand_key("WWW.DAYBRIDGEDIVORCE.COM"),
+            Some(BrandKey::Daybridge)
         );
-        assert!(!super::held_out_host("WWW.SUMMONSDEFENSE.NYC"));
-        assert!(!super::held_out_host("SummonsDefense.NYC"));
+        assert!(!super::held_out_host("WWW.DAYBRIDGEDIVORCE.COM"));
+        assert!(!super::held_out_host("DaybridgeDivorce.COM"));
     }
 
     /// An unknown host is somebody else's, not ours-and-not-yet-public: it
@@ -3793,7 +3741,7 @@ mod tests {
                 "{key:?} serves the JSON endpoint"
             );
         }
-        for key in [BrandKey::DeleteYourData, BrandKey::Summons] {
+        for key in [BrandKey::DeleteYourData, BrandKey::DeleteYourDebt] {
             assert!(
                 !key.publishes_firm_path("/free-legal-resources"),
                 "{key:?} has no catalog to serve"
@@ -3829,8 +3777,8 @@ mod tests {
                 Some("support@vestaestateplanning.com"),
             ),
             (
-                "staging.summonsdefense.nyc",
-                Some("staging@summonsdefense.nyc"),
+                "staging.daybridgedivorce.com",
+                Some("staging@daybridgedivorce.com"),
             ),
             ("WWW.NEONLAW.COM:443", Some("support@neonlaw.com")),
             ("deleteyourdebt.com", Some("support@deleteyourdebt.com")),

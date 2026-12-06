@@ -1744,7 +1744,7 @@ let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
         #[rustfmt::skip]
         with_native_triage_fixture!(db, pg, {
 let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
-        let other = crate::test_support::seed_firm_with_new_brand(&db, "summons").await.0;
+        let other = crate::test_support::seed_firm_with_new_brand(&db, "daybridge").await.0;
         let owner = person(&db, "Queue Owner", Role::Owner).await;
         let lawyer = person(&db, "Queue Lawyer", Role::Lawyer).await;
         member(&db, lawyer, firm, FirmMembership::Lawyer).await;
@@ -2014,7 +2014,7 @@ let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
         assert_eq!(conversation.project_id, Some(corrected.id));
 
         // The correction crosses Firms at its own peril.
-        let other = crate::test_support::seed_firm_with_new_brand(&db, "summons").await.0;
+        let other = crate::test_support::seed_firm_with_new_brand(&db, "daybridge").await.0;
         let foreign =
             crate::test_support::seed_project_on_firm(&db, Some(other), "Foreign Matter").await;
         let (open_row, _) = needs_human_with_suggestion(&db, firm, "override-foreign", None).await;
@@ -2349,7 +2349,7 @@ let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
         #[rustfmt::skip]
         with_native_triage_fixture!(db, pg, {
 let firm = crate::test_support::seed_firm_with_new_brand(&db, "neon").await.0;
-        let other = crate::test_support::seed_firm_with_new_brand(&db, "summons").await.0;
+        let other = crate::test_support::seed_firm_with_new_brand(&db, "daybridge").await.0;
         let message = inbound(&db, firm, "email", "foreign-record-claim").await;
         let result = record(
             &db,

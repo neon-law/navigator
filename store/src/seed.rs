@@ -3153,14 +3153,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#1F4E79",
     },
     CompiledBrand {
-        key: "summons",
-        firm: SeedFirm::Practice,
-        website_url: "https://www.summonsdefense.nyc",
-        name: "Summons Defense",
-        typeface: "libre-franklin",
-        primary_hex: "#2F4550",
-    },
-    CompiledBrand {
         key: "daybridge",
         firm: SeedFirm::Practice,
         website_url: "https://www.daybridgedivorce.com",
