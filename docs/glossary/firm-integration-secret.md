@@ -40,5 +40,5 @@ pbpaste | navigator site firm secret set --firm example --host staging.example.t
 navigator site firm secret list --firm example --host staging.example.test --provider notion
 ```
 
-Notion status includes the active version and update time, and whether the deployment has runtime encryption
-configured. It contains no credential value.
+Notion status includes the active version and update time, and whether the deployment has runtime encryption configured.
+It returns metadata only.

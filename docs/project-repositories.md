@@ -103,23 +103,20 @@ private Slack and Notion coordinates. Populate live values with `navigator proje
 live Project has no private Notion page, `--from-live` records `not provisioned` in the manifest. An explicit
 `--private-notion-page` must agree with the live Project. A Firm administrator can pass `none` to either private
 collaboration flag to clear that live coordinate and write `not provisioned` to the manifest. The gate rejects missing
-or malformed coordinates. Shared Slack and Notion handles are optional. `host` is a hostname; `name` is a Project code. An Owner or Admin with
-authority over the target Firm may also change live ownership with `navigator project set <code> --firm <firm-name>
---brand <brand-key>`. Supply the pair together; the server checks the Firm wears that brand. This updates the live row
-and records `project.firm` (the Firm UUID) and `project.brand` (the brand key) together in the manifest. `project set
---from-live` adopts the live ownership pair: it fills an absent pair and repairs a drifted one, printing each manifest
-key it changes as `old -> new`. When the manifest host is registered to a different brand than the live one, it also
-proposes the same-environment host registered for the live brand, because CI mints a token only when the Project brand
-and the host's brand agree. `--dry-run` writes nothing, and the edit lands through normal review. When ownership is
-declared, the live gate refuses a mismatch with the Project's `firm_id` and `brand`, and its error names the manifest
-side and the live side. Declare both fields together; `project.firm` must be a UUID. `GET /app/api/firms` lists each
-authorized Firm's `id`, `name`, `slug`, and `brands` (the keys it wears). `project create` and `project scaffold` accept
-paired `--firm <firm-name> --brand <key>` flags, validating the selection before creating contacts or opening the
-matter. Omit both to use the deployment's default brand. Scaffold records the opened Project's actual Firm UUID and
-brand, including when resuming. `no_live_row` requires a reason. `allowed_hosts`, `allowed_links`, and
-`allowed_prefixes` are maps of `entry: reason`, never lists; `allowed_links` keys are bare citation hosts linked with
-`rel="noreferrer"` to protect referrers. Comments in YAML are refused because pull requests and repository contracts
-record reasons; quoted scalar values may contain `#` as content.
+or malformed coordinates. Shared Slack and Notion handles are optional. `host` is a hostname; `name` is a Project code.
+An Owner or Admin with authority over the target Firm may also change live ownership with `navigator project set <code>
+--firm <firm-name> --brand <brand-key>`. Supply the pair together; the server checks the Firm wears that brand. This
+updates the live row and the manifest ownership coordinates. A practice Brand host determines the Brand and its owning
+Firm. The live gate checks declared ownership fields against those coordinates, and `project set --from-live` removes
+redundant fields once the host and live Brand agree. On a general software host, use the explicit `project.firm` UUID
+and `project.brand` pair to preserve the Project's Brand. Use `--dry-run` to preview manifest and live-row changes. `GET
+/app/api/firms` lists each authorized Firm's `id`, `name`, `slug`, and `brands` (the keys it wears). `project create`
+and `project scaffold` accept paired `--firm <firm-name> --brand <key>` flags, validating the selection before creating
+contacts or opening the matter. Omit both to use the deployment's default brand. Scaffold records the opened Project's
+actual Firm UUID and brand, including when resuming. `no_live_row` requires a reason. `allowed_hosts`, `allowed_links`,
+and `allowed_prefixes` are maps of `entry: reason`, never lists; `allowed_links` keys are bare citation hosts linked
+with `rel="noreferrer"` to protect referrers. Comments in YAML are refused because pull requests and repository
+contracts record reasons; quoted scalar values may contain `#` as content.
 
 With `project set`, an explicit `--private-slack-channel` URL updates the live Project before the manifest, preserving
 the channel ID. `--dry-run` names both writes without performing either. `not provisioned` changes only the manifest; it
