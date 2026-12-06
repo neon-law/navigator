@@ -145,29 +145,18 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
     let contents = std::fs::read_to_string(&path).context("read navigator.yaml")?;
     let parsed = manifest::parse(&contents).map_err(|error| anyhow!(error))?;
     let (host, project) = manifest_target(&parsed, host_override, project_override)?;
-    if clear_slack || clear_notion {
-        anyhow::ensure!(
-            parsed.project.as_deref() == Some(project),
-            "clear private coordinates on the Project named in navigator.yaml"
-        );
-        anyhow::ensure!(
-            firm.is_none(),
-            "clear private coordinates separately from ownership changes"
-        );
-    }
-
+    check_coordinate_request(
+        &request,
+        &parsed,
+        project,
+        clear_slack || clear_notion,
+        live_patch.is_empty(),
+    )?;
     if apply_legal_plan {
-        anyhow::ensure!(
-            !from_live
-                && firm.is_none()
-                && supplied.iter().all(Option::is_none)
-                && live_patch.is_empty(),
-            "--apply-legal-plan cannot be combined with coordinate changes"
-        );
         return apply_manifest_plan(host, project, &parsed, dry_run).await;
     }
     let ownership = manifest_ownership(host, project, firm.zip(brand), from_live).await?;
-    let mut values: [Option<String>; 6] = [
+    let values = [
         lawyer_dri,
         client_dri,
         private_slack_channel.filter(|_| !clear_slack),
@@ -176,29 +165,20 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         live_fields.drive_folder_id,
     ]
     .map(|value| value.map(|value| value.trim().to_string()));
-    // `--calendar ""` clears the calendar and `--drive-folder ""` clears the
-    // folder: the live row through the patch, the manifest by dropping the
-    // key, since `Y016` refuses an empty value.
-    let clear_calendar = values[4].as_deref() == Some("");
-    let clear_drive_folder = values[5].as_deref() == Some("");
-    let live_plan = if from_live {
-        fill_from_live(host, project, &mut values).await?
-    } else {
-        verify_requested_notion_page(host, project, &parsed, values[3].as_deref()).await?;
-        None
-    };
-    if clear_slack {
-        values[2] = Some(manifest::NOT_PROVISIONED.into());
-    }
-    if clear_notion {
-        values[3] = Some(manifest::NOT_PROVISIONED.into());
-    }
-    if clear_calendar {
-        values[4] = None;
-    }
-    if clear_drive_folder {
-        values[5] = None;
-    }
+    let ManifestValues {
+        values,
+        clear_calendar,
+        clear_drive_folder,
+        live_plan,
+    } = prepare_manifest_values(
+        host,
+        project,
+        &parsed,
+        from_live,
+        values,
+        [clear_slack, clear_notion],
+    )
+    .await?;
     if values.iter().all(Option::is_none) && live_patch.is_empty() && firm.is_none() {
         return Err(anyhow!(
             "pass --from-live, a coordinate flag, or --firm with --brand"
@@ -219,14 +199,7 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         changed.push("legal_plan".into());
     }
     validate_manifest_update(&path, &updated)?;
-    for (clear, provider) in clear_providers {
-        if clear {
-            if !dry_run {
-                clear_private_collaboration(host, project, provider).await?;
-            }
-            changed.push(format!("live Project private {provider} reference"));
-        }
-    }
+    clear_private_coordinates(host, project, clear_providers, dry_run, &mut changed).await?;
 
     if dry_run {
         // Everything past this point is a write: the manifest file, the live
@@ -249,6 +222,95 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         changed.push("coordinates already current".to_string());
     }
     Ok(changed)
+}
+
+fn check_coordinate_request(
+    request: &SetRequest<'_>,
+    parsed: &manifest::Manifest,
+    project: &str,
+    clears_private: bool,
+    live_patch_empty: bool,
+) -> Result<()> {
+    if clears_private {
+        anyhow::ensure!(
+            parsed.project.as_deref() == Some(project),
+            "clear private coordinates on the Project named in navigator.yaml"
+        );
+        anyhow::ensure!(
+            request.firm.is_none(),
+            "clear private coordinates separately from ownership changes"
+        );
+    }
+    if request.apply_legal_plan {
+        anyhow::ensure!(
+            !request.from_live
+                && request.firm.is_none()
+                && request.supplied.iter().all(Option::is_none)
+                && live_patch_empty,
+            "--apply-legal-plan cannot be combined with coordinate changes"
+        );
+    }
+    Ok(())
+}
+
+struct ManifestValues {
+    values: [Option<String>; 6],
+    clear_calendar: bool,
+    clear_drive_folder: bool,
+    live_plan: Option<String>,
+}
+
+async fn prepare_manifest_values(
+    host: &str,
+    project: &str,
+    parsed: &manifest::Manifest,
+    from_live: bool,
+    mut values: [Option<String>; 6],
+    clear_private: [bool; 2],
+) -> Result<ManifestValues> {
+    // A clear drops the manifest key and sends the empty value only to the
+    // live row, since Y016 refuses an empty manifest value.
+    let clear_calendar = values[4].as_deref() == Some("");
+    let clear_drive_folder = values[5].as_deref() == Some("");
+    let live_plan = if from_live {
+        fill_from_live(host, project, &mut values).await?
+    } else {
+        verify_requested_notion_page(host, project, parsed, values[3].as_deref()).await?;
+        None
+    };
+    for (value, clear) in values[2..4].iter_mut().zip(clear_private) {
+        if clear {
+            *value = Some(manifest::NOT_PROVISIONED.into());
+        }
+    }
+    if clear_calendar {
+        values[4] = None;
+    }
+    if clear_drive_folder {
+        values[5] = None;
+    }
+    Ok(ManifestValues {
+        values,
+        clear_calendar,
+        clear_drive_folder,
+        live_plan,
+    })
+}
+
+async fn clear_private_coordinates(
+    host: &str,
+    project: &str,
+    providers: [(bool, &str); 2],
+    dry_run: bool,
+    changed: &mut Vec<String>,
+) -> Result<()> {
+    for (_, provider) in providers.into_iter().filter(|(clear, _)| *clear) {
+        if !dry_run {
+            clear_private_collaboration(host, project, provider).await?;
+        }
+        changed.push(format!("live Project private {provider} reference"));
+    }
+    Ok(())
 }
 
 /// Copy the site's plan name into the enclosing Project manifest.
@@ -308,12 +370,17 @@ fn apply_ownership(
         diff.print();
     }
     let mut effective_host = parsed.registered_brand();
-    if from_live && effective_host != Some(BrandKey::Neon) {
+    if !from_live || effective_host != Some(BrandKey::Neon) {
         if let Some((_, new_host)) = &diff.host {
             updated = replace_project_key(&updated, "host", new_host)?;
             changed.push("manifest host".into());
             effective_host = views::brand::registered_brand_key(new_host);
         }
+    }
+    if !from_live
+        && effective_host.is_some_and(|key| key != BrandKey::Neon && key.as_str() != brand)
+    {
+        anyhow::bail!("the target Brand has no canonical host in this deployment; choose the general software host in the manifest first");
     }
     let before = updated.clone();
     if effective_host.is_some_and(|key| key != BrandKey::Neon && key.as_str() == brand) {
@@ -1574,6 +1641,25 @@ mod tests {
             repaired.check_live_ownership(Some(FIRM.parse().unwrap()), Some("sample")),
             Ok(())
         );
+    }
+
+    #[test]
+    fn explicit_ownership_move_uses_the_target_brand_in_the_same_environment() {
+        let firm = FIRM.parse().unwrap();
+        let yaml = manifest_on("staging.vestaestateplanning.com");
+        let parsed = crate::projects::manifest::parse(&yaml).unwrap();
+        let mut changed = Vec::new();
+        let updated =
+            super::apply_ownership(&parsed, yaml, (firm, "daybridge"), false, &mut changed)
+                .unwrap();
+        let declared = crate::projects::manifest::parse(&updated).unwrap();
+        assert_eq!(
+            declared.host.as_deref(),
+            Some("staging.daybridgedivorce.com")
+        );
+        assert!(declared
+            .check_live_ownership(Some(firm), Some("daybridge"))
+            .is_ok());
     }
 
     #[test]

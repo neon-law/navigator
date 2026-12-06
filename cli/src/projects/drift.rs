@@ -155,6 +155,8 @@ pub enum Finding {
         repository: String,
         declared: String,
     },
+    /// The checkout's Brand or Firm disagrees with the live Project.
+    BrandDisagreesWithLive { repository: String, detail: String },
     /// Two checkouts claiming one Project code.
     DuplicateCode {
         code: String,
@@ -222,6 +224,7 @@ impl Finding {
             Self::RepositoryHasNoRow { .. }
             | Self::MissingCheckout { .. }
             | Self::DuplicateCode { .. }
+            | Self::BrandDisagreesWithLive { .. }
             | Self::UnreadableManifest { .. }
             | Self::ForgeParity { .. } => Status::Fail,
         }
@@ -236,6 +239,7 @@ impl Finding {
             Self::RowlessByDeclaration { .. } => "rowless-by-declaration",
             Self::ManifestDisagreesWithName { .. } => "manifest-disagrees-with-name",
             Self::DuplicateCode { .. } => "duplicate-code",
+            Self::BrandDisagreesWithLive { .. } => "brand-disagrees-with-live",
             Self::UnreadableManifest { .. } => "unreadable-manifest",
             Self::NoManifest { .. } => "no-manifest",
             Self::ForgeParity { .. } => "forge-parity",
@@ -254,6 +258,7 @@ impl Finding {
             | Self::RowlessByDeclaration { code, .. }
             | Self::DuplicateCode { code, .. } => code,
             Self::ManifestDisagreesWithName { repository, .. }
+            | Self::BrandDisagreesWithLive { repository, .. }
             | Self::UnreadableManifest { repository, .. }
             | Self::NoManifest { repository }
             | Self::ForgeParity { repository, .. }
@@ -289,6 +294,7 @@ impl Finding {
             Self::DuplicateCode { code, repositories } => {
                 format!("Project `{code}` is claimed by {}", repositories.join(", "))
             }
+            Self::BrandDisagreesWithLive { detail, .. } => detail.clone(),
             Self::UnreadableManifest { detail, .. } => {
                 format!("{MANIFEST} could not be read: {detail}")
             }
@@ -751,19 +757,25 @@ pub async fn run(
     };
 
     let mut report = analyze(&repositories, &live_codes);
-    let active = match async {
+    let projects = match async {
         let (base, token) = crate::remote::resolve(host)?;
-        super::watch::active_codes(&base, &token).await
+        super::surfaces::list_visible_projects(&base, &token).await
     }
     .await
     {
-        Ok(active) => active,
+        Ok(projects) => projects,
         Err(error) => {
-            eprintln!("navigator: could not check active Project checkout coverage: {error:#}");
+            eprintln!("navigator: could not check visible Project checkout coverage: {error:#}");
             return ExitCode::from(2);
         }
     };
+    let active: Vec<_> = projects
+        .iter()
+        .filter(|project| matches!(project.status.as_deref(), Some("open" | "pitch")))
+        .map(|project| project.code.clone())
+        .collect();
     report_missing_checkouts(&repositories, &active, &mut report.findings);
+    report_ownership_drift(dir, &repositories, &projects, &mut report.findings);
     let forge_coverage = if forge_parity {
         Some(report_fleet_forge_parity(dir, &repositories, &live_codes, &mut report.findings).await)
     } else {
@@ -795,6 +807,36 @@ pub async fn run(
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn report_ownership_drift(
+    root: &Path,
+    repositories: &[ScannedRepository],
+    projects: &[super::surfaces::VisibleProject],
+    findings: &mut Vec<Finding>,
+) {
+    for repository in repositories.iter().filter(|repository| {
+        repository.manifest_error.is_none() && repository.rowless_reason.is_none()
+    }) {
+        let mut matches = projects
+            .iter()
+            .filter(|project| project.code == repository.code());
+        let Some(project) = matches.next().filter(|_| matches.next().is_none()) else {
+            continue;
+        };
+        let Some(brand) = project.brand.as_deref() else {
+            continue;
+        };
+        let Some(manifest) = super::manifest::read(&root.join(&repository.directory)) else {
+            continue;
+        };
+        if let Err(detail) = manifest.check_live_ownership(project.firm_id, Some(brand)) {
+            findings.push(Finding::BrandDisagreesWithLive {
+                repository: repository.directory.clone(),
+                detail,
+            });
+        }
     }
 }
 
@@ -1200,6 +1242,34 @@ mod tests {
             rowless_reason: None,
             manifest_error: None,
         }
+    }
+
+    #[test]
+    fn drift_reports_host_mismatch_only_for_a_visible_project() {
+        let root = tempfile::tempdir().unwrap();
+        for code in ["sample-a", "sample-b"] {
+            let path = root.path().join(code);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(
+                path.join("navigator.yaml"),
+                format!("project:\n  host: staging.vestaestateplanning.com\n  name: {code}\n"),
+            )
+            .unwrap();
+        }
+        let repositories = [repository("sample-a"), repository("sample-b")];
+        let project = super::super::surfaces::VisibleProject {
+            id: uuid::Uuid::from_u128(1),
+            code: "sample-a".into(),
+            firm_id: Some(uuid::Uuid::from_u128(2)),
+            brand: Some("daybridge".into()),
+            status: Some("open".into()),
+        };
+        let mut findings = Vec::new();
+        super::report_ownership_drift(root.path(), &repositories, &[project], &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind(), "brand-disagrees-with-live");
+        assert_eq!(findings[0].subject(), "sample-a");
+        assert!(findings[0].detail().contains("project.host"));
     }
 
     fn declared_rowless(name: &str) -> ScannedRepository {
