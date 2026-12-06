@@ -10,6 +10,7 @@ pub mod c003;
 pub mod c004;
 pub mod citation;
 pub mod clauses;
+pub use forms::conditions;
 pub mod d001;
 pub mod d002;
 pub mod d003;
