@@ -49,7 +49,7 @@ const fn court(on: &'static str, kind: EntryKind, title: &'static str) -> Entry 
 /// The case history, 6 January 2025 to 25 November 2026, in date order.
 pub(super) const DOCKET: &[Entry] = &[
     // Pleadings and temporary orders.
-    ours("2025-01-06", EntryKind::Event, "Engagement letter signed with Daybridge Divorce Law"),
+    ours("2025-01-06", EntryKind::Event, "Engagement letter signed with Daybridge Divorce"),
     ours("2025-01-14", EntryKind::Pleading, "Complaint for Divorce (with minor children)"),
     court("2025-01-14", EntryKind::Other, "Summons and Joint Preliminary Injunction issued"),
     ours("2025-01-22", EntryKind::Notice, "Affidavit of service: summons, complaint, and Joint Preliminary Injunction served on Hollis Tansy"),

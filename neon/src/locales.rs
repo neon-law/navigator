@@ -69,7 +69,7 @@ const NEON_IMMIGRATION_FREE_SUPPORT_YAML: &str =
 /// practice. Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_ESTATE_PLANNING_YAML: &str =
     include_str!("../locales/en/neon/gateway-estate-planning.yaml");
-/// `/divorce` — Neon's own gateway to the Daybridge Divorce Law practice.
+/// `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
 /// Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_DIVORCE_YAML: &str = include_str!("../locales/en/neon/gateway-divorce.yaml");
 /// The firm's individual services as records. Only Neon publishes one; the
@@ -1681,7 +1681,7 @@ pub fn estate_planning_gateway(
     content
 }
 
-/// `/divorce` — Neon's own gateway page naming Daybridge Divorce Law as the
+/// `/divorce` — Neon's own gateway page naming Daybridge Divorce as the
 /// destination for divorce representation. See [`delete_your_debt_gateway`],
 /// whose CTA-resolution shape this mirrors.
 pub fn divorce_gateway(
@@ -3098,7 +3098,7 @@ mod tests {
     }
 
     /// The `/divorce` gateway's CTA resolves per deployment, names Daybridge
-    /// Divorce Law, and avoids advertised prices or outcome promises.
+    /// Divorce, and avoids advertised prices or outcome promises.
     #[test]
     fn divorce_gateway_names_the_practice_and_promises_no_outcome() {
         let production = divorce_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
@@ -3127,10 +3127,10 @@ mod tests {
         ));
         assert_eq!(
             content.hero_cta.as_ref().expect("hero CTA").label,
-            "Visit Daybridge Divorce Law"
+            "Visit Daybridge Divorce"
         );
         let text = content.hero_lead.to_lowercase();
-        assert!(text.contains("daybridge divorce law"), "{text}");
+        assert!(text.contains("daybridge divorce"), "{text}");
         assert!(!text.contains('$'), "{text}");
         assert!(!text.contains("we guarantee"), "{text}");
         assert!(

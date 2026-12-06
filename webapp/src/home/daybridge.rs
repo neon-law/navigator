@@ -1,4 +1,4 @@
-//! Daybridge Divorce Law homepage.
+//! Daybridge Divorce homepage.
 
 use super::sibling_practice::{SiblingPractice, SiblingPractices};
 use super::HomeContent;

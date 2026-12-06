@@ -986,8 +986,8 @@ pub async fn seed_brand(
         None
     };
     if let Some(existing) = brand_by_key(&input.key).await? {
-        // The compiled seed names the firm. Lock the brand and its seat, then
-        // point both at that firm. An existing website URL stays.
+        // The compiled seed names the firm and the brand. Lock the brand and
+        // its seat, then point both at that firm. An existing website URL stays.
         let mut tx = pg.pool().begin().await?;
         sqlx::query("SELECT id FROM brand WHERE id=$1 FOR UPDATE")
             .bind(existing.id)
@@ -997,8 +997,8 @@ pub async fn seed_brand(
             .bind(&input.key)
             .fetch_optional(&mut *tx)
             .await?;
-        let row = sqlx::query("UPDATE brand SET firm_id=$2,primary_color=$3,accent_color=$4,typeface=$5,legal_entity=$6,updated_at=now() WHERE id=$1 RETURNING id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at")
-            .bind(existing.id).bind(firm_id).bind(&input.primary_color).bind(&input.accent_color).bind(&input.typeface).bind(&legal_entity)
+        let row = sqlx::query("UPDATE brand SET firm_id=$2,primary_color=$3,accent_color=$4,typeface=$5,legal_entity=$6,name=$7,updated_at=now() WHERE id=$1 RETURNING id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at")
+            .bind(existing.id).bind(firm_id).bind(&input.primary_color).bind(&input.accent_color).bind(&input.typeface).bind(&legal_entity).bind(&input.name)
             .fetch_one(&mut *tx).await.map_err(map_brand_write)?;
         sqlx::query("DELETE FROM firm_brand WHERE brand_key=$1 AND firm_id<>$2")
             .bind(&input.key)

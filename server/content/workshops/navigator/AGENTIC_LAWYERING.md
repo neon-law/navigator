@@ -802,7 +802,7 @@ Planning for illness or death can be hard enough. We agree on the work and the f
 what they want their plan to say. A basic plan can cover a will, a financial power of attorney, and health-care
 directives.
 
-### Daybridge Divorce Law
+### Daybridge Divorce
 
 {{slide-brand:daybridge}}
 

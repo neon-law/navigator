@@ -236,8 +236,8 @@ async fn native_brand_move_probe() {
         .execute(pg.pool())
         .await
         .unwrap();
-    // A compiled reseed seats the brand on the firm the seed names and keeps
-    // the website an Owner already stored.
+    // A compiled reseed seats the brand on the firm the seed names, takes the
+    // compiled name, and keeps the website an Owner already stored.
     store::brands::set_website_url(
         &db,
         Role::Owner,
@@ -251,7 +251,7 @@ async fn native_brand_move_probe() {
         .unwrap()
         .unwrap();
     let input = store::brands::NewBrand {
-        name: before_reseed.name.clone(),
+        name: "Neon Law Compiled".into(),
         key: "neon".into(),
         firm_id: Some(target.id),
         primary_color: Some("#007c91".into()),
@@ -264,6 +264,7 @@ async fn native_brand_move_probe() {
                 .await
                 .unwrap();
         assert_eq!(refreshed.firm_id, Some(target.id));
+        assert_eq!(refreshed.name, "Neon Law Compiled");
         assert_eq!(refreshed.website_url, before_reseed.website_url);
         assert_eq!(
             ownership_snapshot(&pg, brand.id).await.owner,

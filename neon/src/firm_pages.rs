@@ -1801,7 +1801,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    // `/divorce` — Neon's own gateway to the Daybridge Divorce Law practice.
+    // `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
     // Same admission shape as `/delete-your-debt` above.
     routers.push(dioxus_app::marketing_page_router(
         "/divorce",

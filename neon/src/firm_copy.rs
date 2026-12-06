@@ -143,7 +143,7 @@ pub fn estate_planning_gateway(
     locales::estate_planning_gateway(branding, deployment_host)
 }
 
-/// `/divorce` — Neon's own gateway to the Daybridge Divorce Law practice.
+/// `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
 /// See `locales/en/neon/gateway-divorce.yaml`.
 pub fn divorce_gateway(
     branding: &views::brand::Branding,
