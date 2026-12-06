@@ -210,7 +210,7 @@
         for (const entry of hearing.prep) {
           list.append(el("li", entry.title + " · " + entry.due_at + " · " + entry.effort_minutes + " minutes"));
         }
-        this.detail.append(el("h4", "Preparation deadlines"), list);
+        this.detail.append(el("h4", "Preparation Tasks"), list);
       }
       let loaded = 0;
       const supported =

@@ -711,13 +711,23 @@ async fn find_replay(
 }
 
 async fn persist(
-    _application_store: &ApplicationStore,
+    application_store: &ApplicationStore,
     id: Uuid,
     project_id: Uuid,
     stored: &StoredDeadline<'_>,
 ) -> Result<Deadline, DeadlineError> {
+    persist_with_actor(application_store, id, project_id, stored, None).await
+}
+
+async fn persist_with_actor(
+    _application_store: &ApplicationStore,
+    id: Uuid,
+    project_id: Uuid,
+    stored: &StoredDeadline<'_>,
+    actor: Option<Uuid>,
+) -> Result<Deadline, DeadlineError> {
     let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    crate::postgres::project_deadlines::persist(&pg, id, project_id, stored).await
+    crate::postgres::project_deadlines::persist(&pg, id, project_id, stored, actor).await
 }
 
 /// Docket a configured claim's civil filing date once and complete it when filing is recorded.
@@ -876,6 +886,15 @@ pub async fn create(
     application_store: &ApplicationStore,
     new: &NewDeadline,
 ) -> Result<Deadline, DeadlineError> {
+    create_as(application_store, new, None).await
+}
+
+/// Attribute the creation of confirmed preparation Tasks to the acting lawyer.
+pub async fn create_as(
+    application_store: &ApplicationStore,
+    new: &NewDeadline,
+    actor: Option<Uuid>,
+) -> Result<Deadline, DeadlineError> {
     let mut normalized = normalize(&DeadlineInput {
         title: new.title.as_deref(),
         description: new.description.as_deref(),
@@ -897,16 +916,7 @@ pub async fn create(
             settle_category(&normalized.calendar_role, &normalized.authority_kind)?;
     }
     settle_all_day(application_store, new.project_id, &mut normalized).await?;
-    if normalized.category.as_deref() == Some("deposition")
-        && normalized
-            .hearing
-            .as_ref()
-            .is_none_or(|details| details.prep.is_none())
-    {
-        return Err(DeadlineError::Invalid(
-            "review the deposition and explicitly accept or drop its preparation Deadlines".into(),
-        ));
-    }
+    validate_preparation_review(&normalized, actor)?;
     require_links(
         application_store,
         new.project_id,
@@ -926,7 +936,7 @@ pub async fn create(
                     existing.id, existing.id
                 )));
             }
-            return persist(
+            return persist_with_actor(
                 application_store,
                 existing.id,
                 new.project_id,
@@ -939,6 +949,7 @@ pub async fn create(
                     status: &existing.status,
                     inserted_at: &existing.inserted_at,
                 },
+                actor,
             )
             .await;
         }
@@ -960,7 +971,7 @@ pub async fn create(
             uuid::Builder::from_custom_bytes(bytes).into_uuid()
         });
     let inserted_at = chrono::Utc::now().to_rfc3339();
-    persist(
+    persist_with_actor(
         application_store,
         id,
         new.project_id,
@@ -973,14 +984,39 @@ pub async fn create(
             status: STATUS_OPEN,
             inserted_at: &inserted_at,
         },
+        actor,
     )
     .await
+}
+
+fn validate_preparation_review(
+    normalized: &Normalized,
+    actor: Option<Uuid>,
+) -> Result<(), DeadlineError> {
+    if normalized.category.as_deref() != Some("deposition") {
+        return Ok(());
+    }
+    let prep = normalized
+        .hearing
+        .as_ref()
+        .and_then(|details| details.prep.as_ref())
+        .ok_or_else(|| {
+            DeadlineError::Invalid(
+                "review the deposition and explicitly accept or drop its preparation Tasks".into(),
+            )
+        })?;
+    if !prep.is_empty() && actor.is_none() {
+        return Err(DeadlineError::Invalid(
+            "a signed-in lawyer must confirm the preparation Tasks".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Persist the reviewed revision using the same normalization, identity, lifecycle and
 /// calendar sequence rules as an ordinary Deadline command. Its caller commits the receipt.
 pub(crate) async fn publish_reviewed(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     proposal: &model::deadline_proposals::Proposal,
     citations: &[String],
     reviewer: Option<Uuid>,
@@ -998,7 +1034,7 @@ pub(crate) async fn publish_reviewed(
         )
         .bind(target)
         .bind(proposal.project_id)
-        .fetch_optional(&mut *conn)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(PgError::from)?
         .ok_or(DeadlineError::NotFound)?;
@@ -1066,7 +1102,7 @@ pub(crate) async fn publish_reviewed(
         replay_key: prior.and_then(|d| d.replay_key.as_deref()),
     })?;
     publish_reviewed_schedule(
-        conn,
+        tx,
         proposal.project_id,
         proposal.deadline_id,
         normalized,
@@ -1079,7 +1115,7 @@ pub(crate) async fn publish_reviewed(
 
 #[allow(clippy::too_many_lines)]
 async fn publish_reviewed_schedule(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
     target: Option<Uuid>,
     mut normalized: Normalized,
@@ -1138,7 +1174,7 @@ async fn publish_reviewed_schedule(
         .unwrap_or_default();
     let owner = prior.and_then(|d| d.owner_person_id).or(reviewer);
     let parent = crate::postgres::project_deadlines::persist_on(
-        conn,
+        tx,
         parent_id,
         project,
         &StoredDeadline {
@@ -1169,7 +1205,7 @@ async fn publish_reviewed_schedule(
                 .map_err(|_| DeadlineError::Invalid("too many trial days".into()))?;
         }
         crate::postgres::project_deadlines::persist_on(
-            conn,
+            tx,
             Uuid::now_v7(),
             project,
             &StoredDeadline {
@@ -1186,7 +1222,8 @@ async fn publish_reviewed_schedule(
         .await?;
     }
     if prior.is_none() {
-        crate::postgres::project_deadlines::persist_preparation(conn, &parent, &prep, &now).await?;
+        crate::postgres::project_deadlines::persist_preparation(tx, &parent, &prep, reviewer)
+            .await?;
     }
     Ok(parent)
 }

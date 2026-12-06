@@ -440,7 +440,7 @@ pub async fn create_call(
     )
     .await
     .map_err(map_deadline)?;
-    let deadline = store::project_deadlines::create(
+    let deadline = store::project_deadlines::create_as(
         application_store,
         &store::project_deadlines::NewDeadline {
             project_id: args.project_id,
@@ -461,6 +461,7 @@ pub async fn create_call(
             client_lead_days: args.client_lead_days,
             replay_key: args.replay_key,
         },
+        Some(person_id),
     )
     .await
     .map_err(map_deadline)?;

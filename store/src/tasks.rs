@@ -77,6 +77,8 @@ pub struct ProjectTask {
     pub assignee_id: Option<Uuid>,
     pub due_on: Option<NaiveDate>,
     pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_id: Option<Uuid>,
     pub inserted_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
 }
@@ -128,6 +130,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
         assignee_id: row.try_get("assignee_id")?,
         due_on: row.try_get("due_on")?,
         state: parse_state(&row.try_get::<String, _>("state")?)?,
+        deadline_id: row.try_get("deadline_id")?,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -211,8 +214,18 @@ pub(crate) async fn create_task_on(
     input: &NewProjectTask,
     handoff: Option<&crate::task_handoffs::Handoff>,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    insert_task_on(tx, Uuid::new_v4(), project_id, actor_id, input, handoff).await
+}
+
+pub(crate) async fn insert_task_on(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewProjectTask,
+    handoff: Option<&crate::task_handoffs::Handoff>,
+) -> Result<ProjectTask, ProjectTaskError> {
     validate(input)?;
-    let id = Uuid::new_v4();
     let now = Utc::now();
     sqlx::query("SELECT id FROM project WHERE id=$1")
         .bind(project_id)
@@ -464,7 +477,8 @@ pub async fn list_for_projects(
     project_ids: &[Uuid],
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
+        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+         (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE project_id=ANY($1) AND deleted_at IS NULL \
          ORDER BY (state='done'), due_on NULLS LAST, id",
     )
@@ -516,7 +530,8 @@ pub(crate) async fn fetch_for_update(
     id: Uuid,
 ) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
+        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+         (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
@@ -530,7 +545,8 @@ pub(crate) async fn fetch_for_update(
 
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
+        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+         (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(id)

@@ -465,6 +465,7 @@ mod tests {
             body: None,
             state,
             assignee_id,
+            deadline_id: None,
             due_on: Some(
                 chrono::NaiveDate::from_ymd_opt(2026, 11, 9).expect("invariant: fixed date"),
             ),

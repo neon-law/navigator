@@ -62,7 +62,8 @@ revised draft. Set `hearing.appearance.cancel` to `true` to cancel that day.
 Create a deposition with `--category deposition --calendar-role firm --authority-kind internal`. Supply `--due-at`,
 `--hearing-minutes`, `--hearing-location`, `--deponent-role`, and `--taken-by`. Review the proposed preparation and
 rerun with `--confirm` to save. Supply an edited JSON array with `--prep-file`. An empty array drops all suggestions.
-These suggestions are internal preparation dates. Use a cited court date proposal for a date fixed by a rule or order.
+Confirmed suggestions become Project Tasks linked to the appearance. Use a cited court date proposal for a date fixed by
+a rule or order. The dated agenda includes open preparation Tasks with their appearance.
 
 ### Cite a file in Forgejo
 
