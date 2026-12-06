@@ -20,7 +20,7 @@ const MAX_BLANK_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum MappingKind {
+pub(super) enum MappingKind {
     Text,
     Button,
     Choice,
@@ -38,12 +38,12 @@ impl From<&MappingKind> for FieldKind {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mapping {
-    source: String,
-    field: String,
-    kind: MappingKind,
+pub(super) struct Mapping {
+    pub(super) source: String,
+    pub(super) field: String,
+    pub(super) kind: MappingKind,
     #[serde(default)]
-    values: Vec<String>,
+    pub(super) values: Vec<String>,
 }
 
 #[derive(Deserialize)]

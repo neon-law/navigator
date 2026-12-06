@@ -46,6 +46,31 @@ pub struct ApprovedBlank<'a> {
     pub field_mapping: &'a serde_json::Value,
 }
 
+/// Resolve the active registered blank for this claim, with its exact mapping.
+pub async fn for_claim(
+    pg: &PostgresDb,
+    firm: Uuid,
+    project: Uuid,
+    claim: Uuid,
+    version: Uuid,
+) -> Result<(Vec<u8>, serde_json::Value), Error> {
+    let (blank, mapping) = sqlx::query_as::<_, (Vec<u8>, Json<serde_json::Value>)>(
+        "SELECT form.blank_pdf,form.field_mapping FROM legal_plan_claim_form form
+         JOIN legal_plan_claim c ON c.legal_plan_id=form.legal_plan_id
+         JOIN legal_plan plan ON plan.id=c.legal_plan_id
+         WHERE plan.firm_id=$1 AND c.project_id=$2 AND c.id=$3 AND form.id=$4
+           AND lower(plan.name)='arag' AND form.active",
+    )
+    .bind(firm)
+    .bind(project)
+    .bind(claim)
+    .bind(version)
+    .fetch_optional(pg.pool())
+    .await?
+    .ok_or(Error::NotFound)?;
+    Ok((blank, mapping.0))
+}
+
 /// Register an already validated version and make it active in one transaction.
 /// A retry returns the same version without changing the active selection again.
 pub async fn register(
