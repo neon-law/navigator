@@ -555,9 +555,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Retiring a draft Notation requires the lawyer tier.
     // Assistant Chat admits interactive sessions and denies CI and DRI previews.
     // Reconciling a retainer requires the lawyer tier.
+    // Claim birth-date forms and claim-draft downloads require lawyer browser sessions.
     assert_eq!(
         test_names.len(),
-        753,
+        754,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

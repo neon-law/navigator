@@ -1,17 +1,20 @@
 use axum::{
     body::{to_bytes, Body},
     http::{header, Request, StatusCode},
+    response::Response,
     Router,
 };
+use pdf::acroform::{blank_acroform_with, read_field_value, FieldSpec};
 use serde_json::{json, Value};
 use store::{
     application_store::ApplicationStore,
     firms::{self, FirmMembership, NewFirm, NewPersonFirmRole},
+    legal_plan_claim_forms::{self as claim_forms, ApprovedBlank},
     legal_plans::{self, NewLegalPlan},
     participation::{self, AddParticipantCommand, DriActor, DriRequest},
     persons::{self, NewPerson, Role},
     postgres::PostgresDb,
-    projects::{self, NewProject, PlanColumns},
+    projects::{self, DriSide, NewProject, PlanColumns},
     test_support::with_postgres,
     time_entries::{self, NewTimeEntry, TimeEntrySource},
 };
@@ -19,7 +22,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    session::{SessionSource, SessionStore},
+    session::{SessionSource, SessionStore, SESSION_COOKIE_NAME},
     test_support::{app_state, TEST_SESSION_KEY},
     SessionData,
 };
@@ -108,6 +111,188 @@ async fn billing_page(app: &Router, code: &str, person: Uuid, role: Role) -> (St
     (status, html)
 }
 
+async fn browser_request(
+    app: &Router,
+    path: &str,
+    session: &SessionData,
+    form: Option<&str>,
+) -> Response {
+    let token = SessionStore::new(TEST_SESSION_KEY).encode(session);
+    let mut request = Request::builder()
+        .uri(path)
+        .header(header::COOKIE, format!("{SESSION_COOKIE_NAME}={token}"));
+    if form.is_some() {
+        request = request
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    }
+    app.clone()
+        .oneshot(
+            request
+                .body(form.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[allow(clippy::too_many_lines)] // Exercise the protected request from entry through replay and review.
+async fn check_protected_claim(
+    db: &ApplicationStore,
+    pg: &PostgresDb,
+    firm: Uuid,
+    plan: Uuid,
+    project: Uuid,
+    claim: Uuid,
+    lawyer: Uuid,
+) {
+    let member = person(db, "claim-member@example.com", Role::Client).await;
+    participation::add_participant(
+        db,
+        &AddParticipantCommand {
+            project_id: project,
+            person_id: member,
+            dri: DriRequest::Designate(DriSide::Client),
+            actor: DriActor::System,
+        },
+    )
+    .await
+    .unwrap();
+    let kms = cloud::FakeKms::new("protected-claim-test");
+    let mut state = app_state(db.clone()).await;
+    state.runtime_kms = std::sync::Arc::new(kms.clone());
+    state.policy = crate::policy::PolicyClient::embedded().unwrap();
+    let app = crate::router(state);
+    let date = format!("/app/api/projects/{project}/claim-member-birth-date");
+    let form = format!("{date}/form");
+    let draft = format!("/app/api/projects/{project}/legal-plan-claims/{claim}/drafts");
+    let cli_get = async |path: &str| request(&app, "GET", path, lawyer, Role::Lawyer, None).await;
+    let prepare =
+        async |body: &Value| request(&app, "POST", &draft, lawyer, Role::Lawyer, Some(body)).await;
+    let session = SessionData {
+        person_id: Some(lawyer),
+        ..SessionData::fresh("synthetic-claim-browser", Role::Lawyer)
+    };
+    assert_eq!(
+        cli_get(&date).await,
+        (StatusCode::OK, json!({"present": false, "form": form}))
+    );
+    assert_eq!(cli_get(&form).await.0, StatusCode::FORBIDDEN);
+    let response = browser_request(&app, &form, &session, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let html = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&html).contains("Enter the verified date"));
+    assert_eq!(
+        browser_request(&app, &form, &session, Some("date=1970-05-01"))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
+    let submission = |date: &str| format!("date={date}&_csrf={}", session.csrf_token);
+    for invalid in ["invalid", "1899-12-31", "9999-01-01"] {
+        let response = browser_request(&app, &form, &session, Some(&submission(invalid))).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let synthetic_date = "1970-05-01";
+    let save_date =
+        async || browser_request(&app, &form, &session, Some(&submission(synthetic_date))).await;
+    kms.set_available(false);
+    assert_eq!(save_date().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    kms.set_available(true);
+    let saved = save_date().await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(saved.headers()[header::LOCATION], form);
+    assert_eq!(
+        cli_get(&date).await,
+        (StatusCode::OK, json!({"present": true, "form": form}))
+    );
+    let response = browser_request(&app, &form, &session, None).await;
+    let html = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let html = String::from_utf8_lossy(&html);
+    assert!(html.contains("A date is on file"));
+    assert!(!html.contains(synthetic_date));
+
+    let fields = [
+        FieldSpec::Radio {
+            name: "service".into(),
+            options: vec!["Consultation".into(), "Representation".into()],
+        },
+        FieldSpec::Text { name: "dob".into() },
+        FieldSpec::Text { name: "fee".into() },
+        FieldSpec::Text {
+            name: "signature".into(),
+        },
+    ];
+    let blank = blank_acroform_with(&fields);
+    let approved_mapping = json!([
+        {"source":"consultation","field":"service","kind":"button","values":["Consultation"]},
+        {"source":"date_of_birth","field":"dob","kind":"text"},
+        {"source":"claim_amount","field":"fee","kind":"text"},
+        {"source":"signature","field":"signature","kind":"text"}
+    ]);
+    let checksum = store::assets::sha256_hex(&blank);
+    let approved = ApprovedBlank {
+        provider_version: "synthetic-claim-v1",
+        sha256: &checksum,
+        pdf: &blank,
+        field_mapping: &approved_mapping,
+    };
+    let (version, _) = claim_forms::register(pg, firm, plan, &approved)
+        .await
+        .unwrap();
+    let payload = json!({"form_id": version.id, "request_id": Uuid::new_v4()});
+    let mismatched = json!({"form_id": Uuid::new_v4(), "request_id": payload["request_id"]});
+    assert_eq!(prepare(&mismatched).await.0, StatusCode::CONFLICT);
+    let (status, prepared) = prepare(&payload).await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    assert_eq!(prepared["missing_fields"], json!([]));
+    assert!(!prepared.to_string().contains(synthetic_date));
+    let review = prepared["review"].as_str().unwrap();
+    assert_eq!(cli_get(review).await.0, StatusCode::FORBIDDEN);
+    let response = browser_request(&app, review, &session, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/pdf");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let filled = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        read_field_value(&filled, "dob").as_deref(),
+        Some(synthetic_date)
+    );
+    assert_eq!(
+        read_field_value(&filled, "service").as_deref(),
+        Some("Consultation")
+    );
+    assert_eq!(read_field_value(&filled, "fee").as_deref(), Some("100.00"));
+    assert!(read_field_value(&filled, "signature")
+        .unwrap_or_default()
+        .is_empty());
+
+    let replacement = ApprovedBlank {
+        provider_version: "synthetic-claim-v2",
+        ..approved
+    };
+    let (current, _) = claim_forms::register(pg, firm, plan, &replacement)
+        .await
+        .unwrap();
+    let active = json!({"form_id": current.id, "request_id": payload["request_id"]});
+    assert_eq!(prepare(&active).await.0, StatusCode::CONFLICT);
+    kms.set_available(false);
+    assert_eq!(prepare(&payload).await, (StatusCode::OK, prepared.clone()));
+    let fresh = json!({"form_id": current.id, "request_id": Uuid::new_v4()});
+    assert_eq!(prepare(&fresh).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        browser_request(&app, review, &session, None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
 fn claim_row(html: &str, claim_id: Uuid) -> &str {
     html.split_once(&format!(r#"id="claim-{claim_id}""#))
         .expect("the claim has a row")
@@ -173,7 +358,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
             person_id: lawyer, firm_id: firm, membership: FirmMembership::Lawyer, is_dri: false,
         }).await.unwrap();
         let plan = legal_plans::create(&pg, firm, &NewLegalPlan {
-            name: "ARAG Group Legal".into(), contact: None, portal: None,
+            name: "ARAG".into(), contact: None, portal: None,
             acceptance_sla_hours: Some(24), turnaround_sla_days: Some(30), reporting_requirements: None,
         }).await.unwrap();
         let project = projects::create(&db, &NewProject {
@@ -220,7 +405,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         assert_eq!(read(&totals_route, lawyer, Role::Lawyer).await.0, StatusCode::NOT_FOUND);
         let (code, report) = read(&collections, lawyer, Role::Lawyer).await;
         assert_eq!(code, StatusCode::OK, "{report}");
-        assert_eq!(report["plans"]["ARAG Group Legal"]["closed_projects_without_claim_count"], 1);
+        assert_eq!(report["plans"]["ARAG"]["closed_projects_without_claim_count"], 1);
 
         let claim_id = Uuid::new_v4();
         let make_event = |id, event: Value| json!({
@@ -241,6 +426,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         let (code, retry) = post(&completed).await;
         assert_eq!(code, StatusCode::OK, "{retry}");
         assert_eq!(retry["evidence"].as_array().unwrap().len(), 1);
+        check_protected_claim(&db, &pg, firm, plan.id, project.id, claim_id, lawyer).await;
         let (status, html) = billing_page(&app, &project.code, lawyer, Role::Lawyer).await;
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("Synthetic plan advice"), "recorded time is visible");
@@ -316,7 +502,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         }
         let (status, report) = read(&collections, lawyer, Role::Lawyer).await;
         assert_eq!(status, StatusCode::OK, "{report}");
-        let plan_totals = &report["plans"]["ARAG Group Legal"];
+        let plan_totals = &report["plans"]["ARAG"];
         assert_eq!(plan_totals["net_collected_per_attorney_hour_cents"], 8333);
         assert_eq!(plan_totals["approved_outstanding_cents"], 4000);
         assert_eq!(plan_totals["eligible_unsubmitted_count"], 1);
@@ -327,8 +513,8 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         let (status, report) = read(&totals_route, admin, Role::Admin).await;
         assert_eq!(status, StatusCode::OK, "{report}");
         assert_eq!(report["filing_review"], filing_review);
-        assert_eq!(report["plans"]["ARAG Group Legal"]["items"], json!([]));
-        assert_eq!(report["plans"]["ARAG Group Legal"]["net_collected_cents"], 5000);
+        assert_eq!(report["plans"]["ARAG"]["items"], json!([]));
+        assert_eq!(report["plans"]["ARAG"]["net_collected_cents"], 5000);
         let (status, history) = read(&route, lawyer, Role::Lawyer).await;
         assert_eq!(status, StatusCode::OK, "{history}");
         assert_eq!(history.as_array().unwrap().len(), 2);

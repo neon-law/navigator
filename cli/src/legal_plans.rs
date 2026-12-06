@@ -1240,6 +1240,118 @@ mod collections_tests {
             .action
     }
 
+    #[tokio::test]
+    async fn protected_claim_commands_return_browser_links_and_keep_the_request_identity() {
+        let server = MockServer::start().await;
+        let project = Uuid::new_v4();
+        let claim = Uuid::new_v4();
+        let form_id = Uuid::new_v4();
+        let request_id = Uuid::new_v4();
+        let project_path = format!("/app/api/projects/{project}");
+        let origin = server.uri();
+        let route = format!("{origin}{project_path}");
+        let form = format!("{project_path}/claim-member-birth-date/form");
+        let draft = format!("{project_path}/legal-plan-claims/{claim}/drafts");
+        let review = format!("{draft}/{}", Uuid::new_v4());
+        Mock::given(method("GET"))
+            .and(path(format!("{project_path}/claim-member-birth-date")))
+            .and(header("authorization", "Bearer token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"present": true, "form": form})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(&draft))
+            .and(header("authorization", "Bearer token"))
+            .and(body_json(
+                json!({"form_id": form_id, "request_id": request_id}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"review": review, "missing_fields": ["date_of_birth"]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            claim_command(&route, "token", project, parse(&["member-birth-date"]))
+                .await
+                .unwrap(),
+            json!({"present": true, "form": format!("{origin}{form}")}),
+        );
+        let result = claim_command(
+            &route,
+            "token",
+            project,
+            parse(&[
+                "consultation-draft",
+                "--claim",
+                &claim.to_string(),
+                "--form",
+                &form_id.to_string(),
+                "--request",
+                &request_id.to_string(),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"review": format!("{origin}{review}"), "missing_fields": ["date_of_birth"]})
+        );
+        assert!(browser_link(json!({}), "form", &route).is_err());
+        assert!(browser_link(
+            json!({"form": "https://external.example/form"}),
+            "form",
+            &route
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn economics_report_preserves_evidence_and_distinguishes_zero_from_unrecorded() {
+        let server = MockServer::start().await;
+        let firm = Uuid::new_v4();
+        let report = json!({
+            "from": "2025-12-07", "through": "2026-12-06",
+            "activity": [{"practice": "Estate planning", "source": "Direct", "opened": 2, "closed": 0}],
+            "revenue": [{"practice": "Estate planning", "source": "Direct", "recorded_as": "Invoice", "currency": "USD", "billed_cents": 12550, "collected_cents": 0}],
+            "plan_work": [{"matter_type": "Consultation", "minutes": 60, "plan_collections_cents": 5100, "cents_per_hour": 5100}],
+            "evidence": ["Allocated cost unavailable."]
+        });
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{firm}/practice-economics")))
+            .and(header("authorization", "Bearer token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&report))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = firm_command(
+            &server.uri(),
+            "token",
+            &firm.to_string(),
+            LegalPlansCmd::PracticeEconomics { json: true },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, report);
+        let text = render_practice_economics(&result);
+        for value in [
+            "2025-12-07 through 2026-12-06",
+            "Estate planning",
+            "$125.50",
+            "$0.00",
+            "Consultation",
+            "$51.00",
+            "Unrecorded",
+            "Allocated cost unavailable.",
+        ] {
+            assert!(text.contains(value), "{value} missing from {text}");
+        }
+    }
+
     #[test]
     fn navigator_project_registers_the_documented_work_command() {
         use crate::commands::Cli;

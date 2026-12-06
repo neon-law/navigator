@@ -1898,13 +1898,14 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/projects/{id}/claim-member-birth-date/form": {
-          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
           "get": {
             "summary": "Open the signed-in browser form for a Claim Member Birth Date",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": { "200": { "description": "Date entry form without the saved value" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer browser session required" }, "404": { "description": "Matter outside the caller's Firm or participation" } }
           },
           "post": {
             "summary": "Save the verified birth date from the signed-in browser form",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": { "303": { "description": "Date saved and form status updated" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer browser session and valid CSRF token required" }, "404": { "description": "Matter outside the caller's Firm or participation" }, "422": { "description": "Invalid date" }, "503": { "description": "Claim member records or encryption unavailable" } }
           }
         },
