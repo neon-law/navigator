@@ -2,21 +2,25 @@
 use axum::{body::Body, http::Request};
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped() {
+async fn public_app() -> axum::Router {
     let state = portal::test_support::app_state(
         store::application_store::ApplicationStore::uninitialized(),
     )
     .await;
     let dioxus = neon::public_dioxus_routers(&state);
-    let app = portal::bootstrap(
+    portal::bootstrap(
         state,
         std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
         neon::public_routes(),
         neon::PUBLIC_PATHS,
         dioxus,
     )
-    .expect("public router");
+    .expect("public router")
+}
+
+#[tokio::test]
+async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped() {
+    let app = public_app().await;
     let get = |host, path| {
         app.clone().oneshot(
             Request::builder()
@@ -102,5 +106,44 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
     let neon = get("www.neonlaw.com", "/practice/business-litigation")
         .await
         .unwrap();
+    assert_eq!(neon.status(), 404);
+}
+
+/// Probate is Guieb & Shook's own work: its page does not hand off to Vesta,
+/// and Vesta's retired `/probate` lands on it.
+#[tokio::test]
+async fn probate_stays_with_guieb_shook_and_vesta_hands_off() {
+    let app = public_app().await;
+    let get = |host, path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let host = "staging.guiebshook.com";
+    let probate = get(host, "/practice/probate").await.unwrap();
+    assert_eq!(probate.status(), 200);
+    let bytes = axum::body::to_bytes(probate.into_body(), 300_000)
+        .await
+        .unwrap();
+    let main = std::str::from_utf8(&bytes)
+        .unwrap()
+        .split_once("<main")
+        .and_then(|(_, rest)| rest.split_once("</main>"))
+        .map(|(main, _)| main.to_owned())
+        .expect("probate page main");
+    assert!(!main.contains("vestaestateplanning.com"), "{main}");
+    let vesta = get("www.vestaestateplanning.com", "/probate")
+        .await
+        .unwrap();
+    assert_eq!(vesta.status(), 301);
+    assert_eq!(
+        vesta.headers()["location"],
+        views::brand::GUIEB_SHOOK_PROBATE_URL
+    );
+    let neon = get("www.neonlaw.com", "/probate").await.unwrap();
     assert_eq!(neon.status(), 404);
 }

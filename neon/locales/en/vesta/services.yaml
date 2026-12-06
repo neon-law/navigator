@@ -16,8 +16,7 @@ hero_lead: >-
   Readings are for personal reflection; your choices guide the legal plan.
   A Nevada asset protection trust may be the right path; we assess that
   with you under the laws that apply. We work with people across the
-  country when the matter and applicable law permit. We also help with
-  estate or trust administration.
+  country when the matter and applicable law permit.
   Guieb & Shook P.C. is the law firm you retain. Attorney responsible for this
   page: Nicholas Shook.
 hero_cta:
@@ -63,7 +62,6 @@ bands:
       A licensed attorney prepares and reviews your plan. We agree on the
       services and fees in writing, including any Nevada asset protection
       planning and updates.
-      Administration and trustee service require separate terms.
     items:
       - title: Your property
         body:
@@ -126,99 +124,6 @@ bands:
           - - text: >-
                 We quote a flat fee in writing after we review your property, goals, and the
                 laws that apply.
-      - title: Probate
-        body:
-          - - text: >-
-                Each probate path has its own published price on the probate page.
-  - kind: cards
-    anchor: trust-administration
-    overline: Trust administration
-    heading: Help carrying out the plan
-    description: >-
-      We can discuss estate or trust administration after death. We also
-      guide trustees during incapacity or while a trust continues. The
-      governing documents, property, applicable law, and our role shape
-      each engagement.
-    items:
-      - title: Authority and next steps
-        body:
-          - - text: >-
-                Review the trust and amendments, confirm the trustee's
-                authority, and identify applicable notices and deadlines.
-      - title: Records and communication
-        body:
-          - - text: >-
-                Get legal guidance on property inventories, beneficiary
-                communications, creditor issues, and trust accountings.
-      - title: Distributions and ongoing duties
-        body:
-          - - text: >-
-                Plan distributions under the trust and coordinate with tax
-                professionals where needed. Some trusts continue for years;
-                others are ready to close after their duties are fulfilled.
-  - kind: cards
-    anchor: administration-engagement
-    overline: ""
-    heading: Start your administration engagement
-    description: >-
-      Contact us for an individual assessment of administration work. We
-      identify who we represent,
-      complete a conflict review, and agree on services, fees, and expenses
-      in a written engagement before work begins.
-    items:
-      - title: Tell us where you are
-        body:
-          - - text: >-
-                Start with your role and what help you need. We explain
-                which records to gather and how to share them after the
-                initial review. You do not need every answer to reach out.
-          - - text: Contact us about trust administration
-              href: /contact
-      - title: Know who your lawyer represents
-        body:
-          - - text: >-
-                Representing a trustee does not automatically make us the
-                lawyer for every beneficiary or family member. Prior estate
-                planning work and competing interests can affect whether
-                we can accept the matter. Independent counsel may be needed.
-      - title: Agree on the work
-        body:
-          - - text: >-
-                Legal guidance for a trustee and accepting a trustee
-                appointment are separate roles. Tax return preparation,
-                investment management, and contested court proceedings are
-                included only if expressly agreed with the appropriate
-                professionals.
-  - kind: cards
-    anchor: trustee
-    overline: Individual trustee services
-    heading: Need someone to carry out the trust?
-    description: >-
-      Nicholas Shook may accept appointment as an individual trustee in
-      appropriate matters. Acceptance is not automatic: we first review the
-      trust document, governing law, assets, administration, conflicts, and
-      fees. Adding a name in Navigator does not appoint anyone as trustee.
-    items:
-      - title: Nevada asset-protection trusts
-        body:
-          - - text: >-
-                A self-settled Nevada asset-protection trust generally needs a
-                qualified Nevada trustee and real Nevada administration. We can
-                evaluate an individual co-trustee role and coordinate with the
-                qualified Nevada trustee the trust may require.
-      - title: Life-insurance trusts
-        body:
-          - - text: >-
-                Trustee powers over a life-insurance policy can affect the
-                trust's intended estate-tax treatment. We review the insured,
-                the person creating the trust, the proposed powers, and whether
-                an independent trustee is appropriate.
-      - title: A separate fiduciary engagement
-        body:
-          - - text: >-
-                Trustee service is fiduciary administration, not software
-                access. Scope, compensation, and any legal representation
-                are set out in written terms before an appointment is accepted.
   - kind: cards
     anchor: record
     overline: Optional blockchain record

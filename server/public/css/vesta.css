@@ -20,20 +20,13 @@
 .vesta-plan li + li { border-top: 1px solid var(--vesta-rule); }
 .vesta-plan > .vesta-note { max-width: 42rem; }
 .vesta-note { font-size: .85rem; color: var(--nav-color-text-muted); }
-.vesta-nevada, .vesta-administration { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 6vw, 5rem); padding: clamp(3rem, 6vw, 6rem) 0; border-top: 1px solid var(--vesta-rule); scroll-margin-top: 6rem; }
+.vesta-nevada { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 6vw, 5rem); padding: clamp(3rem, 6vw, 6rem) 0; border-top: 1px solid var(--vesta-rule); scroll-margin-top: 6rem; }
 .vesta-nevada__intro > p:not(.vesta-eyebrow) { max-width: 36rem; color: var(--nav-color-text-muted); }
 .vesta-nevada__points { list-style: none; padding: 0; margin: 0; }
 .vesta-nevada__points li { border-top: 1px solid var(--vesta-rule); padding: 1.25rem 0; }
 .vesta-nevada__points h3 { font-size: 1.5rem; margin: 0 0 .35rem; }
 .vesta-nevada__points p { color: var(--nav-color-text-muted); margin: 0; }
 .vesta-nevada__points + .vesta-note { max-width: 33rem; }
-.vesta-administration__intro > p:not(.vesta-eyebrow) { color: var(--nav-color-text-muted); margin-bottom: 1.5rem; }
-.vesta-administration__services { list-style: none; padding: 0; margin: 0; }
-.vesta-administration__services li + li { border-top: 1px solid var(--vesta-rule); margin-top: 1.25rem; padding-top: 1.25rem; }
-.vesta-administration__services h3 { font-size: 1.65rem; margin: 0 0 .35rem; }
-.vesta-administration__services p { color: var(--nav-color-text-muted); margin: 0; }
-.vesta-administration__contact { border-top: 1px solid var(--vesta-rule); margin-top: 1.5rem; padding-top: 1rem; }
-.vesta-administration .nav-btn { white-space: normal; text-align: center; max-width: 100%; }
 .vesta-process { border-top: 1px solid var(--vesta-rule); padding: 4rem 0; }
 .vesta-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem; list-style: none; padding: 0; margin: 3rem 0 0; counter-reset: planning; }
 .vesta-steps h3 { font-size: 1.8rem; margin: 1.25rem 0 .75rem; }
@@ -53,7 +46,7 @@
 .holding-page .home-practices { margin-top: 3rem; }
 .holding-page .home-practices__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 760px) {
-  .vesta-hero, .vesta-record, .vesta-administration, .vesta-nevada { grid-template-columns: 1fr; gap: 2rem; }
+  .vesta-hero, .vesta-record, .vesta-nevada { grid-template-columns: 1fr; gap: 2rem; }
   .vesta-steps { grid-template-columns: 1fr; gap: 2rem; }
   .vesta-closing { flex-direction: column; align-items: flex-start; }
   .holding-page .home-practices__grid { grid-template-columns: 1fr; }
@@ -78,9 +71,8 @@
 .vesta-process { scroll-margin-top: 6rem; }
 .vesta-steps li { border-top: 1px solid var(--vesta-rule); padding-top: 1rem; counter-increment: planning; }
 .vesta-steps li::before { content: 'Step ' counter(planning); color: var(--nav-color-primary); font-size: .9rem; }
-.vesta-probate { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; border-top: 1px solid var(--vesta-rule); padding: 4rem 0; scroll-margin-top: 6rem; }
 @media (max-width: 760px) {
-  .vesta-steps, .vesta-probate { grid-template-columns: 1fr; }
+  .vesta-steps { grid-template-columns: 1fr; }
 }
 
 .vesta-updates { border-top: 1px solid var(--vesta-rule); padding: clamp(3rem, 6vw, 5rem) 0; scroll-margin-top: 6rem; }

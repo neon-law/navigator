@@ -797,10 +797,6 @@ mod firm_copy_tests {
             super::legal_services(&views::brand::GUIEB_SHOOK_BRANDING),
             "Legal Services",
         );
-        assert_catalog(
-            super::explainer(&views::brand::VESTA_BRANDING, "explainer-probate"),
-            "Probate",
-        );
         for (stem, title) in [
             ("explainer-first-steps", "Before an investigation interview"),
             ("explainer-process", "How a criminal case moves"),

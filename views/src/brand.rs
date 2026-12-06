@@ -148,6 +148,11 @@ const FIRM_NAV: &[NavLink] = &[
 /// Guieb & Shook's public contact page.
 pub const GUIEB_SHOOK_CONTACT_URL: &str = "https://guiebshook.com/contact";
 
+/// Guieb & Shook's probate page. Probate is the firm's own work under its own
+/// name; Vesta Estate Planning is estate planning only, so its `/probate` 301s
+/// here.
+pub const GUIEB_SHOOK_PROBATE_URL: &str = "https://www.guiebshook.com/practice/probate";
+
 /// Neon's header names its pages: Notations, the document format; and Lawyers,
 /// the connected Project.
 const NEON_NAV: &[NavLink] = &[
@@ -778,8 +783,6 @@ pub static VESTA_BRANDING: Branding = Branding {
         social_image: "/public/brand/vesta.png",
         nav: &[
             NavLink::leaf("Estates", "/services"),
-            NavLink::leaf("Trust Administration", "/services#trust-administration"),
-            NavLink::leaf("Probate", "/probate"),
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -798,8 +801,8 @@ pub static VESTA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "vestaestateplanning.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook P.C. We create estate plans tailored to your life and assess whether Nevada asset protection planning fits. A licensed attorney prepares and reviews the work. Trust administration has separate written terms. Attorney advertisement.",
-    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook P.C. We assess whether a Nevada asset protection trust fits your circumstances and applicable law. Contact us for trust administration; scope and fees are agreed separately in writing.",
+    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook P.C. We create estate plans tailored to your life and assess whether Nevada asset protection planning fits. A licensed attorney prepares and reviews the work. Attorney advertisement.",
+    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook P.C. We assess whether a Nevada asset protection trust fits your circumstances and applicable law.",
     portal_only: false,
     brand_key: BrandKey::Vesta,
 };
@@ -1224,7 +1227,7 @@ impl BrandKey {
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
-            Self::Vesta => &["home", "services", "explainer-probate", "free-resources"],
+            Self::Vesta => &["home", "services", "free-resources"],
             Self::Aegis => &[
                 "home",
                 "services",
@@ -1262,6 +1265,7 @@ impl BrandKey {
         if path == SAME_DAY_LEGAL_APP_PATH {
             return self == Self::SameDayLegal;
         }
+        // Vesta's retired `/probate` answers a 301 to `GUIEB_SHOOK_PROBATE_URL`.
         if path == "/probate" || is_vesta_plan_path(path) {
             return self == Self::Vesta;
         }
@@ -1337,7 +1341,6 @@ impl BrandKey {
     #[must_use]
     pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Vesta => &[("/probate", "explainer-probate")],
             Self::Aegis => &[
                 ("/explainers/first-steps", "explainer-first-steps"),
                 ("/explainers/process", "explainer-process"),
