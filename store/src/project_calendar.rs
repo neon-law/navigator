@@ -20,7 +20,7 @@ pub use invitations::{
 mod retirement;
 pub use retirement::confirm_archived_calendars;
 mod staff_access;
-pub use staff_access::{staff_calendar_access, staff_calendar_assignments};
+pub use staff_access::{staff_calendar_access, staff_calendar_assignments, StaffCalendarAccess};
 
 use std::collections::{BTreeMap, BTreeSet};
 

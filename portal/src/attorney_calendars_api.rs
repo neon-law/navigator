@@ -476,7 +476,10 @@ pub(crate) async fn staff_access_door(
         })?;
         projects.push(row);
     }
-    let complete = !request.apply || projects.iter().all(|row| row.verified());
+    let complete = !request.apply
+        || projects
+            .iter()
+            .all(store::project_calendar::StaffCalendarAccess::verified);
     Ok(Json(serde_json::json!({"projects": projects, "complete": complete})).into_response())
 }
 
