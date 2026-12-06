@@ -52,6 +52,8 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/personal",
     "/consultation",
     "/services",
+    // Vesta-only; answers a 301 to Guieb & Shook's probate page, like
+    // `/personal` above.
     "/probate",
     "/explainers/first-steps",
     "/explainers/process",

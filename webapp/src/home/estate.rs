@@ -1,4 +1,4 @@
-//! Estate planning and custom trust administration, with a shared contact path.
+//! Estate planning, with a shared contact path.
 use super::sibling_practice::{SiblingPractice, SiblingPractices};
 use super::HomeContent;
 use crate::components::aster::{AsterArtwork, AsterPose};
@@ -25,14 +25,6 @@ pub struct EstateContent {
     pub nevada_points: Vec<[String; 2]>,
     pub nevada_note: String,
     pub nevada_details_label: String,
-    pub administration_label: String,
-    pub administration_heading: String,
-    pub administration_body: String,
-    pub administration_services: Vec<[String; 2]>,
-    pub administration_fee_label: String,
-    pub administration_fee_note: String,
-    pub administration_contact_label: String,
-    pub administration_details_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,
@@ -50,10 +42,6 @@ pub struct EstateContent {
     pub aster_image: String,
     pub aster_description: String,
     pub cosmos_themes: Vec<[String; 4]>,
-    pub probate_label: String,
-    pub probate_heading: String,
-    pub probate_body: String,
-    pub probate_details_label: String,
     pub process_label: String,
     pub process_heading: String,
     pub steps: Vec<[String; 2]>,
@@ -119,8 +107,6 @@ pub(super) fn EstateHome(
                 p { class: "vesta-note", "{estate.fee_note}" }
                 div { class: "vesta-actions",
                     a { class: "vesta-text-link", href: "#nevada-trusts", "{estate.nevada_label}" }
-                    a { class: "vesta-text-link", href: "#trust-administration", "{estate.administration_label}" }
-                    a { class: "vesta-text-link", href: "#probate", "{estate.probate_label}" }
                 }
             }
             section { id: "your-plan", class: "vesta-process", "aria-labelledby": "vesta-process-title",
@@ -165,43 +151,6 @@ pub(super) fn EstateHome(
                     src: "{estate.video_src}",
                     "aria-label": "{estate.video_label}",
                     a { href: "{estate.video_src}", "{estate.video_label}" }
-                }
-            }
-            section { id: "trust-administration", class: "vesta-administration", "aria-labelledby": "vesta-administration-title",
-                div { class: "vesta-administration__intro",
-                    p { class: "vesta-eyebrow", "{estate.administration_label}" }
-                    h2 { id: "vesta-administration-title", "{estate.administration_heading}" }
-                    p { "{estate.administration_body}" }
-                    a { class: "vesta-text-link", href: "/services#trust-administration", "{estate.administration_details_label}" }
-                }
-                div {
-                    ul { class: "vesta-administration__services",
-                        for service in &estate.administration_services {
-                            li {
-                                h3 { "{service[0]}" }
-                                p { "{service[1]}" }
-                            }
-                        }
-                    }
-                    div { class: "vesta-administration__contact",
-                        p { class: "vesta-eyebrow", "{estate.administration_fee_label}" }
-                        p { class: "vesta-note", "{estate.administration_fee_note}" }
-                        a {
-                            class: "nav-btn nav-btn--primary",
-                            href: "{content.contact_href}",
-                            "{estate.administration_contact_label}"
-                        }
-                    }
-                }
-            }
-            section { id: "probate", class: "vesta-probate", "aria-labelledby": "vesta-probate-title",
-                div {
-                    p { class: "vesta-eyebrow", "{estate.probate_label}" }
-                    h2 { id: "vesta-probate-title", "{estate.probate_heading}" }
-                }
-                div {
-                    p { "{estate.probate_body}" }
-                    a { class: "vesta-text-link", href: "/probate", "{estate.probate_details_label}" }
                 }
             }
             section { id: "astrology", class: "vesta-reflection", "aria-labelledby": "vesta-astrology-title",

@@ -113,17 +113,16 @@ Vesta's `home.yaml` leads with support in life and death and welcomes the person
 explains that Nevada Asset Protection Trust planning may fit after reviewing the person's circumstances and applicable
 law. Services and fees are agreed in writing. The basic plan for one person includes a will, financial power of
 attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and review, one
-round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, probate,
-administration, and later updates require a separate quote. The services page prices a basic plan at $1,111,
-beneficiaries and conditions included, plus $300 for each titled real property, titled car, or collection of images. The
-home page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the
-planning meeting, document preparation, and a return meeting for signing with required witnesses and notarization.
-Probate has its own section and separate scope and fees. Readings are optional personal reflection; the person's wishes
-guide the legal plan. The homepage features published Vesta testimonials when available. The homepage and services page
-direct visitors to the Vesta contact page, which offers booking, phone, and email. The services page describes estate
-planning, Nevada trust planning, custom trust administration, and possible individual trustee appointments under written
-terms. Navigator access is not an appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and
-execution-formality limits. Blockchain recording is fulfilled on request while the automated backend in
+round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, and later
+updates require a separate quote. The services page prices a basic plan at $1,111, beneficiaries and conditions
+included, plus $300 for each titled real property, titled car, or collection of images. The home page puts an optional
+astrology reading during the get-to-know-you session, followed by written engagement, the planning meeting, document
+preparation, and a return meeting for signing with required witnesses and notarization. Readings are optional personal
+reflection; the person's wishes guide the legal plan. The homepage features published Vesta testimonials when available.
+The homepage and services page direct visitors to the Vesta contact page, which offers booking, phone, and email. The
+services page describes estate planning and Nevada trust planning under written terms. Navigator access is not an
+appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and execution-formality limits.
+Blockchain recording is fulfilled on request while the automated backend in
 [`solana-attestation`](solana-attestation.md) remains unshipped; a record does not replace required signing or
 notarization.
 
@@ -154,10 +153,9 @@ certified specialization. Firm identification appears in the shared footer, and 
 
 ### Vesta administration
 
-Vesta's home and services pages introduce [Estate Administration](glossary/estate-administration.md) and [Trust
-Administration](glossary/trust-administration.md) through contact and a custom written engagement. The home page places
-administration after the Nevada trust explanation. Administration and an individual trustee appointment each have
-separate scope and terms.
+Vesta's home and services pages offer neither [Estate Administration](glossary/estate-administration.md) nor [Trust
+Administration](glossary/trust-administration.md). Guieb & Shook P.C. handles that work, and probate, under its own
+name. Administration and an individual trustee appointment each have separate scope and terms.
 
 Source review dated September 28, 2026: [Jeffrey Burr](https://jeffreyburr.com/trust-administration/) groups its work
 around successor-trustee guidance and carrying out the trust. [Short &
@@ -187,9 +185,7 @@ Individual appointments require trust-specific authority, eligibility, tax, comp
 catalog promises that review and separate written terms; it grants no appointment or blanket ethics clearance. The
 existing qualified-Nevada-trustee and life-insurance limitations remain in the services catalog.
 
-Vesta's `/probate` page introduces probate and estate administration after a death, with a link in Vesta's footer. It
-offers practical first steps and a 2027 diagram of the probate paths, each with its price, from a $500 small-estate
-affidavit to a $6,000 full administration, with a source link to the Nevada courts. The estate-plan fee note starts with
+Vesta's `/probate` answers a 301 to Guieb & Shook's `/practice/probate` page. The estate-plan fee note starts with
 "Fees"; the price itself appears once in the offer heading.
 
 Vesta is registered by the canonical brand seed on each deployment boot, including staging's persistent runtime profile.

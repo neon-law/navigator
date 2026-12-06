@@ -133,9 +133,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
         (BrandKey::Vesta, "free-resources") => Some(VESTA_FREE_RESOURCES_YAML),
-        (BrandKey::Vesta, "explainer-probate") => {
-            Some(include_str!("../locales/en/vesta/explainer-probate.yaml"))
-        }
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
@@ -1009,14 +1006,6 @@ fn estate_content(
         nevada_points: copy.nevada_points,
         nevada_note: copy.nevada_note,
         nevada_details_label: copy.nevada_details_label,
-        administration_label: copy.administration_label,
-        administration_heading: copy.administration_heading,
-        administration_body: copy.administration_body,
-        administration_services: copy.administration_services,
-        administration_fee_label: copy.administration_fee_label,
-        administration_fee_note: copy.administration_fee_note,
-        administration_contact_label: copy.administration_contact_label,
-        administration_details_label: copy.administration_details_label,
         video_updates_label: copy.video_updates_label,
         video_updates_body: copy.video_updates_body,
         video_updates_blog_label: copy.video_updates_blog_label,
@@ -1039,10 +1028,6 @@ fn estate_content(
         aster_image: views::assets::asset_url(views::assets::ASTER_BOARD_KEY),
         aster_description: copy.aster_description,
         cosmos_themes: copy.cosmos_themes,
-        probate_label: copy.probate_label,
-        probate_heading: copy.probate_heading,
-        probate_body: copy.probate_body,
-        probate_details_label: copy.probate_details_label,
         process_label: copy.process_label,
         process_heading: copy.process_heading,
         steps: copy.steps,
@@ -3085,8 +3070,10 @@ mod tests {
         assert!(text.contains("nevada asset protection trust"), "{text}");
         assert!(text.contains("across the country"), "{text}");
         assert!(text.contains("applicable law permit"), "{text}");
-        assert!(text.contains("estate or trust administration"), "{text}");
-        assert!(text.contains("separate written terms"), "{text}");
+        assert!(
+            !text.contains("administration"),
+            "Vesta is estate planning only: {text}"
+        );
         for promise in ["tax result", "avoid probate", "asset protection is"] {
             assert!(
                 !text.contains(promise),

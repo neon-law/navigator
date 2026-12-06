@@ -1660,32 +1660,38 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             content: firm_copy::legal_services(resolved),
         }
     });
-    for source_key in [BrandKey::Aegis, BrandKey::Vesta] {
-        for (path, stem) in source_key.explainer_pages() {
-            let copies = BrandKey::ALL
-                .iter()
-                .copied()
-                .filter(|key| key.explainer_pages().contains(&(*path, *stem)))
-                .map(|key| {
-                    (
-                        key,
-                        webapp::marketing_page::InjectedMarketingPage {
-                            path: path.to_string(),
-                            content: firm_copy::explainer(key.resolve_branding(branding), stem),
-                        },
-                    )
-                })
-                .collect();
-            routers.push(with_branded(
-                dioxus_app::marketing_page_router(
-                    path,
-                    firm_copy::explainer(source_key.resolve_branding(branding), stem),
-                    state.sessions.clone(),
-                    portal::secure_cookies(state),
-                ),
-                copies,
-            ));
-        }
+    // Vesta's retired probate explainer: probate is Guieb & Shook P.C.'s own
+    // work, so its published `/probate` link lands on that page. Only Vesta
+    // admits the path; `reject_unpublished_firm_path` 404s it elsewhere.
+    routers.push(moved_permanently(
+        VESTA_RETIRED_PROBATE_PATH,
+        views::brand::GUIEB_SHOOK_PROBATE_URL,
+    ));
+    let source_key = BrandKey::Aegis;
+    for (path, stem) in source_key.explainer_pages() {
+        let copies = BrandKey::ALL
+            .iter()
+            .copied()
+            .filter(|key| key.explainer_pages().contains(&(*path, *stem)))
+            .map(|key| {
+                (
+                    key,
+                    webapp::marketing_page::InjectedMarketingPage {
+                        path: path.to_string(),
+                        content: firm_copy::explainer(key.resolve_branding(branding), stem),
+                    },
+                )
+            })
+            .collect();
+        routers.push(with_branded(
+            dioxus_app::marketing_page_router(
+                path,
+                firm_copy::explainer(source_key.resolve_branding(branding), stem),
+                state.sessions.clone(),
+                portal::secure_cookies(state),
+            ),
+            copies,
+        ));
     }
     routers.push(with_branded(
         dioxus_app::marketing_page_router(
@@ -2279,6 +2285,9 @@ pub(crate) fn resolve_litigation_content(
 
 /// The retired business-counsel path; it answers a 301 to `/`.
 const FIRM_RETIRED_BUSINESS_PATH: &str = "/business";
+
+/// Vesta's retired probate explainer; it answers a 301 to Guieb & Shook's.
+const VESTA_RETIRED_PROBATE_PATH: &str = "/probate";
 
 /// Neon's link to Same Day Legal, which lives on its own host.
 const FIRM_SAME_DAY_LEGAL_PATH: &str = "/same-day-legal";

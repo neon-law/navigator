@@ -1,4 +1,4 @@
-//! Copy for estate planning and custom trust administration.
+//! Copy for estate planning.
 use serde::{Deserialize, Serialize};
 
 /// Vesta's one-page offer, authored in the brand's home catalog.
@@ -15,14 +15,6 @@ pub struct EstateCopy {
     pub nevada_points: Vec<[String; 2]>,
     pub nevada_note: String,
     pub nevada_details_label: String,
-    pub administration_label: String,
-    pub administration_heading: String,
-    pub administration_body: String,
-    pub administration_services: Vec<[String; 2]>,
-    pub administration_fee_label: String,
-    pub administration_fee_note: String,
-    pub administration_contact_label: String,
-    pub administration_details_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,
@@ -38,10 +30,6 @@ pub struct EstateCopy {
     pub aster_name: String,
     pub aster_description: String,
     pub cosmos_themes: Vec<[String; 4]>,
-    pub probate_label: String,
-    pub probate_heading: String,
-    pub probate_body: String,
-    pub probate_details_label: String,
     pub process_label: String,
     pub process_heading: String,
     pub steps: Vec<[String; 2]>,

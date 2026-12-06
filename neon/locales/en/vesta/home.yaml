@@ -25,7 +25,7 @@ estate:
     Fees depend on the scope of work. We confirm the included services,
     applicable law, and signing arrangements in writing before you engage us.
     Living trusts, advanced asset protection or tax planning, property transfers,
-    probate, trust administration, and later updates require a separate quote.
+    and later updates require a separate quote.
   nevada_label: Nevada asset protection trusts
   nevada_heading: Could a Nevada trust fit your plan?
   nevada_body: >-
@@ -40,22 +40,6 @@ estate:
     Nevada trust planning has a scope set in writing. We may involve counsel
     licensed in other states and tax advisers when the matter calls for it.
   nevada_details_label: Explore Nevada trust planning
-  administration_label: Trust administration
-  administration_heading: Support for those carrying out your wishes.
-  administration_body: >-
-    We can discuss help administering an estate or trust after death, or
-    guiding a trustee during incapacity or while a trust continues. An
-    individual trustee appointment requires separate review and written terms.
-  administration_services:
-    - [Understand your role, "Review the trust, confirm the trustee's authority, and identify the work ahead."]
-    - [Put the details in order, "Get guidance on property records, notices, beneficiary communications, and accountings."]
-    - [Carry out the trust, "Plan for distributions and ongoing duties, with tax professionals involved where needed."]
-  administration_fee_label: Custom engagement
-  administration_fee_note: >-
-    We review the role, applicable law, conflicts, and fees before agreeing
-    on work in writing.
-  administration_contact_label: Contact us about trust administration
-  administration_details_label: Explore trust administration
   video_updates_label: Video updates
   video_updates_body: Swipe or scroll sideways through our latest five videos, newest first.
   video_updates_blog_label: All blog posts
@@ -137,22 +121,13 @@ estate:
         and others. You can share as much or as little as you wish.
         We bring the conversation back to the support and choices you want
         your estate plan to hold.
-  probate_label: Probate
-  probate_heading: Help after a loss.
-  probate_body: >-
-    Probate is the legal process for handling an estate after death,
-    including addressing debts and transferring property. Probate is not
-    needed for every estate; the property and applicable law determine
-    whether court proceedings are required. You can engage us separately
-    for probate help, with a separate scope and fees agreed in writing.
-  probate_details_label: Explore probate and next steps
   process_label: The estate planning process
   process_heading: From meaning to wishes in writing.
   steps:
     - [Get to know each other, "Begin with an optional astrology reading, then talk about your life and wishes. Get to know us and discuss the planning process and next steps before deciding to engage us."]
     - [Choose to engage, "When you are ready, we review conflicts and agree on your services and fees in writing. You choose whether to engage us."]
     - [Plan together, "At your planning meeting, discuss the people you love, your property, your care, and what you would like to happen after you pass."]
-    - [Prepare your estate plan, "We prepare and review the documents that put your wishes in writing. If you want trust administration support, we discuss it under separate written terms."]
+    - [Prepare your estate plan, "We prepare and review the documents that put your wishes in writing."]
     - [Meet again to sign, "We meet again to review and finish your documents, arranging required witnesses and notarization for the documents and law that apply."]
   record_label: Optional blockchain record
   record_unit: For one signed version
