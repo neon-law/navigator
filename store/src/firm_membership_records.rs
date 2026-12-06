@@ -124,8 +124,11 @@ impl MembershipRecord {
     }
 }
 
-/// The SQL test for a membership row `m` that reaches its firm's intake.
-const REACHES_INTAKE: &str = "(m.membership = 'admin' OR m.is_principal OR m.intake_access)";
+/// The SQL test for a `person_firm_role` row, named `alias` in its query, that reaches its firm's intake: the one
+/// statement of the rule in SQL, so every intake door applies the same test as [`MembershipRecord::reaches_intake`].
+pub(crate) fn reaches_intake_sql(alias: &str) -> String {
+    format!("({alias}.membership = 'admin' OR {alias}.is_principal OR {alias}.intake_access)")
+}
 
 /// The firms whose intake inbox `person_id` reaches.
 ///
@@ -134,7 +137,8 @@ const REACHES_INTAKE: &str = "(m.membership = 'admin' OR m.is_principal OR m.int
 pub async fn intake_firm_ids(person_id: Uuid) -> Result<Vec<Uuid>, TenancyError> {
     let pg = db().await?;
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT m.firm_id FROM person_firm_role m WHERE m.person_id = $1 AND {REACHES_INTAKE} ORDER BY m.firm_id"
+        "SELECT m.firm_id FROM person_firm_role m WHERE m.person_id = $1 AND {} ORDER BY m.firm_id",
+        reaches_intake_sql("m")
     )))
     .bind(person_id)
     .fetch_all(pg.pool())
