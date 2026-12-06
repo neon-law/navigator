@@ -270,6 +270,20 @@ navigator project billing
 
 ### File a claim packet
 
+An ARAG initial consultation can use the Firm's active [Legal Plan Claim Form](glossary/legal-plan-claim-form.md). Use
+`navigator project billing member-birth-date` to check for the verified birth date and open the signed-in form.
+`navigator project billing consultation-draft --claim <claim> --form <version> --request <uuid>` fills the editable
+blank and reports missing fields with the protected review link. Reuse the request UUID to read the same draft after a
+retry. The signature remains for the lawyer to complete.
+
+The field map uses `consultation` for the initial-consultation radio group with one approved value. The available text
+sources are `member_name`, `member_id`, `date_of_birth`, `firm_name`, `attorney_name`, `case_number`, `benefit_code`,
+`first_service_date`, `last_service_date`, `attorney_minutes`, `rate`, and `claim_amount`.
+
+`navigator legal-plans --firm <firm> practice-economics` gives the Firm's authorized administrator the last 12 months of
+recorded intake, matter activity, billed amounts, receipts, and plan yield by logged attorney time. The report preserves
+unknown classifications and separates amounts by currency and source ledger.
+
 A plan that takes claims by email wants a claim form, an itemized invoice, and proof in one message. `billing packet`
 writes them as one PDF, files it on the Project as an internal invoice document, and links it to the claim:
 

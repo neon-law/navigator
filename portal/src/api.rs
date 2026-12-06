@@ -2,6 +2,8 @@
 
 #[path = "billing_report_api.rs"]
 mod billing_report_api;
+#[path = "claim_member_birth_date_api.rs"]
+mod claim_member_birth_date_api;
 #[path = "firm_assumptions_api.rs"]
 mod firm_assumptions_api;
 #[path = "firm_envelope_api.rs"]
@@ -21,6 +23,8 @@ mod plan_claims_api;
 mod project_reference_api;
 #[path = "relationship_log_api.rs"]
 mod relationship_log_api;
+#[path = "restricted_claim_drafts_api.rs"]
+mod restricted_claim_drafts_api;
 
 use std::sync::Arc;
 
@@ -399,9 +403,39 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(plan_claims_api::packet),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/legal-plan-claims/{claim_id}/drafts",
+            post(restricted_claim_drafts_api::prepare),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/legal-plan-claims/{claim_id}/drafts/{draft}",
+            get(restricted_claim_drafts_api::download),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/claim-member-birth-date",
+            get(claim_member_birth_date_api::status),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/claim-member-birth-date/form",
+            get(claim_member_birth_date_api::form),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/claim-member-birth-date/form",
+            post(claim_member_birth_date_api::save),
+        ),
+        (
             "GET",
             "/app/api/firms/{id}/legal-plan-collections",
             get(plan_claims_api::worklist),
+        ),
+        (
+            "GET",
+            "/app/api/firms/{id}/practice-economics",
+            get(plan_claims_api::practice_economics),
         ),
         (
             "POST",

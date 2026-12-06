@@ -9,6 +9,7 @@ allow if {
     route_allow
     not ci_matter_content_denied
     not private_chat_session_denied
+    not private_claim_session_denied
 }
 
 ci_matter_content_denied if {
@@ -1607,6 +1608,7 @@ route_allow if {
     input.method == "GET"
     count(input.path) <= 5
     not project_claims_path
+    not claim_member_date_path
     not billing_report_path
     not input.path[4] == "labels"
     not input.path[4] == "references"
@@ -2749,6 +2751,92 @@ route_allow if {
     project_claim_packet_path
     input.method == "POST"
     is_lawyer(input.session)
+}
+
+claim_member_date_path if {
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "claim-member-birth-date"
+}
+
+claim_draft_path if {
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "legal-plan-claims"
+    input.path[6] == "drafts"
+}
+
+practice_economics_path if {
+    count(input.path) == 5
+    array.slice(input.path, 0, 3) == ["app", "api", "firms"]
+    input.path[4] == "practice-economics"
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    claim_member_date_path
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    claim_draft_path
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    practice_economics_path
+}
+
+private_claim_session_denied if {
+    claim_member_date_path
+    count(input.path) == 6
+    input.path[5] == "form"
+    object.get(input.session, "source", "") != "browser"
+}
+
+private_claim_session_denied if {
+    claim_draft_path
+    count(input.path) == 8
+    object.get(input.session, "source", "") != "browser"
+}
+
+route_allow if {
+    claim_member_date_path
+    count(input.path) == 5
+    input.method == "GET"
+    is_lawyer(input.session)
+    object.get(input.session, "source", "") != "ci"
+}
+
+route_allow if {
+    claim_member_date_path
+    count(input.path) == 6
+    input.path[5] == "form"
+    input.method in {"GET", "POST"}
+    input.session.source == "browser"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    claim_draft_path
+    count(input.path) == 7
+    input.method == "POST"
+    is_lawyer(input.session)
+    object.get(input.session, "source", "") != "ci"
+}
+
+route_allow if {
+    claim_draft_path
+    count(input.path) == 8
+    input.method == "GET"
+    input.session.source == "browser"
+    is_lawyer(input.session)
+}
+
+# The handler applies the Firm's plan-metrics capability to aggregate reads.
+route_allow if {
+    practice_economics_path
+    input.method == "GET"
+    is_lawyer(input.session)
+    object.get(input.session, "source", "") != "ci"
 }
 
 # A plan's claim-filing rules: Firm data, behind the handler's

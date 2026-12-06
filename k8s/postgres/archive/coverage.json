@@ -444,6 +444,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "claim_member_birth_date",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "clause",
         "kind": "table",
         "accessible": true
@@ -1737,6 +1744,13 @@
         "action": "export",
         "schema": "public",
         "name": "relationship_log",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "restricted_legal_plan_claim_draft",
         "kind": "table",
         "accessible": true
       },

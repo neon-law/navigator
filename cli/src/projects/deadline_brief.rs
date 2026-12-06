@@ -344,11 +344,16 @@ pub(super) async fn list<T: for<'de> Deserialize<'de>>(
         .send()
         .await?;
     let status = response.status();
+    let refusal = response.error_for_status_ref().err();
     let body = response.text().await?;
     if !status.is_success() {
-        return Err(anyhow!(
+        let detail = format!(
             "HTTP {status}: {}",
             body.trim().chars().take(200).collect::<String>()
+        );
+        return Err(refusal.map_or_else(
+            || anyhow!("{detail}"),
+            |error| anyhow!(error).context(detail.clone()),
         ));
     }
     serde_json::from_str(&body).context("parse Navigator read response")

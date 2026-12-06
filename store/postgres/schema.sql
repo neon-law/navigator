@@ -7651,3 +7651,35 @@ ALTER TABLE purchase DROP CONSTRAINT purchase_stripe_admission;
 ALTER TABLE purchase ADD CONSTRAINT purchase_stripe_admission CHECK ((stripe_account_id IS NULL AND stripe_firm_id IS NULL AND stripe_invoice_id IS NULL) OR (stripe_account_id IS NOT NULL AND stripe_firm_id IS NOT NULL AND external_invoice_id IS NULL AND ((cadence = 'once' AND renewal_terms IS NULL AND (stripe_checkout_session_id IS NULL OR project_id IS NOT NULL)) OR (cadence <> 'once' AND renewal_terms IS NOT NULL AND btrim(renewal_terms) <> '' AND renewal_consented_at IS NOT NULL AND stripe_invoice_id IS NULL))));
 ALTER TABLE purchase DROP CONSTRAINT purchase_stripe_activation;
 ALTER TABLE purchase ADD CONSTRAINT purchase_stripe_activation CHECK (stripe_account_id IS NULL OR state <> 'active' OR (cadence = 'once' AND (stripe_invoice_id IS NOT NULL OR (project_id IS NOT NULL AND stripe_checkout_session_id IS NOT NULL AND stripe_fee_cents IS NOT NULL))) OR (cadence <> 'once' AND stripe_customer_id IS NOT NULL AND stripe_subscription_id IS NOT NULL AND stripe_period_end IS NOT NULL));
+
+-- Migration: 20261206160000_claim_member_birth_date.sql
+-- A claim member's date of birth belongs to the Firm holding the case.
+CREATE TABLE claim_member_birth_date (
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    person_id UUID NOT NULL REFERENCES person(id),
+    ciphertext BYTEA NOT NULL,
+    wrapped_key BYTEA NOT NULL,
+    key_version TEXT NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES person(id),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (firm_id, person_id)
+);
+
+-- Migration: 20261206160100_restricted_legal_plan_claim_draft.sql
+-- Claim drafts have a human download door and no generic Asset storage key.
+CREATE TABLE restricted_legal_plan_claim_draft (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_id UUID NOT NULL,
+    claim_id UUID NOT NULL REFERENCES legal_plan_claim(id),
+    form_id UUID NOT NULL REFERENCES legal_plan_claim_form(id),
+    project_id UUID NOT NULL REFERENCES project(id),
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    member_id UUID NOT NULL REFERENCES person(id),
+    ciphertext BYTEA NOT NULL,
+    wrapped_key BYTEA NOT NULL,
+    key_version TEXT NOT NULL,
+    missing_fields TEXT[] NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES person(id),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (claim_id, request_id)
+);

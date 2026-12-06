@@ -3815,6 +3815,30 @@ test_claim_packet_and_filing_rules_require_lawyer_tier if {
     }
     not authz.allow with input as {"path": packet, "method": "DELETE", "session": lawyer_session}
     not authz.allow with input as {"path": filing, "method": "DELETE", "session": lawyer_session}
+
+    # Claim metadata remains available to lawyer tools. Protected content requires a browser session.
+    date := ["app", "api", "projects", "sample", "claim-member-birth-date"]
+    prepare := ["app", "api", "projects", "sample", "legal-plan-claims", "claim", "drafts"]
+    browser := {"role": "lawyer", "source": "browser"}
+    cli := {"role": "lawyer", "source": "cli"}
+    ci := {"role": "owner", "source": "ci"}
+    every request in [
+        {"path": date, "method": "GET"},
+        {"path": prepare, "method": "POST"},
+        {"path": ["app", "api", "firms", "sample", "practice-economics"], "method": "GET"},
+    ] {
+        authz.allow with input as {"path": request.path, "method": request.method, "session": cli}
+        not authz.allow with input as {"path": request.path, "method": request.method, "session": ci}
+    }
+    every request in [
+        {"path": array.concat(date, ["form"]), "method": "GET"},
+        {"path": array.concat(date, ["form"]), "method": "POST"},
+        {"path": array.concat(prepare, ["draft"]), "method": "GET"},
+    ] {
+        authz.allow with input as {"path": request.path, "method": request.method, "session": browser}
+        not authz.allow with input as {"path": request.path, "method": request.method, "session": cli}
+        not authz.allow with input as {"path": request.path, "method": request.method, "session": ci}
+    }
 }
 
 test_legal_plan_collections_require_lawyer_tier if {

@@ -113,7 +113,9 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
         for field in ["status", "billing", "calendar", "deadlines", "draft_index"] {
             if row[field].get("error").is_some() {
                 complete = false;
-                *blockers.entry(format!("{field} read failed")).or_insert(0) += 1;
+                let reason = row[field]["reason"].as_str().unwrap_or("read_failed");
+                let label = reason.replace('_', " ");
+                *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
             }
         }
         if let Some(missing) = row["calendar"]["project_calendar"]["missing"].as_str() {
@@ -161,7 +163,7 @@ async fn read_project(
     let status: Value = match deadlines::list(client, format!("{route}/status"), token).await {
         Ok(status) => status,
         Err(error) => {
-            row["status"] = json!({"error": error.to_string()});
+            row["status"] = read_failure(&error);
             return row;
         }
     };
@@ -210,7 +212,23 @@ async fn read_project(
 }
 
 fn read_result(result: Result<Value>) -> Value {
-    result.unwrap_or_else(|error| json!({"error": error.to_string()}))
+    result.unwrap_or_else(|error| read_failure(&error))
+}
+
+fn read_failure(error: &anyhow::Error) -> Value {
+    use reqwest::StatusCode;
+
+    let reason = match error.downcast_ref::<reqwest::Error>() {
+        Some(error) => match error.status() {
+            Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => "access_denied",
+            Some(StatusCode::NOT_FOUND) => "not_found",
+            Some(status) if status.is_server_error() => "unavailable",
+            None if error.is_timeout() || error.is_connect() => "unavailable",
+            _ => "read_failed",
+        },
+        None => "read_failed",
+    };
+    json!({"error": error.to_string(), "reason": reason})
 }
 
 fn engagement_envelopes<'a>(
@@ -439,9 +457,13 @@ fn print(report: &Value) {
     if let Some(error) = report["agreement_error"].as_str() {
         println!("Agreement evidence unavailable: {error}");
     }
-    if let Some(blockers) = report["blockers"].as_object() {
+    if let Some(blockers) = report["blockers"]
+        .as_object()
+        .filter(|rows| !rows.is_empty())
+    {
+        println!("\nShared blockers");
         for (blocker, count) in blockers {
-            println!("{blocker}: {count}");
+            println!("  {blocker} · {count}");
         }
     }
 }
@@ -533,6 +555,12 @@ mod tests {
             .expect(2)
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{open}/billing")))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&server)
+            .await;
         for _ in 0..2 {
             let report = read_report(&server.uri(), "fixture-token").await.unwrap();
             assert_eq!(report["complete"], false);
@@ -542,6 +570,9 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("404"));
+            assert_eq!(report["projects"][0]["status"]["reason"], "not_found");
+            assert_eq!(report["projects"][1]["billing"]["reason"], "unavailable");
+            assert_eq!(report["blockers"]["billing unavailable"], 1);
             assert_eq!(
                 report["week_deadlines"][0]["title"],
                 "Review supporting order"

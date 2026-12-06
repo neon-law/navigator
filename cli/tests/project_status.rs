@@ -263,13 +263,15 @@ async fn fleet_reports_empty_billing_and_distinguishes_a_failed_read() {
     assert!(list
         .lines()
         .any(|r| r.contains("sample-denied") && r.contains("unavailable")));
+    assert!(list.contains("billing access denied"));
     assert!(!list.contains("  None"));
     let json = fleet_status(&reports, true).await;
     assert_eq!(json.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report["complete"], false);
-    assert_eq!(report["blockers"]["billing read failed"], 1);
+    assert_eq!(report["blockers"]["billing access denied"], 1);
     assert_eq!(report["projects"][0]["billing"], empty);
+    assert_eq!(report["projects"][1]["billing"]["reason"], "access_denied");
     assert!(report["projects"][1]["billing"]["error"]
         .as_str()
         .unwrap()

@@ -270,6 +270,15 @@ erDiagram
         datetime updated_at
         string why
     }
+    claim_member_birth_date {
+        string ciphertext
+        uuid firm_id
+        string key_version
+        uuid person_id
+        datetime recorded_at
+        uuid recorded_by
+        string wrapped_key
+    }
     clause {
         json aliases
         string body
@@ -2335,6 +2344,21 @@ erDiagram
         string subject_type
         datetime updated_at
     }
+    restricted_legal_plan_claim_draft {
+        string ciphertext
+        uuid claim_id
+        uuid firm_id
+        uuid form_id
+        uuid id
+        string key_version
+        uuid member_id
+        string missing_fields
+        uuid project_id
+        datetime recorded_at
+        uuid recorded_by
+        uuid request_id
+        string wrapped_key
+    }
     retention_purge {
         uuid authorized_by_person_id
         string chain_key
@@ -2678,6 +2702,8 @@ erDiagram
     time_entry }o--|| billing_annotation : references
     brand }o--|| blog_video : references
     firm }o--|| brand : references
+    firm }o--|| claim_member_birth_date : references
+    person }o--|| claim_member_birth_date : references
     asset }o--|| communication : references
     communication }o--|| communication : references
     person }o--|| communication : references
@@ -2923,6 +2949,11 @@ erDiagram
     project }o--|| relationship : references
     person }o--|| relationship_log : references
     project }o--|| relationship_log : references
+    firm }o--|| restricted_legal_plan_claim_draft : references
+    legal_plan_claim }o--|| restricted_legal_plan_claim_draft : references
+    legal_plan_claim_form }o--|| restricted_legal_plan_claim_draft : references
+    person }o--|| restricted_legal_plan_claim_draft : references
+    project }o--|| restricted_legal_plan_claim_draft : references
     person }o--|| sandbox_usage : references
     project }o--|| sent_email : references
     notation }o--|| signature : references
