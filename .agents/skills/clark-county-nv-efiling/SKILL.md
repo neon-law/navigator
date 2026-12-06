@@ -23,9 +23,27 @@ description: >
 - **Account**: The signing lawyer's own eFileNV account. The agent never signs in, never sees the password, never stores
   it.
 
-**Not everything is e-filed by counsel.** A stipulation and order goes to the department's order inbox by email for the
-judge's signature; chambers files it. Counsel then e-files the **Notice of Entry** of that order. A proposed order alone
-goes the same way. Everything else counsel files goes through eFileNV.
+For a proposed stipulation and order, use the assigned department's submission instructions below. Once the order is
+entered, use the verified court copy for any **Notice of Entry** the lawyer must file and serve.
+
+### Prepare an agreed order and its Notice of Entry
+
+1. Match the case caption and assigned family department to the docket. Read the department's instructions in the
+   [Family Division directory][family-directory]. Confirm the order inbox, subject format, file formats, and copy
+   recipients. [Administrative Order 22-07][ao-orders] and the department instructions govern the route.
+2. Check the signatures and render the final PDF. Make a matching Word copy when the department requires one. The
+   formats vary by department. For example, [Department V][department-v] asks for a PDF on its own page. Keep the draft
+   body limited to the department's requested transmittal text.
+3. Review the recipients, subject and attachments with the lawyer in an unsent draft. The lawyer sends the draft and
+   confirms any follow-up date. Follow [EDCR 5.706][family-rules] and counsel's direction on a contested order.
+4. Check the docket for entry and verify the filed copy using §7. Attach the entered order to the Notice of Entry and
+   review who must be served and how under [EDCR 5.704][family-rules]. Use the Notice of Entry filing code in §3 after
+   counsel approves the filing and service. Confirm the operative event and date before updating a dependent Deadline.
+
+[family-directory]: <https://www.clarkcountycourts.us/departments/judicial/family-division/>
+[ao-orders]: <https://www.clarkcountycourts.us/general/court-rules-and-administrative-orders/>
+[department-v]: <https://www.clarkcountycourts.us/departments/judicial/family-division/department-v/>
+[family-rules]: <https://www.leg.state.nv.us/CourtRules/EighthDCR.html>
 
 ## 2. Check the document before the envelope
 
