@@ -2308,6 +2308,21 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Preview a lawyer-authorized outbound call without dialing.
+    CallPreview {
+        #[arg(long, required_unless_present = "person_email")]
+        to: Option<String>,
+        #[arg(long)]
+        person_email: Option<String>,
+        #[arg(long)]
+        record: bool,
+        #[arg(long, requires = "record")]
+        confirm_consent: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Link a filed certified-mail receipt or return to the sent packet.
     MailingProof {
         packet: uuid::Uuid,
@@ -3500,6 +3515,26 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     project.as_deref(),
                     id,
                     &reason,
+                )
+                .await
+            }
+            CommunicationCmd::CallPreview {
+                to,
+                person_email,
+                record,
+                confirm_consent,
+                project,
+                host,
+            } => {
+                projects::communication::preview_call(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    serde_json::json!({
+                        "to": to,
+                        "person_email": person_email,
+                        "record": record,
+                        "confirm_consent": confirm_consent,
+                    }),
                 )
                 .await
             }

@@ -4728,6 +4728,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/call-preview": {
+          "post": {
+            "summary": "Preview a lawyer's outbound call",
+            "description": "Confirm the calling lawyer, destination and recording choice without placing a call.",
+            "parameters": [
+              {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {"application/json":{"schema":{"type":"object","properties":{
+                "to":{"type":"string"}, "person_email":{"type":"string"}, "record":{"type":"boolean"},
+                "confirm_consent":{"type":"boolean"}
+              }}}}
+            },
+            "responses": {
+              "200":{"description":"The verified outbound call preview"},
+              "400":{"description":"The destination or recording consent is invalid"},
+              "404":{"description":"The requested Project or Person is outside the caller's scope"}
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/{communication_id}/mailing-proof": {
           "post": {
             "summary": "Record proof of mailing or a return against a sent packet",

@@ -1161,6 +1161,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/communications/call-preview",
+            post(crate::communications_api::preview_call),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/communications/{communication_id}/mailing-proof",
             post(crate::communications_api::record_mailing_proof),
         ),
