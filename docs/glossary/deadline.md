@@ -70,10 +70,11 @@ saved keep their form until they are rescheduled. A hearing requires a timed sta
 reserves one hour.
 
 **Scheduling.** Timed appearances reserve Busy time on each side of the scheduled duration. Court hearings and trial
-days use the Firm's hearing policy. The defaults are 30 minutes for remote or unknown attendance, and 60 minutes plus
-recorded travel for in-person attendance. Other appointments and the filing submit-by target use the Firm's ordinary
-buffer, which defaults to 15 minutes. A civil date without a legal cutoff uses the Firm's end of business in the
-matter's zone for its submit-by target. ICS preserves the recorded date and exports its alarm or appearance window.
+days use the longer of the Firm's hearing buffer and ordinary buffer. The hearing defaults are 30 minutes for remote or
+unknown attendance, and 60 minutes plus recorded travel for in-person attendance. Other appointments and the filing
+submit-by target use the Firm's ordinary buffer, which defaults to 15 minutes. A civil date without a legal cutoff uses
+the Firm's end of business in the matter's zone for its submit-by target. ICS preserves the recorded date and exports
+its alarm or appearance window.
 
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
 *What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
