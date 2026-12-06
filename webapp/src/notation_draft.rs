@@ -86,7 +86,11 @@ pub struct NotationDraftView {
 #[cfg(feature = "server")]
 #[must_use]
 pub fn project_draft_source(source: &str) -> NotationPreviewContent {
-    let doc = views::harvard_outline::parse(source);
+    // The draft link has no session boundary. Only the bundled Clause
+    // catalog is available here. A run reads its private pinned composition
+    // within the authenticated Project.
+    let composed = rules::clauses::compile(source).unwrap_or_else(|_| source.to_owned());
+    let doc = views::harvard_outline::parse(&composed);
     let frontmatter = doc.frontmatter.clone().unwrap_or_default();
     let origin_url = views::harvard_outline::frontmatter_field(&frontmatter, "origin_url");
     let (demo_questions, questionnaire_error) =
@@ -199,6 +203,8 @@ pub fn NotationDraftPage(
             }
         };
     };
+    let interactive_source = content.interactive_source();
+    let show_sample_questionnaire = run_path.is_none() && !content.demo_questions.is_empty();
     #[cfg(not(target_arch = "wasm32"))]
     let title = {
         let head_title = format!("{} | Draft | {}", chrome.brand_name, content.title);
@@ -230,19 +236,19 @@ pub fn NotationDraftPage(
                 if let Some(error) = &content.questionnaire_error {
                     {questionnaire_error_panel(error)}
                 }
-                if run_path.is_none() && !content.demo_questions.is_empty() {
+                if show_sample_questionnaire {
                     section { class: "notation-draft__questionnaire",
                         QuestionnaireDemo {
                             questions: content.demo_questions.clone(),
-                            template_html: content.stage_html.clone(),
-                            embed_document: false,
+                            template_html: interactive_source.clone(),
                         }
                     }
-                }
-                section { class: "notation-draft__body",
-                    h2 { "Document" }
-                    div {
-                        dangerous_inner_html: "{render_live_template(&content.stage_html, &content.demo_questions, &std::collections::BTreeMap::new(), None)}"
+                } else {
+                    section { class: "notation-draft__body",
+                        h2 { "Document" }
+                        div {
+                            dangerous_inner_html: "{render_live_template(&interactive_source, &content.demo_questions, &std::collections::BTreeMap::new(), None)}"
+                        }
                     }
                 }
                 if !content.demo_workflow.is_empty() {
@@ -324,6 +330,11 @@ mod tests {
             questionnaire_at < body_at,
             "questionnaire must render before the body: {out}"
         );
+        assert!(
+            out.contains("notation-live-template"),
+            "the sample body updates from its answers: {out}"
+        );
+        assert_eq!(out.matches("Scope of the engagement").count(), 1);
     }
 
     /// LAW-150: the page shows the document as the recipient will read it.
