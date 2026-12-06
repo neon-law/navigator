@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect Navigator to ChatGPT</title>
+  <link rel="stylesheet" href="{theme}">
+  <link rel="stylesheet" href="{brand}">
+  <link rel="stylesheet" href="/public/css/mcp-consent.css">
+</head>
+<body class="mcp-consent-page">
+  <main class="nav-theme mcp-consent">
+    <section class="nav-card mcp-consent__card" aria-labelledby="consent-title">
+      <h1 id="consent-title">Connect Navigator to ChatGPT</h1>
+      <p>Allow ChatGPT to use Navigator to prepare a Nevada LLC draft.</p>
+      <form method="post">
+        <input type="hidden" name="csrf" value="{csrf}">
+        <div class="mcp-consent__scope">
+          <h2>Project access</h2>
+          <p>Personal Project</p>
+          {project_choice}
+          <p>ChatGPT can browse available templates, save your answers, and retrieve drafts for the Projects authorized here.</p>
+        </div>
+        <div class="mcp-consent__actions">
+          <button class="nav-btn nav-btn--primary" type="submit">Allow access</button>
+          <button class="nav-btn nav-btn--secondary" type="submit" name="decision" value="cancel">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

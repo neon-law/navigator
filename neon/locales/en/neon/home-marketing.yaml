@@ -61,12 +61,25 @@ bands:
           - - text: "In "
             - text: ChatGPT Plugins
               href: https://chatgpt.com/plugins
-            - text: ", add a custom MCP server named Navigator. Enter "
+            - text: ", click the plus button and choose Add custom MCP server. Enter Navigator as the name."
+          - - text: "Under Connection, select Server URL and enter "
             - text: https://www.neonlaw.com/app/mcp
               code: true
-            - text: >-
-                . Choose OAuth and Streamable HTTP. Use navigator-chatgpt as the public client ID.
-                Connect and sign in to Navigator. A lawyer can authorize a client Project on the consent page.
+            - text: ". Set Authentication to OAuth."
+          - - text: "Open Advanced OAuth settings. Keep User-Defined OAuth Client selected and enter "
+            - text: navigator-chatgpt
+              code: true
+            - text: " as the OAuth client ID. Leave the client secret blank and keep the token endpoint auth method set to "
+            - text: none
+              code: true
+            - text: ". Under Default scopes, keep "
+            - text: navigator.formation
+              code: true
+            - text: " checked."
+          - - text: >-
+                Review the warning, check I understand and want to continue, then click Create as a plugin.
+                Click Continue to Navigator, sign in, and approve the connection.
+                A lawyer can also authorize one eligible client Project on the consent page.
       - title: Choose your Project in chat
         body:
           - - text: "Select Navigator in ChatGPT and ask "
