@@ -240,6 +240,32 @@ async fn app_mcp_is_the_only_mcp_transport_route() {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
+async fn assert_chatgpt_consent_surface(app: &axum::Router, consent: axum::response::Response) {
+    assert_eq!(consent.status(), StatusCode::OK);
+    assert_eq!(consent.headers()["cache-control"], "no-store");
+    assert_eq!(consent.headers()["referrer-policy"], "no-referrer");
+    let csp = consent.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("style-src 'self'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+    let html = consent.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&html).unwrap();
+    assert!(html.contains("Allow access"));
+    assert!(html.contains("Personal Project"));
+    assert!(html.contains("/public/css/mcp-consent.css"));
+    let stylesheet = app
+        .clone()
+        .oneshot(
+            Request::get("/public/css/mcp-consent.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stylesheet.status(), StatusCode::OK);
+}
+
 async fn connect_chatgpt(
     app: &axum::Router,
     session: &portal::SessionData,
@@ -298,24 +324,7 @@ async fn connect_chatgpt(
         )
         .await
         .unwrap();
-    assert_eq!(consent.status(), StatusCode::OK);
-    assert_eq!(consent.headers()["cache-control"], "no-store");
-    assert_eq!(consent.headers()["referrer-policy"], "no-referrer");
-    let csp = consent.headers()["content-security-policy"]
-        .to_str()
-        .unwrap();
-    assert!(csp.contains("style-src 'self'"));
-    assert!(csp.contains("frame-ancestors 'none'"));
-    let html = consent.into_body().collect().await.unwrap().to_bytes();
-    let html = std::str::from_utf8(&html).unwrap();
-    assert!(html.contains("Allow access"));
-    assert!(html.contains("Personal Project"));
-    let stylesheet = app
-        .clone()
-        .oneshot(get("/public/css/mcp-consent.css"))
-        .await
-        .unwrap();
-    assert_eq!(stylesheet.status(), StatusCode::OK);
+    assert_chatgpt_consent_surface(app, consent).await;
     let post = |path: &str, body: String| {
         Request::post(path)
             .header("cookie", format!("navigator_session={cookie}"))
