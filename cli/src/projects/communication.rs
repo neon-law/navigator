@@ -77,12 +77,20 @@ pub async fn meeting_command(
     }.await)
 }
 
+#[derive(Default)]
+pub struct ThreadFilter<'a> {
+    pub by_thread: bool,
+    pub unfiled: bool,
+    pub role: Option<&'a str>,
+}
+
 pub async fn list(
     host: Option<&str>,
     project: Option<&str>,
     channel: Option<&str>,
     direction: Option<&str>,
     attachments: bool,
+    threads: ThreadFilter<'_>,
 ) -> ExitCode {
     finish(
         async {
@@ -101,6 +109,15 @@ pub async fn list(
             }
             if attachments {
                 parameters.push(("attachments", "true".to_string()));
+            }
+            if threads.by_thread || threads.unfiled {
+                parameters.push(("by_thread", true.to_string()));
+            }
+            if threads.unfiled {
+                parameters.push(("unfiled", true.to_string()));
+            }
+            if let Some(role) = threads.role {
+                parameters.push(("role", role.to_string()));
             }
             if !parameters.is_empty() {
                 request = request.query(&parameters);
