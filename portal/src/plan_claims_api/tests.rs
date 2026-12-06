@@ -164,7 +164,7 @@ async fn check_protected_claim(
     state.policy = crate::policy::PolicyClient::embedded().unwrap();
     let app = crate::router(state);
     let date = format!("/app/api/projects/{project}/claim-member-birth-date");
-    let form = format!("{date}/form");
+    let form_path = format!("{date}/form");
     let draft = format!("/app/api/projects/{project}/legal-plan-claims/{claim}/drafts");
     let cli_get = async |path: &str| request(&app, "GET", path, lawyer, Role::Lawyer, None).await;
     let prepare =
@@ -175,10 +175,10 @@ async fn check_protected_claim(
     };
     assert_eq!(
         cli_get(&date).await,
-        (StatusCode::OK, json!({"present": false, "form": form}))
+        (StatusCode::OK, json!({"present": false, "form": form_path}))
     );
-    assert_eq!(cli_get(&form).await.0, StatusCode::FORBIDDEN);
-    let response = browser_request(&app, &form, &session, None).await;
+    assert_eq!(cli_get(&form_path).await.0, StatusCode::FORBIDDEN);
+    let response = browser_request(&app, &form_path, &session, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CACHE_CONTROL],
@@ -187,30 +187,38 @@ async fn check_protected_claim(
     let html = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&html).contains("Enter the verified date"));
     assert_eq!(
-        browser_request(&app, &form, &session, Some("date=1970-05-01"))
+        browser_request(&app, &form_path, &session, Some("date=1970-05-01"))
             .await
             .status(),
         StatusCode::FORBIDDEN,
     );
     let submission = |date: &str| format!("date={date}&_csrf={}", session.csrf_token);
     for invalid in ["invalid", "1899-12-31", "9999-01-01"] {
-        let response = browser_request(&app, &form, &session, Some(&submission(invalid))).await;
+        let response =
+            browser_request(&app, &form_path, &session, Some(&submission(invalid))).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let synthetic_date = "1970-05-01";
-    let save_date =
-        async || browser_request(&app, &form, &session, Some(&submission(synthetic_date))).await;
+    let save_date = async || {
+        browser_request(
+            &app,
+            &form_path,
+            &session,
+            Some(&submission(synthetic_date)),
+        )
+        .await
+    };
     kms.set_available(false);
     assert_eq!(save_date().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     kms.set_available(true);
     let saved = save_date().await;
     assert_eq!(saved.status(), StatusCode::SEE_OTHER);
-    assert_eq!(saved.headers()[header::LOCATION], form);
+    assert_eq!(saved.headers()[header::LOCATION], form_path);
     assert_eq!(
         cli_get(&date).await,
-        (StatusCode::OK, json!({"present": true, "form": form}))
+        (StatusCode::OK, json!({"present": true, "form": form_path}))
     );
-    let response = browser_request(&app, &form, &session, None).await;
+    let response = browser_request(&app, &form_path, &session, None).await;
     let html = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(html.contains("A date is on file"));

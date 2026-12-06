@@ -3809,9 +3809,8 @@ test_claim_packet_and_filing_rules_require_lawyer_tier if {
     }
     not authz.allow with input as {"path": packet, "method": "DELETE", "session": lawyer_session}
     not authz.allow with input as {"path": filing, "method": "DELETE", "session": lawyer_session}
-}
 
-test_protected_claim_routes_distinguish_the_browser_from_metadata_tools if {
+    # Claim metadata remains available to lawyer tools. Protected content requires a browser session.
     date := ["app", "api", "projects", "sample", "claim-member-birth-date"]
     prepare := ["app", "api", "projects", "sample", "legal-plan-claims", "claim", "drafts"]
     browser := {"role": "lawyer", "source": "browser"}
