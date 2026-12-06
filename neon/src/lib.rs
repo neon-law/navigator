@@ -94,7 +94,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // The Neon-hosted gateway to the Vesta Estate Planning practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/estate-planning",
-    // The Neon-hosted gateway to the Daybridge Divorce Law practice. Same
+    // The Neon-hosted gateway to the Daybridge Divorce practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/divorce",
     "/notations",
@@ -456,7 +456,7 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
         indexed_page(
             "Divorce",
             "/divorce",
-            "Neon's gateway page naming Daybridge Divorce Law as the destination. \
+            "Neon's gateway page naming Daybridge Divorce as the destination. \
              Talk with a lawyer about agreed or contested divorce. Joint \
              representation is subject to applicable rules, conflict review, and \
              informed written consent. No result or timeline is promised.",

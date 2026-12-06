@@ -68,7 +68,7 @@ Guieb & Shook (`guieb-shook/`):
 | `neon/locales/en/guieb-shook/home.yaml` | `/` — the firm's homepage |
 | `neon/locales/en/guieb-shook/services.yaml` | `/services` — published on that host |
 
-Daybridge Divorce Law (`daybridge/`):
+Daybridge Divorce (`daybridge/`):
 
 | File | Page |
 | --- | --- |

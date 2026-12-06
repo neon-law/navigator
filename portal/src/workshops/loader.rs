@@ -499,7 +499,7 @@ mod tests {
             ("Navigator for the People", "neon"),
             ("Navigator for the Bar", "neon"),
             ("Vesta Estate Planning", "vesta"),
-            ("Daybridge Divorce Law", "daybridge"),
+            ("Daybridge Divorce", "daybridge"),
         ]) {
             assert_eq!(slide.title, title);
             assert!(slide

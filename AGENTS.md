@@ -158,7 +158,7 @@ Pages:
 | `sample-litigation` | *Cruller v. Prine* | Neon Law | `neon-law/sample-litigation` |
 | `sample-transactional` | *Widget Works — Outside Counsel* | Guieb & Shook | `neon-law/sample-transactional` |
 | `sample-estate` | *Estate of Bigfoot* | Vesta Estate Planning | `neon-law/sample-estate` |
-| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce Law | `neon-law/sample-divorce` |
+| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce | `neon-law/sample-divorce` |
 
 Each GitHub repository is a public, read-only snapshot that local development seeds from, named for the Project code it
 mounts on. Staging's source of truth is its Forgejo installation, under the owning Firm's current `<firm-slug>/<code>`.

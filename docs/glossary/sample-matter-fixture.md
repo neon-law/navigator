@@ -14,7 +14,7 @@ They are deliberately different shapes of legal work, because one matter can onl
 | `sample-litigation` | *Cruller v. Prine* | Neon Law | trespass and rescission | a plaintiff |
 | `sample-transactional` | *Widget Works — Outside Counsel* | Guieb & Shook | contract review | a Nevada C-Corp |
 | `sample-estate` | *Estate of Bigfoot* | Vesta Estate Planning | estate planning | an heir |
-| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce Law | divorce, post-decree QDROs | a spouse |
+| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce | divorce, post-decree QDROs | a spouse |
 
 Each Project names its own repository, and the seed reads its `pages:` and `drafts/` from it. Local development clones a
 public, read-only snapshot at `neon-law/<code>` on GitHub, so `hudson quickstart` clones it without credentials; the

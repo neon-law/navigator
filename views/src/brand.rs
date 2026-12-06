@@ -919,7 +919,7 @@ pub static SUMMONS_BRANDING: Branding = Branding {
 /// `neon/locales/en/daybridge/`.
 pub static DAYBRIDGE_BRANDING: Branding = Branding {
     firm: SiteBrand {
-        site_name: "Daybridge Divorce Law",
+        site_name: "Daybridge Divorce",
         home_href: "/",
         tagline: "A brighter way through divorce for couples who agree.",
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
@@ -943,8 +943,8 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "daybridgedivorce.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Daybridge Divorce Law is operated by Guieb & Shook P.C. for people ending a marriage, whether they agree or not. Court fees and discovery expenses, including expert fees, are separate. Joint representation of an agreed divorce is subject to applicable rules, conflict review, and informed written consent. Attorney advertisement; no result is promised.",
-    service_description: "Divorce through Daybridge Divorce Law, operated by Guieb & Shook P.C. Court fees and discovery expenses, including expert fees, are separate. The written retainer defines the work.",
+    mission_description: "Daybridge Divorce is operated by Guieb & Shook P.C. for people ending a marriage, whether they agree or not. Court fees and discovery expenses, including expert fees, are separate. Joint representation of an agreed divorce is subject to applicable rules, conflict review, and informed written consent. Attorney advertisement; no result is promised.",
+    service_description: "Divorce through Daybridge Divorce, operated by Guieb & Shook P.C. Court fees and discovery expenses, including expert fees, are separate. The written retainer defines the work.",
     portal_only: false,
     brand_key: BrandKey::Daybridge,
 };

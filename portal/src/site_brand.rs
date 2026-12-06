@@ -71,7 +71,7 @@ mod tests {
     async fn daybridge_host_shows_its_own_brand() {
         let brand = scope(&DAYBRIDGE_BRANDING, async { current() }).await;
         assert_eq!(brand.key, "daybridge");
-        assert_eq!(brand.name, "Daybridge Divorce Law");
+        assert_eq!(brand.name, "Daybridge Divorce");
         assert_eq!(brand.tokens_href, "/public/css/brand-daybridge-tokens.css");
         assert_eq!(brand.platform, "Powered by Navigator");
     }
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(brand.key, "neon");
         assert_eq!(brand.name, DEFAULT_BRANDING.firm.site_name);
         assert_eq!(brand.tokens_href, "/public/css/brand-neon-tokens.css");
-        assert_ne!(brand.name, "Daybridge Divorce Law");
+        assert_ne!(brand.name, "Daybridge Divorce");
     }
 
     #[tokio::test]
@@ -97,7 +97,7 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["name"], "Daybridge Divorce Law");
+        assert_eq!(json["name"], "Daybridge Divorce");
         assert_eq!(json["tokensHref"], "/public/css/brand-daybridge-tokens.css");
     }
 }

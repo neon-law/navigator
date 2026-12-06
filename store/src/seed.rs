@@ -3165,7 +3165,7 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         key: "daybridge",
         firm: SeedFirm::Practice,
         website_url: "https://www.daybridgedivorce.com",
-        name: "Daybridge Divorce Law",
+        name: "Daybridge Divorce",
         typeface: "source-serif-4",
         primary_hex: "#A84C08",
     },
@@ -3257,7 +3257,7 @@ pub fn compiled_brand_name(key: &str) -> Option<&'static str> {
 /// under an unrelated fixture Firm (`store::surreal::test_support::mem`),
 /// which the authorized pair would correctly refuse to let this Firm's own
 /// Admin DRI edit. Idempotent: an existing name or key is this migration
-/// having already run, and only its typeface/colour are refreshed.
+/// having already run, and only its name, typeface and colour are refreshed.
 async fn seed_brands(
     application_store: &ApplicationStore,
     firm: &crate::firms::Firm,
