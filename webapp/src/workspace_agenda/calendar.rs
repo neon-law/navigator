@@ -246,12 +246,12 @@ fn invitation_forms(settings: &super::CalendarInvitations, query: &Query, csrf: 
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 input { r#type: "hidden", name: "return_to", value: "{return_to}" }
                 label { class: "stack", "Project Calendar invitations"
-                    select { class: "field", name: "mode",
-                        option { value: "shared", selected: !settings.invite_staff, "Shared access only" }
-                        option { value: "invite", selected: settings.invite_staff, "Invite eligible Project staff" }
+                    select { class: "nav-select", name: "mode",
+                        option { value: "shared", selected: !settings.invite_participants, "Shared access only" }
+                        option { value: "invite", selected: settings.invite_participants, "Invite eligible Project staff" }
                     }
                 }
-                button { class: "btn", r#type: "submit", "Save Project setting" }
+                button { class: "nav-btn", r#type: "submit", "Save Project setting" }
             }
             for (event, title) in &settings.events {
                 details {
@@ -262,16 +262,16 @@ fn invitation_forms(settings: &super::CalendarInvitations, query: &Query, csrf: 
                         input { r#type: "hidden", name: "return_to", value: "{return_to}" }
                         input { r#type: "hidden", name: "event", value: "{event}" }
                         input { r#type: "hidden", name: "calendar", value: settings.calendar_id.as_deref().unwrap_or_default() }
-                        label { class: "stack", "Staff guests"
-                            select { class: "field", name: "mode",
+                        label { class: "stack", "Event guests"
+                            select { class: "nav-select", name: "mode",
                                 option { value: "inherit", selected: !settings.overrides.contains_key(event), "Use Project setting" }
-                                option { value: "choose", selected: settings.overrides.contains_key(event), "Invite only selected staff" }
+                                option { value: "choose", selected: settings.overrides.contains_key(event), "Choose participants" }
                             }
                         }
-                        for (id, email) in &settings.staff {
-                            label { input { r#type: "checkbox", name: "staff_{id}", checked: settings.overrides.get(event).is_some_and(|ids| ids.contains(id)) } "{email}" }
+                        for (id, email) in &settings.participants {
+                            label { input { class: "nav-checkbox", r#type: "checkbox", name: "person_{id}", checked: settings.overrides.get(event).is_some_and(|ids| ids.contains(id)) } "{email}" }
                         }
-                        button { class: "btn", r#type: "submit", "Save event guests" }
+                        button { class: "nav-btn", r#type: "submit", "Save event guests" }
                     }
                 }
             }
@@ -599,10 +599,10 @@ mod tests {
     fn a_saved_empty_event_override_remains_selected_in_the_form() {
         let settings = super::super::CalendarInvitations {
             calendar_id: Some("synthetic-calendar".into()),
-            invite_staff: true,
+            invite_participants: true,
             events: vec![("meeting".into(), "Synthetic meeting".into())],
             overrides: [("meeting".into(), vec![])].into(),
-            staff: [(uuid::Uuid::nil(), "lawyer@example.test".into())].into(),
+            participants: [(uuid::Uuid::nil(), "lawyer@example.test".into())].into(),
         };
         let query = Query {
             firm: None,

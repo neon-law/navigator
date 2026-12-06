@@ -91,6 +91,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_label_assignment",
     "project_calendar_event_backup",
     "project_calendar_grant",
+    "project_calendar_guest_override",
     "project_calendar_retirement",
     "project_folder",
     "project_costs",

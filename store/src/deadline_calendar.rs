@@ -253,11 +253,11 @@ async fn reconcile_rows(
     let invitations = project_calendar::invitation_policy(&db, project)
         .await
         .map_err(|e| MirrorError::Db(e.to_string()))?;
-    let roster = if invitations.invite_staff
+    let roster = if invitations.invite_participants
         || invitations
             .overrides
             .values()
-            .any(|staff| !staff.is_empty())
+            .any(|participants| !participants.is_empty())
     {
         project_calendar::deadline_guests(project, calendar_id, calendar).await
     } else {
@@ -1036,7 +1036,7 @@ mod tests {
             let other: Uuid = sqlx::query_scalar("INSERT INTO project (code, name, status, brand, entity_id, firm_id)
                 SELECT 'another-calendar', 'Another calendar', 'open', brand, entity_id, firm_id FROM project WHERE id=$1 RETURNING id")
                 .bind(project_id).fetch_one(pg.pool()).await.unwrap();
-            super::project_calendar::set_invite_staff(&pg, project_id, true).await.unwrap();
+            super::project_calendar::set_invite_participants(&pg, project_id, true).await.unwrap();
             let mut departing = Uuid::nil();
             let mut joining = Uuid::nil();
             for (name, role, membership, confirmed, projects) in [
@@ -1144,9 +1144,9 @@ mod tests {
             calendar.put_event(&first_id, "direct", direct.clone());
             calendar.put_event(&second_id, "direct", direct.clone());
             calendar.put_event(&first_id, "lawyer-only", direct.clone());
-            calendar.put_event(&first_id, "no-staff", direct);
-            for (event, staff) in [("lawyer-only",vec![lawyer]),("no-staff",vec![])] {
-                super::project_calendar::set_guest_override(&pg, &project, event, Some(&staff)).await.unwrap();
+            calendar.put_event(&first_id, "no-guests", direct);
+            for (event, participants) in [("lawyer-only",vec![lawyer]),("no-guests",vec![])] {
+                super::project_calendar::set_guest_override(&pg, &project, event, Some(&participants)).await.unwrap();
             }
             for id in [project_id, other, project_id] {
                 super::project_calendar::sync_membership(&db,id,&calendar).await.unwrap();
@@ -1156,7 +1156,7 @@ mod tests {
             assert!(direct_guests(&second_id,"direct").is_empty());
             assert_eq!(direct_guests(&first_id,"past"), ["old@calendar.test".into()].into());
             assert_eq!(direct_guests(&first_id,"lawyer-only"), ["lawyer@calendar.test".into()].into());
-            assert!(direct_guests(&first_id,"no-staff").is_empty());
+            assert!(direct_guests(&first_id,"no-guests").is_empty());
             let booking_calendar = calendar.create_calendar("Availability", "UTC").await.unwrap().id;
             for source in [&first_id, &second_id] {
                 let busy = calendar.events_in_window(source,
@@ -1165,7 +1165,7 @@ mod tests {
                 assert_eq!(crate::attorney_calendars::booking::reconcile(&calendar, &booking_calendar, busy, true).await.unwrap(), 1);
                 assert_eq!(calendar.events(&booking_calendar).len(), 1);
             }
-            super::project_calendar::set_invite_staff(&pg, project_id, false).await.unwrap();
+            super::project_calendar::set_invite_participants(&pg, project_id, false).await.unwrap();
             super::project_calendar::sync_membership(&db,project_id,&calendar).await.unwrap();
             assert!(direct_guests(&first_id,"direct").is_empty());
             assert_eq!(direct_guests(&first_id,"lawyer-only"), ["lawyer@calendar.test".into()].into());

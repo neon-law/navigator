@@ -135,10 +135,10 @@ pub struct CalendarEvent {
 const INVITED_GUEST_PREFIX: &str = "nv_invited_";
 const PROJECT_GUESTS: &str = "nv_project_guests";
 
-/// A missing event entry inherits the Project setting. A present, empty entry suppresses staff invitations.
+/// A missing event entry inherits the Project setting. A present, empty entry suppresses participant invitations.
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectGuestPolicy {
-    pub invite_staff: bool,
+    pub invite_participants: bool,
     pub overrides: BTreeMap<String, Vec<uuid::Uuid>>,
 }
 
@@ -152,7 +152,7 @@ impl ProjectGuestPolicy {
         let selected = event_id.and_then(|id| self.overrides.get(id));
         eligible
             .iter()
-            .filter(|(id, _)| selected.map_or(self.invite_staff, |ids| ids.contains(id)))
+            .filter(|(id, _)| selected.map_or(self.invite_participants, |ids| ids.contains(id)))
             .map(|(id, email)| (*id, email.as_str()))
             .collect()
     }
@@ -3933,7 +3933,7 @@ mod tests {
     fn an_existing_manual_guest_is_preserved_on_a_shared_calendar() {
         let event: super::MembershipEvent = serde_json::from_value(serde_json::json!({
             "id":"direct","etag":"one","summary":"sample: Meeting","organizer":{"self":true},
-            "attendees":[{"email":"staff@example.test","responseStatus":"accepted"}]
+            "attendees":[{"email":"clerk@example.test","responseStatus":"accepted"}]
         }))
         .unwrap();
         assert_eq!(
@@ -3945,7 +3945,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bookings_merge_managed_staff_with_approved_guests_and_resources() {
+    async fn bookings_merge_managed_participants_with_approved_guests_and_resources() {
         let server = MockServer::start().await;
         let clerk = uuid::Uuid::from_u128(1);
         let lawyer = uuid::Uuid::from_u128(2);
@@ -3982,7 +3982,7 @@ mod tests {
                 Some("sample"),
                 &roster,
                 &ProjectGuestPolicy {
-                    invite_staff: true,
+                    invite_participants: true,
                     ..Default::default()
                 },
             )
@@ -4013,7 +4013,7 @@ mod tests {
             .mount(&server)
             .await;
         let policy = ProjectGuestPolicy {
-            invite_staff: true,
+            invite_participants: true,
             overrides: [("private-choice".into(), vec![])].into(),
         };
         let members = [(uuid::Uuid::nil(), "lawyer@example.test".into())].into();

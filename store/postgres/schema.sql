@@ -7575,12 +7575,12 @@ ALTER TABLE assistant_turn ADD CONSTRAINT assistant_turn_chat_position CHECK ((a
 CREATE UNIQUE INDEX assistant_turn_chat_position_unique ON assistant_turn (assistant_chat_id, position);
 
 -- Migration: 20261206010000_project_calendar_invitations.sql
-ALTER TABLE project ADD COLUMN calendar_invite_staff BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE project ADD COLUMN calendar_invite_participants BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE project_calendar_guest_override (
     project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
     calendar_id TEXT NOT NULL,
     event_id TEXT NOT NULL,
-    staff UUID[] NOT NULL,
+    person_ids UUID[] NOT NULL,
     PRIMARY KEY (project_id, calendar_id, event_id)
 );

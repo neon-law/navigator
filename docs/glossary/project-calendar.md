@@ -38,13 +38,12 @@ Google appointment schedules have their own selection of calendars to check for 
 Create each event once on the shared calendar. Every title begins with the exact Project code and a colon, as in
 `sample-litigation: Hearing`. On the Calendar page, select a Project and open **Staff invitations**. **Shared access
 only** is the default. **Invite eligible Project staff** adds verified, assigned clerks, lawyers, admins, and owners as
-guests. The setting covers direct Google Calendar events, bookings, and mirrored Deadlines. Choose **Invite only
-selected staff** on an event to save a narrower list, including an empty list. **Use Project setting** restores
-inheritance.
+guests. The setting covers direct Google Calendar events, bookings, and mirrored Deadlines. On an event, use
+**Choose participants** to save a narrower list, including an empty list. **Use Project setting** restores inheritance.
 
-Use `navigator project calendar invitations` to inspect the setting and eligible staff IDs. Pass `shared` or `invite` to
-change the default. Use `navigator project calendar guests <event-id>` with repeated `--staff <person-id>` flags to
-choose staff, with no staff flags for an empty override, or with `--inherit` to restore the Project setting.
+Use `navigator project calendar invitations` to inspect the setting and eligible participant IDs. Pass `shared` or
+`invite` to change the default. Use `navigator project calendar guests <event-id>` with a `--participant <person-id>`
+flag for each guest. Omit the flags to save an empty list, or pass `--inherit` to restore the Project setting.
 
 The membership job corrects upcoming organizer event titles and reconciles guest choices. For recurring events it
 updates individual occurrences, looking 366 days ahead on each pass for a series without an end. It removes only

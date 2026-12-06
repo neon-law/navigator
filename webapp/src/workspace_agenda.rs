@@ -155,8 +155,8 @@ fn optional_date<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Serialize, Deserialize)]
 struct CalendarInvitations {
     calendar_id: Option<String>,
-    invite_staff: bool,
-    staff: std::collections::BTreeMap<Uuid, String>,
+    invite_participants: bool,
+    participants: std::collections::BTreeMap<Uuid, String>,
     overrides: std::collections::BTreeMap<String, Vec<Uuid>>,
     events: Vec<(String, String)>,
 }
@@ -786,17 +786,17 @@ async fn load_selected_calendar(
     let policy = store::project_calendar::invitation_policy(pg, project)
         .await
         .map_err(server_error)?;
-    let staff = store::project_calendar::invitation_candidates(pg, project)
+    let participants = store::project_calendar::invitation_candidates(pg, project)
         .await
         .map_err(server_error)?;
     Ok((
         unavailable,
         Some(CalendarInvitations {
             calendar_id: project.calendar_id.clone(),
-            invite_staff: policy.invite_staff,
+            invite_participants: policy.invite_participants,
             overrides: policy.overrides,
             events: options,
-            staff,
+            participants,
         }),
     ))
 }

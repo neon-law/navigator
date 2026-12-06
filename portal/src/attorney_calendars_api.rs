@@ -269,7 +269,7 @@ pub(crate) async fn save_invitations(
     axum::Form(form): axum::Form<std::collections::HashMap<String, String>>,
 ) -> Response {
     use axum::response::Redirect;
-    use store::project_calendar::{set_guest_override, set_invite_staff};
+    use store::project_calendar::{set_guest_override, set_invite_participants};
     let Some(code) = form.get("project_code") else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -292,11 +292,12 @@ pub(crate) async fn save_invitations(
         let Ok(policy) = store::project_calendar::invitation_policy(&pg, &project).await else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
-        let Ok(staff) = store::project_calendar::invitation_candidates(&pg, &project).await else {
+        let Ok(participants) = store::project_calendar::invitation_candidates(&pg, &project).await
+        else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
         return axum::Json(
-            serde_json::json!({"policy":policy,"eligible":staff,"calendar":project.calendar_id}),
+            serde_json::json!({"policy":policy,"eligible":participants,"calendar":project.calendar_id}),
         )
         .into_response();
     }
@@ -305,7 +306,7 @@ pub(crate) async fn save_invitations(
     };
     let result = match (form.get("event"), mode) {
         (None, Some("shared" | "invite")) => {
-            set_invite_staff(&pg, project.id, mode == Some("invite")).await
+            set_invite_participants(&pg, project.id, mode == Some("invite")).await
         }
         (Some(event), Some("choose" | "inherit"))
             if !event.is_empty()
@@ -315,9 +316,9 @@ pub(crate) async fn save_invitations(
                     .get("calendar")
                     .is_none_or(|id| Some(id) == project.calendar_id.as_ref()) =>
         {
-            let Ok(staff) = form
+            let Ok(participants) = form
                 .keys()
-                .filter_map(|key| key.strip_prefix("staff_"))
+                .filter_map(|key| key.strip_prefix("person_"))
                 .map(str::parse::<Uuid>)
                 .collect::<Result<Vec<_>, _>>()
             else {
@@ -327,7 +328,7 @@ pub(crate) async fn save_invitations(
                 &pg,
                 &project,
                 event,
-                (mode == Some("choose")).then_some(staff.as_slice()),
+                (mode == Some("choose")).then_some(participants.as_slice()),
             )
             .await
         }
@@ -336,7 +337,7 @@ pub(crate) async fn save_invitations(
     if result.is_err() {
         return (
             StatusCode::CONFLICT,
-            "Could not save staff invitations. Reload the calendar and try again.",
+            "Could not save participant invitations. Reload the calendar and try again.",
         )
             .into_response();
     }

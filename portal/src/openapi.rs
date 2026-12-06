@@ -2528,9 +2528,9 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/calendars/invitations": {
             "post": {
-                "summary": "Read or change Project Calendar staff invitations",
-                "description": "Submit project_code and mode as form fields. Use show, shared or invite for a Project. For an event, submit its ID with inherit or choose and a staff_<Person UUID> field for each chosen participant. An empty choice is retained.",
-                "responses": { "200": { "description": "The recorded setting or guest choice" }, "303": { "description": "Return to the Calendar page" }, "400": { "description": "Invalid guest choice" }, "404": { "description": "Project outside caller scope" } }
+                "summary": "Read or change Project Calendar participant invitations",
+                "description": "Submit project_code and mode as form fields. Use show, shared or invite for a Project. For an event, submit its ID with inherit or choose and a person_<Person UUID> field for each chosen participant. An empty choice is retained.",
+                "responses": { "200": { "description": "The recorded setting or guest choice" }, "303": { "description": "Return to the Calendar page" }, "400": { "description": "Invalid guest choice" }, "401": { "description": "Authentication required" }, "403": { "description": "Firm-side access required" }, "404": { "description": "Project outside caller scope" } }
             }
         },
         "/app/api/calendars/access": {

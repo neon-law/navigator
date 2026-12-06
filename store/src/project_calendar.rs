@@ -15,7 +15,7 @@
 
 mod invitations;
 pub use invitations::{
-    invitation_candidates, invitation_policy, set_guest_override, set_invite_staff,
+    invitation_candidates, invitation_policy, set_guest_override, set_invite_participants,
 };
 mod retirement;
 pub use retirement::confirm_archived_calendars;

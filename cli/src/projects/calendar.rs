@@ -156,14 +156,14 @@ enum ProjectAction {
         #[arg(value_parser = ["show", "shared", "invite"], default_value = "show")]
         mode: String,
     },
-    /// Override one event's staff guests. Omit staff to save an empty list.
+    /// Override one event's participant guests. Omit participants to save an empty list.
     Guests {
         event: String,
-        #[arg(long, conflicts_with = "staff")]
+        #[arg(long, conflicts_with = "participants")]
         inherit: bool,
         /// Eligible Person ID from the invitations command. Repeat for multiple guests.
-        #[arg(long)]
-        staff: Vec<uuid::Uuid>,
+        #[arg(long = "participant")]
+        participants: Vec<uuid::Uuid>,
     },
     /// Compare local invitation files with your signed-in agenda.
     ReconcileInvitation {
@@ -251,14 +251,14 @@ impl ProjectCalendarArgs {
             ProjectAction::Guests {
                 event,
                 inherit,
-                staff,
+                participants,
             } => {
                 guest_policy(
                     host,
                     &target_code,
                     if inherit { "inherit" } else { "choose" },
                     Some(&event),
-                    &staff,
+                    &participants,
                 )
                 .await
             }
@@ -483,7 +483,7 @@ async fn guest_policy(
     project: &str,
     mode: &str,
     event: Option<&str>,
-    staff: &[uuid::Uuid],
+    participants: &[uuid::Uuid],
 ) -> ExitCode {
     let result = async {
         let (base, token) = remote::resolve(host)?;
@@ -494,7 +494,7 @@ async fn guest_policy(
         if let Some(event) = event {
             fields.push(("event".into(), event));
         }
-        fields.extend(staff.iter().map(|id| (format!("staff_{id}"), "on")));
+        fields.extend(participants.iter().map(|id| (format!("person_{id}"), "on")));
         let response = remote::authenticated_client_builder(&base)?
             .build()?
             .post(format!("{base}/app/api/calendars/invitations"))
