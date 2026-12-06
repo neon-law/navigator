@@ -113,6 +113,7 @@ fn mail_help_exposes_only_draft_only_actions() {
             "packet",
             "parse",
             "read",
+            "route",
             "save",
             "search",
             "setup",

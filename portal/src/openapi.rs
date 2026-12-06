@@ -1550,9 +1550,14 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/mail-provider": {
           "get": {
-            "summary": "Read the serving Brand's Firm Mail Provider",
+            "summary": "Read the Firm Mail Provider for a participating Project or the serving Brand",
+            "parameters": [{
+              "name": "project", "in": "query", "required": false,
+              "schema": { "type": "string", "format": "uuid" },
+              "description": "Resolve the owning Firm of this Project using the caller's firm-side participation and Firm access."
+            }],
             "responses": {
-              "200": { "description": "Firm id and mail configuration" },
+              "200": { "description": "Firm id, mail configuration, and the verified Project id and enrolled mailbox when a Project is selected" },
               "401": { "description": "Sign-in required" },
               "403": { "description": "Firm lawyer session required" },
               "404": { "description": "The Firm is unavailable to this caller." }

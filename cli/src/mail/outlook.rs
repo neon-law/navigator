@@ -22,6 +22,8 @@ const IMMUTABLE: &str = "IdType=\"ImmutableId\"";
 const MAX_MIME_BYTES: usize = 150 * 1024 * 1024;
 const MAX_PAGES: usize = 500;
 
+mod drafts;
+
 struct Client {
     http: reqwest::Client,
     base: Url,
@@ -42,6 +44,7 @@ struct Message {
     subject: Option<String>,
     body_preview: Option<String>,
     body: Option<Body>,
+    unique_body: Option<Body>,
     from: Option<Recipient>,
     #[serde(default)]
     reply_to: Vec<Recipient>,
@@ -152,6 +155,13 @@ impl Message {
 }
 
 impl Client {
+    fn draft_receipt_mailbox(&self) -> String {
+        format!(
+            "outlook:{}:{}:{}",
+            self.binding.firm_id, self.binding.tenant_id, self.binding.mailbox
+        )
+    }
+
     async fn connect(binding: Binding) -> Result<Self> {
         let http = outlook_auth::http_client()?;
         let access = binding.access(&http).await?;
@@ -733,17 +743,23 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             }
         }
         MailAction::Drafts { project } => {
-            ensure!(
-                project.is_none(),
-                "Outlook draft listing applies to the signed-in mailbox"
-            );
             let client = Client::connect(binding).await?;
+            let mailbox = client.draft_receipt_mailbox();
             for message in client
                 .folder("drafts", true)
                 .await?
                 .into_iter()
                 .filter(|message| message.is_draft)
             {
+                if let Some(project) = &project {
+                    if super::drafts::receipt(&mailbox, &message.id)?
+                        .project
+                        .as_ref()
+                        != Some(project)
+                    {
+                        continue;
+                    }
+                }
                 println!(
                     "{}",
                     serde_json::to_string(&message.headers(&client.binding.mailbox))?
@@ -769,21 +785,80 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             signature,
         } => {
             ensure!(
-                html_body_file.is_none() && to.is_empty() && cc.is_empty() && bcc.is_empty()
-                    && subject.is_none() && draft_id.is_none() && delete.is_none() && !dry_run
-                    && attach.is_empty() && attach_notation.is_empty() && project.is_none()
-                    && eml.is_none() && in_reply_to.is_none() && !signature.gmail_signature,
-                "Outlook reply drafts take a message reference with --thread and plain text with --body-file"
+                html_body_file.is_none()
+                    && delete.is_none()
+                    && !dry_run
+                    && attach_notation.is_empty()
+                    && eml.is_none()
+                    && in_reply_to.is_none()
+                    && !signature.gmail_signature,
+                "Outlook draft changes use plain text and local file attachments"
             );
-            let reference = thread.context(
-                "Outlook reply drafts require --thread with the source message reference",
+            ensure!(
+                thread.is_none() || draft_id.is_none(),
+                "use --thread to create a reply or --draft-id to edit an unsent Outlook draft"
+            );
+            let signed_body = drafts::signed_body(
+                body_file.as_deref(),
+                &binding.mailbox,
+                host,
+                signature.no_signature,
+            )
+            .await?;
+            let (attach, _, _) = super::drafts::prepare_paths(attach, &[])?;
+            let mut changes = drafts::DraftChanges::prepare(
+                signed_body,
+                subject.as_deref(),
+                &to,
+                &cc,
+                &bcc,
+                &attach,
             )?;
-            let body_path = body_file.context("Outlook reply drafts require --body-file")?;
-            let body =
-                std::fs::read_to_string(&body_path).context("read the Outlook reply body")?;
             let client = Client::connect(binding).await?;
-            let draft = client.reply(&reference, &body).await?;
-            println!("Outlook saved an unsent reply. Review it in Drafts.");
+            let mailbox = client.draft_receipt_mailbox();
+            if let (Some(id), Some(project)) = (draft_id.as_deref(), project.as_deref()) {
+                let receipt = super::drafts::receipt(&mailbox, id)?;
+                ensure!(
+                    receipt
+                        .project
+                        .as_deref()
+                        .is_none_or(|recorded| recorded == project),
+                    "this Outlook draft is recorded against a different Project"
+                );
+            }
+            let draft = match (draft_id, thread) {
+                (Some(id), _) => client.update_draft(&id, changes).await?,
+                (_, Some(reference)) => {
+                    let body = changes
+                        .body
+                        .take()
+                        .context("an Outlook reply needs --body-file")?;
+                    let initial = client.reply(&reference, &body).await?;
+                    if changes.is_empty() {
+                        initial
+                    } else {
+                        client.update_draft(&initial.id, changes).await?
+                    }
+                }
+                _ => client.create_draft(changes).await?,
+            };
+            if let Some(project) = project {
+                super::drafts::write_receipt(
+                    &mailbox,
+                    &draft.id,
+                    &super::drafts::DraftProvenance {
+                        project: Some(project),
+                        notations: Vec::new(),
+                    },
+                )
+                .with_context(|| {
+                    format!(
+                        "Outlook saved draft {}, but its local Project receipt failed",
+                        draft.id
+                    )
+                })?;
+            }
+            println!("Outlook saved an unsent draft. Review it in Drafts.");
             print_message(&client, &draft)?;
         }
         MailAction::Save {

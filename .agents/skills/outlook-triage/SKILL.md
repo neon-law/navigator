@@ -37,7 +37,8 @@ Project repository to save and file is allowed; start and finish at the workspac
 1. **Open** the conversation. Check both Focused and Other when those inbox tabs are present. Read each message card
    and match From/To/Cc to the Project's Person and Entity emails in `<workspace>/*/navigator.yaml` and `seeds/`. Use
    case numbers in subjects to help match. If it is unclear or two matters fit, ask the lawyer. Skip invitations and
-   quarantine digests unless they carry a date to record.
+   quarantine digests unless they carry a date to record. Before saving or drafting, read `navigator mail route
+   --project <code> --host <host>` and confirm that its Outlook mailbox supplied the original.
 2. **Download each message as `.eml`, not the conversation row.**
    - The conversation row's right-click `Download as EML` returns only one message, often an old one already filed.
      Expand the conversation and download each message from its own card.

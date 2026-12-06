@@ -14,10 +14,16 @@ which accounts are accessible. If one needs sign-in, name it and offer to contin
 through the inboxes, including read mail. Expand conversations into individual messages and track each by account and
 provider message ID so pagination and retries keep the place.
 
+Keep at most three independent message reads or original downloads in flight. Use one subagent per message when the
+runtime supports delegation and the lawyer approved the route. Run fewer when configured. The main session makes both
+lawyer choices serially and queues writes to the same Project checkout in order.
+
 1. **Ask for the Project.** Show the account, sender, date and subject of one message and ask which Project should
    receive it. Wait for the lawyer's choice, even when the thread already has filed messages. Offer to skip or stop. A
    skip leaves the message in its inbox and moves to the next one.
 2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`. For
+   every mailbox action, read `navigator mail route --project <code> --host <host>` and confirm the provider and
+   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. For
    Gmail, read the selected message in the connector's raw format and decode the base64url bytes directly to an original
    `.eml` under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
    transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. For Microsoft 365,
@@ -28,19 +34,25 @@ provider message ID so pagination and retries keep the place.
    Communication result and the internal document pointer under `blobs/mail/`. Follow the Project's review procedure to
    land the pointer. Keep the raw mail and attachments out of Git. Reuse a verified filing for the same message and
    Project. If filing is refused or incomplete, report where it stopped and resume there.
-4. **Bump this Project.** Resolve the current published stable Navigator release with
-   `gh release view --repo neon-law/navigator --json tagName,url`. Read its release notes. Apply the
-   `navigator-version-bump` procedure to the selected checkout alone, honoring its configured source and mirrors. Verify
-   the release CLI, update the Project's pins and managed skills, apply required migrations, and run the Project gates.
-   Reuse an existing release review and follow it through merge and required deployment. If the authoritative Project is
-   already current, verify the pins and record that outcome. A pending or failed bump pauses this message.
-5. **Ask what to do next.** Once filing and the release are verified, ask which action the lawyer wants for this
+4. **Ask what to do next.** Once filing is verified, ask which action the lawyer wants for this
    message. Offer choices that fit, such as an unsent reply draft, recording a deadline, archiving, or simply leaving
    the saved message in the inbox. Carry out only the chosen action. Every composed email stays an unsent draft for the
-   lawyer to send personally. If an action affects a whole conversation, confirm that scope first. Verify the result
-   before presenting the next message.
+   lawyer to send personally. Archive only on the lawyer's request after filing reads back and the precise pointers are
+   on the Project's main branch. If an action affects a whole conversation, confirm that scope and verify filing for
+   every affected message first.
 
-On resuming, check the existing filing, release review and action outcome before repeating a write.
+## Check the Projects' release pins
+
+After message routing and filing, resolve the published stable Navigator release once with `gh release view --repo
+neon-law/navigator --json tagName,url` and read its notes. Check each touched Project's pin once. Apply the
+`navigator-version-bump` procedure at most once per Project, honoring the configured source and mirrors, or hand it off
+to the fleet bump. Reuse any open release review and record its result, including failed checks and pending deployment.
+Share that result across the Project's message records. Filing can proceed while the release review is pending.
+
+Keep the private session ledger keyed by provider, mailbox, and message ID. Record the Project choice, original SHA-256,
+filing receipt, and chosen action. On a retry, match the original bytes and read back the existing Communication and
+pointer before repeating a write. Reopen the recorded draft ID to verify or resume an unsent draft. Reuse the recorded
+Project release review.
 
 ## Save the disposition report
 

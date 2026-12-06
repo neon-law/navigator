@@ -12,6 +12,9 @@ description: >
 Every message is an unsent draft. The lawyer reviews and sends it. Read the Firm's companion skill for the lawyer's
 voice; without one, read a few recent messages in `in:sent` before drafting anything long.
 
+For a Project, read `navigator mail route --project <code> --host <host>` and use the enrolled mailbox. Use the Gmail
+connector for Gmail. In Microsoft 365, prepare and reopen the draft in the designated Outlook mailbox.
+
 ## The default signature closes every email; no sign-off
 
 - Every `create_draft` call passes `includeSignature: true`, so the draft carries the account's default signature.
@@ -20,10 +23,8 @@ voice; without one, read a few recent messages in `in:sent` before drafting anyt
 - Do not end with "Thanks!", "Best,", "Cheers," or any other sign-off line. The body ends on its last substantive
   sentence, usually the ask, and the signature follows.
 - Do not type the signature, paste it from an earlier message, or end the body with `--`; that prints it twice.
-- **Never add or edit the signature by hand**, even when the tool leaves the draft without one. Apply it only through
-  the Gmail connector's `includeSignature: true` or the CLI's `--gmail-signature`. If neither yields a signature, leave
-  the draft unsigned and tell the lawyer, who adds it in Gmail.
-- Pass `--gmail-signature` when the draft needs the account signature's original formatting and links.
+- **Never add or edit the Gmail signature by hand.** Apply it through the connector's `includeSignature: true`.
+  If the connector leaves the draft unsigned, tell the lawyer, who adds the signature in Gmail.
 
 ## Structure
 
@@ -54,10 +55,10 @@ history. Create a draft and never send.
 
 - The Gmail connector takes attachments only as inline base64 typed into the call, which cannot be checked against
   the file on disk. Do not attach a contract or other client document that way.
-- `navigator mail draft --attach <path>` reads the file from disk; use it when it runs. It refuses without a stored
-  signature, `NAVIGATOR_GMAIL_SIGNATURE`, or an explicit choice to use the Gmail signature or omit it.
-- Otherwise, leave the draft without the attachment: copy the file to `~/Downloads` under a client-facing name
-  (`<Client> - <Document> - <Counterparty>.docx`), confirm it matches the rendered source byte for byte, open it, and
-  tell the lawyer to drag it in.
+- For Outlook, `navigator mail draft --attach <path>` reads and verifies local file bytes. Use the signed-in
+  Outlook mailbox and reopen the unsent draft.
+- When Gmail cannot attach the file directly, leave the draft without the attachment. Copy the file to
+  `~/Downloads` under a client-facing name (`<Client> - <Document> - <Counterparty>.docx`), confirm it matches the
+  rendered source byte for byte, open it, and tell the lawyer to drag it in.
 - `update_draft` drops every attachment that the call does not resend. Updating the body of a draft that has an
   attachment removes the attachment.

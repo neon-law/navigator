@@ -92,7 +92,7 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
                 && working.brand == reviewed.brand,
             "origin/main is bound to a different Project, host, Firm, or Brand"
         );
-        land_isolated(&checkout, pointers).await
+        land_isolated(&checkout, &pointers).await
     }
     .await;
     // A failed remote review keeps its topic branch for the existing push resume command.
@@ -111,6 +111,7 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
                     "+refs/heads/main:refs/remotes/origin/main",
                 ],
             )?;
+            verify_published_pointers(&root, &pointers)?;
             finish_checkout(&root)
         }
         (Err(error), _) => Err(error.context("Pointer files remain in the source checkout")),
@@ -124,15 +125,26 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
     }
 }
 
-async fn land_isolated(checkout: &Path, pointers: Vec<SelectedPointer>) -> Result<()> {
+fn verify_published_pointers(root: &Path, pointers: &[SelectedPointer]) -> Result<()> {
     for pointer in pointers {
-        let path = checkout.join(pointer.relative);
+        ensure!(
+            revision_bytes(root, &pointer.relative).is_some_and(|bytes| bytes == pointer.bytes),
+            "the published Project revision does not contain the exact pointer: {}",
+            pointer.relative
+        );
+    }
+    Ok(())
+}
+
+async fn land_isolated(checkout: &Path, pointers: &[SelectedPointer]) -> Result<()> {
+    for pointer in pointers {
+        let path = checkout.join(&pointer.relative);
         crate::document_sync::ensure_documents_tree_is_safe(&checkout.join("blobs"))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         crate::document_sync::ensure_document_path_is_safe(checkout, &path, true, true)?;
-        std::fs::write(path, pointer.bytes)?;
+        std::fs::write(path, &pointer.bytes)?;
     }
     let branch = format!("codex/file-documents-{}", uuid::Uuid::now_v7());
     super::push::dispatch(
@@ -312,6 +324,27 @@ fn finish_checkout(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_requires_the_exact_pointer_on_published_main() {
+        let fixture = setup();
+        let root = fixture.path();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        let path = "blobs/synthetic.eml.yaml";
+        std::fs::write(root.join(path), b"published pointer").unwrap();
+        git_text(root, &["add", "--", path]).unwrap();
+        git_text(root, &["commit", "-m", "publish fixture pointer"]).unwrap();
+        git_text(root, &["update-ref", MAIN, "HEAD"]).unwrap();
+
+        let pointer = |bytes: &[u8]| SelectedPointer {
+            relative: path.into(),
+            bytes: bytes.to_vec(),
+        };
+        assert!(verify_published_pointers(root, &[pointer(b"published pointer")]).is_ok());
+        assert!(verify_published_pointers(root, &[pointer(b"revised pointer")]).is_err());
+        git_text(root, &["update-ref", MAIN, "HEAD^"]).unwrap();
+        assert!(verify_published_pointers(root, &[pointer(b"published pointer")]).is_err());
+    }
 
     fn setup() -> tempfile::TempDir {
         let fixture = tempfile::tempdir().unwrap();

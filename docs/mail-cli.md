@@ -13,6 +13,12 @@ or a local file through the document-upload lane — and `save` writes a message
 git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and exporting use
 Gmail reads; draft commands save unsent drafts.
 
+From a Project checkout, run `navigator mail route` for the Project's live Firm Mail Provider, the signed-in Person's
+enrolled mailbox, and the draft interface. Outside a checkout, pass `--project <code> --host <host>`. The live route
+applies when one host serves Projects from multiple Firms and changes immediately with the owning Firm's settings.
+Agents use the Gmail connector for Gmail mailbox actions and the designated Outlook mailbox for Microsoft 365. Navigator
+files the original into the Project. Compose and edit leave the message in Drafts for the lawyer.
+
 Parsing a saved `.eml` in its Project checkout writes a pointer for the message and one for each attachment in the same
 directory under `blobs/mail/`. Each attachment uses the message's date and the original filename in the
 `YYYY.MM.DD_name.ext` convention. Attachments with the same normalized name receive distinct suffixes. Each pointer
@@ -49,14 +55,20 @@ navigator mail search 'subject:example'
 navigator mail headers 'from:example.test'
 navigator mail read <outlook-message-id-or-link>
 navigator mail draft --thread <outlook-message-id-or-link> --body-file mail/reply.txt
+navigator mail draft --to <address> --subject <subject> --body-file mail/draft.txt --attach <file>
+navigator mail draft --draft-id <outlook-draft-id> --body-file mail/revised.txt
 navigator mail drafts
 navigator mail read <outlook-draft-id>
 ```
 
 Outlook search uses Microsoft Graph mailbox query syntax. `headers` reports exact From, To, and Cc addresses from the
 matched messages together with the verified mailbox and source message IDs. An unsent reply uses the selected message's
-Reply-To or From header. Navigator reads the result back for recipients, text, conversation, and draft state. Review and
-send the draft in Outlook.
+Reply-To or From header. The draft body uses plain text and the enrolled attorney's signature. Set
+`NAVIGATOR_OUTLOOK_SIGNATURE` as the fallback or pass `--no-signature` to omit it explicitly. Each local attachment is
+under 3 MB. An explicit attachment list replaces the draft's files, otherwise they stay in place. When editing a reply,
+Navigator uses Outlook's identification of the draft's own text to keep the quoted history. It reads the draft back by
+ID to verify recipients, text, conversation and draft state. It verifies the bytes of a replacement attachment list. If
+verification fails, reopen the reported draft ID before retrying. Review and send the draft in Outlook.
 
 `save` and `attachments` read the original MIME without replacing existing files. `file` checks the entire Outlook
 conversation for attachments before writing. Use `parse <message-id-or-link>` to file a message and its attachments on a

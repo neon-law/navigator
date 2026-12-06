@@ -12,6 +12,13 @@ pub(super) struct SiteMail {
     pub mailbox: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ProviderResponse {
+    #[serde(flatten)]
+    setting: SiteMail,
+    project: Option<Uuid>,
+}
+
 pub(super) async fn selected(host: Option<&str>) -> Result<Option<SiteMail>> {
     let credentials = crate::credentials::load(&crate::credentials::default_credentials_path())?;
     let inferred = selected_host(host);
@@ -33,10 +40,25 @@ pub(super) fn selected_host(explicit: Option<&str>) -> Option<String> {
 }
 
 pub(super) async fn read(base: &str, token: &str) -> Result<SiteMail> {
-    let settings: SiteMail = crate::remote::authenticated_client_builder(base)?
+    read_for(base, token, None).await
+}
+
+pub(super) async fn for_project(project: &super::FilingProject) -> Result<SiteMail> {
+    let settings = read_for(&project.base, &project.token, Some(project.id)).await?;
+    ensure!(
+        settings.mailbox.is_some(),
+        "the Project mail route requires an enrolled mailbox"
+    );
+    Ok(settings)
+}
+
+async fn read_for(base: &str, token: &str, project: Option<Uuid>) -> Result<SiteMail> {
+    let query: Vec<_> = project.into_iter().map(|id| ("project", id)).collect();
+    let response: ProviderResponse = crate::remote::authenticated_client_builder(base)?
         .timeout(std::time::Duration::from_secs(15))
         .build()?
         .get(format!("{base}/app/api/mail-provider"))
+        .query(&query)
         .bearer_auth(token)
         .send()
         .await
@@ -47,10 +69,45 @@ pub(super) async fn read(base: &str, token: &str) -> Result<SiteMail> {
         .await
         .context("decode the Firm Mail Provider")?;
     ensure!(
-        !settings.firm_id.is_nil(),
+        !response.setting.firm_id.is_nil(),
         "invalid Firm Mail Provider scope"
     );
-    Ok(settings)
+    ensure!(
+        project.is_none() || response.project == project,
+        "the deployment did not verify the Project mail route; use an updated deployment"
+    );
+    Ok(response.setting)
+}
+
+impl SiteMail {
+    pub(super) fn route_summary(&self) -> serde_json::Value {
+        let (provider, draft_surface) = match self.mail {
+            MailProvider::Gmail => ("gmail", "gmail_connector"),
+            MailProvider::Outlook { .. } => ("outlook", "navigator_mail"),
+        };
+        serde_json::json!({
+            "provider": provider, "mailbox": self.mailbox, "draft_surface": draft_surface, "draft_only": true
+        })
+    }
+}
+
+pub(super) fn check_reference(provider: MailProvider, reference: &str) -> Result<()> {
+    let Ok(url) = url::Url::parse(reference) else {
+        return Ok(());
+    };
+    match (provider, url.host_str()) {
+        (MailProvider::Gmail, Some("outlook.office.com" | "outlook.office365.com")) => {
+            anyhow::bail!(
+                "the selected Project uses Gmail; choose a message from its Gmail mailbox"
+            )
+        }
+        (MailProvider::Outlook { .. }, Some("mail.google.com")) => {
+            anyhow::bail!(
+                "the selected Project uses Outlook; choose a message from its Outlook mailbox"
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn check_outlook_setup_inputs(
@@ -107,5 +164,43 @@ mod tests {
         )
         .is_err());
         assert!(check_outlook_setup_inputs(None, None, None, None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn project_mail_route_is_selected_before_contacting_a_mailbox() {
+        let server = MockServer::start().await;
+        let project = super::super::FilingProject {
+            local: None,
+            code: "synthetic".to_owned(),
+            base: server.uri(),
+            token: "synthetic-session".to_owned(),
+            id: Uuid::new_v4(),
+        };
+        let firm = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .and(wiremock::matchers::query_param("project", project.id.to_string()))
+            .and(header("authorization", "Bearer synthetic-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "firm_id": firm,
+                "mail": {"provider":"outlook","tenant_id":Uuid::new_v4(),"client_id":Uuid::new_v4()},
+                "project": project.id,
+                "mailbox":"lawyer@example.test"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let setting = for_project(&project).await.unwrap();
+        assert_eq!(setting.firm_id, firm);
+        assert_eq!(
+            setting.route_summary(),
+            serde_json::json!({
+                "provider":"outlook", "mailbox":"lawyer@example.test",
+                "draft_surface":"navigator_mail", "draft_only":true
+            })
+        );
+        assert!(
+            check_reference(setting.mail, "https://mail.google.com/mail/u/0/#inbox/abc").is_err()
+        );
     }
 }

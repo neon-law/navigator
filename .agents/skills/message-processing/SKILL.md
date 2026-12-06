@@ -5,7 +5,9 @@ description: File an original email and verify its Project document pointer.
 
 # File a message
 
-1. Confirm the Project and message. Save the original with `navigator mail save <message-id>` in the Project checkout.
+1. Confirm the Project and message. Use `navigator mail route` from the checkout to check the enrolled mailbox and
+   provider. For Gmail, save the connector's original from that mailbox. For Outlook, use the designated mailbox's
+   Download as EML or `navigator mail save <message-id>`. Put the bytes under the checkout's ignored `mail/`.
 2. Run `navigator mail parse mail/<dated-name>.eml`. For a saved copy without Gmail thread metadata, supply a verified
    `--gmail-thread-id` when available. The Communication links to the original document.
 3. Review the dated pointer under `blobs/mail/`. Check the evidence source and keep visibility internal unless the
