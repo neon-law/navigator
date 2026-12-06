@@ -3660,6 +3660,11 @@ async fn project_status_door(
     }
     let remotes = repository_remotes(&state, &project, &lawyer.0).await?;
     let (envelopes, adopted_envelopes) = stored_project_envelopes(&state, id).await?;
+    let client_update =
+        match store::communications::client_update::read(id, chrono::Utc::now()).await {
+            Ok(update) => serde_json::json!(update),
+            Err(_) => serde_json::json!({"error": "Client update freshness is unavailable"}),
+        };
     Ok(Json(serde_json::json!({
         "code": project.code,
         "status": if project.status == "archived" { "archived" } else { lifecycle.label() },
@@ -3672,6 +3677,7 @@ async fn project_status_door(
         "source_state": store::project_surfaces::source_state(&project),
         "drive_folder_id": drive_folder_id,
         "firm_integrations": integrations,
+        "client_update": client_update,
         "onboarding": {
             "filed": opening.contains(&id),
             "status": onboarding_status.label(),
