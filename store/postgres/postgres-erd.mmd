@@ -1909,6 +1909,7 @@ erDiagram
         string booking_url
         string brand
         string calendar_id
+        boolean calendar_invite_participants
         string calendar_timezone
         uuid client_dri_person_id
         string closed_at
@@ -2002,6 +2003,12 @@ erDiagram
         string email
         uuid firm_id
         boolean notified
+        uuid project_id
+    }
+    project_calendar_guest_override {
+        string calendar_id
+        string event_id
+        string person_ids
         uuid project_id
     }
     project_calendar_retirement {
@@ -2846,6 +2853,7 @@ erDiagram
     project }o--|| project_calendar_event_backup : references
     firm }o--|| project_calendar_grant : references
     project }o--|| project_calendar_grant : references
+    project }o--|| project_calendar_guest_override : references
     firm }o--|| project_calendar_retirement : references
     project }o--|| project_calendar_retirement : references
     person }o--|| project_cost_events : references
