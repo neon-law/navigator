@@ -15,8 +15,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-mod summons;
-pub use summons::SummonsCopy;
 mod daybridge;
 mod estate;
 mod privacy;
@@ -164,9 +162,6 @@ pub struct HomeCopy {
     /// The mutual-split divorce fee and scope.
     #[serde(default)]
     pub daybridge: Option<DaybridgeCopy>,
-    /// OATH hearing representation and official resources.
-    #[serde(default)]
-    pub summons: Option<SummonsCopy>,
 }
 
 /// A rights-cleared public photo. The loader resolves `src` through the asset lane.

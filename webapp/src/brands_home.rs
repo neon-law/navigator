@@ -250,18 +250,18 @@ mod tests {
     }
 
     #[test]
-    fn summons_names_its_public_www_host() {
+    fn a_compiled_brand_names_its_public_www_host() {
         let html = render(vec![BrandCard {
-            key: "summons".to_string(),
-            name: "Summons Defense".to_string(),
+            key: "daybridge".to_string(),
+            name: "Daybridge Divorce".to_string(),
             owner_label: "System-wide".to_string(),
             primary_color: None,
-            font_label: "libre-franklin".to_string(),
+            font_label: "source-serif-4".to_string(),
             has_logo: false,
-            website: crate::brand_website::BrandWebsite::from_key("summons").host_line(),
-            edit_href: "/app/admin/brands/summons/edit".to_string(),
+            website: crate::brand_website::BrandWebsite::from_key("daybridge").host_line(),
+            edit_href: "/app/admin/brands/daybridge/edit".to_string(),
         }]);
-        assert!(html.contains("www.summonsdefense.nyc"), "{html}");
+        assert!(html.contains("www.daybridgedivorce.com"), "{html}");
     }
 
     #[test]

@@ -119,7 +119,6 @@ pub const TYPEFACES: &[Typeface] = &[
         stack: "\"Public Sans\", ui-sans-serif, system-ui, sans-serif",
         operator_licence_required: false,
     },
-    // The NYC summons practice reads as government-adjacent on purpose.
     Typeface {
         id: "libre-franklin",
         label: "Libre Franklin",
@@ -410,11 +409,10 @@ pub const PALETTE: &[Palette] = &[
             border: None,
         },
     },
-    // Slate. The least branded face in the family on purpose — the
-    // NYC summons audience is buying competence, not warmth.
+    // Slate. The least branded face in the catalog on purpose.
     Palette {
         id: "oath",
-        label: "Summons slate",
+        label: "Slate",
         light: PaletteScheme {
             primary: "#2F4550",
             primary_hover: "#23343c",
@@ -564,9 +562,6 @@ impl BrandKey {
             Self::DeleteYourDebt => {
                 typeface_by_id("public-sans").expect("public-sans is catalogued")
             }
-            Self::Summons => {
-                typeface_by_id("libre-franklin").expect("libre-franklin is catalogued")
-            }
             Self::Daybridge => {
                 typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued")
             }
@@ -602,7 +597,6 @@ impl BrandKey {
             | Self::Vesta
             | Self::Abhaya
             | Self::DeleteYourDebt
-            | Self::Summons
             | Self::Daybridge => None,
         }
     }
@@ -624,8 +618,6 @@ impl BrandKey {
             Self::DeleteYourDebt => {
                 palette_by_id("delete-your-debt").expect("delete-your-debt is catalogued")
             }
-            // Summons wears the OATH charcoal.
-            Self::Summons => palette_by_id("oath").expect("oath is catalogued"),
             Self::IepDefenders => {
                 palette_by_id("iep-defenders").expect("iep-defenders is catalogued")
             }

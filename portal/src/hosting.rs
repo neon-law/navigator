@@ -1227,17 +1227,17 @@ mod tests {
         use views::brand::BrandKey;
         assert!(voice_numbers_by_brand(" ").unwrap().is_empty());
         assert_eq!(
-            voice_numbers_by_brand(" summons = +15550100100 ,neon=+15550100101").unwrap(),
+            voice_numbers_by_brand(" daybridge = +15550100100 ,neon=+15550100101").unwrap(),
             vec![
-                (BrandKey::Summons, "+15550100100".to_string()),
+                (BrandKey::Daybridge, "+15550100100".to_string()),
                 (BrandKey::Neon, "+15550100101".to_string()),
             ]
         );
         for refused in [
-            "summons",
+            "daybridge",
             "nobody=+15550100100",
-            "summons=555-010-0100",
-            "summons=+15550100100,summons=+15550100101",
+            "daybridge=555-010-0100",
+            "daybridge=+15550100100,daybridge=+15550100101",
         ] {
             let error = voice_numbers_by_brand(refused).unwrap_err().to_string();
             assert!(error.contains("NAVIGATOR_VOICE_NUMBERS"), "{error}");

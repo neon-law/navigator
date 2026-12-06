@@ -11,8 +11,6 @@ use crate::lead_capture::{LeadCaptureContext, LeadCaptureCopy, LeadCaptureForm};
 use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 
 pub use crate::components::PracticeMark;
-mod summons;
-pub use summons::SummonsContent;
 mod company;
 pub use company::CompanyContent;
 mod daybridge;
@@ -195,9 +193,6 @@ pub struct HomeContent {
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
-    /// OATH hearing practice.
-    #[serde(default)]
-    pub summons: Option<SummonsContent>,
 }
 
 impl HomeContent {
@@ -523,9 +518,6 @@ fn HomePageBody(
                 hero_phone: content.phone.clone(),
             }
         };
-    }
-    if let Some(copy) = content.summons.clone() {
-        return rsx! { summons::SummonsHome { chrome, content, copy, lead_capture, lead_context } };
     }
     if let Some(bare) = content.bare.clone() {
         // The footer otherwise names this brand's own mark (`chrome.firm_name`);
@@ -1230,7 +1222,6 @@ mod tests {
                         company: None,
                         bare: None,
                         estate: None,
-                        summons: None,
                     },
                 }
             }

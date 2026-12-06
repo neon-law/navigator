@@ -2739,7 +2739,7 @@ enum FontFamilyArg {
     Mukta,
     /// DeleteYourDebt.com's face.
     PublicSans,
-    /// The NYC summons practice's face.
+    /// Libre Franklin, a catalog face.
     LibreFranklin,
     /// The Lex Tecnica family's display face (Lex Tecnica, Same Day Legal).
     CormorantSc,
