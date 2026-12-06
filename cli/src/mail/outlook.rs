@@ -37,6 +37,8 @@ struct Message {
     id: String,
     conversation_id: String,
     received_date_time: Option<DateTime<Utc>>,
+    parent_folder_id: Option<String>,
+    internet_message_id: Option<String>,
     #[serde(default)]
     is_draft: bool,
     #[serde(default)]
@@ -621,10 +623,57 @@ impl Provider for Client {
     async fn save_draft(&self, _: &DraftMessage) -> Result<DraftResponse> {
         Err(anyhow!("Outlook draft creation is unavailable"))
     }
+}
 
-    async fn archive_message(&self, _: &str) -> Result<()> {
-        Err(anyhow!("Outlook archiving is unavailable"))
+impl Client {
+    async fn archive_message(&self, reference: &str, recorded_id: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Folder {
+            id: String,
+        }
+
+        let message = self.metadata(reference).await?;
+        let normalized = |id: &str| id.trim().trim_matches(['<', '>']).to_owned();
+        ensure!(
+            message.internet_message_id.as_deref().map(normalized) == Some(normalized(recorded_id)),
+            "the Outlook message does not match the recorded Inbox message"
+        );
+        ensure!(!message.is_draft, "the Outlook message is still a draft");
+        let folder: Folder = Self::json(self.get(self.url(&["mailFolders", "archive"])?)).await?;
+        if message.parent_folder_id.as_deref() == Some(folder.id.as_str()) {
+            return Ok(());
+        }
+        let moved: Message = Self::json(
+            self.http
+                .post(self.url(&["messages", &message.id, "move"])?)
+                .bearer_auth(&self.access)
+                .header("Prefer", IMMUTABLE)
+                .json(&serde_json::json!({ "destinationId": "archive" })),
+        )
+        .await?;
+        ensure!(
+            moved.id == message.id && moved.parent_folder_id.as_deref() == Some(folder.id.as_str()),
+            "Outlook did not confirm the message in Archive; check the mailbox before retrying"
+        );
+        Ok(())
     }
+}
+
+pub(super) async fn archive_for_project(
+    base: &str,
+    token: &str,
+    project_id: uuid::Uuid,
+    reference: &str,
+    recorded_id: &str,
+) -> Result<()> {
+    let settings = super::provider_settings::read_for(base, token, Some(project_id)).await?;
+    super::provider_settings::check_reference(settings.mail, reference)?;
+    let binding = Binding::from_site(Some(&settings))?
+        .context("the Project's Firm Mail Provider is not Outlook")?;
+    Client::connect(binding)
+        .await?
+        .archive_message(reference, recorded_id)
+        .await
 }
 
 #[allow(clippy::too_many_lines)] // Each arm handles one mailbox command.
