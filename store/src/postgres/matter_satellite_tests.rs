@@ -911,7 +911,10 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
     let (client, notation, _) = workflow_fixture(&pg).await;
     let (firm, project) = firm_for_notation(&pg, notation).await;
     crate::test_support::seed_project_brand(&pg, firm, "synthetic-brand").await;
-    let (lawyer, _, _) = workflow_fixture(&pg).await;
+    let (lawyer, other_notation, _) = workflow_fixture(&pg).await;
+    let (other_firm, _) = firm_for_notation(&pg, other_notation).await;
+    crate::test_support::seed_project_brand(&pg, firm, "firm-website").await;
+    crate::test_support::seed_project_brand(&pg, other_firm, "other-website").await;
     sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
         .bind(lawyer)
         .execute(pg.pool())
@@ -969,6 +972,17 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
                         .unwrap()
                         .is_empty()
                 );
+                assert_eq!(
+                    testimonial::published_for_brand_owner("firm-website")
+                        .await
+                        .unwrap()[0]
+                        .id,
+                    row.id
+                );
+                assert!(testimonial::published_for_brand_owner("other-website")
+                    .await
+                    .unwrap()
+                    .is_empty());
                 testimonial::save_for_client_dri(
                     &unavailable,
                     client,
@@ -981,6 +995,10 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
                 .await
                 .unwrap();
                 assert!(testimonial::published_for_home(&unavailable, 10)
+                    .await
+                    .unwrap()
+                    .is_empty());
+                assert!(testimonial::published_for_brand_owner("firm-website")
                     .await
                     .unwrap()
                     .is_empty());

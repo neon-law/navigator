@@ -74,6 +74,12 @@ pub(crate) fn new_routes(branding: &'static Branding, state: &AppState) -> Route
 
 pub(crate) fn shared_routes(branding: &'static Branding, state: &AppState) -> Router {
     page_router("/", Page::Home, branding, state)
+        .merge(page_router(
+            "/testimonials",
+            Page::Testimonials,
+            branding,
+            state,
+        ))
         .merge(page_router("/contact", Page::Contact, branding, state))
         .merge(page_router(
             "/contact/sent",

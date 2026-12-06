@@ -5579,7 +5579,10 @@ pub async fn guieb_shook_public_override(
 ) -> Response {
     use tower::ServiceExt as _;
     if req.extensions().get::<views::brand::BrandKey>() == Some(&views::brand::BrandKey::GuiebShook)
-        && matches!(req.uri().path(), "/" | "/contact" | "/contact/sent")
+        && matches!(
+            req.uri().path(),
+            "/" | "/contact" | "/contact/sent" | "/testimonials"
+        )
     {
         match alternate.oneshot(req).await {
             Ok(response) => response,

@@ -94,6 +94,8 @@ bands:
                 power of attorney, with a planning meeting, attorney preparation and review,
                 one round of revisions, and signing guidance. Naming your beneficiaries and
                 the conditions on what each receives are included.
+          - - text: How income-based fee reductions work
+              href: /ppp
       - title: Real property with a title
         id: property
         after: [plan]

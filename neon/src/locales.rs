@@ -133,6 +133,9 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
         (BrandKey::Vesta, "free-resources") => Some(VESTA_FREE_RESOURCES_YAML),
+        (BrandKey::Daybridge | BrandKey::Vesta, "explainer-ppp") => {
+            Some(include_str!("../locales/en/daybridge/explainer-ppp.yaml"))
+        }
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),

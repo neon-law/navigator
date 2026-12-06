@@ -29,7 +29,9 @@ the judgment and the work after it.
 
 Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
 also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income
-qualifies. The page publishes list prices only; a client's agreed fee is recorded on their matter as a [Matter Flat
+qualifies. Daybridge and Vesta link to the shared `/ppp` explainer from their price lists. Each brand features its own
+published testimonials on its homepage. Guieb & Shook’s `/testimonials` displays the owning Firm’s published, consented
+endorsements across its Projects. A client's agreed fee is recorded on their matter as a [Matter Flat
 Fee](glossary/matter-flat-fee.md), and an invoice discount carries its reason. A discount is never published.
 
 ## Catalog files

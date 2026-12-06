@@ -783,6 +783,7 @@ pub static VESTA_BRANDING: Branding = Branding {
         social_image: "/public/brand/vesta.png",
         nav: &[
             NavLink::leaf("Estates", "/services"),
+            NavLink::leaf("Reduced fees", "/ppp"),
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -928,7 +929,10 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/daybridge/logo.svg",
         social_image: "/public/brand/daybridge/logo.png",
-        nav: &[NavLink::leaf("Testimonials", "/testimonials")],
+        nav: &[
+            NavLink::leaf("Reduced fees", "/ppp"),
+            NavLink::leaf("Testimonials", "/testimonials"),
+        ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
     },
@@ -1227,7 +1231,8 @@ impl BrandKey {
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
-            Self::Vesta => &["home", "services", "free-resources"],
+            Self::Vesta => &["home", "services", "explainer-ppp", "free-resources"],
+            Self::Daybridge => &["home", "services", "explainer-ppp"],
             Self::Aegis => &[
                 "home",
                 "services",
@@ -1244,11 +1249,9 @@ impl BrandKey {
             Self::IepDefenders | Self::LexTecnica => &["home-marketing", "services"],
             Self::SameDayLegal => &["home-marketing", "mobile-app"],
             Self::GuiebShook => &["home", "services", "team"],
-            Self::DeleteYourData
-            | Self::Abhaya
-            | Self::DeleteYourDebt
-            | Self::Summons
-            | Self::Daybridge => &["home", "services"],
+            Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt | Self::Summons => {
+                &["home", "services"]
+            }
         }
     }
 
@@ -1277,7 +1280,7 @@ impl BrandKey {
         if path == "/blog" || path.starts_with("/blog/") {
             return true;
         }
-        if path.starts_with("/explainers/") {
+        if path == "/ppp" || path.starts_with("/explainers/") {
             return self
                 .explainer_pages()
                 .iter()
@@ -1341,6 +1344,7 @@ impl BrandKey {
     #[must_use]
     pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
         match self {
+            Self::Daybridge | Self::Vesta => &[("/ppp", "explainer-ppp")],
             Self::Aegis => &[
                 ("/explainers/first-steps", "explainer-first-steps"),
                 ("/explainers/process", "explainer-process"),

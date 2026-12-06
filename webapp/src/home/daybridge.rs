@@ -52,6 +52,7 @@ pub(super) fn DaybridgeHome(
             }
             TestimonialSection {
                 heading: daybridge.testimonials_heading.clone(),
+                heading_href: "/testimonials",
                 lead: String::new(),
                 cards: testimonials,
             }

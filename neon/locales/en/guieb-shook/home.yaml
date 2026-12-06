@@ -45,6 +45,7 @@ practices:
     href: /services
 
 website:
+  testimonials_heading: Client testimonials
   contact_booking_label: Book a consultation
   practice:
   - path: /practice/dispute-resolution

@@ -134,7 +134,7 @@ impl GuiebShookSite {
             "/team/nick" => "/attorneys/nicholas-shook",
             "/privacy" => "/legal/privacy-policy",
             "/terms" => "/legal/disclaimer",
-            "/services" | "/testimonials" | "/llms.txt" => "/",
+            "/services" | "/llms.txt" => "/",
             _ if under("/team") => "/#attorneys",
             _ if under("/blog") || under("/design") || under("/templates") => "/",
             _ => return None,
@@ -185,6 +185,9 @@ pub async fn serve(
         return next.run(req).await;
     };
     let path = req.uri().path().to_owned();
+    if path == "/testimonials" {
+        return next.run(req).await;
+    }
     if let Some(address) = site.page_address(&path) {
         let target = match req.uri().query() {
             Some(query) => format!("{address}?{query}"),
@@ -331,6 +334,7 @@ mod tests {
             .route("/auth/login", get(|| async { "navigator sign-in" }))
             // As in production, Navigator's own asset route matches a video's site address before this layer runs.
             .route("/assets/{*key}", get(|| async { "navigator asset" }))
+            .route("/testimonials", get(|| async { "published endorsements" }))
             .layer(axum::middleware::from_fn_with_state(site, serve))
             .layer(tower_cookies::CookieManagerLayer::new())
             .layer(axum::middleware::from_fn(
@@ -421,7 +425,12 @@ mod tests {
     #[tokio::test]
     async fn navigator_routes_videos_and_former_addresses_pass_or_redirect() {
         let dir = site_dir();
+        std::fs::write(dir.path().join("testimonials.html"), HOME).unwrap();
         let app = app(dir.path(), BrandKey::GuiebShook);
+        assert_eq!(
+            get_text(&app, "/testimonials", None).await.2,
+            "published endorsements"
+        );
         assert_eq!(
             get_text(&app, "/auth/login", None).await.2,
             "navigator sign-in"

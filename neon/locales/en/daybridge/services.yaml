@@ -34,6 +34,8 @@ bands:
           - - text: >-
                 We prepare your agreement and court papers and explain the filing steps. Joint
                 representation depends on conflict review and informed written consent.
+          - - text: How income-based fee reductions work
+              href: /ppp
       - title: If you do not agree
         id: contested
         after: [agree]

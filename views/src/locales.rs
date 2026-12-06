@@ -739,6 +739,7 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "explainer-first-steps"
         | "explainer-process"
         | "explainer-documents"
+        | "explainer-ppp"
         | "gateway-delete-your-data"
         | "gateway-delete-your-debt"
         | "gateway-divorce"

@@ -23,14 +23,25 @@ pub struct TestimonialCard {
 /// A titled section wrapping a responsive grid of [`TestimonialCard`]s. Renders
 /// nothing when `cards` is empty.
 #[component]
-pub fn TestimonialSection(heading: String, lead: String, cards: Vec<TestimonialCard>) -> Element {
+pub fn TestimonialSection(
+    heading: String,
+    lead: String,
+    cards: Vec<TestimonialCard>,
+    heading_href: Option<String>,
+) -> Element {
     if cards.is_empty() {
         return rsx! {};
     }
     rsx! {
         section { class: "testimonial-section",
             div { class: "testimonial-section__head",
-                h2 { "{heading}" }
+                h2 {
+                    if let Some(href) = heading_href {
+                        a { href, "{heading}" }
+                    } else {
+                        "{heading}"
+                    }
+                }
                 if !lead.trim().is_empty() {
                     p { class: "nav-text-muted", "{lead}" }
                 }
