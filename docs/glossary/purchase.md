@@ -17,7 +17,9 @@ retains its consent record and releases the reservation so the Client can try ag
 name, price, cadence, and account code are copied onto the row, so a later price change never rewrites what a Client was
 invoiced.
 
-Purchases are self-service orders. Matter billing follows its own invoice and lawyer-review workflow.
+Purchases are self-service orders. Matter billing follows its own invoice and lawyer-review workflow. The one Purchase
+tied to a matter is a [Credit Top-Up](credit-top-up.md), which collects into the matter's trust account rather than the
+Operating account.
 
 - Table: [`purchase`](../../store/postgres/migrations/20261020120000_create_purchase.sql) Queries:
   [`store::purchases`](../../store/src/purchases.rs) Door: [`portal::purchases`](../../portal/src/purchases.rs)

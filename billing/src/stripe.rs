@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 use crate::{BillingError, InvoiceId, InvoiceRequest};
 
+mod top_up;
+pub use top_up::{TopUpCheckout, TopUpState};
+
 pub struct StripeInvoiceClient<'a> {
     client: Client,
     base: Url,

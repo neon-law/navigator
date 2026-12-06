@@ -3584,23 +3584,6 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
-        "/app/api/projects/{id}/costs/workspace-usage": {
-          "post": {
-            "summary": "Post a closed month's Matter Workspace model usage as a Project cost",
-            "description": "Files a client-visible usage statement as the Receipt Document and posts a confirmed, unbilled cost at the provider's price, named by the vertex-usage Cost Source Reference. A rerun returns the cost already posted. A month with no billable usage posts nothing. Authorization requires the lawyer tier and firm-side Project participation.",
-            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["period"], "properties": { "period": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" } }, "additionalProperties": false } } } },
-            "responses": {
-              "200": { "description": "Existing cost for the month, or no billable usage (`cost` is null)", "content": { "application/json": { "schema": { "type": "object" } } } },
-              "201": { "description": "New confirmed, unbilled cost and its statement", "content": { "application/json": { "schema": { "type": "object" } } } },
-              "401": { "description": "Authenticated session required" },
-              "403": { "description": "Lawyer tier required" },
-              "404": { "description": "No such Project or no firm-side participation" },
-              "422": { "description": "Malformed or still-open month" },
-              "503": { "description": "PostgreSQL is unavailable" }
-            }
-          }
-        },
         "/app/api/projects/{id}/costs/{cost_id}/confirm": {
           "post": { "summary": "Confirm an estimated Project cost", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "cost_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["amount_cents"], "properties": { "amount_cents": { "type": "integer", "minimum": 1 } } } } } }, "responses": { "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such cost or the caller does not participate" }, "200": { "description": "Confirmed cost; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } } } }
         },

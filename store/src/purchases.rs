@@ -606,13 +606,15 @@ pub async fn record_renewal_cancelled(
 }
 
 /// Rotate pending payments and Stripe renewals by last attempt so one refusal cannot starve the queue.
+/// An active Credit Top-Up has nothing left to confirm and stays out.
 pub async fn payment_refresh_queue(
     pg: &PostgresDb,
     limit: i64,
 ) -> Result<Vec<Purchase>, PurchaseError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM purchase WHERE state = 'invoiced' OR \
-         (state = 'active' AND stripe_account_id IS NOT NULL) ORDER BY updated_at, id LIMIT $1"
+         (state = 'active' AND stripe_account_id IS NOT NULL AND project_id IS NULL) \
+         ORDER BY updated_at, id LIMIT $1"
     )))
     .bind(limit)
     .fetch_all(pg.pool())

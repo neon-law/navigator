@@ -698,7 +698,13 @@ async fn seed_notation_fixture(
     seed_project_notation(application_store, proj.id, person.id, kind).await
 }
 
-async fn seed_project_notation(
+/// File a synthetic notation on `project_id` for `person_id`: the engagement a
+/// matter's trust postings anchor to.
+///
+/// # Panics
+///
+/// If the template or notation write fails.
+pub async fn seed_project_notation(
     application_store: &crate::application_store::ApplicationStore,
     project_id: Uuid,
     person_id: Uuid,

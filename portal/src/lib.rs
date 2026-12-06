@@ -158,6 +158,7 @@ pub mod content_loader;
 pub mod contract_review;
 pub mod contract_review_walk;
 pub mod conversation;
+pub mod credit_top_ups;
 pub mod csrf;
 pub mod dioxus_app;
 mod dioxus_render;

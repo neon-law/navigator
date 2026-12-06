@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use crate::{tokens_to_cents, CompletionRequest, CompletionResult, Message, ModelProvider, Role};
+use crate::{CompletionRequest, CompletionResult, Message, ModelProvider, RateRow, Role};
 
 /// In-process stub model provider. Every successful completion answers
 /// `Stub reply <seq>.` with the same fixed token counts, so usage-ledger
@@ -20,11 +20,10 @@ pub struct StubModelProvider {
     /// Token counts every successful completion reports.
     input_tokens: u64,
     output_tokens: u64,
-    /// `price_cents` rates, cents per million tokens. Defaulted to the
-    /// Vertex Sonnet rates so stub and production prices agree unless a
+    /// The rate row completions are priced from. Defaulted to the Vertex
+    /// Sonnet global row so stub and production prices agree unless a
     /// test overrides them.
-    input_rate_cents_per_mtok: u64,
-    output_rate_cents_per_mtok: u64,
+    rates: RateRow,
     /// When set, every completion fails with this message.
     failure: Mutex<Option<String>>,
     /// Scripted tool-call rounds: each successful completion pops the
@@ -40,8 +39,7 @@ impl Default for StubModelProvider {
         Self {
             input_tokens: 1_000,
             output_tokens: 500,
-            input_rate_cents_per_mtok: 200,
-            output_rate_cents_per_mtok: 1_000,
+            rates: crate::rates::RATE_TABLE[0],
             failure: Mutex::new(None),
             tool_script: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
@@ -62,10 +60,9 @@ impl StubModelProvider {
         self.output_tokens = output_tokens;
     }
 
-    /// Override the pricing rates (cents per million tokens).
-    pub fn set_rates(&mut self, input_cents_per_mtok: u64, output_cents_per_mtok: u64) {
-        self.input_rate_cents_per_mtok = input_cents_per_mtok;
-        self.output_rate_cents_per_mtok = output_cents_per_mtok;
+    /// Override the rate row completions are priced from.
+    pub fn set_rates(&mut self, rates: RateRow) {
+        self.rates = rates;
     }
 
     /// Inject a failure mode: every subsequent completion fails with this
@@ -131,28 +128,17 @@ impl ModelProvider for StubModelProvider {
                 tool_calls,
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
+                ..CompletionResult::default()
             })
         }
-    }
-
-    fn price_cents(&self, usage: &CompletionResult) -> u64 {
-        tokens_to_cents(
-            usage.input_tokens,
-            self.input_rate_cents_per_mtok,
-            usage.output_tokens,
-            self.output_rate_cents_per_mtok,
-        )
     }
 
     fn model_id(&self) -> &'static str {
         "stub-model"
     }
 
-    fn rates(&self) -> crate::TokenRates {
-        crate::TokenRates {
-            input_cents_per_mtok: self.input_rate_cents_per_mtok,
-            output_cents_per_mtok: self.output_rate_cents_per_mtok,
-        }
+    fn rates(&self) -> RateRow {
+        self.rates
     }
 }
 
@@ -249,17 +235,17 @@ mod tests {
     #[test]
     fn the_stub_prices_its_fixed_usage_at_its_rates() {
         let mut provider = StubModelProvider::new();
-        provider.set_usage(1_000_000, 500_000);
-        provider.set_rates(125, 0);
+        let mut rates = crate::rates::RATE_TABLE[0];
+        rates.rates.input = 1_250_000;
+        rates.rates.output = 0;
+        provider.set_rates(rates);
         let usage = crate::CompletionResult {
-            messages: vec![],
             input_tokens: 1_000_000,
             output_tokens: 500_000,
-            tool_calls: Vec::new(),
+            ..crate::CompletionResult::default()
         };
-        // 1M input tokens at 125 ¢/MTok = 125¢; the output leg is free at
-        // rate 0. The usage ledger's 125¢ debit in the spec's example
-        // comes exactly from configuring a stub like this.
+        // 1M input tokens at $1.25 per MTok; the output leg is free.
+        assert_eq!(provider.price_micros(&usage), 1_250_000);
         assert_eq!(provider.price_cents(&usage), 125);
     }
 }
