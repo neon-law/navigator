@@ -6532,7 +6532,6 @@ pub fn print_error_recap(errors: &[GateError]) {
 #[cfg(test)]
 mod gate_helpers_tests {
     use super::*;
-    use std::fmt::Write as _;
 
     #[test]
     fn attorney_rate_commands_parse_both_scopes() {
@@ -7148,12 +7147,11 @@ mod gate_helpers_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let en = dir.path().join("locales").join("en");
         std::fs::create_dir_all(&en).expect("mkdir");
-        // A valid shared catalog: every required key present, one line each.
-        let mut shared = String::from("catalog_version: 1\n\nentries:\n");
-        for key in views::locales::shared::REQUIRED_KEYS {
-            let _ = writeln!(shared, "  {key}: Sample words");
-        }
-        std::fs::write(en.join("shared.yaml"), shared).expect("write");
+        std::fs::write(
+            en.join("shared.yaml"),
+            include_str!("../../neon/locales/en/shared.yaml"),
+        )
+        .expect("write");
 
         let fr = dir.path().join("locales").join("fr");
         std::fs::create_dir_all(&fr).expect("mkdir");

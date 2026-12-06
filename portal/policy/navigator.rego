@@ -62,7 +62,7 @@ private_chat_session_denied if {
 
 private_chat_session_denied if {
     private_chat_path
-    object.get(input.session, "viewing_as_dri", null) != null
+    input.session.viewing_as_dri != null
 }
 
 route_allow if {

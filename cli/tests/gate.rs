@@ -1163,7 +1163,11 @@ fn gate_refuses_an_unknown_locale_page_stem() {
 fn shared_catalog_fixture() -> String {
     let mut yaml = String::from("catalog_version: 1\nentries:\n");
     for key in views::locales::shared::REQUIRED_KEYS {
-        writeln!(yaml, "  {key}: Words for {key}.").expect("write to a String");
+        if *key == "assistant_chat.deletes_on" {
+            writeln!(yaml, "  {key}: Expires on {{date}}").expect("write to a String");
+        } else {
+            writeln!(yaml, "  {key}: Words for {key}.").expect("write to a String");
+        }
     }
     yaml
 }

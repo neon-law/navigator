@@ -1904,9 +1904,12 @@ mod tests {
             "lead.sms_label".to_string(),
             "lead.call_label".to_string(),
         ]);
-        // Account copy is read directly by the shared SSR components.
+        // Account and Assistant Chat copy is read directly by the shared SSR components.
         referenced.extend(
             [
+                "assistant_chat.deletes_on",
+                "assistant_chat.disclaimer",
+                "assistant_chat.retention",
                 "signup.title",
                 "signup.body",
                 "signup.action",

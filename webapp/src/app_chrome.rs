@@ -644,6 +644,7 @@ mod tests {
             hrefs,
             [
                 APP_PROJECTS_HREF,
+                crate::assistant_chat::PATH,
                 "/notations",
                 "/purchases",
                 APP_PROFILE_HREF
