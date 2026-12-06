@@ -826,51 +826,33 @@ async fn check_two_brand_portal() {
     assert_eq!(url.host_str(), Some("www.deleteyourdata.com"));
     assert_eq!(url.path(), format!("/app/projects/{}", sibling.code));
     let invited_host = url.host_str().unwrap();
-    // Follow the toolbar link as a browser. The destination supplies the CSRF
-    // token for its own session and starts the read-only view on its own host.
-    let preview_path = format!("{}/view-as-client", url.path());
+    // The lawyer previews the client page in place, on whatever host they are
+    // on: no session changes hands and no other host is involved.
+    let preview_path = format!("{}?as=client-dri", url.path());
     let source = request("www.neonlaw.com", url.path(), &lawyer)
         .await
         .unwrap();
     assert_eq!(source.status(), StatusCode::OK);
-    let source = scraper::Html::parse_document(&response_text(source).await);
-    let form = scraper::Selector::parse("form[target=_blank][method=post]").unwrap();
-    let form = source.select(&form).next().expect("new-tab preview form");
-    assert_eq!(form.attr("action"), Some(preview_path.as_str()));
-    // This host checks the form, then vouches for the reviewer on the
-    // Project's host for one short-lived, person-bound redirect.
-    let post = |host: &str, session: &portal::SessionData| {
-        fx.app.clone().oneshot(
-            Request::post(&preview_path)
-                .header("host", host)
-                .header(
-                    "cookie",
-                    format!(
-                        "{}={}",
-                        portal::session::SESSION_COOKIE_NAME,
-                        sessions.encode(session)
-                    ),
-                )
-                .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("_csrf={}", session.csrf_token)))
-                .unwrap(),
-        )
-    };
-    let handed = post("www.neonlaw.com", &lawyer).await.unwrap();
-    assert_eq!(handed.status(), StatusCode::SEE_OTHER);
-    assert!(!handed.headers().contains_key("set-cookie"));
-    let handed = url::Url::parse(handed.headers()["location"].to_str().unwrap()).unwrap();
-    assert_eq!(handed.host_str(), Some(invited_host));
-    assert_eq!(handed.path(), preview_path);
-    let handed = format!("{preview_path}?{}", handed.query().unwrap());
-    let missing_dri = format!("/app/projects/{}/view-as-client", project.code);
-    assert_eq!(
-        request("www.neonlaw.com", &missing_dri, &lawyer)
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
+    let source = response_text(source).await;
+    assert!(
+        source.contains(&format!(r#"href="{preview_path}""#)),
+        "{source}"
     );
+    assert!(!source.contains("/view-as-client"));
+    let previewed = request("www.neonlaw.com", &preview_path, &lawyer)
+        .await
+        .unwrap();
+    assert_eq!(previewed.status(), StatusCode::OK);
+    assert!(!previewed.headers().contains_key("set-cookie"));
+    let detail = response_text(previewed).await;
+    assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
+    assert!(detail.contains("brand-delete-your-data-tokens.css"));
+    assert!(!detail.contains("internal-review.pdf") && !detail.contains("forge.example"));
+    // Only a firm-side participant may ask: a clerk keeps the clerk page and a
+    // stranger still finds no matter.
+    let clerk_page = request(invited_host, &preview_path, &clerk).await.unwrap();
+    assert_eq!(clerk_page.status(), StatusCode::OK);
+    assert!(!response_text(clerk_page).await.contains("Work Product"));
     assert_eq!(
         request(invited_host, &preview_path, &login(&fx.outsider))
             .await
@@ -878,69 +860,8 @@ async fn check_two_brand_portal() {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let brand_session = login(&bearer(lawyer.person_id.unwrap(), Role::Lawyer));
-    let landing = request(invited_host, &preview_path, &brand_session)
-        .await
-        .unwrap();
-    assert_eq!(landing.status(), StatusCode::OK);
-    assert!(!landing.headers().contains_key("set-cookie"));
-    // Another person's note changes nothing; the reviewer's own starts the view.
-    let other_clerk = request(invited_host, &handed, &clerk).await.unwrap();
-    assert_eq!(other_clerk.status(), StatusCode::OK);
-    assert!(!other_clerk.headers().contains_key("set-cookie"));
-    let one_click = request(invited_host, &handed, &brand_session)
-        .await
-        .unwrap();
-    assert_eq!(one_click.status(), StatusCode::SEE_OTHER);
-    assert_eq!(one_click.headers()["location"], url.path());
-    assert!(one_click.headers().contains_key("set-cookie"));
-    let page = scraper::Html::parse_document(&response_text(landing).await);
-    let form = page
-        .select(&scraper::Selector::parse("form[method=post]").unwrap())
-        .next()
-        .unwrap();
-    assert_eq!(form.attr("action"), Some(preview_path.as_str()));
-    let token = form
-        .select(&scraper::Selector::parse("input[name=_csrf]").unwrap())
-        .next()
-        .unwrap()
-        .attr("value")
-        .unwrap();
-    assert_eq!(token, brand_session.csrf_token);
-    let cookie_name = portal::session::SESSION_COOKIE_NAME;
-    let started = fx
-        .app
-        .clone()
-        .oneshot(
-            Request::post(&preview_path)
-                .header("host", invited_host)
-                .header(
-                    "cookie",
-                    format!("{cookie_name}={}", sessions.encode(&brand_session)),
-                )
-                .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("_csrf={token}")))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(started.status(), StatusCode::SEE_OTHER);
-    assert_eq!(started.headers()["location"], url.path());
-    let cookie = started.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
-    let preview = sessions.decode(cookie.split_once('=').unwrap().1).unwrap();
-    assert_eq!(preview.person_id, client.person_id);
-    assert!(preview.viewing_as_dri.is_some());
-    let detail = request(invited_host, url.path(), &preview).await.unwrap();
-    assert_eq!(detail.status(), StatusCode::OK);
-    let detail = response_text(detail).await;
-    assert!(detail.contains("Stop viewing as client") && detail.contains("Work Product"));
-    assert!(detail.contains("brand-delete-your-data-tokens.css"));
-    for path in [url.path(), &preview_path] {
+    {
+        let path = url.path();
         let signed_out = fx
             .app
             .clone()
@@ -968,8 +889,15 @@ async fn check_two_brand_portal() {
     assert!(html.contains("/public/brand/delete-your-data/logo.svg"));
     assert!(html.contains("Work Product") && !html.contains("released-welcome.pdf"));
     let folder_path = format!("{}/documents?folder=Work%20Product", url.path());
-    for reader in [&client, &preview] {
-        let folder = request(invited_host, &folder_path, reader).await.unwrap();
+    for (host, path, reader) in [
+        (invited_host, folder_path.clone(), &client),
+        (
+            "www.neonlaw.com",
+            format!("{folder_path}&as=client"),
+            &lawyer,
+        ),
+    ] {
+        let folder = request(host, &path, reader).await.unwrap();
         assert_eq!(folder.status(), StatusCode::OK);
         let folder = response_text(folder).await;
         assert!(folder.contains("released-welcome.pdf"));

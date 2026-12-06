@@ -45,7 +45,9 @@ pub struct MatterPageView {
     pub role: ViewerRole,
     pub logo: Option<crate::components::AppLogo>,
     pub tokens_href: String,
-    pub viewing_as_dri: Option<crate::components::ClientDriView>,
+    /// Set when a firm-side reader previews this page through a client lens.
+    #[serde(default)]
+    pub preview: Option<crate::client_preview::ClientPreview>,
     /// The signed-in person, for the redesign's sidebar on the firm's view.
     #[serde(default)]
     pub shell_person: Option<crate::redesign::ShellPerson>,
@@ -62,7 +64,7 @@ impl std::fmt::Debug for MatterPageView {
             .field("lens", &self.lens)
             .field("section_count", &self.sections.len())
             .field("role", &self.role)
-            .field("viewing_as_dri", &self.viewing_as_dri.is_some())
+            .field("preview", &self.preview)
             .finish_non_exhaustive()
     }
 }
@@ -80,7 +82,7 @@ impl MatterPageView {
             role,
             logo: None,
             tokens_href: String::new(),
-            viewing_as_dri: None,
+            preview: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }
@@ -466,6 +468,7 @@ fn commit_not_found() {
 
 /// The page's data for the caller, or a not-found view with a committed 404.
 #[server]
+#[cfg_attr(feature = "server", allow(clippy::too_many_lines))]
 pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
     let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
         .await
@@ -514,6 +517,9 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         commit_not_found();
         return Ok(MatterPageView::not_found(role));
     };
+    let preview =
+        crate::client_preview::preview_for(Some(viewer), crate::client_preview::requested().await);
+    let viewer = preview.map_or(viewer, crate::client_preview::ClientPreview::viewer);
     let lens = lens_for_viewer(viewer);
     let stored = store::matter_pages::list_for_project(&application_store, project.id)
         .await
@@ -544,11 +550,19 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         discovery: super::discovery::discovery_filter(&query),
         viewer_person_id: person_id,
     };
-    let (cx, viewing_as_dri) =
-        build_page_context(&application_store, &project, lens, &page, address, &query).await?;
+    let cx = build_page_context(
+        &application_store,
+        &project,
+        lens,
+        &page,
+        address,
+        &query,
+        preview.is_some(),
+    )
+    .await?;
     Ok(MatterPageView {
-        viewing_as_dri,
-        tabs: matter_tabs(&project.code, &entries, viewer),
+        preview,
+        tabs: previewed(matter_tabs(&project.code, &entries, viewer), preview),
         code: project.code,
         matter_name: project.name,
         slug,
@@ -570,14 +584,27 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
     })
 }
 
+/// `tabs` with a client preview's `as` kept on every link, so moving between
+/// sections stays in the preview.
+#[must_use]
+pub fn previewed(
+    tabs: Vec<PageTab>,
+    preview: Option<crate::client_preview::ClientPreview>,
+) -> Vec<PageTab> {
+    tabs.into_iter()
+        .map(|tab| PageTab {
+            href: preview.map_or_else(|| tab.href.clone(), |preview| preview.href(&tab.href)),
+            ..tab
+        })
+        .collect()
+}
+
 #[cfg(feature = "server")]
 async fn private_chart_context(
     project_id: uuid::Uuid,
     lens: PageLens,
-) -> (
-    crate::private_chart::ChartSectionView,
-    Option<crate::components::ClientDriView>,
-) {
+    preview: bool,
+) -> crate::private_chart::ChartSectionView {
     let csrf = dioxus_fullstack_core::FullstackContext::extract::<
         axum::Extension<crate::csrf::CsrfToken>,
         _,
@@ -585,20 +612,7 @@ async fn private_chart_context(
     .await
     .ok()
     .map(|axum::Extension(token)| token.0);
-    let dri_context = dioxus_fullstack_core::FullstackContext::extract::<
-        axum::Extension<crate::components::ViewingAsDri>,
-        _,
-    >()
-    .await
-    .ok()
-    .map(|axum::Extension(view)| view.0);
-    let chart = crate::private_chart::section_view(
-        project_id,
-        lens,
-        csrf.as_deref(),
-        dri_context.as_ref().map(Option::is_some),
-    );
-    (chart, dri_context.flatten())
+    crate::private_chart::section_view(project_id, lens, csrf.as_deref(), Some(preview))
 }
 
 /// The `side` value of a page's query string, e.g. `side=ours`.
@@ -621,19 +635,19 @@ async fn build_page_context(
     page: &rules::pages::PageEntry,
     address: PageAddress,
     query: &str,
-) -> Result<(super::LoadContext, Option<crate::components::ClientDriView>), ServerFnError> {
+    preview: bool,
+) -> Result<super::LoadContext, ServerFnError> {
     if page.dashboard_kind() == Some(rules::Kind::WhatsAppTimeline) {
         let mut context = super::LoadContext::empty(lens);
         context.synced_at = address.synced_at;
         context.slug = address.slug;
         context.whatsapp_timeline =
             load_whatsapp_timeline(application_store, project, page, query).await;
-        return Ok((context, None));
+        return Ok(context);
     }
     let mut context = load_context(application_store, project, lens, address).await?;
-    let (chart, viewing_as_dri) = private_chart_context(project.id, lens).await;
-    context.private_chart = chart;
-    Ok((context, viewing_as_dri))
+    context.private_chart = private_chart_context(project.id, lens, preview).await;
+    Ok(context)
 }
 
 #[cfg(feature = "server")]
@@ -1225,7 +1239,6 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
         crate::redesign::AppShell { active: "Projects", path: "{current}",
         div { id: "matter-page",
             "data-matter-page-root": "true",
@@ -1234,7 +1247,11 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             class: "nav-theme portal-detail",
             "data-lens": view.lens.as_str(),
             header { class: "page-header",
-                MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(), current }
+                if view.preview.is_some() {
+                    crate::client_preview::ClientPreviewToggle { path: current.clone(), current: view.preview }
+                }
+                MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(),
+                    current: view.preview.map_or_else(|| current.clone(), |preview| preview.href(&current)) }
             }
             h2 { "{view.title}" }
             for section in view.sections.iter() {
@@ -1299,7 +1316,7 @@ mod tests {
             role: ViewerRole::Client,
             logo: None,
             tokens_href: String::new(),
-            viewing_as_dri: None,
+            preview: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }

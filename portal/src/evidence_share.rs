@@ -90,7 +90,7 @@ fn unavailable<E>(_: E) -> StatusCode {
 }
 
 fn person(session: &SessionData) -> Result<Uuid, StatusCode> {
-    if session.source != SessionSource::Browser || session.viewing_as_dri.is_some() {
+    if session.source != SessionSource::Browser {
         return Err(StatusCode::NOT_FOUND);
     }
     missing(session.person_id)

@@ -160,9 +160,7 @@ pub(crate) async fn create(
 ) -> Response {
     use crate::project_billing_forms::back_to_page;
 
-    let Some(Extension(session)) =
-        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
-    else {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {

@@ -42,6 +42,7 @@ pub mod clause_library;
 pub mod clerk;
 pub mod cli_release;
 pub mod client_intake;
+pub mod client_preview;
 pub mod components;
 pub mod contact_page;
 pub mod contract_review;

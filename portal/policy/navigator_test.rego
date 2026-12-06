@@ -3966,7 +3966,7 @@ test_only_lawyer_tier_can_reconcile_a_retainer if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": client_session}
 }
 
-test_assistant_chat_allows_signed_in_people_and_denies_ci_and_dri_views if {
+test_assistant_chat_allows_signed_in_people_and_denies_ci if {
     routes := [
         {"method": "GET", "path": ["app", "chat"]},
         {"method": "GET", "path": ["app", "chat", "id"]},
@@ -3979,8 +3979,6 @@ test_assistant_chat_allows_signed_in_people_and_denies_ci_and_dri_views if {
             authz.allow with input as object.union(route, {"session": interactive})
             ci := object.union(interactive, {"source": "ci"})
             not authz.allow with input as object.union(route, {"session": ci})
-            dri := object.union(interactive, {"viewing_as_dri": {"actor_sub": "test-actor"}})
-            not authz.allow with input as object.union(route, {"session": dri})
         }
     }
 }

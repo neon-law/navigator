@@ -7,7 +7,7 @@
 //! The registry is not a database query — it is `Arc<Vec<forms::FormMeta>>` on
 //! `portal`'s router state, which `webapp` cannot see and must not depend on.
 //! So `portal` shapes it into [`GovFormRows`] and injects that as a wasm-safe
-//! request extension, the same seam `PersonId` and `ViewingAsDri` use. The
+//! request extension, the same seam `PersonId` uses. The
 //! download route (`/app/forms/{code}.pdf`) is untouched and still Axum-side.
 
 use dioxus::prelude::*;
@@ -36,9 +36,6 @@ pub struct GovFormRows(pub Vec<GovFormRow>);
 pub struct GovFormsView {
     pub rows: Vec<GovFormRow>,
     pub role: ViewerRole,
-    /// Who the viewer is acting as, when a firm member is viewing this matter as its client DRI (read-only).
-    #[serde(default)]
-    pub viewing_as_dri: Option<crate::components::ClientDriView>,
     #[serde(default)]
     shell: crate::inbox::InboxShell,
     #[serde(default)]
@@ -93,11 +90,6 @@ pub async fn list_gov_forms() -> Result<GovFormsView, ServerFnError> {
         .map(|axum::Extension(role)| role)
         .unwrap_or_default();
 
-    let crate::components::ViewingAsDri(viewing_as_dri) =
-        FullstackContext::extract::<axum::Extension<crate::components::ViewingAsDri>, _>()
-            .await
-            .map(|axum::Extension(i)| i)
-            .unwrap_or_default();
     let query = FullstackContext::extract::<axum::extract::Query<Query>, _>()
         .await
         .map_or(
@@ -120,7 +112,6 @@ pub async fn list_gov_forms() -> Result<GovFormsView, ServerFnError> {
         logo: crate::app_chrome::app_logo_from_context().await,
         rows,
         role,
-        viewing_as_dri,
         view: if role.is_lawyer_tier() && query.v.as_deref() != Some("blank") {
             "notations".into()
         } else {
@@ -434,7 +425,6 @@ pub fn GovForms() -> Element {
 
     rsx! {
         document::Title { "Forms · Navigator" }
-        crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
         crate::redesign::Shell {
             destinations: view.shell.counts.destinations(view.role, None, true),
             active: "Notations",

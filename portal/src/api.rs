@@ -1836,9 +1836,6 @@ async fn create_person(
     LawyerSession(session): LawyerSession,
     JsonOrForm(input): JsonOrForm<CreatePersonRequest>,
 ) -> Response {
-    if session.viewing_as_dri.is_some() {
-        return ApiError::Forbidden.into_response();
-    }
     match store::people_commands::create_person_for_actor(
         &application_store,
         input.person,
@@ -2298,12 +2295,10 @@ async fn brand_letterhead_door(
     }
 }
 
-/// Whether the caller may set another person's role: Owner/Admin, and not
-/// currently in a read-only client-DRI view (that session already acts with
-/// the DRI's reach, and every mutation from it is refused regardless).
-/// Mirrors the lawyer form's role lock.
+/// Whether the caller may set another person's role: Owner/Admin. Mirrors the
+/// lawyer form's role lock.
 fn may_change_roles(session: &SessionData) -> bool {
-    session.role.is_admin_tier() && session.viewing_as_dri.is_none()
+    session.role.is_admin_tier()
 }
 
 /// Render a command failure as the typed JSON [`ApiError`] with its
@@ -2431,7 +2426,6 @@ async fn assert_person_mailbox(
 fn require_person_mailbox_session(caller: &SessionData) -> Result<(), ApiError> {
     if caller.person_id.is_none()
         || caller.scope.is_some()
-        || caller.viewing_as_dri.is_some()
         || caller.source == crate::session::SessionSource::Ci
     {
         return Err(ApiError::Forbidden);
@@ -3905,9 +3899,6 @@ async fn save_testimonial_door(
     JsonOrForm(input): JsonOrForm<TestimonialSubmissionInput>,
 ) -> Result<Response, ApiError> {
     let person_id = session.person_id.ok_or(ApiError::NotFound)?;
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::NotFound);
-    }
     let result = store::testimonials::save_for_client_dri(
         &state.application_store,
         person_id,
@@ -5269,7 +5260,7 @@ pub(crate) async fn require_firm_administration(
     session: &SessionData,
     firm_id: Uuid,
 ) -> Result<(), ApiError> {
-    if !session.role.is_admin_tier() || session.viewing_as_dri.is_some() {
+    if !session.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
     let decision = store::firm_capability::resolve(

@@ -55,9 +55,6 @@ pub(crate) async fn set(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };

@@ -682,13 +682,6 @@ where
 }
 
 pub(crate) fn auth_state_for_session_data(session: &session::SessionData) -> views::AuthState {
-    if let Some(i) = &session.viewing_as_dri {
-        return views::AuthState::ViewingAsDri {
-            target_name: i.target_name.clone(),
-            target_email: i.target_email.clone(),
-            csrf_token: session.csrf_token.clone(),
-        };
-    }
     match session.role {
         store::persons::Role::Owner => views::AuthState::Owner,
         store::persons::Role::Admin => views::AuthState::Admin,

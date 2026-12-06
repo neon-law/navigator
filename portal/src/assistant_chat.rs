@@ -90,7 +90,7 @@ impl IntoResponse for ChatError {
 fn owner(session: &SessionData) -> Result<Uuid, ChatError> {
     session
         .person_id
-        .filter(|_| session.viewing_as_dri.is_none() && session.source != crate::SessionSource::Ci)
+        .filter(|_| session.source != crate::SessionSource::Ci)
         .ok_or(ChatError::NotFound)
 }
 

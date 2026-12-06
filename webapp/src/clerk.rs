@@ -81,12 +81,9 @@ pub struct ClerkProjectDetailView {
     /// white-label deploy's tab reads its own name.
     #[serde(default)]
     pub firm_name: String,
-    /// The session CSRF token for the client-preview form. The control changes
-    /// only the current browser lens; it does not change a matter.
+    /// The session CSRF token for the page's forms.
     #[serde(default)]
     pub csrf_token: String,
-    #[serde(default)]
-    pub client_preview_new_tab: bool,
 }
 
 /// Read the injected viewer tier, defaulting to the least-privileged tier when
@@ -218,7 +215,6 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
             resources: crate::project_resources::ProjectResourcesView::default(),
             role,
             csrf_token: csrf_token.clone(),
-            client_preview_new_tab: false,
         })
     };
     let Some(person_id) = injected_person_id()
@@ -274,7 +270,6 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
     .is_ok_and(|axum::extract::Query(query)| query.review.as_deref() == Some("court-dates"));
     Ok(ClerkProjectDetailView {
         court_date_review,
-        client_preview_new_tab: crate::brand_website::client_preview_elsewhere(&project).await,
         page_tabs,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         firm_name,
@@ -412,11 +407,6 @@ fn clerk_detail_body(view: &ClerkProjectDetailView) -> Element {
                 div {
                     h1 { "{project.name}" }
                     p { "Supervised by {project.lawyer_dri} (licensed lawyer DRI). A clerk sees facts and logistics only." }
-                }
-                div { class: "actions",
-                    crate::components::dri_view::ViewAsClient {
-                        code: project.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab,
-                    }
                 }
             }
             {crate::sections::page::tab_strip(&view.page_tabs, &current)}

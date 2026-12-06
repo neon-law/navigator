@@ -75,10 +75,7 @@ pub(crate) async fn calendar_owner(
     AdminSession(session): AdminSession,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if session.role != store::persons::Role::Owner
-        || session.scope.is_some()
-        || session.viewing_as_dri.is_some()
-    {
+    if session.role != store::persons::Role::Owner || session.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
     store::firms::find_by_id(&state.application_store, id)
@@ -97,7 +94,7 @@ pub(crate) async fn set_calendar_owner(
     Path(id): Path<Uuid>,
     Json(body): Json<CalendarOwner>,
 ) -> Response {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
     }
     match store::firms::select_google_calendar(
@@ -120,7 +117,7 @@ pub(crate) async fn set_hearing_policy(
     Path(id): Path<Uuid>,
     Json(policy): Json<model::project_deadlines::HearingPolicy>,
 ) -> Response {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
     }
     match store::firms::set_hearing_policy(
@@ -148,7 +145,7 @@ pub(crate) async fn mail_provider(
     brand: Option<axum::Extension<views::brand::BrandKey>>,
     Query(query): Query<MailProviderQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
     let firm = if let Some(project) = query.project {
@@ -214,7 +211,7 @@ pub(crate) async fn set_mail_provider(
     Path(id): Path<Uuid>,
     Json(settings): Json<model::mail_provider::MailProvider>,
 ) -> Response {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
     }
     match store::firms::set_mail_provider(
@@ -327,7 +324,7 @@ pub(crate) async fn add_member(
     Path(firm_id): Path<Uuid>,
     Json(body): Json<AddMember>,
 ) -> Response {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
     }
     let person =

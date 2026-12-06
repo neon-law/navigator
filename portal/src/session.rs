@@ -134,41 +134,6 @@ impl SessionScope {
     }
 }
 
-/// Original viewer actor retained while the session is scoped to a
-/// project's client DRI in read-only view.
-///
-/// This mirrors OAuth token-exchange actor semantics: authorization checks
-/// see the effective top-level subject, while the application can still
-/// identify the person who started the DRI view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DriView {
-    pub actor_sub: String,
-    #[serde(default)]
-    pub actor_email: Option<String>,
-    #[serde(default)]
-    pub actor_person_id: Option<Uuid>,
-    pub target_name: String,
-    pub target_email: String,
-    /// The matter the preview was started from, so stopping it returns there.
-    #[serde(default)]
-    pub project_code: Option<String>,
-}
-
-impl DriView {
-    /// Where stopping the preview lands: the matter it was started from, or the
-    /// firm's team home for a preview that predates the field.
-    #[must_use]
-    pub fn return_to(&self) -> String {
-        self.project_code
-            .as_deref()
-            .filter(|code| !code.is_empty())
-            .map_or_else(
-                || "/app/team".to_string(),
-                |code| format!("/app/projects/{code}"),
-            )
-    }
-}
-
 /// Payload encoded into the session cookie. Signed HMAC-SHA256 by
 /// [`SessionStore::encode`] / decoded by [`SessionStore::decode`].
 ///
@@ -216,13 +181,6 @@ pub struct SessionData {
     /// decoding — they simply fall back to the primary provider.
     #[serde(default)]
     pub provider: Option<String>,
-    /// Present only when the browser session has been switched into a
-    /// read-only view of a project's client DRI. The session's
-    /// `sub`/`email`/`person_id`/`role` are the effective client, but every
-    /// mutating request is refused while this is set; this field preserves
-    /// the actor for the banner and for restoring the original session.
-    #[serde(default)]
-    pub viewing_as_dri: Option<DriView>,
     /// A CI-minted session's explicit capability scope. Interactive sessions
     /// leave this `None`; a CI session without it is rejected fail-closed.
     #[serde(default)]
@@ -230,9 +188,9 @@ pub struct SessionData {
 }
 
 impl SessionData {
-    /// Firm workspace styling follows the effective session, including client previews.
+    /// Firm workspace styling follows the session's tier.
     pub(crate) fn uses_firm_workspace(&self) -> bool {
-        self.role != Role::Client && self.viewing_as_dri.is_none()
+        self.role != Role::Client
     }
 
     /// True when `exp` has passed.
@@ -260,7 +218,6 @@ impl SessionData {
             source: SessionSource::Browser,
             provider: None,
             authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-            viewing_as_dri: None,
             email_verified: false,
             scope: None,
         }
@@ -334,7 +291,11 @@ impl SessionStore {
     pub fn decode(&self, raw: &str) -> Option<SessionData> {
         let bytes = self.decode_signed_bytes(raw)?;
         let data: SessionData = serde_json::from_slice(&bytes).ok()?;
-        if data.is_expired() {
+        // A cookie minted by the retired client impersonation names the client
+        // as its subject; honoured without its read-only marker it would act
+        // as them, so it is no session at all.
+        let retired: RetiredClientImpersonation = serde_json::from_slice(&bytes).ok()?;
+        if data.is_expired() || retired.viewing_as_dri.is_some() {
             return None;
         }
         Some(data)
@@ -352,6 +313,12 @@ impl SessionStore {
         // `verify_slice` is constant-time.
         mac.verify_slice(expected_sig).is_ok()
     }
+}
+
+#[derive(Deserialize)]
+struct RetiredClientImpersonation {
+    #[serde(default)]
+    viewing_as_dri: Option<serde::de::IgnoredAny>,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -385,20 +352,19 @@ pub fn now_unix_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    /// Waleed (2026-12-03): stopping a client preview dropped him on Team, not the matter he was previewing.
+    /// A cookie from the retired client impersonation names the client as
+    /// its subject, so it must not decode as theirs.
     #[test]
-    fn stopping_a_preview_returns_to_the_matter_it_started_from() {
-        let mut view = super::DriView {
-            actor_sub: "lawyer".into(),
-            actor_email: None,
-            actor_person_id: None,
-            target_name: "Cleo Client".into(),
-            target_email: "client@example.com".into(),
-            project_code: Some("sample-litigation".into()),
-        };
-        assert_eq!(view.return_to(), "/app/projects/sample-litigation");
-        view.project_code = None;
-        assert_eq!(view.return_to(), "/app/team");
+    fn a_retired_impersonation_cookie_is_no_session() {
+        let store = store();
+        let mut payload = serde_json::to_value(SessionData::fresh("client", Role::Client)).unwrap();
+        assert!(store
+            .decode(&store.encode_signed_bytes(&serde_json::to_vec(&payload).unwrap()))
+            .is_some());
+        payload["viewing_as_dri"] = serde_json::json!({ "actor_sub": "lawyer" });
+        assert!(store
+            .decode(&store.encode_signed_bytes(&serde_json::to_vec(&payload).unwrap()))
+            .is_none());
     }
 
     use super::{

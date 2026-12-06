@@ -348,9 +348,6 @@ pub(crate) async fn calculate(
     body: Result<Json<ChartInput>, JsonRejection>,
 ) -> Response {
     // A client view is read-only even when its original actor has a firm-side role.
-    if session.viewing_as_dri.is_some() {
-        return refusal(StatusCode::FORBIDDEN, "read-only view");
-    }
     let viewer = store::access::matter_viewer(
         &state.application_store,
         session.person_id,
@@ -405,9 +402,6 @@ async fn personal_response(
     calculator: Option<Extension<ChartCalculator>>,
     body: Result<Json<PersonalChartInput>, JsonRejection>,
 ) -> Response {
-    if session.viewing_as_dri.is_some() {
-        return refusal(StatusCode::FORBIDDEN, "read-only view");
-    }
     if session.scope.is_some() || session.source == crate::session::SessionSource::Ci {
         return refusal(StatusCode::FORBIDDEN, "machine sessions cannot calculate");
     }
@@ -526,7 +520,7 @@ pub(crate) async fn no_store(request: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{DriView, SessionData, SessionSource};
+    use crate::session::{SessionData, SessionSource};
     use std::sync::Mutex;
 
     /// What reached the calculator.
@@ -600,24 +594,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn machine_sessions_and_read_only_views_cannot_calculate() {
+    async fn machine_sessions_cannot_calculate() {
         let mut ci = person();
         ci.source = SessionSource::Ci;
         assert_eq!(
             status(ci, None, input("New York City", true)).await,
-            StatusCode::FORBIDDEN
-        );
-        let mut viewing = person();
-        viewing.viewing_as_dri = Some(DriView {
-            actor_sub: "synthetic-actor".into(),
-            actor_email: None,
-            actor_person_id: None,
-            target_name: "Synthetic Client".into(),
-            target_email: "client@example.com".into(),
-            project_code: None,
-        });
-        assert_eq!(
-            status(viewing, None, input("New York City", true)).await,
             StatusCode::FORBIDDEN
         );
     }

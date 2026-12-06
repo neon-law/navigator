@@ -445,7 +445,7 @@ async fn attach_bearer_person(req: &mut Request, bearer: VerifiedBearer) -> Resu
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !store::persons::session_is_current(&db, person.id, person.role, issued, None)
+    if !store::persons::session_is_current(&db, person.id, person.role, issued)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {

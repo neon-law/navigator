@@ -72,13 +72,11 @@ impl OAuth {
             .decode(cookies.get(SESSION_COOKIE_NAME)?.value())?;
         (user.source == SessionSource::Browser
             && user.scope.is_none()
-            && user.viewing_as_dri.is_none()
             && store::persons::session_is_current(
                 &self.app.application_store,
                 user.person_id?,
                 user.role,
                 user.authenticated_at_micros,
-                None,
             )
             .await
             .ok()?)
@@ -470,7 +468,6 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         person.id,
         person.role,
         token.authenticated_at_micros,
-        None,
     )
     .await
     {
@@ -524,7 +521,7 @@ async fn attach_firm_access(
         .iat
         .checked_mul(1_000_000)
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !store::persons::session_is_current(db, person.id, person.role, issued, None)
+    if !store::persons::session_is_current(db, person.id, person.role, issued)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {

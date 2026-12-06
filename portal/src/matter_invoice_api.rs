@@ -97,16 +97,12 @@ fn reply<T: Serialize>(
 }
 
 /// The firm-side caller and whether they are the matter's responsible
-/// lawyer. Writes refuse an impersonated view.
+/// lawyer.
 async fn authorize(
     state: &ApiState,
     session: &crate::session::SessionData,
     project: Uuid,
-    write: bool,
 ) -> Result<(Uuid, bool), ApiError> {
-    if write && session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     let actor = session.person_id.ok_or(ApiError::Forbidden)?;
     let viewer =
         store::access::matter_viewer(&state.application_store, Some(actor), session.role, project)
@@ -123,7 +119,7 @@ pub(crate) async fn list(
     LawyerSession(session): LawyerSession,
     Path(project): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, false).await?;
+    authorize(&state, &session, project).await?;
     let invoices = matter_invoices::for_projects(&state.application_store, &[project])
         .await
         .map_err(InvoiceError::from);
@@ -369,7 +365,7 @@ pub(crate) async fn create(
     Path(project): Path<Uuid>,
     Json(input): Json<DraftInput>,
 ) -> Result<Response, ApiError> {
-    let (actor, responsible) = authorize(&state, &session, project, true).await?;
+    let (actor, responsible) = authorize(&state, &session, project).await?;
     let result = draft(&state, kms.as_ref(), project, actor, responsible, &input).await;
     Ok(reply(result, true, "create_invoice", project))
 }
@@ -673,7 +669,7 @@ pub(crate) async fn send(
     Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
     Path((project, id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, true).await?;
+    authorize(&state, &session, project).await?;
     let result = send_invoice(&state.application_store, kms.as_ref(), project, id).await;
     Ok(reply(result, false, "send_invoice", project))
 }
@@ -714,7 +710,7 @@ pub(crate) async fn approve_replacement(
     Path((project, invoice)): Path<(Uuid, Uuid)>,
     Json(input): Json<ReplacementApproval>,
 ) -> Result<Response, ApiError> {
-    let (actor, responsible) = authorize(&state, &session, project, true).await?;
+    let (actor, responsible) = authorize(&state, &session, project).await?;
     let result = if responsible {
         matter_invoices::approve_replacement(project, invoice, actor, input.original_inactive)
             .await
@@ -740,7 +736,7 @@ pub(crate) async fn close(
     Path((project, id, verb)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<CloseInput>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, true).await?;
+    authorize(&state, &session, project).await?;
     let status = match verb.as_str() {
         "void" => Status::Void,
         "uncollectible" => Status::Uncollectible,
@@ -801,7 +797,7 @@ pub(crate) async fn payments(
     LawyerSession(session): LawyerSession,
     Path((project, id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, false).await?;
+    authorize(&state, &session, project).await?;
     let result = async {
         matter_invoices::find(project, id)
             .await?
@@ -822,7 +818,7 @@ pub(crate) async fn payment(
     Path((project, id)): Path<(Uuid, Uuid)>,
     Json(input): Json<PaymentInput>,
 ) -> Result<Response, ApiError> {
-    let (actor, _) = authorize(&state, &session, project, true).await?;
+    let (actor, _) = authorize(&state, &session, project).await?;
     let result = async {
         if input.reason.trim().is_empty() || input.source == Source::Stripe {
             return Err(InvoiceError::Invalid(
@@ -858,7 +854,7 @@ pub(crate) async fn record(
     Path(project): Path<Uuid>,
     Json(input): Json<matter_invoices::NewRecord>,
 ) -> Result<Response, ApiError> {
-    let (actor, _) = authorize(&state, &session, project, true).await?;
+    let (actor, _) = authorize(&state, &session, project).await?;
     let result = matter_invoices::record(project, Some(actor), &input)
         .await
         .map_err(InvoiceError::from);
@@ -872,7 +868,7 @@ pub(crate) async fn attach_pdf(
     Path((project, invoice)): Path<(Uuid, Uuid)>,
     Json(input): Json<matter_invoices::AttachInvoicePdf>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, true).await?;
+    authorize(&state, &session, project).await?;
     let result = matter_invoices::attach_invoice_pdf(project, invoice, &input)
         .await
         .map_err(InvoiceError::from);
@@ -893,7 +889,7 @@ pub(crate) async fn import_stripe(
     Path(project): Path<Uuid>,
     Json(input): Json<StripeImport>,
 ) -> Result<Response, ApiError> {
-    let (actor, _) = authorize(&state, &session, project, true).await?;
+    let (actor, _) = authorize(&state, &session, project).await?;
     let result = async {
         let store = &state.application_store;
         let matter = store::projects::find_by_id(store, project)
@@ -1479,20 +1475,10 @@ mod tests {
         }
     }
 
-    fn lawyer(person: Option<Uuid>, viewing: bool) -> LawyerSession {
+    fn lawyer(person: Option<Uuid>) -> LawyerSession {
         let mut session =
             crate::session::SessionData::fresh("lawyer", store::persons::Role::Lawyer);
         session.person_id = person;
-        if viewing {
-            session.viewing_as_dri = Some(crate::session::DriView {
-                actor_sub: "actor".into(),
-                actor_email: None,
-                actor_person_id: None,
-                target_name: "Client".into(),
-                target_email: "client@example.com".into(),
-                project_code: None,
-            });
-        }
         LawyerSession(session)
     }
 
@@ -1606,7 +1592,7 @@ mod tests {
                 let attach = |input| {
                     attach_pdf(
                         State(state.clone()),
-                        lawyer(Some(lawyer_id), false),
+                        lawyer(Some(lawyer_id)),
                         Path((project, invoice.id)),
                         Json(input),
                     )
@@ -1674,25 +1660,9 @@ mod tests {
     async fn invoice_commands_read_record_and_refuse() {
         store::test_support::with_postgres(async {
             let (state, project, lawyer_id, associate_id) = participants().await;
-            let err = list(State(state.clone()), lawyer(None, false), Path(project))
+            let err = list(State(state.clone()), lawyer(None), Path(project))
                 .await
                 .unwrap_err();
-            assert!(matches!(err, ApiError::Forbidden));
-            let err = payment(
-                State(state.clone()),
-                lawyer(Some(lawyer_id), true),
-                Path((project, Uuid::now_v7())),
-                Json(PaymentInput {
-                    amount_cents: 100,
-                    received_on: Utc::now().date_naive(),
-                    source: Source::Check,
-                    external_id: None,
-                    payer: None,
-                    reason: "cash".into(),
-                }),
-            )
-            .await
-            .unwrap_err();
             assert!(matches!(err, ApiError::Forbidden));
             let outsider = store::persons::create(
                 &state.application_store,
@@ -1706,20 +1676,16 @@ mod tests {
             .unwrap();
             let err = list(
                 State(state.clone()),
-                lawyer(Some(outsider.id), false),
+                lawyer(Some(outsider.id)),
                 Path(project),
             )
             .await
             .unwrap_err();
             assert!(matches!(err, ApiError::NotFound));
 
-            let listed = list(
-                State(state.clone()),
-                lawyer(Some(lawyer_id), false),
-                Path(project),
-            )
-            .await
-            .unwrap();
+            let listed = list(State(state.clone()), lawyer(Some(lawyer_id)), Path(project))
+                .await
+                .unwrap();
             assert_eq!(listed.status(), StatusCode::OK);
 
             let err = stripe_invoice(project, Uuid::now_v7()).await.unwrap_err();
@@ -1778,7 +1744,7 @@ mod tests {
 
             let missing = payments(
                 State(state.clone()),
-                lawyer(Some(associate_id), false),
+                lawyer(Some(associate_id)),
                 Path((project, Uuid::now_v7())),
             )
             .await
@@ -1786,7 +1752,7 @@ mod tests {
             assert_eq!(missing.status(), StatusCode::NOT_FOUND);
             let listed_payments = payments(
                 State(state.clone()),
-                lawyer(Some(associate_id), false),
+                lawyer(Some(associate_id)),
                 Path((project, check.id)),
             )
             .await
@@ -1795,7 +1761,7 @@ mod tests {
 
             let bad_source = payment(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 Path((project, check.id)),
                 Json(PaymentInput {
                     amount_cents: 100,
@@ -1811,7 +1777,7 @@ mod tests {
             assert_eq!(bad_source.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let blank = payment(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 Path((project, check.id)),
                 Json(PaymentInput {
                     amount_cents: 100,
@@ -1827,7 +1793,7 @@ mod tests {
             assert_eq!(blank.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let paid = payment(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 Path((project, check.id)),
                 Json(PaymentInput {
                     amount_cents: 100,
@@ -1844,7 +1810,7 @@ mod tests {
 
             let recorded = record(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 Path(project),
                 Json(matter_invoices::NewRecord {
                     source: Source::Wire,
@@ -1867,7 +1833,7 @@ mod tests {
 
             let err = close(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, check.id, "archive".into())),
                 Json(CloseInput {
@@ -1879,7 +1845,7 @@ mod tests {
             assert!(matches!(err, ApiError::NotFound));
             let blank_reason = close(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, check.id, "void".into())),
                 Json(CloseInput { reason: " ".into() }),
@@ -1889,7 +1855,7 @@ mod tests {
             assert_eq!(blank_reason.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let voided = close(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, check.id, "void".into())),
                 Json(CloseInput {
@@ -1902,7 +1868,7 @@ mod tests {
 
             let send_missing = send(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, Uuid::now_v7())),
             )
@@ -1911,7 +1877,7 @@ mod tests {
             assert_eq!(send_missing.status(), StatusCode::NOT_FOUND);
             let send_check = send(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, check.id)),
             )
@@ -1920,7 +1886,7 @@ mod tests {
             assert_eq!(send_check.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let send_stripe = send(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, stripe.id)),
             )
@@ -1933,7 +1899,7 @@ mod tests {
                 .unwrap();
             let provider = close(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path((project, stripe.id, "uncollectible".into())),
                 Json(CloseInput {
@@ -1946,7 +1912,7 @@ mod tests {
 
             let refused = approve_replacement(
                 State(state.clone()),
-                lawyer(Some(associate_id), false),
+                lawyer(Some(associate_id)),
                 Path((project, stripe.id)),
                 Json(ReplacementApproval {
                     original_inactive: true,
@@ -1957,7 +1923,7 @@ mod tests {
             assert_eq!(refused.status(), StatusCode::FORBIDDEN);
             let missing_replacement = approve_replacement(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 Path((project, stripe.id)),
                 Json(ReplacementApproval {
                     original_inactive: false,
@@ -1969,7 +1935,7 @@ mod tests {
 
             let imported = import_stripe(
                 State(state.clone()),
-                lawyer(Some(lawyer_id), false),
+                lawyer(Some(lawyer_id)),
                 kms(),
                 Path(project),
                 Json(StripeImport {

@@ -48,7 +48,7 @@ pub(crate) async fn admit(
     code: &str,
 ) -> Option<(uuid::Uuid, uuid::Uuid)> {
     let session = session?;
-    if session.viewing_as_dri.is_some() || !crate::admin::is_lawyer_tier(Some(&session)) {
+    if !crate::admin::is_lawyer_tier(Some(&session)) {
         return None;
     }
     let person_id = session.person_id?;

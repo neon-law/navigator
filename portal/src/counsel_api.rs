@@ -110,10 +110,7 @@ pub(crate) async fn edit(
 }
 
 fn interactive_person(session: &SessionData) -> Result<Uuid, ApiError> {
-    if session.source == SessionSource::Ci
-        || session.scope.is_some()
-        || session.viewing_as_dri.is_some()
-    {
+    if session.source == SessionSource::Ci || session.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
     session.person_id.ok_or(ApiError::Unauthenticated)

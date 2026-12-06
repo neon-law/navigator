@@ -8,7 +8,7 @@ use store::persons::Role;
 use tower::ServiceExt;
 
 use super::{require_policy, PolicyClient};
-use crate::session::{DriView, SessionData, SessionStore, SESSION_COOKIE_NAME};
+use crate::session::{SessionData, SessionStore, SESSION_COOKIE_NAME};
 use crate::test_support::TEST_SESSION_KEY;
 
 const COSTS: &str = "/app/api/projects/00000000-0000-0000-0000-000000000001/costs";
@@ -36,20 +36,6 @@ fn embedded() -> Router {
 
 fn cookie(session: &SessionData) -> String {
     format!("{SESSION_COOKIE_NAME}={}", sessions().encode(session))
-}
-
-fn viewing(role: Role) -> SessionData {
-    SessionData {
-        viewing_as_dri: Some(DriView {
-            actor_sub: "lawyer-sub".into(),
-            actor_email: None,
-            actor_person_id: None,
-            target_name: "Synthetic Client".into(),
-            target_email: "client@example.com".into(),
-            project_code: None,
-        }),
-        ..SessionData::fresh("client-sub", role)
-    }
 }
 
 async fn send(app: Router, request: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
@@ -182,71 +168,6 @@ async fn an_upstream_identity_decides_instead_of_the_browser_cookie() {
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-}
-
-#[tokio::test]
-async fn a_read_only_client_view_can_read_and_stop_but_never_write() {
-    // Even a policy that admits everything cannot let the view write.
-    let open = || app(PolicyClient::passthrough());
-    let viewer = cookie(&viewing(Role::Client));
-    for method in ["POST", "PUT", "PATCH", "DELETE"] {
-        let (status, _, body) = send(
-            open(),
-            Request::builder()
-                .method(method)
-                .uri(COSTS)
-                .header(header::COOKIE, &viewer)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
-        assert_eq!(body, r#"{"error":"forbidden"}"#);
-    }
-    let (status, _, body) = send(
-        open(),
-        Request::get(COSTS)
-            .header(header::COOKIE, &viewer)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, "client-sub"));
-
-    // Leaving the view is the one write it keeps, whatever the policy says.
-    let deny_all =
-        PolicyClient::new("package navigator.authz\nimport rego.v1\ndefault allow := false")
-            .expect("policy compiles");
-    let (status, _, body) = send(
-        app(deny_all),
-        post("/app/view-as-client/stop")
-            .header(header::COOKIE, &viewer)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, "client-sub"));
-}
-
-/// Waleed (2026-12-03): mid-preview, a firm page answered a bare Forbidden with no way out. The refusal keeps the
-/// preview banner and its stop button, and says why.
-#[tokio::test]
-async fn a_firm_page_refused_during_a_client_preview_keeps_the_way_out() {
-    let (status, _, body) = send(
-        embedded(),
-        Request::get("/app/home")
-            .header(header::COOKIE, cookie(&viewing(Role::Client)))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("Viewing as Synthetic Client"), "{body}");
-    assert!(
-        body.contains(r#"action="/app/view-as-client/stop""#),
-        "{body}"
-    );
-    assert!(body.contains("firm’s workspace"), "{body}");
 }
 
 #[tokio::test]

@@ -5,11 +5,6 @@ pub enum AuthState {
     #[default]
     Anonymous,
     Authenticated,
-    ViewingAsDri {
-        target_name: String,
-        target_email: String,
-        csrf_token: String,
-    },
     Owner,
     Admin,
     Lawyer,

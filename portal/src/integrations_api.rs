@@ -301,7 +301,7 @@ pub(crate) async fn quarantine_project_resources_door(
     authed: AdminSession,
     Json(request): Json<QuarantineProjectResource>,
 ) -> Result<Response, ApiError> {
-    if authed.0.viewing_as_dri.is_some() || authed.0.scope.is_some() {
+    if authed.0.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
     let actor = authed.0.person_id.ok_or(ApiError::NotFound)?;
@@ -1216,10 +1216,7 @@ pub(crate) async fn calendar_deadline_mirror_door(
         all: request.all,
     };
     let start = std::time::Instant::now();
-    if session.scope.is_some()
-        || session.source == crate::session::SessionSource::Ci
-        || session.viewing_as_dri.is_some()
-    {
+    if session.scope.is_some() || session.source == crate::session::SessionSource::Ci {
         return Err(ApiError::Forbidden);
     }
     let selected = if session.role.is_admin_tier() {

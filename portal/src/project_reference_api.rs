@@ -93,10 +93,7 @@ async fn require_project(
     lawyer: &LawyerSession,
     project: Uuid,
 ) -> Result<(), ApiError> {
-    if lawyer.0.scope.is_some()
-        || lawyer.0.viewing_as_dri.is_some()
-        || lawyer.0.source == crate::session::SessionSource::Ci
-    {
+    if lawyer.0.scope.is_some() || lawyer.0.source == crate::session::SessionSource::Ci {
         return Err(ApiError::Forbidden);
     }
     if !participates_as_firm(state, lawyer, project).await {

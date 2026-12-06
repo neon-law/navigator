@@ -697,31 +697,14 @@ role is restored. The browser signs in again to establish a new session. A confi
 `OIDC_ISSUER` and `OIDC_AUDIENCE`. Its verified subject must match an admitted Person whose stored role supplies the
 policy input.
 
-## Read-only client-DRI view
+## Client preview
 
-Navigator's client-DRI view is modeled after OAuth 2.0 Token Exchange's actor/subject split, not after IdP-side role
-mapping. While viewing, the browser's signed `SessionData` changes its effective top-level identity to the matter's
-client DRI (`sub`, `email`, `person_id`, `role = client`) and carries a `viewing_as_dri` actor block with the firm
-member who started the view. That mirrors the RFC 8693 shape where the token's top-level subject is the represented user
-and the `act` claim identifies the current actor.
-
-The practical rules are:
-
-1. Only a firm member who already belongs to the matter (Clerk, Lawyer, or a matter's lawyer DRI) may start the view,
-   from that matter's own workbench page — there is no admin console control that lets one person view as an arbitrary
-   client. The target is always the matter's client DRI, resolved server-side; the browser never supplies a target.
-2. Embedded Rego and route-layer project visibility evaluate the effective client session, so portal reads use the same
-   client ACLs as a real client login.
-3. Every mutating request — every method but `GET`/`HEAD`/`OPTIONS` — is refused outright while `viewing_as_dri` is set,
-   ahead of the ordinary Rego decision, with the single exception of the exit action. The view is read-only regardless
-   of what the underlying client role would otherwise be allowed to write.
-4. Every shared-layout page renders a persistent banner naming the DRI being viewed and a POST-only exit control.
-5. Exiting the view reloads the firm member's `persons` row before restoring the session, so a demotion during the view
-   is honored immediately.
-
-This is still application-session state, not a Rauthy-specific feature. Rauthy remains a KIND-only identity provider and
-production may use Google OIDC; both only need to provide the login identity. The DB-owned `persons.role` and signed
-Navigator session own the view state.
+A firm-side participant of a matter (a Lawyer or the matter's lawyer DRI) reads its client page by adding `?as=client`
+or `?as=client-dri` to the matter's address, or with the toggle in the matter's header. The preview is a rendering
+choice, not an identity: the session keeps its own subject, role, and host, and every write still answers to the person
+who is signed in. The server honours `as` only after the participation check puts the reader on the firm side, so a
+client or a Clerk asking for it gets their own page. A session cookie that still carries the retired `viewing_as_dri`
+block decodes as no session.
 
 ## Verified end-to-end
 

@@ -1913,7 +1913,7 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "The claim, the filed document, the filing destination, any missing proof, and the PDF as base64", "content": { "application/json": { "schema": { "type": "object", "properties": { "asset_id": { "type": "string", "format": "uuid" }, "filename": { "type": "string" }, "sha256": { "type": "string" }, "file_with": { "type": ["string", "null"] }, "filer": { "type": ["string", "null"] }, "subject": { "type": ["string", "null"] }, "missing_proof": { "type": "array", "items": { "type": "string", "enum": ["engagement_letter", "filed_document"] } }, "pdf_base64": { "type": "string" } } } } } },
               "401": { "description": "No authenticated session" },
-              "403": { "description": "The session lacks lawyer-tier access, or acts under impersonation" },
+              "403": { "description": "The session lacks lawyer-tier access" },
               "404": { "description": "Claim or Project outside the caller's scope" },
               "422": { "description": "The claim is decided, or a proof document or the render failed" }
             }
@@ -3799,7 +3799,7 @@ fn canonical_document(base: &str) -> Value {
             "responses":{
               "204":{"description":"Staged or already recorded"},
               "401":{"description":"Authentication required"},
-              "403":{"description":"Lawyer tier required or acting under impersonation"},
+              "403":{"description":"Lawyer tier required"},
               "404":{"description":"No such Project or no firm-side participation"},
               "409":{"description":"Conflicting source or time"},
               "422":{"description":"Invalid annotation"},

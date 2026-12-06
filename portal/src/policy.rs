@@ -185,7 +185,6 @@ pub async fn require_policy(
                 source: crate::session::SessionSource::Browser,
                 provider: None,
                 authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-                viewing_as_dri: None,
                 email_verified: false,
                 scope: None,
             });
@@ -194,30 +193,6 @@ pub async fn require_policy(
     let swagger_ui_request = req.headers().contains_key("x-navigator-swagger-ui");
     let path = req.uri().path().to_string();
     let path_segments = path_segments(&path);
-    if req.method() == axum::http::Method::POST
-        && path == "/app/view-as-client/stop"
-        && session
-            .as_ref()
-            .is_some_and(|session| session.viewing_as_dri.is_some())
-    {
-        let mut req = req;
-        if let Some(session) = session {
-            req.extensions_mut().insert(session);
-        }
-        return Ok(next.run(req).await);
-    }
-    // A read-only client-DRI view refuses every mutating request outright,
-    // ahead of the ordinary OPA decision: the session's role is the real
-    // client's, which would otherwise be free to write like any client.
-    if session
-        .as_ref()
-        .is_some_and(|session| session.viewing_as_dri.is_some())
-        && req.method() != axum::http::Method::GET
-        && req.method() != axum::http::Method::HEAD
-        && req.method() != axum::http::Method::OPTIONS
-    {
-        return Ok(deny_response(&path, session.as_ref(), swagger_ui_request));
-    }
     let input = policy_input(&path_segments, req.method().as_str(), &session);
     match client.evaluate(&input) {
         Ok(decision) if decision.allow => {
@@ -256,9 +231,7 @@ pub async fn require_policy(
 /// flow won't help them; they need a role grant in the DB. For
 /// browser surfaces that 403 carries the styled HTML page; for
 /// `/app/api/*` and `/mcp` it stays a tiny JSON body so JSON-RPC clients
-/// see a parseable error. A session in a client preview keeps the preview's
-/// banner and stop button on that page, so a firm page it can't open never
-/// strands the reviewer.
+/// see a parseable error.
 fn deny_response(
     path: &str,
     session: Option<&crate::session::SessionData>,
@@ -266,24 +239,12 @@ fn deny_response(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    if let Some(session) = session {
+    if session.is_some() {
         tracing::info!(path, "policy denied request (authenticated; 403)");
         if crate::wants_json(path) {
             (
                 axum::http::StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({ "error": "forbidden" })),
-            )
-                .into_response()
-        } else if let Some(view) = &session.viewing_as_dri {
-            (
-                axum::http::StatusCode::FORBIDDEN,
-                webapp::error_pages::forbidden_while_viewing_as(
-                    webapp::components::ClientDriView {
-                        target_name: view.target_name.clone(),
-                        target_email: view.target_email.clone(),
-                        csrf_token: session.csrf_token.clone(),
-                    },
-                ),
             )
                 .into_response()
         } else {

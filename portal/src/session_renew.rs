@@ -48,17 +48,11 @@ pub fn should_renew(data: &SessionData, now: i64) -> bool {
 
 async fn current(st: &RenewState, session: &SessionData) -> Result<(), StatusCode> {
     let id = session.person_id.ok_or(StatusCode::UNAUTHORIZED)?;
-    let actor = session
-        .viewing_as_dri
-        .as_ref()
-        .map(|view| view.actor_person_id.ok_or(StatusCode::UNAUTHORIZED))
-        .transpose()?;
     if store::persons::session_is_current(
         &st.application_store,
         id,
         session.role,
         session.authenticated_at_micros,
-        actor,
     )
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -153,7 +147,6 @@ mod tests {
             source,
             provider: None,
             authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-            viewing_as_dri: None,
             email_verified: false,
             scope: None,
         }
