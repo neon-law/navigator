@@ -13,10 +13,10 @@ that shows the owner controls a seller who is not the owner. An optional `signer
 statement, and an optional `filed` block holds the USPTO serial number, registration number, dates, and status.
 
 `navigator project trademark check <path>` applies the offline rules, each with a stable `TM` code, classifies each
-identification against the compiled-in ID Manual extract as `exact`, `fill_in`, or `free_form`, and quotes the USPTO
-fees per class, with any Firm fee on separate lines, and exits non-zero when any finding is an error. With a Firm fee it
-also prints the `navigator project invoice create` command that drafts the matching invoice lines, for the lawyer to
-review and run.
+identification against the machine's ID Manual copy as `exact`, `fill_in`, or `free_form`, and quotes the USPTO fees per
+class, with any Firm fee on separate lines, and exits non-zero when any finding is an error. With a Firm fee it also
+prints the `navigator project invoice create` command that drafts the matching invoice lines, for the lawyer to review
+and run.
 
 `navigator project trademark sheet <path>` prints the Trademark Center input sheet: every field to enter, screen by
 screen in entry order, ending at the signature screen, where the signatory signs and the lawyer pays and submits.
@@ -27,3 +27,9 @@ project trademark id-search <words>` searches the extract. The rules and parsers
 
 The file is matter source, not a filing: the application itself is filed with the USPTO, and the specimen bytes stay in
 Navigator-managed storage behind Pointers.
+
+The quote prices the application as it would be filed now: the base fee per class, the free-form surcharge for each
+`free_form` class, the long-wording surcharge, and the insufficient-information surcharge on every class while a
+required element is missing. Free-form wording is a warning, not an error. The ID Manual copy is the compiled-in extract
+until `navigator project trademark id-refresh --from <export.csv> --version-date <date>` loads the CSV export downloaded
+from the USPTO ID Manual into the user cache; reports then name that version date.

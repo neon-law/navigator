@@ -25,6 +25,9 @@ pub const CLASSES: std::ops::RangeInclusive<u8> = 1..=45;
 
 /// USPTO base application fee per class, in cents (37 CFR 2.6(a)(1)(ii)).
 pub const BASE_FEE_PER_CLASS: u64 = 35_000;
+/// Surcharge per class when the application lacks an element the base
+/// application requires (37 CFR 2.6(a)(1)(iv)).
+pub const INSUFFICIENT_INFORMATION_SURCHARGE: u64 = 10_000;
 /// Surcharge per class whose identification is free-form text rather than an
 /// ID Manual entry (37 CFR 2.6(a)(1)(v)).
 pub const FREE_FORM_SURCHARGE: u64 = 20_000;
@@ -225,6 +228,20 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Whether filing with this finding unresolved leaves out an element the
+    /// base application requires, so the insufficient-information surcharge
+    /// applies.
+    #[must_use]
+    pub const fn is_missing_base_element(self) -> bool {
+        matches!(
+            self,
+            Self::MissingField
+                | Self::UseDatesRequired
+                | Self::SpecimenRequired
+                | Self::SpecimenSourceRequired
+        )
+    }
+
     /// The stable code a finding prints.
     #[must_use]
     pub const fn code(self) -> &'static str {
@@ -658,18 +675,23 @@ pub fn long_identification_blocks(identification: &str) -> u64 {
     u64::try_from(extra.div_ceil(IDENTIFICATION_BLOCK_CHARS)).unwrap_or(u64::MAX)
 }
 
-/// Quote the USPTO fees for `application`, adding `firm_fee_per_class` cents
-/// per class as separate Firm lines when given.
+/// Quote the USPTO fees for `application` as filed in its present state,
+/// adding `firm_fee_per_class` cents per class as separate Firm lines when
+/// given.
 #[must_use]
 pub fn quote(
     application: &TrademarkApplication,
-    identifications: &[ClassIdentification],
+    report: &CheckReport,
     firm_fee_per_class: Option<u64>,
 ) -> FeeQuote {
     let mut lines = Vec::new();
     let mut uspto_cents = 0;
     let mut firm_cents = 0;
-    for (class, identification) in application.classes.iter().zip(identifications) {
+    let insufficient = report
+        .findings
+        .iter()
+        .any(|finding| finding.rule.is_missing_base_element());
+    for (class, identification) in application.classes.iter().zip(&report.identifications) {
         let mut push = |description: String, cents: u64| {
             uspto_cents += cents;
             lines.push(FeeLine {
@@ -679,6 +701,12 @@ pub fn quote(
             });
         };
         push("USPTO base application fee".into(), BASE_FEE_PER_CLASS);
+        if insufficient {
+            push(
+                "USPTO insufficient information surcharge".into(),
+                INSUFFICIENT_INFORMATION_SURCHARGE,
+            );
+        }
         if identification.kind == IdMatchKind::FreeForm {
             push(
                 "USPTO free-form identification surcharge".into(),

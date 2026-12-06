@@ -201,7 +201,7 @@ fn an_id_manual_reference_that_does_not_match_warns() {
 fn the_quote_is_the_base_fee_per_class_for_manual_wording() {
     let application = application();
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, None);
+    let quote = quote(&application, &report, None);
     assert_eq!(quote.uspto_cents, 35_000);
     assert_eq!(quote.firm_cents, 0);
     assert_eq!(quote.total_cents, 35_000);
@@ -222,7 +222,7 @@ fn free_form_and_long_wording_add_surcharges_per_class_and_the_firm_fee_is_separ
     application.classes.push(rental);
 
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, Some(50_000));
+    let quote = quote(&application, &report, Some(50_000));
     // Class 9: $350 base + $200 free-form + 2 × $200 over 1,000 characters.
     // Class 45: $350 base, exact ID Manual wording.
     assert_eq!(quote.uspto_cents, 35_000 + 20_000 + 40_000 + 35_000);
@@ -273,7 +273,7 @@ fn a_specimen_is_a_pointer_under_blobs() {
 fn a_one_class_quote_with_a_firm_fee_drafts_two_invoice_lines() {
     let application = application();
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, Some(50_000));
+    let quote = quote(&application, &report, Some(50_000));
     assert_eq!(
         quote.invoice_lines(),
         [
@@ -287,7 +287,7 @@ fn a_one_class_quote_with_a_firm_fee_drafts_two_invoice_lines() {
 fn the_input_sheet_lists_every_screen_in_trademark_center_order() {
     let application = application();
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, None);
+    let quote = quote(&application, &report, None);
     let fields = sheet::fields(&application, &report, &quote);
     let screens: Vec<_> = fields.iter().map(|field| field.screen).collect();
     let mut order = screens.clone();
@@ -327,4 +327,32 @@ fn the_input_sheet_lists_every_screen_in_trademark_center_order() {
     let applicant = markdown.find("## 1. Applicant").unwrap();
     let signature = markdown.find("## 7. Signature").unwrap();
     assert!(applicant < signature);
+}
+
+#[test]
+fn a_missing_required_element_adds_the_insufficient_information_surcharge_per_class() {
+    let mut application = application();
+    application.classes[0].specimens.clear();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report, None);
+    // $350 base + $100 insufficient information (37 CFR 2.6(a)(1)(iv)).
+    assert_eq!(quote.uspto_cents, 35_000 + 10_000);
+    assert!(quote
+        .lines
+        .iter()
+        .any(|line| line.description == "USPTO insufficient information surcharge"));
+}
+
+#[test]
+fn changing_one_word_of_manual_wording_reports_free_form_and_adds_the_surcharge() {
+    let mut application = application();
+    application.classes[0].id_manual = None;
+    let exact = check(&application, extract(), today());
+    assert_eq!(quote(&application, &exact, None).uspto_cents, 35_000);
+
+    application.classes[0].identification =
+        "Downloadable mobile software for booking wardrobe styling appointments".into();
+    let changed = check(&application, extract(), today());
+    assert_eq!(changed.identifications[0].kind, IdMatchKind::FreeForm);
+    assert_eq!(quote(&application, &changed, None).uspto_cents, 35_000 + 20_000);
 }

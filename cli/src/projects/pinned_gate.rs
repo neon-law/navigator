@@ -122,7 +122,7 @@ async fn run(root: &Path, running_release: &str, arguments: &[&str]) -> Result<O
     Ok(Some(ExitCode::from(code)))
 }
 
-fn cache_root() -> Result<PathBuf> {
+pub(crate) fn cache_root() -> Result<PathBuf> {
     cache_root_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
 }
 

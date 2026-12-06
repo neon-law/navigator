@@ -33,8 +33,11 @@ license:
 
 fn trademark(args: &[&str]) -> Command {
     let mut command = Command::cargo_bin("navigator").unwrap();
+    // A cache with no loaded ID Manual copy, so the compiled-in extract
+    // answers unless a test loads one.
     command
         .env("NO_COLOR", "1")
+        .env("XDG_CACHE_HOME", "/nonexistent/navigator-trademark-tests")
         .args(["project", "trademark"])
         .args(args);
     command
@@ -163,4 +166,34 @@ fn sheet_refuses_an_application_with_an_error_finding() {
         .assert()
         .code(1)
         .stderr(str::contains("TM009"));
+}
+
+#[test]
+fn id_refresh_loads_an_export_that_check_then_matches_with_its_version_date() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join("cache");
+    let export = write(
+        &dir,
+        "id-manual.csv",
+        "Term ID,Class,Description,Status\n009-9001,9,Downloadable game software,A\n",
+    );
+    trademark(&["id-refresh", "--from", &export, "--version-date", "2026-11-28"])
+        .env("XDG_CACHE_HOME", &cache)
+        .assert()
+        .success()
+        .stdout(str::contains("1 entries").and(str::contains("2026-11-28")));
+
+    let application = LICENSED.replace(
+        "Downloadable mobile applications for booking wardrobe styling appointments",
+        "Downloadable game software",
+    );
+    let path = write(&dir, "examplemark.yaml", &application);
+    trademark(&["check", &path, "--as-of", "2026-12-01"])
+        .env("XDG_CACHE_HOME", &cache)
+        .assert()
+        .success()
+        .stdout(
+            str::contains("ID Manual 2026-11-28")
+                .and(str::contains("exact (009-9001)")),
+        );
 }
