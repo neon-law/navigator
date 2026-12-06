@@ -17,7 +17,7 @@ use crate::session::{SessionData, SessionSource};
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "private, no-store")];
 
 pub(super) fn actor(session: &SessionData) -> Result<Uuid, ApiError> {
-    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+    if session.scope.is_some() {
         return Err(ApiError::NotFound);
     }
     session.person_id.ok_or(ApiError::NotFound)
