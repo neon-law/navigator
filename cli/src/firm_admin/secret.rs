@@ -143,7 +143,11 @@ impl Command {
             }
             Self::Set(t) | Self::Delete(t) => t,
         };
-        let account = target.account.context("pass --account for Stripe")?;
+        // Stripe's public route aliases are fixed. The credential travels in the request body.
+        let stripe_route = match target.account.context("pass --account for Stripe")? {
+            Account::Nevada => "stripe/nevada",
+            Account::Operating => "stripe/operating",
+        };
         let kind = target.kind.context("pass --kind for Stripe")?;
         let mode = target.mode.context("pass --mode for Stripe")?;
         if mode != directory.mode {
@@ -152,7 +156,7 @@ impl Command {
                 directory.mode
             );
         }
-        let path = format!("{path}/stripe/{account}/{kind}/{mode}");
+        let path = format!("{path}/{stripe_route}/{kind}/{mode}");
         let request = if matches!(self, Self::Set(_)) {
             let stdin = io::stdin();
             if stdin.is_terminal() {

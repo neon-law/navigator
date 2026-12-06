@@ -750,7 +750,7 @@ fn drive_folder_check_note(check: Option<&str>) -> &'static str {
 }
 
 fn clear_collaboration_coordinate(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case("none") || manifest::is_not_provisioned(value)
+    value.trim().eq_ignore_ascii_case("none")
 }
 
 async fn clear_private_collaboration(host: &str, project: &str, provider: &str) -> Result<()> {
@@ -1094,14 +1094,15 @@ mod tests {
     /// keys, each live-row field, the Firm reassignment — and reports a
     /// no-op run as already current rather than an empty success.
     #[test]
-    fn private_resource_clear_accepts_none_and_manifest_sentinel() {
-        for value in ["none", " not provisioned ", "NONE"] {
+    fn private_resource_clear_requires_the_explicit_none_request() {
+        for value in ["none", " NONE "] {
             assert!(super::clear_collaboration_coordinate(value));
         }
         assert!(!super::clear_collaboration_coordinate(
             "https://slack.example.test/private"
         ));
         assert!(!super::clear_collaboration_coordinate(""));
+        assert!(!super::clear_collaboration_coordinate(" not provisioned "));
     }
 
     #[test]
