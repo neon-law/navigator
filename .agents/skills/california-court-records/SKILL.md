@@ -12,8 +12,8 @@ description: >
    party-name searches, narrow by full name, county, case type, and dates. A search covers only the court and record
    types identified by that site. Use a clerk request when the record is unavailable online.
 2. For appeals, query [Appellate Case Information][appeals] for the Supreme Court or the correct Court of Appeal
-   district. Copy the appellate number and separately record any superior-court case number. Use the repository's
-   relevant filing skill when the task is to submit papers.
+   district. Copy the appellate number and separately record any superior-court case number. To file, use
+   `california-court-filing` and the county skill.
 3. Read the docket, orders, and current hearing notice. Copy the number as the court displays it, including
    prefixes and suffixes, and record the court and division separately. Check the clerk for access to missing documents.
    The lawyer handles any registration, paid request, restricted access, or CAPTCHA.

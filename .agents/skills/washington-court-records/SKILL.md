@@ -5,14 +5,13 @@ description: >
   every case a person is in, the statewide Odyssey Portal to read a superior-court case summary, hearings, and document
   list, how to read a Washington case number, and recording what is found in the matter and as Navigator Deadlines. Both
   sites sit behind a CAPTCHA the lawyer solves. Use whenever a Washington matter needs a case number, a party's other
-  cases, a docket, a hearing date, or a case schedule. Filing is a different job, per court: `clark-county-wa-efiling`,
-  `benton-county-wa-efiling`.
+  cases, a docket, a hearing date, or a case schedule. Filing is `washington-court-filing` and that county's skill.
 ---
 
 # Search Washington court records
 
-Searching is statewide and the same in every county. Filing is per court and lives in that court's skill. Checked
-2026-11-11 against the live sites; if a screen differs, follow it and update this skill.
+Searching is statewide and the same in every county. Filing lives in `washington-court-filing` and the county skill.
+Checked 2026-11-11 against the live sites; if a screen differs, follow it and update this skill.
 
 **Hard rules.** The agent never solves a CAPTCHA, never signs in, and never registers an account. It fills the search
 fields, then hands the tab to the lawyer to tick "I'm not a robot" and click Search or Submit. A record search is
