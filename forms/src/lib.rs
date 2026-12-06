@@ -13,6 +13,7 @@
 //! before filling — a mismatch or a missing object is a loud failure,
 //! never a fallback.
 
+pub mod conditions;
 pub mod fieldmap;
 mod irs;
 pub mod notation;

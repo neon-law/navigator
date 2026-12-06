@@ -38,8 +38,8 @@
 //! **A form notation is exempt.** `output: form` (equivalently, a `form:`
 //! key — `N109` binds the two) says the answers fill a named `AcroForm`'s
 //! fields, and the body beside them is an intake summary rather than the
-//! document. The field map lives in the `forms` crate, which this one does
-//! not depend on, so the rule cannot see that consumer and does not guess:
+//! document. The field map, rather than the body, defines those reads, so
+//! this rule leaves them to the form validator:
 //! `templates/notations/forms/united_states/federal/uscis/us__naturalization.md`
 //! asks a good-moral-character question that reaches a lawyer, not the
 //! summary, and it is not a defect.
@@ -181,6 +181,15 @@ impl Rule for F122QuestionnaireStateIsRead {
         // Only the composed body carries render placeholders.
         let body = crate::frontmatter::split(&compiled).map_or(compiled.as_str(), |(_, body)| body);
         let mut read = states_read(body);
+        if let Err(message) = crate::conditions::validate_reads(fm, &questionnaire, &mut read) {
+            return vec![Violation {
+                code: Self::CODE,
+                path: file.path.clone(),
+                line: 1,
+                range: line_byte_range(&file.contents, 1),
+                message,
+            }];
+        }
         if let Ok(signers) = crate::f107::signer_set(&compiled) {
             for signer in signers.signers {
                 if !matches!(signer.role.as_str(), "client" | "firm") {

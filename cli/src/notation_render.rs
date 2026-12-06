@@ -248,6 +248,12 @@ fn run_render_with_sources(
     // An unanswered Signer Box prints as an empty rule for the signer's
     // hand, in the preview and the final render alike.
     let mut answer_context = rendered_answers(&contents, answers);
+    if let Some(yaml) = rules::frontmatter::extract(&contents) {
+        answer_context.extend(rules::conditions::values(
+            yaml,
+            &answers.iter().cloned().collect(),
+        ));
+    }
     // LAW-466: the Firm identity is resolved exactly once — one manifest
     // read, one Brand resolution — and the letterhead and the body's
     // `{{firm.legal_name}}` are two consumers of that one answer, so the

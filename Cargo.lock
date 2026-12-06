@@ -8983,6 +8983,7 @@ name = "rules"
 version = "26.12.6"
 dependencies = [
  "chrono",
+ "forms",
  "include_dir",
  "semver",
  "serde",

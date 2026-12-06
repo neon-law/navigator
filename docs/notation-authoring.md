@@ -804,3 +804,8 @@ system removes from a routine matter is one that a person who could not otherwis
 A notation can declare versioned `clauses:` and place `{{> alias}}` in its body. Each Clause binds explicit inputs to
 questionnaire states; composition expands its prose before rendering and persistence. See [Clauses](clauses.md) for the
 authoring syntax, source inventory, and jurisdiction boundaries.
+
+Declare a [Derived Condition](glossary/derived-condition.md) under `conditions:` to reuse a test across a document and
+its expanded Clauses. Use `all_of`, `any_of`, or `not` with declared yes-or-no states, names of other conditions, or
+nested expressions. For example, `eligible: {all_of: [custom_yes_no__known, {not: custom_yes_no__excluded}]}` can be
+read with `{{#if eligible}}`. The gate rejects missing operands, cycles, and unused conditions.
