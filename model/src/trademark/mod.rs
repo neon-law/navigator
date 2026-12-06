@@ -53,6 +53,74 @@ pub struct TrademarkApplication {
     /// The USPTO record of an application already filed, as TSDR reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filed: Option<FiledRecord>,
+    /// The state of `navigator project trademark file`, step by step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing: Option<FilingRun>,
+}
+
+/// One step of `navigator project trademark file`, in run order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilingStep {
+    /// `check` passed with no error finding.
+    Check,
+    /// The input sheet was staged and every specimen's bytes were found.
+    Sheet,
+    /// Trademark Center was filled up to the signature screen.
+    Entry,
+    /// The lawyer submitted; the serial number and receipt are recorded.
+    Submission,
+    /// The TSDR record was imported and its Deadlines queued for review.
+    Import,
+    /// A Task to check the USPTO status was opened.
+    Task,
+    /// The drafted invoice was offered.
+    Invoice,
+}
+
+impl FilingStep {
+    /// Every step, in run order.
+    pub const ALL: [Self; 7] = [
+        Self::Check,
+        Self::Sheet,
+        Self::Entry,
+        Self::Submission,
+        Self::Import,
+        Self::Task,
+        Self::Invoice,
+    ];
+}
+
+/// What a filing run has done so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilingRun {
+    /// The steps completed, in run order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed: Vec<FilingStep>,
+    /// The Firm fee per class, in cents, the invoice offer quotes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firm_fee_per_class: Option<u64>,
+    /// The staged input sheet, as the Pointer `project sync` writes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+}
+
+impl FilingRun {
+    /// The next step to run, or `None` once every step is done.
+    #[must_use]
+    pub fn next(&self) -> Option<FilingStep> {
+        FilingStep::ALL
+            .into_iter()
+            .find(|step| !self.completed.contains(step))
+    }
+
+    /// Record `step` as done.
+    pub fn complete(&mut self, step: FilingStep) {
+        if !self.completed.contains(&step) {
+            self.completed.push(step);
+        }
+    }
 }
 
 /// The mark as applied for.
@@ -378,6 +446,7 @@ pub fn merge_tsdr(
 ) -> TrademarkApplication {
     let mut merged = existing.unwrap_or_else(|| TrademarkApplication {
         filed: None,
+        filing: None,
         ..imported.clone()
     });
     if merged.mark.text.trim().is_empty() {

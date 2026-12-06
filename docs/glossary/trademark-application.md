@@ -25,6 +25,8 @@ project trademark parse-tsdr <file.xml>` reads a saved TSDR WIPO ST.96 record in
 project trademark id-search <words>` searches the extract. The rules and parsers live in
 [`model::trademark`](../../model/src/trademark/mod.rs).
 
+`navigator project trademark file <path>` files the application as a [Trademark Filing Run](trademark-filing-run.md).
+
 The file is matter source, not a filing: the application itself is filed with the USPTO, and the specimen bytes stay in
 Navigator-managed storage behind Pointers.
 

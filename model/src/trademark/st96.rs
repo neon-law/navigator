@@ -99,6 +99,7 @@ pub fn parse(xml: &str) -> Result<TrademarkApplication, St96Error> {
         classes,
         license: None,
         signer: None,
+        filing: None,
         filed: Some(FiledRecord {
             serial_number: named(trademark, "ApplicationNumber")
                 .and_then(|node| text(node, "ApplicationNumberText")),

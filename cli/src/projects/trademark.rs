@@ -55,6 +55,38 @@ pub enum TrademarkCmd {
         /// The saved TSDR case-status XML file.
         path: PathBuf,
     },
+    /// File an application: a resumable run from `check` to the drafted
+    /// invoice.
+    ///
+    /// Runs `check`, stages the input sheet, and fills Trademark Center up to
+    /// the signature screen, then stops: the signatory signs and the lawyer
+    /// pays and submits. Run it again with `--serial` and `--receipt` to
+    /// record the submission, import the TSDR record, queue its Deadlines
+    /// for review, open a status Task, and offer the drafted invoice. The
+    /// application's `filing` block records each step, so an interrupted run
+    /// resumes where it stopped.
+    File {
+        /// The application file, such as `trademarks/examplemark.yaml`.
+        path: PathBuf,
+        /// A Firm fee per class, in dollars, for the invoice offer.
+        #[arg(long, value_parser = parse_firm_fee)]
+        firm_fee_per_class: Option<u64>,
+        /// The serial number Trademark Center assigned on submission.
+        #[arg(long, requires = "receipt")]
+        serial: Option<String>,
+        /// The filing receipt downloaded from Trademark Center.
+        #[arg(long, requires = "serial")]
+        receipt: Option<PathBuf>,
+        /// A directory standing in for Trademark Center and the Navigator site.
+        #[arg(long, hide = true)]
+        sandbox: Option<PathBuf>,
+        /// The date the run is as of (default: today, local time).
+        #[arg(long, hide = true)]
+        as_of: Option<NaiveDate>,
+        /// The Navigator site (default: `navigator.yaml`'s host).
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Import a filed application's TSDR record into the Project.
     ///
     /// Stages the record as an internal document under `documents/`, folds
@@ -129,6 +161,39 @@ fn parse_firm_fee(raw: &str) -> Result<u64, String> {
 /// Run one `navigator project trademark` verb.
 pub async fn run(action: TrademarkCmd) -> ExitCode {
     match action {
+        TrademarkCmd::File {
+            path,
+            firm_fee_per_class,
+            serial,
+            receipt,
+            sandbox,
+            as_of,
+            host,
+        } => {
+            let submission = serial
+                .zip(receipt)
+                .map(|(serial, receipt)| trademark_filing::Submission { serial, receipt });
+            let outcome = async {
+                let root = std::env::current_dir()?;
+                trademark_filing::file(
+                    &root,
+                    &path,
+                    &trademark_filing::Desk::new(sandbox, host),
+                    as_of.unwrap_or_else(|| chrono::Local::now().date_naive()),
+                    firm_fee_per_class,
+                    submission,
+                )
+                .await
+            }
+            .await;
+            match outcome {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("navigator: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         TrademarkCmd::Import {
             path,
             serial,

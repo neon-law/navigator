@@ -1,10 +1,12 @@
-//! `navigator project trademark import`: bring a filed application's USPTO
-//! record into the Project.
+//! `navigator project trademark import` and `file`: bring a filed
+//! application's USPTO record into the Project, and run a filing from the
+//! input sheet to the drafted invoice.
 //!
-//! Everything here is deterministic. The two places the run reaches outside
-//! the checkout, TSDR and the Project's court-date review queue, sit behind
-//! [`Desk`]: the live Navigator site and TSDR, or a sandbox directory that
-//! stands in for both.
+//! Everything here is deterministic. Each place a run reaches outside the
+//! checkout (TSDR, Trademark Center, the court-date review queue, and the
+//! Task list) sits behind [`Desk`]: the live services, or a sandbox
+//! directory that stands in for all of them. [`Desk`] can fill Trademark
+//! Center up to the signature screen and has no way to sign, pay, or submit.
 
 use std::path::{Path, PathBuf};
 
@@ -58,6 +60,73 @@ impl Desk {
         }
     }
 
+    /// Fill Trademark Center with `fields`, in order, attaching each file in
+    /// `attachments`, and stop at the signature screen.
+    ///
+    /// Live, the entry happens in the lawyer's signed-in browser, so this
+    /// hands the ordered fields to that run; the sandbox records what it was
+    /// given and that it stopped unsigned, unpaid, and unsubmitted.
+    pub fn enter_trademark_center(
+        &self,
+        application: &Path,
+        fields: &[model::trademark::sheet::Field],
+        attachments: &[String],
+    ) -> Result<()> {
+        match self {
+            Self::Live { .. } => {
+                println!(
+                    "Enter Trademark Center in the lawyer's browser from \
+                     `navigator project trademark sheet {} --json`, field by field in order, and \
+                     attach:",
+                    application.display()
+                );
+                for attachment in attachments {
+                    println!("  {attachment}");
+                }
+                println!("{}", model::trademark::sheet::STOP);
+                Ok(())
+            }
+            Self::Sandbox(dir) => {
+                std::fs::create_dir_all(dir)?;
+                let record = serde_json::json!({
+                    "fields": fields,
+                    "attachments": attachments,
+                    "stopped_at": "signature",
+                    "signed": false,
+                    "paid": false,
+                    "submitted": false,
+                });
+                std::fs::write(dir.join("trademark-center.json"), record.to_string())?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Open a Task on the Project.
+    pub async fn open_task(&self, title: &str, due_on: NaiveDate, body: &str) -> Result<()> {
+        match self {
+            Self::Live { host } => {
+                super::task::execute(
+                    host.as_deref(),
+                    None,
+                    super::task::TaskCmd::Create {
+                        title: title.to_string(),
+                        due_on,
+                        body: Some(body.to_string()),
+                        assignee: None,
+                    },
+                )
+                .await?;
+                Ok(())
+            }
+            Self::Sandbox(dir) => append(
+                dir,
+                "tasks.jsonl",
+                &[serde_json::json!({"title": title, "due_on": due_on, "body": body})],
+            ),
+        }
+    }
+
     /// Queue proposals on the Project's court-date review queue.
     pub async fn queue_deadlines(&self, submissions: Vec<Value>) -> Result<()> {
         match self {
@@ -68,6 +137,19 @@ impl Desk {
             Self::Sandbox(dir) => append(dir, "deadline-review.jsonl", &submissions),
         }
     }
+}
+
+/// The Pointer `project sync` writes for a document staged under
+/// `documents/`.
+pub(crate) fn pointer_for(root: &Path, document: &Path) -> String {
+    format!(
+        "blobs/{}.{}",
+        document
+            .strip_prefix(root.join(crate::document_sync::DOCUMENT_DIRECTORY))
+            .unwrap_or(document)
+            .display(),
+        crate::document_sync::POINTER_EXTENSION
+    )
 }
 
 /// Append each value to `<dir>/<name>` as one JSON line.
@@ -134,14 +216,7 @@ pub async fn import(
         .and_then(|filed| filed.serial_number.clone())
         .ok_or_else(|| anyhow!("the TSDR record names no serial number"))?;
     let (document, record_written) = store_record(root, &serial, xml, today)?;
-    let pointer = format!(
-        "blobs/{}.{}",
-        document
-            .strip_prefix(root.join(crate::document_sync::DOCUMENT_DIRECTORY))
-            .unwrap_or(&document)
-            .display(),
-        crate::document_sync::POINTER_EXTENSION
-    );
+    let pointer = pointer_for(root, &document);
     let existing = match std::fs::read_to_string(path) {
         Ok(raw) => Some(
             trademark::parse_yaml(&raw)
@@ -276,6 +351,254 @@ pub(crate) fn report(imported: &Imported, path: &Path) {
             );
         }
     }
+}
+
+/// What the lawyer supplies once Trademark Center accepted the filing.
+pub struct Submission {
+    pub serial: String,
+    pub receipt: PathBuf,
+}
+
+/// Refuse the run while `check` reports an error, printing every finding.
+fn check_passes(path: &Path, report: &trademark::CheckReport) -> Result<()> {
+    if report.has_errors() {
+        for finding in &report.findings {
+            println!(
+                "{}: {}: {} {}",
+                path.display(),
+                finding.location,
+                finding.code,
+                finding.message
+            );
+        }
+        bail!("`check` reports errors; fix them, then run `file` again");
+    }
+    println!("check: passed");
+    Ok(())
+}
+
+/// Record the lawyer's submission: the serial number and the staged filing
+/// receipt's Pointer.
+fn record_submission(
+    root: &Path,
+    slug: &str,
+    application: &mut TrademarkApplication,
+    given: &Submission,
+    today: NaiveDate,
+) -> Result<()> {
+    let serial = given.serial.trim().to_string();
+    if serial.is_empty() || !serial.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("a serial number is digits only, such as 99000001");
+    }
+    let bytes = std::fs::read(&given.receipt)
+        .with_context(|| format!("read {}", given.receipt.display()))?;
+    let extension = given.receipt.extension().map_or_else(
+        || "pdf".into(),
+        |extension| extension.to_string_lossy().into_owned(),
+    );
+    let (document, _) = stage_document(
+        root,
+        &format!("{slug}-filing-receipt"),
+        &extension,
+        &bytes,
+        today,
+    )?;
+    let filed = application.filed.get_or_insert_with(Default::default);
+    filed.serial_number = Some(serial.clone());
+    filed.receipt = Some(pointer_for(root, &document));
+    println!("submission: SN {serial}; staged {}", document.display());
+    Ok(())
+}
+
+/// Open the Task to read TSDR again, due at the first-examination check (or
+/// in three months when the record already moved past it).
+async fn open_status_task(
+    path: &Path,
+    application: &TrademarkApplication,
+    desk: &Desk,
+    today: NaiveDate,
+) -> Result<()> {
+    let filed = application.filed.clone().unwrap_or_default();
+    let serial = filed.serial_number.unwrap_or_default();
+    let mark = application.mark.text.trim();
+    let due_on = deadlines::proposals(application)
+        .into_iter()
+        .find(|proposal| proposal.replay_key.ends_with(":first-examination"))
+        .map_or_else(
+            || {
+                today
+                    .checked_add_months(chrono::Months::new(3))
+                    .unwrap_or(today)
+            },
+            |proposal| proposal.due_on,
+        );
+    let title = format!("Check the USPTO status of {mark} (SN {serial})");
+    let body = format!(
+        "Read TSDR and run `navigator project trademark import {} --serial {serial}`. \
+         Receipt: {}.",
+        path.display(),
+        filed.receipt.unwrap_or_default()
+    );
+    desk.open_task(&title, due_on, &body).await?;
+    println!("task: {title}, due {due_on}");
+    Ok(())
+}
+
+/// Stage the rendered input sheet and return its Pointer path.
+fn stage_sheet(
+    root: &Path,
+    slug: &str,
+    application: &TrademarkApplication,
+    manual: &model::trademark::id_manual::Manual,
+    today: NaiveDate,
+) -> Result<String> {
+    specimen_files(root, application)?;
+    let report = trademark::check(application, &manual.entries, today);
+    let quote = trademark::quote(application, &report, None);
+    let sheet = trademark::sheet::render(application, &report, &quote);
+    let (document, _) = stage_document(
+        root,
+        &format!("{slug}-input-sheet"),
+        "md",
+        sheet.as_bytes(),
+        today,
+    )?;
+    println!("sheet: staged {}", document.display());
+    Ok(pointer_for(root, &document))
+}
+
+/// Run `navigator project trademark file` from the step the application's
+/// `filing` block records, writing the block after every step, until the run
+/// needs the lawyer's submission or every step is done.
+pub async fn file(
+    root: &Path,
+    path: &Path,
+    desk: &Desk,
+    today: NaiveDate,
+    firm_fee: Option<u64>,
+    mut submission: Option<Submission>,
+) -> Result<()> {
+    use model::trademark::{id_manual::Manual, FilingRun, FilingStep};
+    let read = || -> Result<TrademarkApplication> {
+        let raw =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        trademark::parse_yaml(&raw)
+            .with_context(|| format!("{} is not a Trademark Application", path.display()))
+    };
+    let mut application = read()?;
+    let manual: Manual =
+        super::trademark::manual().map_err(|_| anyhow!("the ID Manual copy cannot be read"))?;
+    let slug = path.file_stem().map_or_else(
+        || "application".into(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    let mut run = application.filing.clone().unwrap_or_default();
+    if run.firm_fee_per_class.is_none() {
+        run.firm_fee_per_class = firm_fee;
+    }
+    if run.next().is_none() {
+        println!("{}: every step is done", path.display());
+        return Ok(());
+    }
+    if submission.is_some() && run.completed.contains(&FilingStep::Submission) {
+        bail!("the submission is already recorded; run without --serial and --receipt");
+    }
+    let save = |application: &mut TrademarkApplication, run: &FilingRun| -> Result<()> {
+        application.filing = Some(run.clone());
+        write_application(path, application)
+    };
+    while let Some(step) = run.next() {
+        match step {
+            FilingStep::Check => {
+                check_passes(
+                    path,
+                    &trademark::check(&application, &manual.entries, today),
+                )?;
+            }
+            FilingStep::Sheet => {
+                run.sheet = Some(stage_sheet(root, &slug, &application, &manual, today)?);
+            }
+            FilingStep::Entry => {
+                let report = trademark::check(&application, &manual.entries, today);
+                let quote = trademark::quote(&application, &report, None);
+                let fields = trademark::sheet::fields(&application, &report, &quote);
+                desk.enter_trademark_center(path, &fields, &specimen_files(root, &application)?)?;
+                run.complete(step);
+                save(&mut application, &run)?;
+                println!(
+                    "entry: stopped at the signature screen. After the lawyer submits, run \
+                     `navigator project trademark file {} --serial <serial> --receipt <receipt.pdf>`",
+                    path.display()
+                );
+                if submission.is_none() {
+                    return Ok(());
+                }
+                continue;
+            }
+            FilingStep::Submission => {
+                let Some(given) = submission.take() else {
+                    println!(
+                        "{}: waiting for the lawyer to submit; then run with --serial and --receipt",
+                        path.display()
+                    );
+                    return Ok(());
+                };
+                record_submission(root, &slug, &mut application, &given, today)?;
+            }
+            FilingStep::Import => {
+                let serial = application
+                    .filed
+                    .as_ref()
+                    .and_then(|filed| filed.serial_number.clone())
+                    .ok_or_else(|| anyhow!("no serial number is recorded"))?;
+                let xml = desk.tsdr(&serial).await?;
+                save(&mut application, &run)?;
+                let imported = import(root, path, &xml, desk, today).await?;
+                report(&imported, path);
+                application = imported.application;
+                println!("import: SN {serial}");
+            }
+            FilingStep::Task => open_status_task(path, &application, desk, today).await?,
+            FilingStep::Invoice => {
+                let report = trademark::check(&application, &manual.entries, today);
+                let quote = trademark::quote(&application, &report, run.firm_fee_per_class);
+                println!(
+                    "invoice: review this draft, then send it with `navigator project invoice send <invoice id>`:\n  {}",
+                    super::trademark::invoice_command(&quote)
+                );
+            }
+        }
+        run.complete(step);
+        save(&mut application, &run)?;
+    }
+    println!("{}: the filing run is complete", path.display());
+    Ok(())
+}
+
+/// The local bytes of every specimen, as checkout-relative paths. Refuses a
+/// specimen whose bytes `project sync` has not brought down.
+fn specimen_files(root: &Path, application: &TrademarkApplication) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for class in &application.classes {
+        for specimen in &class.specimens {
+            let pointer = specimen.path.trim();
+            let slug = pointer
+                .strip_prefix("blobs/")
+                .and_then(|rest| {
+                    rest.strip_suffix(".yaml")
+                        .or_else(|| rest.strip_suffix(".yml"))
+                })
+                .ok_or_else(|| anyhow!("specimen `{pointer}` is not a Pointer under blobs/"))?;
+            let relative = format!("{}/{slug}", crate::document_sync::DOCUMENT_DIRECTORY);
+            if !root.join(&relative).is_file() {
+                bail!(
+                    "specimen bytes for `{pointer}` are not at {relative}; run `navigator project sync` first"
+                );
+            }
+            files.push(relative);
+        }
+    }
+    Ok(files)
 }
 
 /// One identification the USPTO accepted in a registered application.
