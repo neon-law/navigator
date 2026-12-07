@@ -45,10 +45,13 @@ spec:
           ports:
             - name: clamd
               containerPort: 3310
+          # clamd holds about 1.1Gi of signatures and briefly needs a second
+          # copy while freshclam's update reloads; the 4Gi limit covers that
+          # peak, so the request (what Autopilot bills) tracks steady state.
           resources:
             requests:
               cpu: 250m
-              memory: 3Gi
+              memory: 1536Mi
             limits:
               memory: 4Gi
           startupProbe:

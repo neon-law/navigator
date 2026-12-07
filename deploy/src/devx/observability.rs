@@ -131,6 +131,12 @@ const DASH0_COORDINATE_ENV_BLOCK: &str = r"            - name: DASH0_ENDPOINT
             - name: DASH0_DATASET
               value: YOUR_DASH0_DATASET
 ";
+/// The metrics pipeline's exporters as the template declares them. With Dash0
+/// configured, metrics go to Dash0 alone: a second copy in Cloud Monitoring
+/// is billed by volume and nothing reads it there.
+const METRICS_EXPORTERS_TEMPLATE: &str =
+    "metricstransform, batch]\n          exporters: [googlecloud, otlp/dash0]";
+const METRICS_EXPORTERS_DASH0: &str = "metricstransform, batch]\n          exporters: [otlp/dash0]";
 const DASH0_TRACES_PIPELINE: &str = r"        traces/dash0:
           receivers: [otlp]
           processors: [memory_limiter, resourcedetection, redaction, filter/dash0_noise, tail_sampling/dash0, batch]
@@ -816,6 +822,7 @@ pub fn render_manifest(
     // — otherwise the removal text no longer matches what is there.
     let rendered = match dash0 {
         Some((endpoint, dataset)) => rendered
+            .replace(METRICS_EXPORTERS_TEMPLATE, METRICS_EXPORTERS_DASH0)
             .replace(DASH0_ENDPOINT_PLACEHOLDER, endpoint)
             .replace(DASH0_DATASET_PLACEHOLDER, dataset)
             .replace(
@@ -1286,16 +1293,19 @@ mod tests {
         assert!(rendered.contains("value: \"20\""));
         assert!(rendered.contains("endpoint: ${env:DASH0_ENDPOINT}"));
         assert!(rendered.contains("Dash0-Dataset: \"${env:DASH0_DATASET}\""));
-        for signal in ["metrics", "logs"] {
+        for (signal, exporters) in [
+            ("metrics", "exporters: [otlp/dash0]"),
+            ("logs", "exporters: [googlecloud, otlp/dash0]"),
+        ] {
             let marker = format!("        {signal}:\n");
             let start = rendered
                 .find(&marker)
                 .unwrap_or_else(|| panic!("collector is missing the {signal} pipeline"));
-            let pipeline = &rendered[start..];
-            assert!(
-                pipeline.contains("exporters: [googlecloud, otlp/dash0]"),
-                "{signal} includes the configured Dash0 exporter"
-            );
+            let line = rendered[start..]
+                .lines()
+                .find(|line| line.trim_start().starts_with("exporters:"))
+                .expect("pipeline declares exporters");
+            assert_eq!(line.trim(), exporters, "{signal} pipeline exporters");
         }
         assert!(rendered.contains("secretKeyRef:"));
         assert!(rendered.contains("name: DASH0_TOKEN"));
