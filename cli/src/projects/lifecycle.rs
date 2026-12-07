@@ -184,20 +184,23 @@ async fn run_offboard(
         }
 
         ensure_archive_ready(root)?;
-        let closed = remote::matter_close(
+        // `project close` verifies both forges before closing, files the archive, and freezes
+        // the GitHub and Forgejo repositories with a readback.
+        let closed = super::archive::close(
             host,
             &project.code,
-            model::projects::ClosureReason::EngagementCompleted,
-            effective_at,
+            root,
+            super::archive::CloseOptions {
+                reason: model::projects::ClosureReason::EngagementCompleted,
+                effective_at,
+                no_archive: false,
+                dry_run: false,
+            },
         )
         .await;
         if closed != ExitCode::SUCCESS {
-            return Err(anyhow!("could not close the Project"));
+            return Err(anyhow!("could not close and archive the Project"));
         }
-        if remote::archive_repository(host, &project.code, root).await != ExitCode::SUCCESS {
-            return Err(anyhow!("could not file the repository archive"));
-        }
-        archive_forge_repository(root).await?;
         println!("offboarded {}", project.code);
         Ok(())
     }
@@ -669,28 +672,6 @@ pub fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
         .with_context(|| format!("run git {} in {}", args.join(" "), root.display()))
 }
 
-async fn archive_forge_repository(root: &Path) -> Result<()> {
-    let remote = git_text(root, &["remote", "get-url", "origin"])?;
-    let (owner, name) = github_owner_name(&remote)?;
-    let token = github_token()?;
-    let response = reqwest::Client::new()
-        .patch(format!("https://api.github.com/repos/{owner}/{name}"))
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "navigator-cli")
-        .json(&serde_json::json!({ "archived": true }))
-        .send()
-        .await
-        .context("archive the GitHub Project repository")?;
-    if !response.status().is_success() {
-        return Err(anyhow!(
-            "GitHub repository archive failed: {}",
-            response.status()
-        ));
-    }
-    Ok(())
-}
-
 pub fn github_token() -> Result<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Ok(value) = std::env::var(key) {
@@ -740,10 +721,10 @@ pub fn github_owner_name(remote: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        archive_forge_repository, checkout_draft, ensure_archive_ready, github_owner_name,
-        github_token, has_signed_pointer, project_coordinates, require_template_matches_main,
-        run_offboard, run_open, scaffold_draft, template_code, template_path, template_relative,
-        write_template_stub, OFFBOARDING, ONBOARDING,
+        checkout_draft, ensure_archive_ready, github_owner_name, github_token, has_signed_pointer,
+        project_coordinates, require_template_matches_main, run_offboard, run_open, scaffold_draft,
+        template_code, template_path, template_relative, write_template_stub, OFFBOARDING,
+        ONBOARDING,
     };
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode};
@@ -764,29 +745,6 @@ mod tests {
             "git {} failed: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    /// A Forgejo origin never reaches GitHub. The archive request is not sent.
-    #[tokio::test]
-    async fn archive_refuses_a_non_github_origin_before_any_request() {
-        let root = tempfile::tempdir().expect("tempdir");
-        git_ok(root.path(), &["init", "--quiet"]);
-        git_ok(
-            root.path(),
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://forge.example.test/firm/matter.git",
-            ],
-        );
-        let error = archive_forge_repository(root.path()).await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("origin must be a GitHub repository URL"),
-            "{error}"
         );
     }
 
