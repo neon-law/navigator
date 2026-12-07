@@ -13,6 +13,10 @@ country code is read as North American (ten digits, or eleven opening with the U
 existing Person, an import without `--overwrite` adds only numbers the Person does not already hold and preserves its
 saved numbers and primary designation. `--overwrite` also updates the label and primary flag of a matching number.
 
+`navigator site person phone add --email <email> --phone <number> --label mobile` adds a number to an existing Person.
+Use `--dry-run` to preview the addition. The command reads the number back after saving it. To see all saved numbers in
+primary-first order, run `navigator site person show --email <email>`.
+
 `label` is a closed vocabulary — `mobile`, `work`, `home`, `fax`, `other` — validated by the store. `is_primary` marks
 the one number a filing or a callback uses first: at most one row per Person carries it, enforced by store convention
 (`store::person_phones::set_phone` demotes the others in the same transaction and is the only writer). The first number

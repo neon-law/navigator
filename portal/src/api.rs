@@ -2457,7 +2457,19 @@ async fn resolve_person_mailbox(
     let person = store::persons::directory_person_by_id(&db, found.id, firms.as_deref())
         .await?
         .ok_or(ApiError::NotFound)?;
-    person_mailboxes(&db, &person).await
+    let mut body = person_mailboxes(&db, &person).await?;
+    let phones = store::person_phones::list_phones(&db, person.id)
+        .await
+        .map_err(|_| ApiError::Db("could not read Person Phones".to_string()))?;
+    body["phones"] = serde_json::json!(phones
+        .iter()
+        .map(|phone| serde_json::json!({
+            "e164": phone.e164,
+            "label": phone.label,
+            "is_primary": phone.is_primary,
+        }))
+        .collect::<Vec<_>>());
+    Ok(Json(body).into_response())
 }
 
 async fn assert_person_mailbox(
@@ -2478,7 +2490,7 @@ async fn assert_person_mailbox(
         return Err(ApiError::Forbidden);
     }
     store::persons::add_alias(&db, id, email).await?;
-    person_mailboxes(&db, &person).await
+    Ok(Json(person_mailboxes(&db, &person).await?).into_response())
 }
 
 fn require_person_mailbox_session(caller: &SessionData) -> Result<(), ApiError> {
@@ -2494,10 +2506,10 @@ fn require_person_mailbox_session(caller: &SessionData) -> Result<(), ApiError> 
 async fn person_mailboxes(
     db: &store::application_store::ApplicationStore,
     person: &store::persons::Person,
-) -> Result<Response, ApiError> {
+) -> Result<serde_json::Value, ApiError> {
     let mut body = directory_person(person);
     body["secondary_emails"] = serde_json::json!(store::persons::aliases(db, person.id).await?);
-    Ok(Json(body).into_response())
+    Ok(body)
 }
 
 // --- Read clusters (#866) --------------------------------------------------
