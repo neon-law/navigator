@@ -297,7 +297,7 @@ pub struct OnboardingRun {
 
 /// The Onboarding run whose document key holds `asset`'s bytes, if any.
 #[cfg(feature = "server")]
-fn filing_run<'a>(
+pub(crate) fn filing_run<'a>(
     asset: &store::assets::Asset,
     runs: &'a [OnboardingRun],
 ) -> Option<&'a OnboardingRun> {
@@ -453,7 +453,7 @@ pub async fn load_page_draft(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{EngagementLetterView, LetterDocument, PageDraft};
     use crate::components::NotationDocumentData;
     use crate::sections::tests::render;
@@ -555,7 +555,7 @@ mod tests {
     }
 
     #[cfg(feature = "server")]
-    mod server {
+    pub(crate) mod server {
         use super::super::{filed_letters, page_draft, OnboardingRun, PageDraft};
         use crate::sections::tests::render;
         use crate::sections::{NotationDocumentView, PageLens, SectionView};
@@ -564,7 +564,7 @@ mod tests {
             Dear Sample Client,\n\n## I. Scope\n\nThe firm will draft one sample agreement.\n\n\
             - one synthetic review\n- one synthetic call\n\n## II. Fees\n\nA flat sample fee.\n";
 
-        fn asset(
+        pub(crate) fn asset(
             filename: &str,
             kind: &str,
             visibility: &str,

@@ -268,7 +268,7 @@ pub async fn get_project_document() -> Result<DocumentDetailView, ServerFnError>
 }
 
 #[cfg(any(feature = "server", test))]
-fn is_pdf_candidate(content_type: &str, filename: Option<&str>) -> bool {
+pub(crate) fn is_pdf_candidate(content_type: &str, filename: Option<&str>) -> bool {
     let essence = content_type.split(';').next().unwrap_or_default().trim();
     essence.eq_ignore_ascii_case("application/pdf")
         || (essence.eq_ignore_ascii_case("application/octet-stream")
@@ -292,17 +292,25 @@ fn pdf_viewer(src: &str, filename: &str) -> Element {
     rsx! {
         section { class: "document-viewer",
             h2 { "Preview" }
-            div {
-                class: "pdf-viewer",
-                "data-pdf-src": "{src}",
-                "data-pdf-module": PDFJS_MODULE_HREF,
-                "data-pdf-worker": PDFJS_WORKER_HREF,
-                role: "region",
-                aria_label: "{filename} preview",
-                p { class: "muted pdf-viewer__status", "Loading preview…" }
-            }
+            {pdf_mount(src, filename)}
         }
         document::Script { src: PDF_VIEWER_SCRIPT_HREF, defer: true }
+    }
+}
+
+/// The empty mount `pdf-viewer.js` fills, reading `src` — always a signed,
+/// expiring download link.
+pub(crate) fn pdf_mount(src: &str, filename: &str) -> Element {
+    rsx! {
+        div {
+            class: "pdf-viewer",
+            "data-pdf-src": "{src}",
+            "data-pdf-module": PDFJS_MODULE_HREF,
+            "data-pdf-worker": PDFJS_WORKER_HREF,
+            role: "region",
+            aria_label: "{filename} preview",
+            p { class: "muted pdf-viewer__status", "Loading preview…" }
+        }
     }
 }
 
