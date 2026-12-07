@@ -601,7 +601,7 @@ fn number(obj: &Object) -> Option<f64> {
         // `i32` holds exactly, so the narrowing conversion is lossless
         // for every value a real PDF carries here.
         Object::Integer(i) => i32::try_from(*i).ok().map(f64::from),
-        Object::Real(r) => Some(f64::from(*r)),
+        Object::Real(r) => Some(*r),
         _ => None,
     }
 }
