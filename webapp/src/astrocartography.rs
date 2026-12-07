@@ -539,8 +539,40 @@ pub fn AstrocartographyDesign() -> Element {
             details {
                 summary { "Read the map" }
                 p { "MC: Midheaven. IC: lower meridian. ASC: Ascendant. DSC: Descendant. These angles mark where a celestial body is on an angle for a particular moment — here, the calculated chart cast for {SPECIMEN_INSTANT}." }
+                SpecimenCoordinateTable { body }
                 p { "Coordinates use signed degrees: negative longitude is west, positive longitude is east; positive latitude is north, negative latitude is south. Lines crossing the 180th meridian are split there rather than drawn across the world." }
                 p { "These reflection prompts do not determine your legal wishes or recommend relocation." }
+            }
+        }
+    }
+}
+
+/// Readable coordinates from the same geometry as the reference map.
+#[component]
+fn SpecimenCoordinateTable(body: LineBody) -> Element {
+    let Ok(lines) = &*SPECIMEN else {
+        return rsx! {};
+    };
+    rsx! {
+        table {
+            caption { "{body_display_name(body)} reference line coordinates" }
+            thead {
+                tr {
+                    th { scope: "col", "Angle" }
+                    th { scope: "col", "Sample longitude" }
+                    th { scope: "col", "Sample latitude" }
+                }
+            }
+            tbody {
+                for line in lines.iter().filter(|line| line.body == body) {
+                    if let Some(Point(longitude, latitude)) = line.points.get(line.points.len() / 2) {
+                        tr {
+                            th { scope: "row", "{line.angle.name().to_uppercase()}" }
+                            td { "{wrap_longitude(*longitude):.2}°" }
+                            td { "{latitude:.2}°" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -908,6 +940,37 @@ mod tests {
         let payload = ISLAND_PAYLOAD.as_ref().expect("payload builds");
         assert!(!payload.contains('<'), "no tag-unsafe character: {payload}");
         assert!(!payload.contains("</"), "no closing tag hazard");
+    }
+
+    #[test]
+    fn specimen_exposes_calculated_coordinates_without_the_interactive_basemap() {
+        fn app() -> Element {
+            rsx! { AstrocartographyDesign {} }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let table = html
+            .split_once("reference line coordinates</caption>")
+            .unwrap()
+            .1;
+        let table = table.split_once("</table>").unwrap().0;
+        let body = LINE_BODIES[0];
+        let lines = SPECIMEN.as_ref().unwrap();
+        let mut rows = 0;
+        for line in lines.iter().filter(|line| line.body == body) {
+            let Point(longitude, latitude) = line.points[line.points.len() / 2];
+            assert!(
+                table.contains(&format!(
+                    r#"<th scope="row">{}</th><td>{:.2}°</td><td>{latitude:.2}°</td>"#,
+                    line.angle.name().to_uppercase(),
+                    wrap_longitude(longitude)
+                )),
+                "{table}"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 4);
     }
 
     /// The island ships as an empty mount (CSS `:empty` hides it without
