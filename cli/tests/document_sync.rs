@@ -1996,6 +1996,7 @@ async fn project_sync_seeds_only_the_default_folders_and_respects_later_changes(
         [
             "Client Production",
             "Correspondence (Served)",
+            "Costs",
             "Docket Filings",
             "Engagement",
             "Work Product",

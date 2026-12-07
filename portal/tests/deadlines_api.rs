@@ -693,7 +693,7 @@ async fn cancelled_replay_requires_explicit_reopen_on_the_same_project() {
         )
         .await;
         assert_eq!(status, 200, "{completed}");
-        let (status, refused) = send(
+        let (status, reopened_after_completion) = send(
             &fixture.app,
             "POST",
             &reopen,
@@ -701,10 +701,11 @@ async fn cancelled_replay_requires_explicit_reopen_on_the_same_project() {
             Vec::new(),
         )
         .await;
-        assert_eq!(status, 400, "{refused}");
-        assert!(refused.to_string().contains("complete"));
+        assert_eq!(status, 200, "{reopened_after_completion}");
+        assert_eq!(reopened_after_completion["status"], "open");
+        assert_eq!(reopened_after_completion["id"], completed["id"]);
         let (_, listed) = send(&fixture.app, "GET", &uri, &fixture.participant, Vec::new()).await;
-        assert_eq!(listed, json!([completed]));
+        assert_eq!(listed, json!([reopened_after_completion]));
     })
     .await;
 }

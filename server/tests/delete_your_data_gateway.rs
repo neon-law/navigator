@@ -133,5 +133,5 @@ async fn check_same_day_home() {
         }
     }
     let (status, _) = get_on_host(&app, app_path, Some("www.neonlaw.com")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }

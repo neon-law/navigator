@@ -173,11 +173,6 @@ pub(super) async fn read(
         envelope_matter(&state, firm, &provider, &envelope, envelope_id).await?;
     // Security review S8: an envelope on a matter the caller is not on is
     // not theirs to read (its signers name the matter's people).
-    if let Ok(id) = project {
-        if !participates_as_firm(&state, &lawyer, id).await {
-            return Err(ApiError::NotFound);
-        }
-    }
     let (code, reason) = match project {
         Ok(id) if participates_as_firm(&state, &lawyer, id).await => (
             store::projects::find_by_id(db, id)
@@ -186,7 +181,7 @@ pub(super) async fn read(
                 .map(|project| project.code),
             None,
         ),
-        Ok(_) => (None, Some("project_not_visible")),
+        Ok(_) => return Err(ApiError::NotFound),
         Err(reason) => (None, Some(reason)),
     };
     let visible = code.is_some();

@@ -566,11 +566,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
-            crate::calendar_invite_preference::PATH,
-            post(crate::calendar_invite_preference::save),
-        ),
-        (
-            "POST",
             "/app/api/calendars/invitation-check",
             post(crate::attorney_calendars_api::invitation_check),
         ),
@@ -1746,6 +1741,10 @@ pub fn routes() -> Router<ApiState> {
         })
         // The deadline and task drawer: an HTML fragment and its two forms, behind the same layers as the API.
         .merge(crate::item_drawer::routes())
+        .route(
+            crate::calendar_invite_preference::PATH,
+            axum::routing::post(crate::calendar_invite_preference::save),
+        )
         .merge(crate::calendar_items::routes())
 }
 

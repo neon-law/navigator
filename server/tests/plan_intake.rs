@@ -121,6 +121,15 @@ async fn seed_review(
     )
     .await
     .unwrap();
+    store::firm_membership_records::set_intake_access(
+        persons::Role::Owner,
+        None,
+        firm,
+        lawyer.id,
+        true,
+    )
+    .await
+    .unwrap();
     let outsider = persons::create(
         db,
         &persons::NewPerson::with_role(

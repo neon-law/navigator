@@ -429,7 +429,9 @@ pub(crate) async fn create_deadline(
         save_reminders(row.id, Some(list), session.person_id).await?;
     }
     let mut result = saved_deadline(&state, &row, policy, session.person_id).await;
-    result["reminder_minutes"] = serde_json::json!(reminders);
+    if let Some(list) = reminders {
+        result["reminder_minutes"] = serde_json::json!(list);
+    }
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 

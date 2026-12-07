@@ -186,7 +186,7 @@ mod tests {
         crate::test_support::with_postgres(async {
             let (project_id, _) = crate::test_support::seed_calendar_project().await;
             let pg = PostgresDb::application().await.unwrap();
-            let now = Utc::now();
+            let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
             let token = new_token();
             let live = Channel {
                 id: Uuid::now_v7(),

@@ -30,6 +30,7 @@ async fn backfilled_time_is_added_edited_approved_and_billed_once() {
         let add = [
             "time",
             "add",
+            "--review",
             "--performed-on",
             &last_week,
             "--minutes",
@@ -85,6 +86,62 @@ async fn backfilled_time_is_added_edited_approved_and_billed_once() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("future"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_add_records_billable_and_no_charge_entries_without_review() {
+    store::test_support::with_postgres(async {
+        let site = LiveSite::start(None, None, false).await;
+        priced(&site).await;
+        let day = Utc::now().date_naive().to_string();
+        let email: String = sqlx::query_scalar("SELECT email FROM person WHERE id = $1")
+            .bind(site.lawyer)
+            .fetch_one(site.pg.pool())
+            .await
+            .unwrap();
+        let request_id = Uuid::now_v7().to_string();
+        let billable = [
+            "time",
+            "add",
+            "--performed-on",
+            &day,
+            "--minutes",
+            "12",
+            "--narrative",
+            "Synthetic research",
+            "--timekeeper",
+            &email,
+            "--request-id",
+            &request_id,
+        ];
+        let entry = site.json(&billable);
+        assert_eq!(entry["status"], "approved");
+        assert_eq!(entry["timekeeper_id"], site.lawyer.to_string());
+        assert!(entry["entry_id"].is_string());
+        assert_eq!(site.json(&billable)["entry_id"], entry["entry_id"]);
+
+        let no_charge = site.json(&[
+            "time",
+            "add",
+            "--performed-on",
+            &day,
+            "--minutes",
+            "0",
+            "--charge",
+            "no-charge",
+            "--narrative",
+            "Synthetic courtesy follow-up",
+        ]);
+        assert_eq!(no_charge["status"], "approved");
+        assert_eq!(no_charge["minutes"], 0);
+        assert_ne!(no_charge["entry_id"], entry["entry_id"]);
+        assert!(site
+            .json(&["time", "list", "--status", "pending-review"])
+            .as_array()
+            .unwrap()
+            .is_empty());
     })
     .await;
 }

@@ -526,10 +526,16 @@ async fn deadline_lifecycle() {
     assert_eq!(replayed["id"], id);
     assert_eq!(replayed["status"], "open");
     invoke(&["complete", id]).assert().success();
-    invoke(&["reopen", id])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("complete"));
+    let reopened_after_completion: Value = serde_json::from_slice(
+        &invoke(&["reopen", id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(reopened_after_completion["status"], "open");
+    assert_eq!(reopened_after_completion["id"], id);
     assert_eq!(
         store::project_deadlines::list(&application_store, project_id)
             .await
