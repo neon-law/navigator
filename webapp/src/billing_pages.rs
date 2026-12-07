@@ -1144,7 +1144,7 @@ struct RateLine {
 struct RatePersonRow {
     id: Uuid,
     name: String,
-    /// What they do at the firm, in the firm's words: Attorney, Staff, or on its matters without a membership.
+    /// What they do at the firm, in the firm's words: Attorney, Clerk, or on its matters without a membership.
     role: String,
     member: bool,
     principal: bool,
@@ -1178,7 +1178,7 @@ pub struct RatesView {
 fn role_label(membership: Option<&str>) -> String {
     match membership {
         Some("admin" | "lawyer") => "Attorney",
-        Some("clerk") => "Staff",
+        Some("clerk") => "Clerk",
         _ => "On the firm’s matters",
     }
     .into()

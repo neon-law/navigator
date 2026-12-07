@@ -523,8 +523,7 @@ pub fn clean_role_label(raw: Option<&str>) -> Result<Option<String>, &'static st
 }
 
 /// Set or clear the firm's own name for a person's role on a matter ("Paralegal", "Co-counsel"). The label is display
-/// only: what the person reaches still follows their tier and participation, so any words are allowed, "staff"
-/// included.
+/// only. Access follows the person’s tier and participation.
 pub async fn set_role_label(
     _application_store: &ApplicationStore,
     role_id: Uuid,
@@ -4070,14 +4069,17 @@ mod drive_folder_input_tests {
 mod role_label_tests {
     use super::clean_role_label;
 
-    /// Any words the firm types are kept, "staff" included; blank clears; over 60 characters is refused.
+    /// Custom labels are kept, blank labels clear the name, and labels over 60 characters are refused.
     #[test]
     fn a_role_label_is_trimmed_and_capped_but_never_screened() {
         assert_eq!(
             clean_role_label(Some("  Paralegal ")),
             Ok(Some("Paralegal".into()))
         );
-        assert_eq!(clean_role_label(Some("staff")), Ok(Some("staff".into())));
+        assert_eq!(
+            clean_role_label(Some("Case coordinator")),
+            Ok(Some("Case coordinator".into()))
+        );
         assert_eq!(clean_role_label(Some("   ")), Ok(None));
         assert_eq!(clean_role_label(None), Ok(None));
         assert!(clean_role_label(Some(&"x".repeat(61))).is_err());

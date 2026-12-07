@@ -319,7 +319,11 @@ pub fn ClerkProjects() -> Element {
         document::Title { "{view.firm_name} | Clerk projects" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_list_body(&view)} }
+        if view.found {
+            crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_list_body(&view)} }
+        } else {
+            {clerk_list_body(&view)}
+        }
     }
 }
 
@@ -382,7 +386,11 @@ pub fn ClerkProjectDetail() -> Element {
         document::Title { "{view.firm_name} | Clerk project" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_detail_body(&view)} }
+        if view.project.is_some() {
+            crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_detail_body(&view)} }
+        } else {
+            {clerk_detail_body(&view)}
+        }
     }
 }
 

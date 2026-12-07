@@ -398,8 +398,8 @@ pub fn Shell(
                         kbd { "⌘K" }
                     }
                     div { class: "spacer" }
-                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     if lawyer {
+                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
                         {ic("plus")} span { class: "new-label", "New" }
                     }

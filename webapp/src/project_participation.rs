@@ -387,7 +387,7 @@ fn participation_body(view: &ParticipationView) -> Element {
             .maxlength(60)
             .help(
                 "How the matter names this person. Any words work; it changes only the label, not what they can reach. \
-                 Leave it blank to show Lead attorney, Attorney, Client or Staff.",
+                 Leave it blank to show Lead attorney, Attorney, Client or Clerk.",
             ),
     );
     fields.push(dri_field(view));

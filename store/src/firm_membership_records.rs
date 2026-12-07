@@ -188,7 +188,7 @@ pub async fn set_intake_access(
     Ok(())
 }
 
-/// Grant or remove intake directly, for fixtures whose staff work the intake inbox.
+/// Grant or remove intake directly, for fixtures whose firm members work the intake inbox.
 #[cfg(test)]
 pub(crate) async fn grant_intake_for_test(person_id: Uuid, firm_id: Uuid, grant: bool) {
     let pg = db().await.unwrap();

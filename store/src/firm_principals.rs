@@ -251,7 +251,7 @@ mod tests {
             assert_eq!(
                 names,
                 ["Contract", "Lead", "Paralegal", "Partner"],
-                "staff and contract lawyers, never the client"
+                "firm members and contract lawyers, never the client"
             );
             for person in [lead, partner, paralegal, contract] {
                 assert!(may_set_rate(lead, person, None).await.unwrap());

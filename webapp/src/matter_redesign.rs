@@ -570,8 +570,7 @@ pub struct RoleOnMatter<'a> {
 
 /// How the firm names someone's place on a matter (Waleed, 2026-12-05). A label the firm typed ("Paralegal",
 /// "Co-counsel") wins; otherwise the lead attorney, any other attorney, the client (the primary client when the matter
-/// has several), and staff. A firm member is never a client, whatever an old row says, and internal words ("clerk",
-/// "DRI") never show.
+/// has several), and the clerk. A firm member’s label uses their firm role even if an old row names them as a client.
 #[must_use]
 pub fn role_label(role: &RoleOnMatter<'_>) -> String {
     if let Some(label) = role.label.map(str::trim).filter(|label| !label.is_empty()) {
@@ -588,7 +587,7 @@ pub fn role_label(role: &RoleOnMatter<'_>) -> String {
         "client" if role.primary && role.clients > 1 => "Primary client".into(),
         "client" => "Client".into(),
         "lawyer" | "owner" | "admin" => "Attorney".into(),
-        "clerk" => "Staff".into(),
+        "clerk" => "Clerk".into(),
         other => participation_label(other),
     }
 }
@@ -599,7 +598,7 @@ pub fn access_label(tier: &str) -> &'static str {
     match tier {
         "owner" | "admin" => "Administrator",
         "lawyer" => "Attorney",
-        "clerk" => "Staff",
+        "clerk" => "Clerk",
         "client" => "Client",
         _ => "Limited",
     }
@@ -1079,22 +1078,28 @@ mod tests {
         })
     }
 
-    /// Waleed, 2026-12-05: a typed label wins, "staff" included; a firm member is never a client, even on an old row
-    /// that says client; "clerk" never shows.
+    /// A custom label takes precedence. The fallback for a firm member uses their firm role.
     #[test]
-    fn the_firm_names_each_role_and_never_calls_staff_a_client() {
+    fn the_firm_names_each_role_and_keeps_firm_members_distinct_from_clients() {
         assert_eq!(
             named(false, false, "clerk", "clerk", Some("Paralegal"), 1),
             "Paralegal"
         );
         assert_eq!(
-            named(false, false, "clerk", "clerk", Some("  staff "), 1),
-            "staff"
+            named(
+                false,
+                false,
+                "clerk",
+                "clerk",
+                Some("  Case coordinator "),
+                1
+            ),
+            "Case coordinator"
         );
-        assert_eq!(named(false, false, "client", "clerk", None, 1), "Staff");
+        assert_eq!(named(false, false, "client", "clerk", None, 1), "Clerk");
         assert_eq!(
             named(false, false, "clerk", "clerk", Some("   "), 1),
-            "Staff"
+            "Clerk"
         );
         assert_eq!(
             named(true, false, "lawyer", "lawyer", None, 1),
@@ -1106,7 +1111,7 @@ mod tests {
             named(false, true, "client", "client", None, 2),
             "Primary client"
         );
-        assert_eq!(access_label("clerk"), "Staff");
+        assert_eq!(access_label("clerk"), "Clerk");
         assert_eq!(access_label("owner"), "Administrator");
     }
 
