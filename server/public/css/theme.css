@@ -4361,6 +4361,21 @@ a.lawyer-detail__fact-value:focus-visible {
   margin: 0;
 }
 
+/* The project page's engagement and offboarding letter cards. */
+.matter-letter .pdf-viewer {
+  max-height: 60vh;
+}
+
+.matter-letter__esign {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--nav-color-border);
+}
+
+.matter-letter__esign p {
+  margin: 0.25rem 0 0;
+}
+
 .document-viewer h2,
 .document-provenance h2,
 .document-storage h2 {

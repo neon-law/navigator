@@ -113,6 +113,7 @@ pub mod lead_capture;
 pub mod lead_sources;
 pub mod legal_page;
 pub mod letter_detail;
+pub mod lifecycle_letters;
 pub mod litigation_page;
 pub mod marketing_page;
 pub mod matter_directory;

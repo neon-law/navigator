@@ -221,6 +221,9 @@ pub struct LawyerDetailView {
     pub page_tabs: Vec<crate::sections::page::PageTab>,
     #[serde(default)]
     pub onboarding: crate::sections::engagement::OnboardingSummary,
+    /// The engagement letter, and the offboarding letter once it applies, previewed on Overview.
+    #[serde(default)]
+    pub letters: Vec<crate::lifecycle_letters::LetterPreview>,
     pub id: String,
     pub code: String,
     pub name: String,
@@ -978,6 +981,18 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             }
         })
         .collect();
+    let letters = if active_tab == MatterTab::Overview {
+        overview_letters(
+            &application_store,
+            &project,
+            pg.as_ref(),
+            &onboarding_runs,
+            &onboarding_files,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     let envelopes = match pg
         .as_ref()
         .filter(|_| active_tab == MatterTab::Documents && role.is_lawyer_tier())
@@ -1170,6 +1185,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         opened_at: project.inserted_at,
         last_committed_at,
         missing_offboarding_letter,
+        letters,
         lawyer_dris,
         client_dris,
         viewer_is_lawyer_dri,
@@ -1302,6 +1318,74 @@ async fn pending_receipts(
     Ok(receipts)
 }
 
+/// The Overview's letter cards. Each preview reads a fingerprinted, expiring link; the envelope block appears
+/// only when the Firm signs through `DocuSign`.
+#[cfg(feature = "server")]
+async fn overview_letters(
+    application_store: &store::application_store::ApplicationStore,
+    project: &store::projects::Project,
+    pg: Option<&store::postgres::PostgresDb>,
+    runs: &[crate::sections::engagement::OnboardingRun],
+    assets: &[store::assets::Asset],
+) -> Result<Vec<crate::lifecycle_letters::LetterPreview>, ServerFnError> {
+    let docusign = match project.firm_id {
+        Some(firm) => {
+            store::firm_esign::for_firm(firm)
+                .await
+                .map_err(server_error)?
+                == store::signatures::SignatureProvider::DocuSign
+        }
+        None => true,
+    };
+    let mut run_envelopes = std::collections::HashMap::new();
+    let mut envelopes = Vec::new();
+    if docusign {
+        for run in runs {
+            if let Some(signature) =
+                store::signatures::latest_for_notation(application_store, run.notation_id)
+                    .await
+                    .map_err(|error| server_error(error.to_string()))?
+                    .filter(|s| {
+                        s.provider == store::signatures::SignatureProvider::DocuSign.as_str()
+                    })
+            {
+                run_envelopes.insert(run.notation_id, signature.provider_id);
+            }
+        }
+        if let Some(pg) = pg {
+            envelopes = store::project_envelopes::for_project(pg, project.id)
+                .await
+                .map_err(server_error)?;
+        }
+    }
+    let signer = try_consume_context::<crate::document_link::DocumentLinkSigner>();
+    let now = crate::document_link::now_unix();
+    Ok(crate::lifecycle_letters::letters(
+        &project.code,
+        assets,
+        runs,
+        &crate::lifecycle_letters::SigningFacts {
+            run_envelopes: &run_envelopes,
+            envelopes: &envelopes,
+        },
+        docusign,
+        project.status == "closed",
+        |asset| {
+            let id = asset.id.to_string();
+            signer.as_ref().map(|signer| {
+                signer.href(
+                    &format!("/app/projects/{}/documents/{id}/download", project.code),
+                    &project.code,
+                    &id,
+                    &asset.sha256_hex,
+                    now,
+                    "",
+                )
+            })
+        },
+    ))
+}
+
 /// Commit a `500` and wrap a query error — an unavailable workbench is a server
 /// error, not a `200` with an error body.
 #[cfg(feature = "server")]
@@ -1407,7 +1491,10 @@ pub fn LawyerProjectDetail() -> Element {
                 }
             {
                 match view.active_tab {
-                    MatterTab::Overview => crate::matter_redesign::overview(&view, overview_extras(&view, is_admin, has_stage)),
+                    MatterTab::Overview => crate::matter_redesign::overview(&view, rsx! {
+                        crate::lifecycle_letters::LifecycleLetters { letters: view.letters.clone() }
+                        {overview_extras(&view, is_admin, has_stage)}
+                    }),
                     MatterTab::Onboarding => rsx! {
                         section { class: "lawyer-detail__section project-onboarding",
                             h2 { "Onboarding" }
