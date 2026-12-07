@@ -1401,24 +1401,18 @@ fn start_provider(
 /// deployment without flow copy, a store that cannot answer, or a brand
 /// with no published testimonials renders the sign-in as the standalone
 /// card, or the flow's testimonial band without cards.
-async fn portal_flow_payload(
-    s: &AuthState,
-) -> Option<webapp::auth_pages::PortalFlow> {
+async fn portal_flow_payload(s: &AuthState) -> Option<webapp::auth_pages::PortalFlow> {
     let copy = s.page_flow.clone()?;
-    let testimonials = store::testimonials::published_for_brand_owner(
-        views::brand::BrandKey::GuiebShook.as_str(),
-    )
-    .await
-    .map(|rows| {
-        rows.into_iter()
-            .map(webapp::testimonials_page::public_testimonial_card)
-            .collect()
-    })
-    .unwrap_or_default();
-    Some(webapp::auth_pages::PortalFlow {
-        copy,
-        testimonials,
-    })
+    let testimonials =
+        store::testimonials::published_for_brand_owner(views::brand::BrandKey::GuiebShook.as_str())
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(webapp::testimonials_page::public_testimonial_card)
+                    .collect()
+            })
+            .unwrap_or_default();
+    Some(webapp::auth_pages::PortalFlow { copy, testimonials })
 }
 
 /// Render the password sign-in page, mint a fresh login-CSRF token, and
@@ -1689,16 +1683,18 @@ async fn password_login(
             };
             complete_sign_in(&s, &cookies, None, claims, &form.return_to).await
         }
-        Err(PasswordError::Rejected) => login_chooser_response(
-            &s,
-            &cookies,
-            &form.return_to,
-            Some(LOGIN_FAILED),
-            None,
-            None,
-            StatusCode::UNAUTHORIZED,
-        )
-        .await,
+        Err(PasswordError::Rejected) => {
+            login_chooser_response(
+                &s,
+                &cookies,
+                &form.return_to,
+                Some(LOGIN_FAILED),
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            )
+            .await
+        }
         Err(PasswordError::Upstream) => {
             (StatusCode::BAD_GATEWAY, "sign-in service unavailable").into_response()
         }

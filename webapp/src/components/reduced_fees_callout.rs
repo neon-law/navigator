@@ -14,11 +14,7 @@ pub struct CalloutLink {
 /// The reduced-fees callout: the fee posture without amounts, and the
 /// brands' own sites where prices live.
 #[component]
-pub fn ReducedFeesCallout(
-    title: String,
-    body: String,
-    links: Vec<CalloutLink>,
-) -> Element {
+pub fn ReducedFeesCallout(title: String, body: String, links: Vec<CalloutLink>) -> Element {
     if body.is_empty() {
         return rsx! {};
     }
@@ -70,7 +66,10 @@ mod tests {
         assert!(html.contains("nav-reduced-fees-callout"), "{html}");
         assert!(html.contains("Reduced fees"), "{html}");
         assert!(html.contains("Flat fees"), "{html}");
-        assert!(html.contains(r#"href="https://daybridgedivorce.com""#), "{html}");
+        assert!(
+            html.contains(r#"href="https://daybridgedivorce.com""#),
+            "{html}"
+        );
     }
 
     #[test]

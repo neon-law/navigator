@@ -382,7 +382,10 @@ fn PortalFlowPage(
     let callout_links = vec![
         crate::components::CalloutLink {
             label: "Daybridge Divorce".to_string(),
-            href: format!("https://{}", views::brand::BrandKey::Daybridge.canonical_host()),
+            href: format!(
+                "https://{}",
+                views::brand::BrandKey::Daybridge.canonical_host()
+            ),
         },
         crate::components::CalloutLink {
             label: "Vesta Estate Planning".to_string(),
@@ -777,9 +780,9 @@ mod tests {
         .0;
         let mut position = 0;
         for marker in crate::page_flow::FLOW_MARKERS {
-            let found = html
-                .find(marker)
-                .unwrap_or_else(|| panic!("the portal sign-in never rendered the {marker} section: {html}"));
+            let found = html.find(marker).unwrap_or_else(|| {
+                panic!("the portal sign-in never rendered the {marker} section: {html}")
+            });
             assert!(
                 found > position,
                 "the {marker} section renders out of order: {html}"

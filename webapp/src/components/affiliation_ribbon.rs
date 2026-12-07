@@ -17,10 +17,7 @@ pub struct Affiliation {
 /// The ribbon under the nav: the firm's attribution and, beside it, its
 /// memberships. Renders nothing when a brand ships neither.
 #[component]
-pub fn AffiliationRibbon(
-    attribution: Option<String>,
-    memberships: Vec<Affiliation>,
-) -> Element {
+pub fn AffiliationRibbon(attribution: Option<String>, memberships: Vec<Affiliation>) -> Element {
     if attribution.is_none() && memberships.is_empty() {
         return rsx! {};
     }

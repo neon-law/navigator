@@ -157,9 +157,14 @@ impl Website {
 }
 
 #[server]
-async fn page_context()
--> Result<(LeadCaptureContext, Vec<ChromeNavLink>, crate::public_chrome::PublicChrome), ServerFnError>
-{
+async fn page_context() -> Result<
+    (
+        LeadCaptureContext,
+        Vec<ChromeNavLink>,
+        crate::public_chrome::PublicChrome,
+    ),
+    ServerFnError,
+> {
     let lead = copy_from_request_or_context(LeadCaptureContext::default).await;
     let utility = copy_from_request_or_context(PublicUtility::default).await;
     let chrome = crate::public_chrome::firm_public_chrome_from_context().await;
@@ -405,7 +410,10 @@ fn Home(site: Arc<Website>, chrome: crate::public_chrome::PublicChrome) -> Eleme
     let callout_links = vec![
         crate::components::CalloutLink {
             label: "Daybridge Divorce".to_string(),
-            href: format!("https://{}", views::brand::BrandKey::Daybridge.canonical_host()),
+            href: format!(
+                "https://{}",
+                views::brand::BrandKey::Daybridge.canonical_host()
+            ),
         },
         crate::components::CalloutLink {
             label: "Vesta Estate Planning".to_string(),
@@ -513,10 +521,7 @@ fn PracticeList(site: Arc<Website>, flow: crate::page_flow::GsFlowCopy) -> Eleme
 /// The catalog's practices in the concept's order, followed by any
 /// catalogued practice the order omits, so every published page stays
 /// reachable from the home.
-fn ordered_practices(
-    practice: &[PracticeCopy],
-    order: &[String],
-) -> Vec<PracticeCopy> {
+fn ordered_practices(practice: &[PracticeCopy], order: &[String]) -> Vec<PracticeCopy> {
     let mut ordered: Vec<PracticeCopy> = order
         .iter()
         .filter_map(|path| practice.iter().find(|copy| &copy.path == path).cloned())
@@ -932,9 +937,9 @@ gs_flow:
 
         let mut position = 0;
         for marker in crate::page_flow::FLOW_MARKERS {
-            let found = html.find(marker).unwrap_or_else(|| {
-                panic!("the home never rendered the {marker} section: {html}")
-            });
+            let found = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("the home never rendered the {marker} section: {html}"));
             assert!(
                 found > position,
                 "the {marker} section renders out of order: {html}"
