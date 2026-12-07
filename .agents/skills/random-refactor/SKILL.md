@@ -33,7 +33,7 @@ at `$(rustc --print sysroot)/lib/rustlib/src/rust/library/std` (`rustup componen
 never invent a std API.
 
 - Read only the Book and Rust by Example chapters the file uses (Foundation learn catalog; Klabnik/Nichols/Krycho).
-- When tests are the finding, read Writing Automated Tests and Test Organization.
+- When tests are the finding, read the Book chapters Writing Automated Tests and Test Organization.
 
 Cite the [API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) (C-CONV, C-GETTER, C-CTOR,
 C-GOOD-ERR), the [Clippy lint index](https://rust-lang.github.io/rust-clippy/master/), or Microsoft's [Pragmatic Rust
