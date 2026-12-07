@@ -249,8 +249,13 @@ async fn mint_inner(
         .spend_jti(&claims.jti, claims.exp)
         .map_err(|error| MintError::Unauthorized(error.to_string()))?;
     let project = resolve_project(state, &claims).await?;
-    if brand.is_some_and(|brand| brand.as_str() != project.brand) {
-        return Err(MintError::Forbidden(UNBOUND.into()));
+    if let Some(brand) = brand.filter(|brand| brand.as_str() != project.brand) {
+        return Err(MintError::Forbidden(format!(
+            "this GitHub Actions run's Project uses Brand `{}`, not `{}`; set the manifest host to \
+             that Brand's host",
+            project.brand,
+            brand.as_str()
+        )));
     }
     let actor = lawyer_dri_actor(&state.application_store, &project, kind).await?;
     let exp = now_unix_secs() + CI_SESSION_TTL_SECS;
@@ -1244,6 +1249,13 @@ mod tests {
                 );
                 let (status, body) = mint_at(state.clone(), path, host, &token).await;
                 assert_eq!(status, expected, "{body}");
+                if expected == StatusCode::FORBIDDEN {
+                    let message = body["message"].as_str().unwrap_or_default();
+                    assert!(
+                        message.contains("uses Brand `iep-defenders`, not `neon`"),
+                        "{message}"
+                    );
+                }
             }
         }
     }

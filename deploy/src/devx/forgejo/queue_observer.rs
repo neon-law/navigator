@@ -76,8 +76,8 @@ async fn read_snapshot(
             .filter(|run| run.index_in_repo > 0 && run.status == "failure" && run.event == "push")
             .filter_map(|run| {
                 let age = now - run.stopped?;
+                // The Project gate runs on pull requests only; a push to main runs CD.
                 let workflow = match run.workflow_id.as_str() {
-                    "gate.yml" => "gate.yml",
                     "cd.yml" => "cd.yml",
                     _ => return None,
                 };
@@ -182,7 +182,7 @@ mod tests {
                 {"index_in_repo": 5, "status": "failure", "event": "pull_request",
                  "workflow_id": "gate.yml", "stopped": "2026-01-01T12:01:00Z"},
                 {"index_in_repo": 4, "status": "failure", "event": "push",
-                 "workflow_id": "gate.yml", "stopped": "2026-01-01T11:54:00Z"}
+                 "workflow_id": "gate.yml", "stopped": "2026-01-01T12:05:00Z"}
             ]),
         )
         .await;

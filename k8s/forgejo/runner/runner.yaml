@@ -35,7 +35,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: runner
-          image: forgejo-runner:13.2.0
+          image: forgejo-runner:13.3.0
           command: ["/bin/forgejo-runner", "daemon", "--config", "/etc/forgejo-runner/config.yml"]
           env:
             - name: HOME

@@ -140,9 +140,9 @@ second. If Navigator reports that the token was already exchanged, the CLI waits
 once. Each token remains single-use. Forgejo 15.0.9 runs a pull request on `refs/pull/<n>/head`, which the CLI and
 verifier accept. A fork's pull request gets no ID token from Forgejo, so its live check is inconclusive.
 
-Forgejo 15.0.9 signs Actions ID tokens with RS256 by default (`[actions] ID_TOKEN_SIGNING_ALGORITHM`). It uses its own
+Forgejo 17.0.2 signs Actions ID tokens with RS256 by default (`[actions] ID_TOKEN_SIGNING_ALGORITHM`). It uses its own
 key at `<APP_DATA_PATH>/actions_id_token/private.pem`, which it creates on first use, separate from the `[oauth2]` JWT
-secret. forgejo-runner 13.2.0 exports the request URL and token to every step, empty when the job did not opt in. The
+secret. forgejo-runner 13.3.0 exports the request URL and token to every step, empty when the job did not opt in. The
 KIND server and runner therefore need no extra setting. The runner must reach the Forgejo `ROOT_URL` and the Navigator
 host, and it needs `git`, `curl` or `wget`, `sha256sum` or `shasum`, and `tar`.
 
@@ -260,8 +260,8 @@ owner and an administrator, and an Actions job-token push, are rejected. See [Fo
 KIND](forgejo-kind.md#the-smoke). The run depends on an instance signing key and signed history. Forgejo signs permitted
 initial commits, source edits and merges without separate human key or authenticator enrollment. A deployment cannot
 merge into signed-commit `main` until its instance signing key is provisioned through the service secret path above.
-Forgejo 15.0.9 lets an instance administrator's forced merge skip branch protection regardless of `apply_to_admins`
-([`services/pull/check.go`](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/services/pull/check.go)), and the KIND
+Forgejo 17.0.2 lets an instance administrator's forced merge skip branch protection regardless of `apply_to_admins`
+([`services/pull/check.go`](https://codeberg.org/forgejo/forgejo/src/tag/v17.0.2/services/pull/check.go)), and the KIND
 run observed a site administrator force-merging a red pull request. Keep site administration out of operator and bot
 identities until a tested control closes that path. The smoke does not run the Project gate itself: the KIND runner
 cannot reach the port-forwarded `ROOT_URL` or a seeded Navigator, and the release binaries are built for x86-64 Linux. A
@@ -312,7 +312,7 @@ Mirror repair reads the owning Firm's projected identity. A grant limited to exi
 those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
 grant that permits repository creation in the Firm's organization.
 
-Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.2.0, pinned by digest in
+Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.3.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.
 Before enabling Actions in a deployment, establish isolated, ephemeral execution for Project workflows, restrict
 repository write credentials to the owning Project, deny untrusted pull-request secret access, and test that another
@@ -440,15 +440,17 @@ canary. The controller verifies the exact private repository and retains its num
 queue and runner registration endpoints. It launches and observes only that repository and recovers only Jobs and
 registrations attributed to it. Registrations without repository metadata require explicit operator cleanup.
 
-Forgejo 15.0.9 has no API to re-run a run (the endpoint returns 404). To re-run a failed job, push a new commit; the
-controller picks it up within one tick.
+Forgejo 17.0.2 re-runs a run or one job through `POST /api/v1/repos/<owner>/<repository>/actions/runs/<run>/rerun` and
+`.../actions/jobs/<job>/rerun`; the controller picks the re-queued job up within one tick. Pushing a new commit also
+starts a fresh run.
 
 ### Queue alerts on staging
 
 Deploy the [queue observer](../examples/deploy/k8s/gke/forgejo/queue-observer) beside the runner controller. It polls
 one private synthetic repository using its own projected service-account token every 20 seconds. The Pod has no
-Kubernetes API token. It emits run numbers and queue ages for waiting runs and run numbers for recent failed gates and
-CD runs on `main`. Each poll replaces the sample. The observer keeps collecting if the controller stops.
+Kubernetes API token. It emits run numbers and queue ages for waiting runs and run numbers for recent failed CD runs on
+`main`. The Project gate runs only on pull requests, so its failures stay on the pull request. Each poll replaces the
+sample. The observer keeps collecting if the controller stops.
 
 Set the `repository` key of the `navigator-forgejo-queue-observer` ConfigMap in the application namespace to the exact
 synthetic `owner/repository` before deploying the observer.
@@ -460,11 +462,11 @@ exact run. Use the staging dataset and the existing Slack route for the `forgejo
 ### Reading a run's log
 
 `hudson ops forgejo logs <owner>/<repository> --run <n> --url <forgejo> --context <context>` prints every job log of run
-`<n>`, the number on the run's page. Forgejo 15.0.9 serves job logs only through a web route that refuses tokens. So the
-verb lists the run's tasks through the API using the Git OAuth helper, then reads each finished log through `kubectl
-exec` into `navigator-forgejo-0`. A job that is still running has no file yet. Shared telemetry records the run number
-and outcome so an authorized operator can find the job in Forgejo. See
-[observability](observability.md#forgejo-actions).
+`<n>`, the number on the run's page. The verb lists the run's tasks through the API using the Git OAuth helper, then
+reads each finished log through `kubectl exec` into `navigator-forgejo-0`. Forgejo 17.0.2 also serves logs at
+`/api/v1/repos/<owner>/<repository>/actions/jobs/<job>/logs`; the verb does not use that route yet. A job that is still
+running has no file yet. Shared telemetry records the run number and outcome so an authorized operator can find the job
+in Forgejo. See [observability](observability.md#forgejo-actions).
 
 ## Git bundle archive and restore
 

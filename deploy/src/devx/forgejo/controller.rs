@@ -1247,10 +1247,6 @@ mod tests {
                 "ForgejoRunnerControllerMissed",
                 telemetry::FORGEJO_CONTROLLER_TICK,
             ),
-            (
-                "ForgejoGateFailedOnMain",
-                telemetry::forgejo_queue::RECENT_FAILURE,
-            ),
             ("ForgejoCdFailed", telemetry::forgejo_queue::RECENT_FAILURE),
             ("ForgejoCdMissed", telemetry::FORGEJO_CD_MISSED),
             (
@@ -1264,13 +1260,8 @@ mod tests {
             );
         }
         assert!(expr("ForgejoMetricsAbsent").contains(r#"service_name="forgejo""#));
-        assert!(expr("ForgejoGateFailedOnMain").contains(r#"forgejo_workflow="gate.yml""#));
         assert!(expr("ForgejoCdFailed").contains(r#"forgejo_workflow="cd.yml""#));
-        for alert in [
-            "ForgejoJobWaitingNoRunner",
-            "ForgejoGateFailedOnMain",
-            "ForgejoCdFailed",
-        ] {
+        for alert in ["ForgejoJobWaitingNoRunner", "ForgejoCdFailed"] {
             assert!(
                 expr(alert).contains("max by (forgejo_repository, forgejo_run_number)"),
                 "{alert}"
