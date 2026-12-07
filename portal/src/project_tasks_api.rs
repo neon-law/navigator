@@ -101,28 +101,29 @@ pub(crate) async fn prepared_store(
     postgres(operation, project_id, task_id).await
 }
 
-/// Split a task body into its fields and its optional `reminder_minutes` (minutes before, at most five, up to four
-/// weeks; an empty list removes them), checked before anything is written (Waleed, 2026-12-05).
-fn with_reminders<T: serde::de::DeserializeOwned>(
-    mut body: serde_json::Value,
-) -> Result<(T, Option<Vec<i64>>), ApiError> {
+/// Split a task body's optional `reminder_minutes` out of the raw JSON, leaving
+/// the rest of the body for the caller to deserialize into its concrete input
+/// struct (minutes before, at most five, up to four weeks; an empty list removes
+/// them), checked before anything is written (Waleed, 2026-12-05).
+///
+/// This stays non-generic on purpose: deserializing user input through a
+/// `DeserializeOwned` bound makes the deserializer opaque to analysis (CodeQL
+/// alert #561), while each call site names the repo-defined struct it builds.
+fn split_reminders(body: &mut serde_json::Value) -> Result<Option<Vec<i64>>, ApiError> {
     let invalid = |reason: String| ApiError::DeadlineInvalid(reason);
-    let reminders = match body
+    match body
         .as_object_mut()
         .and_then(|o| o.remove("reminder_minutes"))
     {
-        None | Some(serde_json::Value::Null) => None,
+        None | Some(serde_json::Value::Null) => Ok(None),
         Some(value) => {
             let list: Vec<i64> = serde_json::from_value(value)
                 .map_err(|_| invalid("reminder_minutes is a list of whole minutes".into()))?;
-            Some(
-                store::reminders::clean(&list)
-                    .map_err(|reason| invalid(format!("reminder_minutes: {reason}")))?,
-            )
+            store::reminders::clean(&list)
+                .map(Some)
+                .map_err(|reason| invalid(format!("reminder_minutes: {reason}")))
         }
-    };
-    let input = serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
-    Ok((input, reminders))
+    }
 }
 
 /// Save the task's reminders and answer the row with them.
@@ -167,9 +168,11 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path(project_id): Path<Uuid>,
-    Json(body): Json<serde_json::Value>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
-    let (input, reminders): (tasks::NewProjectTask, _) = with_reminders(body)?;
+    let reminders = split_reminders(&mut body)?;
+    let input: tasks::NewProjectTask = serde_json::from_value(body)
+        .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(&state.application_store, "create", project_id, None).await {
@@ -209,9 +212,11 @@ pub(crate) async fn update(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path((project_id, task_id)): Path<(Uuid, Uuid)>,
-    Json(body): Json<serde_json::Value>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
-    let (input, reminders): (tasks::TaskUpdate, _) = with_reminders(body)?;
+    let reminders = split_reminders(&mut body)?;
+    let input: tasks::TaskUpdate = serde_json::from_value(body)
+        .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(
