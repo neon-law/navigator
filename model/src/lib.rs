@@ -37,6 +37,7 @@ pub mod project_service;
 pub mod project_surfaces;
 pub mod projects;
 pub mod question_registry;
+pub mod reminders;
 pub mod seed;
 pub mod social;
 pub mod social_schedule;

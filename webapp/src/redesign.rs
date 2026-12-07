@@ -12,9 +12,34 @@ use crate::components::{AppLogo, AppNavLink};
 /// The prototype stylesheet (`navigator-redesign.css`, unchanged), loaded in the lowest cascade layer.
 pub const STYLESHEET_HREF: &str = "/public/css/navigator-redesign-layered.css";
 /// Navigator-only additions the prototype has no need for (skip link, native disclosure markers).
-pub const APP_STYLESHEET_HREF: &str = "/public/css/navigator-redesign-app.css";
-/// The shell's menus, popovers and mobile drawer.
-pub const SCRIPT_SRC: &str = "/public/js/navigator-redesign.js";
+pub const APP_STYLESHEET_HREF: &str = concat!(
+    "/public/css/navigator-redesign-app.css?v=",
+    env!("CARGO_PKG_VERSION")
+);
+
+/// One typeface for every signed-in page (Waleed, 2026-12-05): every section of the portal, on every brand, reads in
+/// the prototype's Inter. Pages built on the older `theme.css` take their type from the brand's font variables, which
+/// each brand's token sheet sets to its public typeface; this pins those variables to Inter on every element, so a
+/// brand's site keeps its own face while its portal does not. Monospace (matter codes, `.mono`) and symbol fonts are
+/// set directly, not through these variables, and keep their faces.
+pub const SIGNED_IN_TYPE: &str = concat!(
+    "<style data-navigator-type>",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:400;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:500;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:600;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:700;font-display:swap}",
+    "*{--nav-font-family:\"Inter Prototype\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Helvetica Neue\",sans-serif !important;",
+    "--font-body:var(--nav-font-family) !important;--brand-font-body:var(--nav-font-family) !important;",
+    "--brand-font-display:var(--nav-font-family) !important;--brand-font-ui:var(--nav-font-family) !important}",
+    "body{font-family:\"Inter Prototype\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Helvetica Neue\",sans-serif;font-optical-sizing:none}",
+    "</style>"
+);
+/// The shell's menus, popovers and mobile drawer. The release in the address lets a deploy replace the hour-long cached
+/// copy at once, so new pages never run with an old script; the app stylesheet above carries it for the same reason.
+pub const SCRIPT_SRC: &str = concat!(
+    "/public/js/navigator-redesign.js?v=",
+    env!("CARGO_PKG_VERSION")
+);
 
 /// The prototype's icon paths (`P` in `app.js`), drawn on a 24-unit grid.
 fn icon_paths(name: &str) -> &'static str {
@@ -114,7 +139,7 @@ fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
         "Documents" => ("folder", "Documents"),
         "Billing" => ("clock", "Billing"),
         "Reports" => ("chart", "Reports"),
-        "Notations" => ("form", "Forms"),
+        "Notations" => ("form", "Notations"),
         "Content" => ("megaphone", "Content"),
         "Firm" => ("building", "Firm"),
         "Admin" => ("shield", "Admin"),
@@ -373,8 +398,8 @@ pub fn Shell(
                         kbd { "⌘K" }
                     }
                     div { class: "spacer" }
-                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     if lawyer {
+                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
                         {ic("plus")} span { class: "new-label", "New" }
                     }
@@ -581,7 +606,7 @@ mod tests {
     #[test]
     fn sidebar_names_follow_the_prototype() {
         assert_eq!(sidebar_entry("Projects"), Some(("brief", "Matters")));
-        assert_eq!(sidebar_entry("Notations"), Some(("form", "Forms")));
+        assert_eq!(sidebar_entry("Notations"), Some(("form", "Notations")));
         assert_eq!(sidebar_entry("Sign out"), None);
     }
 }

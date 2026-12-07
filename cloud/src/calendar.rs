@@ -140,6 +140,10 @@ const PROJECT_GUESTS: &str = "nv_project_guests";
 pub struct ProjectGuestPolicy {
     pub invite_participants: bool,
     pub overrides: BTreeMap<String, Vec<uuid::Uuid>>,
+    /// Participants who asked, on their own profile, for invitations to every event on their matters, timed and
+    /// all-day, tasks included.
+    #[serde(default)]
+    pub matter_invitees: BTreeSet<uuid::Uuid>,
 }
 
 impl ProjectGuestPolicy {
@@ -149,10 +153,16 @@ impl ProjectGuestPolicy {
         event_id: Option<&str>,
         eligible: &'a BTreeMap<uuid::Uuid, String>,
     ) -> BTreeMap<uuid::Uuid, &'a str> {
+        // An event's own choice wins; otherwise the Project setting, plus anyone who wants every event.
         let selected = event_id.and_then(|id| self.overrides.get(id));
         eligible
             .iter()
-            .filter(|(id, _)| selected.map_or(self.invite_participants, |ids| ids.contains(id)))
+            .filter(|(id, _)| {
+                selected.map_or(
+                    self.invite_participants || self.matter_invitees.contains(id),
+                    |ids| ids.contains(id),
+                )
+            })
             .map(|(id, email)| (*id, email.as_str()))
             .collect()
     }
@@ -208,9 +218,54 @@ pub struct StoredEvent {
     writable_etag: Option<String>,
     attendees: Vec<serde_json::Value>,
     pub private_properties: BTreeMap<String, String>,
+    /// The event's own reminders as Google holds them, in minutes before, largest first; `None` when the event
+    /// follows the calendar's default notifications. A lawyer can change these in Google Calendar, and the deadline
+    /// and task mirrors adopt the change (Waleed, 2026-12-05).
+    pub reminders: Option<Vec<i64>>,
+    /// A change a person made in Google Calendar to the event's date, time or title alone, which the deadline and task
+    /// mirrors apply to the item (Waleed, 2026-12-05: Google edits are applied, not queued). Any other hand edit leaves
+    /// this empty and the event held.
+    google_edit: Option<GoogleEdit>,
+    /// The event's version when it carries a [`GoogleEdit`], so the mirror can write its own rendering back once the
+    /// edit is applied.
+    edited_etag: Option<String>,
+}
+
+/// When an event starts, as Google holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventStart {
+    /// An all-day event's day.
+    Date(chrono::NaiveDate),
+    /// A timed event's start.
+    Time(DateTime<FixedOffset>),
+}
+
+/// The date, time and title of an event a person changed in Google Calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleEdit {
+    pub start: EventStart,
+    pub summary: String,
 }
 
 impl StoredEvent {
+    /// A date, time or title change made in Google Calendar, and nothing else.
+    #[must_use]
+    pub fn google_edit(&self) -> Option<&GoogleEdit> {
+        self.google_edit.as_ref()
+    }
+
+    /// The event as Navigator may write it once its [`GoogleEdit`] is applied: writable at the edited version, so a
+    /// later change in Google still refuses the write.
+    #[must_use]
+    pub fn taken_over(&self) -> Self {
+        let mut event = self.clone();
+        if event.writable_etag.is_none() {
+            event.writable_etag.clone_from(&event.edited_etag);
+        }
+        event.google_edit = None;
+        event
+    }
+
     pub fn copy_guest_policy(&self, event: &mut CalendarEvent) {
         event.private_properties.extend(
             self.private_properties
@@ -595,6 +650,37 @@ pub trait CalendarService: Send + Sync {
         key: &str,
         value: &str,
     ) -> Result<Vec<StoredEvent>, CalendarError>;
+
+    /// Ask Google to post to `address` whenever an event on the calendar changes, naming `channel_id` and `token`.
+    async fn watch_events(
+        &self,
+        calendar_id: &str,
+        channel_id: &str,
+        address: &str,
+        token: &str,
+    ) -> Result<WatchedChannel, CalendarError>;
+
+    /// Stop a push channel. Stopping one already gone succeeds.
+    async fn stop_channel(&self, channel_id: &str, resource_id: &str) -> Result<(), CalendarError>;
+}
+
+/// A push channel Google opened on a calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedChannel {
+    /// Google's id for the watched resource, needed to stop the channel.
+    pub resource_id: String,
+    pub expires_at: DateTime<chrono::Utc>,
+}
+
+/// How long a push channel is asked to live; Google may grant less.
+const WATCH_TTL_SECONDS: &str = "604800";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchResponse {
+    resource_id: String,
+    /// Milliseconds since the epoch, as a string.
+    expiration: Option<String>,
 }
 
 /// Calendar v3 client authenticated as the Workspace service account with
@@ -889,7 +975,8 @@ impl GoogleCalendar {
             return Err(CalendarError::UnverifiedEvent);
         }
         let sha = event_fingerprint(&resource);
-        let patch = serde_json::json!({"extendedProperties":{"private":{(BASELINE):sha}}});
+        let content = content_fingerprint(&resource);
+        let patch = serde_json::json!({"extendedProperties":{"private":{(BASELINE):sha,(CONTENT_BASELINE):content}}});
         let confirmed = Self::checked(
             self.http
                 .patch(self.url(&["calendars", calendar_id, "events", id]))
@@ -1784,6 +1871,63 @@ impl CalendarService for GoogleCalendar {
         .map(stored_event)
         .collect()
     }
+
+    async fn watch_events(
+        &self,
+        calendar_id: &str,
+        channel_id: &str,
+        address: &str,
+        token: &str,
+    ) -> Result<WatchedChannel, CalendarError> {
+        let action = "opening a calendar push channel";
+        let bearer = self.token().await?;
+        let response = Self::checked(
+            self.http
+                .post(self.url(&["calendars", calendar_id, "events", "watch"]))
+                .bearer_auth(bearer)
+                .json(&serde_json::json!({
+                    "id": channel_id,
+                    "type": "web_hook",
+                    "address": address,
+                    "token": token,
+                    "params": { "ttl": WATCH_TTL_SECONDS },
+                }))
+                .send()
+                .await,
+            action,
+        )?
+        .json::<WatchResponse>()
+        .await
+        .map_err(|source| CalendarError::Response { action, source })?;
+        let ttl = WATCH_TTL_SECONDS.parse::<i64>().unwrap_or(604_800);
+        let expires_at = response
+            .expiration
+            .and_then(|ms| ms.parse::<i64>().ok())
+            .and_then(DateTime::<chrono::Utc>::from_timestamp_millis)
+            .unwrap_or_else(|| chrono::Utc::now() + chrono::Duration::seconds(ttl));
+        Ok(WatchedChannel {
+            resource_id: response.resource_id,
+            expires_at,
+        })
+    }
+
+    async fn stop_channel(&self, channel_id: &str, resource_id: &str) -> Result<(), CalendarError> {
+        let action = "stopping a calendar push channel";
+        let bearer = self.token().await?;
+        let response = self
+            .http
+            .post(self.url(&["channels", "stop"]))
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "id": channel_id, "resourceId": resource_id }))
+            .send()
+            .await
+            .map_err(|source| CalendarError::Request { action, source })?;
+        match response.status().as_u16() {
+            status if (200..300).contains(&status) => Ok(()),
+            404 | 410 => Ok(()),
+            status => Err(CalendarError::Api { action, status }),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2176,6 +2320,8 @@ fn event_body(event: &CalendarEvent) -> EventBody<'_> {
 }
 
 const BASELINE: &str = "navigator_event_baseline_v1";
+/// [`content_fingerprint`] at Navigator's last write, stamped beside [`BASELINE`].
+const CONTENT_BASELINE: &str = "navigator_event_content_v1";
 pub const BOOKING_MARKER: &str = "navigator_booking_availability";
 pub const BOOKING_VERSION: &str = "v1";
 pub const BOOKING_INTERVAL: &str = "navigator_booking_interval";
@@ -2190,6 +2336,24 @@ fn event_etag(resource: &serde_json::Value) -> Option<&str> {
 /// Hash Google's own complete response, including the event ID, meeting data and unknown
 /// fields. Only the baseline stamp and Google's write bookkeeping may change on our stamp.
 fn event_fingerprint(resource: &serde_json::Value) -> String {
+    fingerprint_of(resource, &["reminders"])
+}
+
+/// Everything but the date, time, title and reminders a lawyer may change in Google Calendar. When only those changed,
+/// the deadline and task mirrors apply the change (Waleed, 2026-12-05).
+fn content_fingerprint(resource: &serde_json::Value) -> String {
+    fingerprint_of(resource, &["reminders", "start", "end", "summary"])
+}
+
+/// The fingerprint before 2026-12-05, which also covered the reminders. Baselines stamped then still match it until
+/// Navigator next writes the event.
+fn legacy_event_fingerprint(resource: &serde_json::Value) -> String {
+    fingerprint_of(resource, &[])
+}
+
+/// Reminders are left out (2026-12-05): a lawyer may change them in Google Calendar, and the deadline and task
+/// mirrors adopt that change instead of treating the event as edited by hand.
+fn fingerprint_of(resource: &serde_json::Value, left_out: &[&str]) -> String {
     let mut content = resource.clone();
     let managed_guests = matches!(
         resource["extendedProperties"]["private"][PROJECT_GUESTS].as_str(),
@@ -2198,6 +2362,9 @@ fn event_fingerprint(resource: &serde_json::Value) -> String {
     if let Some(object) = content.as_object_mut() {
         for field in ["etag", "updated", "sequence"] {
             object.remove(field);
+        }
+        for field in left_out {
+            object.remove(*field);
         }
         if managed_guests {
             // Guest RSVPs and the Project offboarding job change these fields independently.
@@ -2209,6 +2376,7 @@ fn event_fingerprint(resource: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_object_mut)
     {
         props.remove(BASELINE);
+        props.remove(CONTENT_BASELINE);
         if managed_guests {
             props.retain(|key, _| !key.starts_with(INVITED_GUEST_PREFIX));
         }
@@ -2357,19 +2525,70 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         .filter(|_| {
             private_properties.get(BASELINE).map_or_else(
                 || unstamped_booking_hold(resource, &private_properties),
-                |saved| saved == &event_fingerprint(resource),
+                |saved| {
+                    saved == &event_fingerprint(resource)
+                        || saved == &legacy_event_fingerprint(resource)
+                },
             )
         })
+        .map(str::to_owned);
+    let google_edit = if writable_etag.is_none()
+        && !contains_meeting_material(resource)
+        && private_properties.contains_key(BASELINE)
+        && private_properties.get(CONTENT_BASELINE) == Some(&content_fingerprint(resource))
+    {
+        google_edit(resource)
+    } else {
+        None
+    };
+    let edited_etag = google_edit
+        .as_ref()
+        .and_then(|_| event_etag(resource))
         .map(str::to_owned);
     Ok(StoredEvent {
         id: id.to_string(),
         private_properties,
         writable_etag,
+        reminders: event_reminders(resource),
+        google_edit,
+        edited_etag,
         attendees: resource["attendees"]
             .as_array()
             .cloned()
             .unwrap_or_default(),
     })
+}
+
+/// The start and title of an event, read as a [`GoogleEdit`].
+fn google_edit(resource: &serde_json::Value) -> Option<GoogleEdit> {
+    let start = if let Some(day) = resource["start"]["date"].as_str() {
+        EventStart::Date(day.parse().ok()?)
+    } else {
+        EventStart::Time(
+            DateTime::parse_from_rfc3339(resource["start"]["dateTime"].as_str()?).ok()?,
+        )
+    };
+    Some(GoogleEdit {
+        start,
+        summary: resource["summary"].as_str()?.to_string(),
+    })
+}
+
+/// The minutes before the event of each of its own reminders, largest first. Google's reminder methods (popup or
+/// email) are not told apart: Navigator writes popups.
+fn event_reminders(resource: &serde_json::Value) -> Option<Vec<i64>> {
+    if resource["reminders"]["useDefault"] != false {
+        return None;
+    }
+    let mut minutes: Vec<i64> = resource["reminders"]["overrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["minutes"].as_i64())
+        .collect();
+    minutes.sort_unstable_by(|a, b| b.cmp(a));
+    minutes.dedup();
+    Some(minutes)
 }
 
 fn deadline_slot_match(
@@ -2435,8 +2654,13 @@ fn fake_event_resource(id: &str, event: &CalendarEvent) -> serde_json::Value {
 }
 
 fn fake_mirror_write(id: &str, mut event: CalendarEvent) -> (CalendarEvent, StoredEvent) {
-    let sha = event_fingerprint(&fake_event_resource(id, &event));
-    event.private_properties.insert(BASELINE.into(), sha);
+    let resource = fake_event_resource(id, &event);
+    event
+        .private_properties
+        .insert(BASELINE.into(), event_fingerprint(&resource));
+    event
+        .private_properties
+        .insert(CONTENT_BASELINE.into(), content_fingerprint(&resource));
     let stored = stored_event(&fake_event_resource(id, &event)).expect("fixture event has ID");
     (event, stored)
 }
@@ -2471,6 +2695,15 @@ struct FakeCalendarState {
     events: BTreeMap<String, BTreeMap<String, CalendarEvent>>,
     next_id: usize,
     created: usize,
+    channels: BTreeMap<String, FakeChannel>,
+}
+
+/// A push channel open on a [`FakeCalendar`] calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeChannel {
+    pub calendar_id: String,
+    pub address: String,
+    pub token: String,
 }
 
 #[derive(Debug)]
@@ -2485,6 +2718,16 @@ struct FakeCalendarEntry {
 pub const FAKE_CALENDAR_OWNER: &str = "owner@calendar.test";
 
 impl FakeCalendar {
+    /// The push channels open now, by channel id.
+    #[must_use]
+    pub fn channels(&self) -> BTreeMap<String, FakeChannel> {
+        self.state
+            .lock()
+            .expect("fake calendar mutex poisoned")
+            .channels
+            .clone()
+    }
+
     /// How many calendars [`CalendarService::create_calendar`] made.
     #[must_use]
     pub fn created(&self) -> usize {
@@ -2571,6 +2814,52 @@ impl FakeCalendar {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
         if let Some(events) = state.events.get_mut(calendar_id) {
             events.remove(event_id);
+        }
+    }
+
+    /// Move or retitle an event outside Navigator, as a lawyer could in Google Calendar.
+    pub fn edit_event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        start: EventStart,
+        summary: Option<&str>,
+    ) {
+        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        if let Some(event) = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.get_mut(event_id))
+        {
+            match start {
+                EventStart::Date(day) => {
+                    event.timing = EventTiming::AllDay(day);
+                    if let Some(midnight) = day.and_hms_opt(0, 0, 0) {
+                        event.start = midnight.and_utc().fixed_offset();
+                    }
+                }
+                EventStart::Time(at) => {
+                    if matches!(event.timing, EventTiming::AllDay(_)) {
+                        event.timing = EventTiming::Due;
+                    }
+                    event.start = at;
+                }
+            }
+            if let Some(summary) = summary {
+                event.summary = summary.to_string();
+            }
+        }
+    }
+
+    /// Change an event's reminders outside Navigator, as a lawyer could in Google Calendar.
+    pub fn set_event_reminders(&self, calendar_id: &str, event_id: &str, minutes: Vec<i64>) {
+        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        if let Some(event) = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.get_mut(event_id))
+        {
+            event.reminder_minutes = minutes;
         }
     }
 
@@ -2968,6 +3257,48 @@ impl CalendarService for FakeCalendar {
                     .is_some_and(|v| v == value)
             })
             .collect())
+    }
+
+    async fn watch_events(
+        &self,
+        calendar_id: &str,
+        channel_id: &str,
+        address: &str,
+        token: &str,
+    ) -> Result<WatchedChannel, CalendarError> {
+        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        if !state.calendars.contains_key(calendar_id) {
+            return Err(CalendarError::Api {
+                action: "opening a calendar push channel",
+                status: 404,
+            });
+        }
+        let resource_id = format!("resource-{calendar_id}");
+        state.channels.insert(
+            channel_id.to_string(),
+            FakeChannel {
+                calendar_id: calendar_id.to_string(),
+                address: address.to_string(),
+                token: token.to_string(),
+            },
+        );
+        Ok(WatchedChannel {
+            resource_id,
+            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+        })
+    }
+
+    async fn stop_channel(
+        &self,
+        channel_id: &str,
+        _resource_id: &str,
+    ) -> Result<(), CalendarError> {
+        self.state
+            .lock()
+            .expect("fake calendar mutex poisoned")
+            .channels
+            .remove(channel_id);
+        Ok(())
     }
 }
 
@@ -3990,6 +4321,29 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn matter_invitees_get_every_event_and_an_events_own_choice_wins() {
+        let [nick, waleed] = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+        let roster: BTreeMap<_, String> = [
+            (nick, "nick@example.test".into()),
+            (waleed, "waleed@example.test".into()),
+        ]
+        .into();
+        let mut policy = ProjectGuestPolicy {
+            matter_invitees: [nick].into(),
+            ..Default::default()
+        };
+        let ids = |guests: BTreeMap<uuid::Uuid, &str>| guests.into_keys().collect::<Vec<_>>();
+        assert_eq!(ids(policy.guests(Some("hearing"), &roster)), [nick]);
+        assert_eq!(ids(policy.guests(None, &roster)), [nick]);
+        // The matter's own switch still invites everyone.
+        policy.invite_participants = true;
+        assert_eq!(ids(policy.guests(None, &roster)), [nick, waleed]);
+        // An event's own choice wins over both, including leaving the invitee off.
+        policy.overrides.insert("private".into(), vec![waleed]);
+        assert_eq!(ids(policy.guests(Some("private"), &roster)), [waleed]);
+    }
+
     #[tokio::test]
     async fn a_recurring_booking_changes_only_upcoming_occurrences() {
         let server = MockServer::start().await;
@@ -4015,6 +4369,7 @@ mod tests {
         let policy = ProjectGuestPolicy {
             invite_participants: true,
             overrides: [("private-choice".into(), vec![])].into(),
+            ..Default::default()
         };
         let members = [(uuid::Uuid::nil(), "lawyer@example.test".into())].into();
         google(&server)
@@ -4339,6 +4694,90 @@ mod tests {
         assert!(!super::stored_event(&record).unwrap().can_write());
     }
 
+    #[test]
+    fn a_date_or_title_changed_in_google_is_offered_and_anything_else_is_held() {
+        let mut resource = serde_json::json!({
+            "id": "evt",
+            "etag": "one",
+            "summary": "acme: FILING – Answer due",
+            "description": "Navigator's own text",
+            "status": "confirmed",
+            "start": {"date": "2026-12-10"},
+            "end": {"date": "2026-12-11"},
+            "reminders": {"useDefault": false, "overrides": []},
+            "extendedProperties": {"private": {"navigator": "deadline"}}
+        });
+        resource["extendedProperties"]["private"][super::BASELINE] =
+            super::event_fingerprint(&resource).into();
+        resource["extendedProperties"]["private"][super::CONTENT_BASELINE] =
+            super::content_fingerprint(&resource).into();
+        let stored = super::stored_event(&resource).unwrap();
+        assert!(stored.can_write() && stored.google_edit().is_none());
+        resource["start"] = serde_json::json!({"date": "2026-12-14"});
+        resource["end"] = serde_json::json!({"date": "2026-12-15"});
+        resource["summary"] = "acme: FILING – Answer to the amended complaint".into();
+        resource["etag"] = "two".into();
+        let stored = super::stored_event(&resource).unwrap();
+        assert!(
+            !stored.can_write(),
+            "a hand edit is never overwritten before it is applied"
+        );
+        let edit = stored.google_edit().unwrap();
+        assert_eq!(
+            edit.start,
+            super::EventStart::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap())
+        );
+        assert_eq!(
+            edit.summary,
+            "acme: FILING – Answer to the amended complaint"
+        );
+        assert!(stored.taken_over().can_write());
+        resource["description"] = "A person's own note".into();
+        let stored = super::stored_event(&resource).unwrap();
+        assert!(
+            stored.google_edit().is_none() && !stored.taken_over().can_write(),
+            "other edits stay held"
+        );
+    }
+
+    #[test]
+    fn a_reminder_changed_in_google_is_read_and_keeps_the_event_writable() {
+        let mut resource = serde_json::json!({
+            "id": "evt",
+            "etag": "one",
+            "summary": "acme: Answer due",
+            "status": "confirmed",
+            "start": {"date": "2026-12-10"},
+            "end": {"date": "2026-12-11"},
+            "reminders": {"useDefault": false, "overrides": [
+                {"method": "popup", "minutes": 1440},
+                {"method": "popup", "minutes": 10080}
+            ]},
+            "extendedProperties": {"private": {"navigator": "deadline"}}
+        });
+        let legacy = super::legacy_event_fingerprint(&resource);
+        resource["extendedProperties"]["private"][super::BASELINE] = legacy.into();
+        let stored = super::stored_event(&resource).unwrap();
+        assert!(
+            stored.can_write(),
+            "a baseline stamped before reminders were left out still matches"
+        );
+        assert_eq!(stored.reminders, Some(vec![10_080, 1_440]));
+        resource["extendedProperties"]["private"][super::BASELINE] =
+            super::event_fingerprint(&resource).into();
+        resource["reminders"]["overrides"] = serde_json::json!([{"method": "email", "minutes": 300}, {"method": "popup", "minutes": 300}]);
+        let stored = super::stored_event(&resource).unwrap();
+        assert!(
+            stored.can_write(),
+            "a lawyer's reminder change is not a hand edit"
+        );
+        assert_eq!(stored.reminders, Some(vec![300]));
+        resource["reminders"] = serde_json::json!({"useDefault": true});
+        assert_eq!(super::stored_event(&resource).unwrap().reminders, None);
+        resource["summary"] = "acme: Answer due (moved)".into();
+        assert!(!super::stored_event(&resource).unwrap().can_write());
+    }
+
     async fn mock_mirror_write(
         server: &MockServer,
         calendar_id: &str,
@@ -4350,13 +4789,15 @@ mod tests {
         resource["etag"] = "written".into();
         let written = ResponseTemplate::new(200).set_body_json(&resource);
         let hash = super::event_fingerprint(&resource);
+        let content = super::content_fingerprint(&resource);
         resource["extendedProperties"]["private"][super::BASELINE] = hash.clone().into();
+        resource["extendedProperties"]["private"][super::CONTENT_BASELINE] = content.clone().into();
         resource["etag"] = "baselined".into();
         Mock::given(method("PATCH"))
             .and(path(format!("/calendars/{calendar_id}/events/{id}")))
             .and(wiremock::matchers::header("if-match", "written"))
             .and(body_json(
-                serde_json::json!({"extendedProperties":{"private":{(super::BASELINE):hash}}}),
+                serde_json::json!({"extendedProperties":{"private":{(super::BASELINE):hash,(super::CONTENT_BASELINE):content}}}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(resource))
             .expect(1)
@@ -4371,6 +4812,9 @@ mod tests {
             id: "evt_1".into(),
             private_properties: BTreeMap::new(),
             writable_etag: Some("original".into()),
+            reminders: None,
+            google_edit: None,
+            edited_etag: None,
         }
     }
 

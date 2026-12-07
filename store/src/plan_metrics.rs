@@ -429,7 +429,7 @@ async fn stage_minutes(
          FROM time_entry te \
          JOIN project p ON p.id = te.project_id \
          LEFT JOIN stage_definition sd ON sd.id = te.stage \
-         {selector} \
+         {selector} AND te.billing_status <> 'deleted' \
          GROUP BY te.stage, sd.label, sd.position \
          ORDER BY sd.position NULLS LAST, te.stage NULLS LAST"
     )))
@@ -578,6 +578,7 @@ fn economics_sql(final_select: &str) -> String {
                     SUM((te.minutes::bigint * te.rate_cents_per_hour) / 60)::bigint AS time_cost_cents \
              FROM time_entry te \
              JOIN matters m ON m.id = te.project_id \
+             WHERE te.billing_status <> 'deleted' \
              GROUP BY te.project_id \
          ), \
          fee AS ( \
@@ -658,7 +659,7 @@ pub async fn template_effect(
                     SUM(te.minutes)::bigint AS minutes \
              FROM time_entry te \
              LEFT JOIN stage_definition sd ON sd.id = te.stage \
-             WHERE te.project_id IN (SELECT id FROM matters) \
+             WHERE te.project_id IN (SELECT id FROM matters) AND te.billing_status <> 'deleted' \
              GROUP BY te.project_id, te.stage, sd.label \
          ) \
          SELECT c.code, c.plan_matter_type, sm.stage_id, sm.stage_label, \

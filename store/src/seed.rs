@@ -611,6 +611,10 @@ async fn reconcile_people(
         bootstrap_owner_email: actor.bootstrap_owner_email,
         actor_role: actor.actor_role,
         may_change_roles: actor.may_change_roles,
+        actor_person_id: actor.actor_person_id,
+        // A project-scoped seed session checks each existing person against
+        // its matter (`authorize_person_project_scope`) before updating.
+        target_on_scoped_matter: actor.project_scope.is_some(),
     };
     let records = parse_seed::<PersonRec>(yaml, SeedModel::Person, &["email"])?;
     check_seed_roles(application_store, &records).await?;
@@ -979,18 +983,84 @@ async fn require_seed_admin_project(
     actor: &ReconcileActor<'_>,
     project: &crate::projects::Project,
 ) -> anyhow::Result<()> {
-    if actor.actor_role == crate::persons::Role::Admin
-        && !crate::projects::can_administer_project(
-            application_store,
-            actor.actor_person_id,
-            actor.actor_role,
-            project,
-        )
-        .await?
+    // A machine seed session with no person behind it (a CI token bound to
+    // one matter) was already pinned to `project` by its caller. Every
+    // person must be able to act on the matter as a lawyer: the Owner, an
+    // Admin over its firm, or a Lawyer who is on it. Without this a Lawyer
+    // could add themselves to any matter by its code (security review S1).
+    if actor.actor_person_id.is_none()
+        && actor.project_scope.is_some_and(|code| code == project.code)
+    {
+        return Ok(());
+    }
+    if !crate::projects::can_access_as_lawyer(
+        application_store,
+        actor.actor_person_id,
+        actor.actor_role,
+        project.id,
+    )
+    .await?
     {
         return Err(ScopeViolation::CrossProject.into());
     }
     Ok(())
+}
+
+/// Below Admin, a person-keyed seed write must name the actor or someone on
+/// one of the actor's matters (security review S5: a Lawyer could otherwise
+/// attach an address to anyone in the deployment).
+async fn require_seed_reach_person(
+    application_store: &ApplicationStore,
+    actor: &ReconcileActor<'_>,
+    person_id: uuid::Uuid,
+) -> anyhow::Result<()> {
+    if actor.actor_role.authority_rank() >= crate::persons::Role::Admin.authority_rank() {
+        return Ok(());
+    }
+    let Some(actor_id) = actor.actor_person_id else {
+        return if actor.project_scope.is_some() {
+            Ok(())
+        } else {
+            Err(ScopeViolation::CrossProject.into())
+        };
+    };
+    if actor_id == person_id
+        || crate::people_commands::share_a_matter(application_store, actor_id, person_id)
+            .await
+            .map_err(|error| anyhow::anyhow!(error.user_message()))?
+    {
+        return Ok(());
+    }
+    Err(ScopeViolation::CrossProject.into())
+}
+
+/// Below Admin, an entity-keyed seed write must name the entity of one of
+/// the actor's own matters.
+async fn require_seed_reach_entity(
+    application_store: &ApplicationStore,
+    actor: &ReconcileActor<'_>,
+    entity_id: uuid::Uuid,
+) -> anyhow::Result<()> {
+    if actor.actor_role.authority_rank() >= crate::persons::Role::Admin.authority_rank() {
+        return Ok(());
+    }
+    let Some(actor_id) = actor.actor_person_id else {
+        return if actor.project_scope.is_some() {
+            Ok(())
+        } else {
+            Err(ScopeViolation::CrossProject.into())
+        };
+    };
+    for row in crate::projects::participations_for_person(application_store, actor_id).await? {
+        if let Some(project) =
+            crate::projects::find_by_id(application_store, row.project_id).await?
+        {
+            if project.entity_id == entity_id {
+                return Ok(());
+            }
+        }
+    }
+    Err(ScopeViolation::CrossProject.into())
 }
 
 async fn reconcile_person_project_roles(
@@ -1422,6 +1492,7 @@ async fn reconcile_addresses(
             if let Some(scope) = scope_project {
                 authorize_person_project_scope(application_store, found.id, scope).await?;
             }
+            require_seed_reach_person(application_store, actor, found.id).await?;
             new.person_id = Some(found.id);
             (
                 person.email,
@@ -1451,6 +1522,7 @@ async fn reconcile_addresses(
             if scope_project.is_some_and(|scope| scope.entity_id != found.id) {
                 return Err(anyhow::Error::new(ScopeViolation::CrossProject));
             }
+            require_seed_reach_entity(application_store, actor, found.id).await?;
             new.entity_id = Some(found.id);
             (
                 entity.name,
@@ -1782,6 +1854,7 @@ async fn seed_sample_portfolio_into(
     seed_answers(application_store, r).await?;
     seed_person_project_roles(application_store, r).await?;
     seed_project_firm_ownership(application_store).await?;
+    seed_fixture_intake_access(application_store).await?;
     let lex = ensure_lex_firm(application_store).await?;
     seed_member_roles(application_store, lex.id).await?;
     seed_sample_invoices(application_store).await?;
@@ -3512,6 +3585,33 @@ async fn seed_member_roles(
         .await?;
     }
     Ok(())
+}
+
+/// The fixture Lawyer works the sample firm's intake inbox, as a firm's intake lawyer does: unassigned conversations
+/// reach a firm's admins and principals, and any other member only with this grant (Waleed, 2026-12-05). Sample tiers
+/// only; a firm admin grants it by hand everywhere else.
+async fn seed_fixture_intake_access(application_store: &ApplicationStore) -> anyhow::Result<()> {
+    let Some(firm_id) = crate::firms::firm_id_for_brand_key(application_store, "neon").await?
+    else {
+        return Ok(());
+    };
+    let Some(lawyer) =
+        crate::persons::find_by_email_ci(application_store, "lawyer@neonlaw.com").await?
+    else {
+        return Ok(());
+    };
+    match crate::firm_membership_records::set_intake_access(
+        crate::persons::Role::Owner,
+        None,
+        firm_id,
+        lawyer.id,
+        true,
+    )
+    .await
+    {
+        Ok(()) | Err(crate::firms::FirmError::NotAMember(_, _)) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Give unowned Projects to their brand's Firm, falling back to the seeded
@@ -6959,6 +7059,90 @@ records:
         .await;
     }
 
+    fn lawyer_actor(person_id: uuid::Uuid) -> ReconcileActor<'static> {
+        ReconcileActor {
+            bootstrap_owner_email: None,
+            actor_role: Role::Lawyer,
+            may_change_roles: false,
+            project_scope: None,
+            dry_run: false,
+            actor_person_id: Some(person_id),
+        }
+    }
+
+    #[tokio::test]
+    async fn lawyer_cannot_seed_themselves_onto_a_matter_they_are_not_on() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let project = project_fixture(&application_store, "acme").await;
+            let outsider = persons::create(
+                &application_store,
+                &NewPerson::with_role("Olive Outsider", "olive@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+
+            let error = reconcile_yaml(
+                &application_store,
+                SeedModel::PersonProjectRole,
+                &person_project_role_yaml("olive@example.com", "acme"),
+                "Firm",
+                false,
+                &lawyer_actor(outsider.id),
+            )
+            .await
+            .expect_err("a lawyer off the matter cannot add anyone to it");
+            assert!(downcasts_to::<ScopeViolation>(&error, |v| matches!(
+                v,
+                ScopeViolation::CrossProject
+            )));
+            assert!(
+                projects::participation_for_person(&application_store, outsider.id, project.id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "no participation was written"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn lawyer_on_a_matter_can_seed_a_person_onto_it() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let project = project_fixture(&application_store, "acme").await;
+            let lawyer = persons::create(
+                &application_store,
+                &NewPerson::with_role("Lena Lawyer", "lena@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            projects::add_participation(&application_store, project.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            persons::create(
+                &application_store,
+                &NewPerson::new("Jane Example", "jane@example.com"),
+            )
+            .await
+            .unwrap();
+
+            let report = reconcile_yaml(
+                &application_store,
+                SeedModel::PersonProjectRole,
+                &person_project_role_yaml("jane@example.com", "acme"),
+                "Firm",
+                false,
+                &lawyer_actor(lawyer.id),
+            )
+            .await
+            .expect("a lawyer on the matter may add a person to it");
+            assert_eq!(report.created, 1);
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn person_entity_role_seed_resolves_email_and_name_lookups() {
         crate::test_support::with_postgres(async {
@@ -7099,9 +7283,11 @@ records:
             )
             .await
             .unwrap();
+            // An Admin: below Admin, editing someone off every shared matter
+            // is refused (security review S3), which is not what this pins.
             let actor = ReconcileActor {
                 bootstrap_owner_email: None,
-                actor_role: Role::Lawyer,
+                actor_role: Role::Admin,
                 may_change_roles: false,
                 project_scope: None,
                 dry_run: true,

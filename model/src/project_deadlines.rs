@@ -747,23 +747,59 @@ fn default_calendar_title(role: &str, authority_kind: &str, category: Option<Cat
     format!("{label} – {action}")
 }
 
-/// Popup lead times for a Deadline, expressed in whole days.
+/// The reminders, in minutes before, a deadline gets until a lawyer sets its own (Waleed, 2026-12-05), by the kind
+/// its color shows: hearings and trial days 1 day and 5 hours; meetings (conference, consult, call) 5 hours; the
+/// task-like kinds (internal, tickler) none; every other deadline 1 week, 4 days and 1 day before.
 #[must_use]
-pub fn reminder_days(status: &str, category: Option<Category>, lead: Option<i64>) -> Vec<i64> {
+pub const fn default_reminder_minutes(
+    category: Option<Category>,
+    authority_kind: &str,
+) -> &'static [i64] {
+    match category {
+        Some(Category::Hearing | Category::TrialDay) => &[1_440, 300],
+        Some(Category::Conference | Category::Consult | Category::Call) => &[300],
+        Some(Category::Discovery | Category::Deposition) => &[10_080, 5_760, 1_440],
+        Some(Category::Internal | Category::Tickler) => &[],
+        _ if is_internal(authority_kind) => &[],
+        _ => &[10_080, 5_760, 1_440],
+    }
+}
+
+const fn is_internal(authority_kind: &str) -> bool {
+    let bytes = authority_kind.as_bytes();
+    let want = b"internal";
+    if bytes.len() != want.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < want.len() {
+        if bytes[i] != want[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// An open deadline's default popup reminders in minutes, longest first: its kind's defaults and its explicit
+/// internal lead. A closed row reminds no one. `None` when the lead is too large to express in minutes.
+#[must_use]
+pub fn default_reminders(
+    status: &str,
+    category: Option<Category>,
+    authority_kind: &str,
+    lead_days: Option<i64>,
+) -> Option<Vec<i64>> {
     if status != "open" {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let mut days = if category == Some(Category::Court) {
-        vec![7, 3, 1]
-    } else {
-        Vec::new()
-    };
-    if let Some(lead) = lead {
-        days.push(lead);
+    let mut minutes = default_reminder_minutes(category, authority_kind).to_vec();
+    if let Some(days) = lead_days {
+        minutes.push(days.checked_mul(24 * 60)?);
     }
-    days.sort_unstable_by(|a, b| b.cmp(a));
-    days.dedup();
-    days
+    minutes.sort_unstable_by(|a, b| b.cmp(a));
+    minutes.dedup();
+    Some(minutes)
 }
 
 #[cfg(test)]

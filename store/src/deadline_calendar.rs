@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use chrono::DateTime;
 use cloud::calendar::{CalendarError, CalendarEvent, CalendarService, StoredEvent};
-use model::project_deadlines::{is_appearance, Category, SchedulingPolicy};
+use model::project_deadlines::{is_appearance, SchedulingPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -103,6 +103,9 @@ pub struct MirrorReport {
     /// Organizer records and the managed invitation counts observed on this pass.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub event_review: Vec<MirrorEventReview>,
+    /// The matter's task events, mirrored after its deadlines ([`crate::task_calendar`]).
+    #[serde(default)]
+    pub tasks: crate::task_calendar::TaskMirrorCounts,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -221,15 +224,39 @@ async fn reconcile_rows(
     dry_run: bool,
 ) -> Result<MirrorReport, MirrorError> {
     let mut report = MirrorReport::empty(MirrorOutcome::Mirrored, dry_run);
+    if !dry_run {
+        report.failures.extend(
+            project_deadlines::settle_saved_all_day(application_store, project.id)
+                .await
+                .map_err(|error| MirrorError::Db(error.to_string()))?,
+        );
+    }
     let mut rows = project_deadlines::list(application_store, project.id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
-    let stored = calendar
+    let mut stored = calendar
         .mirrored_events(calendar_id, MARKER_KEY, MARKER_VALUE)
         .await?;
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
+    // A date, time or title a lawyer changed in Google Calendar is applied to the deadline first, then the pass writes
+    // Navigator's rendering back over it (Waleed, 2026-12-05: Google edits are applied, not queued).
+    if !dry_run
+        && adopt_google_edits(
+            application_store,
+            project,
+            &rows,
+            &mut stored,
+            policy,
+            &mut report,
+        )
+        .await
+    {
+        rows = project_deadlines::list(application_store, project.id)
+            .await
+            .map_err(|error| MirrorError::Db(error.to_string()))?;
+    }
     let mut by_deadline: BTreeMap<Uuid, Vec<&StoredEvent>> = BTreeMap::new();
     for event in &stored {
         if let Some(id) = source_id(event) {
@@ -245,6 +272,34 @@ async fn reconcile_rows(
             !by_deadline.contains_key(&row.id),
         )
     });
+    let mut chosen_reminders = crate::reminders::for_project_deadlines(project.id)
+        .await
+        .map_err(|error| MirrorError::Db(error.to_string()))?;
+    // Reminders a lawyer changed in Google Calendar become the deadline's own before the pass writes anything, so
+    // Navigator never overwrites them (Waleed, 2026-12-05).
+    for row in rows
+        .iter()
+        .filter(|row| row.status == project_deadlines::STATUS_OPEN && !row.calendar_review_pending)
+    {
+        let Some([event]) = by_deadline.get(&row.id).map(Vec::as_slice) else {
+            continue;
+        };
+        let Some(google) = crate::reminders::changed_in_google(event) else {
+            continue;
+        };
+        if !dry_run {
+            if let Err(error) =
+                crate::reminders::set_for_deadline(row.id, Some(&google), None).await
+            {
+                report.failures.push(format!(
+                    "deadline {}: reminders from Google: {error}",
+                    row.id
+                ));
+                continue;
+            }
+        }
+        chosen_reminders.insert(row.id, google);
+    }
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
     let db = crate::postgres::PostgresDb::application()
@@ -254,6 +309,7 @@ async fn reconcile_rows(
         .await
         .map_err(|e| MirrorError::Db(e.to_string()))?;
     let roster = if invitations.invite_participants
+        || !invitations.matter_invitees.is_empty()
         || invitations
             .overrides
             .values()
@@ -307,15 +363,20 @@ async fn reconcile_rows(
         };
         let invitation =
             !guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests);
-        let mut event =
-            match event_with_policy(deadline, &project.code, base_url, policy, invitation) {
-                Ok(event) => event,
-                Err(error) => {
-                    live.insert(id);
-                    report.failures.push(error.to_string());
-                    continue;
-                }
-            };
+        let mut event = match event_with_policy(
+            deadline,
+            &project.code,
+            base_url,
+            policy,
+            chosen_reminders.get(&deadline.id).map(Vec::as_slice),
+        ) {
+            Ok(event) => event,
+            Err(error) => {
+                live.insert(id);
+                report.failures.push(error.to_string());
+                continue;
+            }
+        };
         if !slots.insert(slot_key(&event, deadline, &project.code)) {
             continue;
         }
@@ -396,7 +457,146 @@ async fn reconcile_rows(
             }
         });
     }
+    // Tasks share the matter's calendar: open, dated tasks as Free all-day events, the rest removed.
+    match crate::postgres::PostgresDb::application().await {
+        Ok(pg) => match crate::task_calendar::reconcile(
+            &pg,
+            calendar,
+            crate::task_calendar::TaskTarget {
+                calendar_id,
+                guests: roster.as_ref().ok().map(|roster| (&invitations, roster)),
+            },
+            project.id,
+            &project.code,
+            dry_run,
+            &mut report.failures,
+        )
+        .await
+        {
+            Ok(counts) => report.tasks = counts,
+            Err(error) => report.failures.push(format!("tasks: {error}")),
+        },
+        Err(error) => report.failures.push(format!("tasks: {error}")),
+    }
     Ok(report)
+}
+
+/// Apply each Google Calendar edit to its deadline and let the pass take its event over. Returns whether any applied.
+async fn adopt_google_edits(
+    application_store: &ApplicationStore,
+    project: &Project,
+    rows: &[Deadline],
+    stored: &mut [StoredEvent],
+    policy: SchedulingPolicy,
+    report: &mut MirrorReport,
+) -> bool {
+    let mut applied = false;
+    for event in stored.iter_mut() {
+        let Some(edit) = event.google_edit().cloned() else {
+            continue;
+        };
+        let Some(row) = source_id(event).and_then(|id| rows.iter().find(|row| row.id == id)) else {
+            continue;
+        };
+        if row.status != project_deadlines::STATUS_OPEN
+            || row.calendar_review_pending
+            || event.has_project_guests()
+        {
+            continue;
+        }
+        match apply_google_edit(application_store, project, row, &edit, policy).await {
+            Ok(()) => {
+                *event = event.taken_over();
+                applied = true;
+            }
+            Err(error) => report.failures.push(format!(
+                "deadline {}: change from Google Calendar: {error}",
+                row.id
+            )),
+        }
+    }
+    applied
+}
+
+/// Apply a date, time or title changed in Google Calendar. A timed event keeps the offset between its start and the
+/// deadline's own time (a hearing's travel buffer); a hearing moved to another day keeps its time of day.
+async fn apply_google_edit(
+    application_store: &ApplicationStore,
+    project: &Project,
+    row: &Deadline,
+    edit: &cloud::calendar::GoogleEdit,
+    policy: SchedulingPolicy,
+) -> Result<(), String> {
+    use chrono::TimeZone as _;
+    use cloud::calendar::{EventStart, EventTiming};
+    use project_deadlines::{DeadlineIdentity, DeadlinePatch};
+
+    let rendered =
+        event_with_policy(row, &project.code, None, policy, None).map_err(|e| e.to_string())?;
+    let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(|e| e.to_string())?;
+    let category = row.category.as_deref().and_then(|value| value.parse().ok());
+    let mut patch = DeadlinePatch::default();
+    if edit.summary.trim() != rendered.summary.trim() {
+        let prefix = format!("{}:", project.code);
+        let title = edit.summary.trim();
+        let title = title.strip_prefix(&prefix).unwrap_or(title).trim();
+        let title = title.strip_suffix(" (complete)").unwrap_or(title).trim();
+        if !title.is_empty() && Some(title) != row.title.as_deref() {
+            patch.title = Some(Some(title.to_string()));
+        }
+    }
+    let due = match &edit.start {
+        EventStart::Date(day) if rendered.timing != EventTiming::AllDay(*day) => {
+            if is_appearance(&row.calendar_role, category) {
+                let zone = projects::calendar_timezone(application_store, project)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let time = due_at.with_timezone(&zone).time();
+                let at = zone
+                    .from_local_datetime(&day.and_time(time))
+                    .earliest()
+                    .ok_or("that time does not exist on the new day")?;
+                Some((Some(at.to_rfc3339()), None))
+            } else {
+                Some((
+                    None,
+                    Some(model::project_deadlines::DueOnInput {
+                        date: *day,
+                        timezone: row.due_on.as_ref().map(|on| on.timezone),
+                        cutoff: row.due_on.as_ref().and_then(|on| on.cutoff),
+                    }),
+                ))
+            }
+        }
+        EventStart::Time(start) if *start != rendered.start => Some((
+            Some((*start + (due_at - rendered.start)).to_rfc3339()),
+            None,
+        )),
+        _ => None,
+    };
+    if let Some((at, on)) = due {
+        let (at, on) = project_deadlines::resolve_due(
+            application_store,
+            project.id,
+            DeadlineIdentity::Id(row.id),
+            at.as_deref(),
+            on,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        patch.due_at = Some(at);
+        patch.due_on = on;
+    }
+    if patch.title.is_none() && patch.due_at.is_none() {
+        return Ok(());
+    }
+    project_deadlines::update_by_lawyer(application_store, project.id, row.id, &patch)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
+        tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
+    }
+    Ok(())
 }
 
 fn source_id(event: &StoredEvent) -> Option<Uuid> {
@@ -538,11 +738,20 @@ async fn plan_rows(
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
     rows.sort_by_key(|row| row.status != project_deadlines::STATUS_OPEN);
+    let chosen_reminders = crate::reminders::for_project_deadlines(project.id)
+        .await
+        .map_err(|error| MirrorError::Db(error.to_string()))?;
     let mut slots = BTreeSet::new();
     for deadline in rows.iter().filter(|row| {
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
     }) {
-        match event_with_policy(deadline, &project.code, base_url, policy, false) {
+        match event_with_policy(
+            deadline,
+            &project.code,
+            base_url,
+            policy,
+            chosen_reminders.get(&deadline.id).map(Vec::as_slice),
+        ) {
             Ok(event) if slots.insert(slot_key(&event, deadline, &project.code)) => {
                 report.upserted.push(deadline.id);
             }
@@ -617,6 +826,7 @@ impl MirrorReport {
             in_sync: 0,
             failures: Vec::new(),
             event_review: Vec::new(),
+            tasks: crate::task_calendar::TaskMirrorCounts::default(),
         }
     }
 }
@@ -644,18 +854,113 @@ pub fn report_line(report: &MirrorReport) -> String {
     line
 }
 
-/// The fixed category-to-Google-Calendar-color map. Every matter calendar
-/// renders the same category in the same color; a row without a category
-/// (or with an unknown one) leaves the calendar's default color.
-#[must_use]
-pub fn category_color(category: Option<&str>) -> Option<&'static str> {
-    match category {
-        Some("court") => Some("11"),                   // Tomato.
-        Some("hearing" | "trial_day") => Some("3"),    // Grape.
-        Some("discovery" | "deposition") => Some("5"), // Banana.
-        Some("internal" | "tickler") => Some("8"),     // Graphite.
-        _ => None,
+/// The six kinds of item the firm colors, the same on Google Calendar and in the portal (Waleed, 2026-12-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    /// A deadline to file or serve something, set by a court rule: Tomato (red).
+    Filing,
+    /// Any other court deadline: a court-ordered date, a statute of limitations: Tangerine (orange).
+    CourtDate,
+    /// A hearing or a trial day: Grape (purple).
+    Hearing,
+    /// Discovery and depositions: Basil (dark green).
+    Discovery,
+    /// A meeting, call, consult or conference: Peacock (blue).
+    Meeting,
+    /// A task: Graphite (gray).
+    Task,
+}
+
+impl ItemKind {
+    /// Every kind, in the order the calendar's filters list them.
+    pub const ALL: [Self; 6] = [
+        Self::Filing,
+        Self::CourtDate,
+        Self::Hearing,
+        Self::Discovery,
+        Self::Meeting,
+        Self::Task,
+    ];
+
+    /// The kind a deadline's category and authority give it. A court deadline is a filing deadline when a court rule
+    /// sets it, and another court deadline when an order, a statute, case law or a contract does. The task-like
+    /// categories ("internal", "tickler") are tasks.
+    #[must_use]
+    pub fn of_deadline(category: Option<&str>, authority_kind: &str) -> Self {
+        match category {
+            Some("hearing" | "trial_day") => Self::Hearing,
+            Some("discovery" | "deposition") => Self::Discovery,
+            Some("conference" | "consult" | "call") => Self::Meeting,
+            Some("internal" | "tickler") => Self::Task,
+            _ if authority_kind == "internal" => Self::Task,
+            _ if authority_kind == "court_rule" => Self::Filing,
+            _ => Self::CourtDate,
+        }
     }
+
+    /// The Google Calendar event color id.
+    #[must_use]
+    pub const fn google_color(self) -> &'static str {
+        match self {
+            Self::Filing => "11",    // Tomato.
+            Self::CourtDate => "6",  // Tangerine.
+            Self::Hearing => "3",    // Grape.
+            Self::Discovery => "10", // Basil.
+            Self::Meeting => "7",    // Peacock.
+            Self::Task => "8",       // Graphite.
+        }
+    }
+
+    /// The reminders, in minutes before, an item of this kind gets until a lawyer sets its own
+    /// ([`model::project_deadlines::default_reminder_minutes`]); a task has none.
+    #[must_use]
+    pub const fn default_reminders(self) -> &'static [i64] {
+        match self {
+            Self::Filing | Self::CourtDate | Self::Discovery => &[10_080, 5_760, 1_440],
+            Self::Hearing => &[1_440, 300],
+            Self::Meeting => &[300],
+            Self::Task => &[],
+        }
+    }
+
+    /// The short name the portal's styles and filters use.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Filing => "filing",
+            Self::CourtDate => "court",
+            Self::Hearing => "hearing",
+            Self::Discovery => "discovery",
+            Self::Meeting => "meeting",
+            Self::Task => "task",
+        }
+    }
+
+    /// The kind a slug names, if any.
+    #[must_use]
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.slug() == slug)
+    }
+
+    /// The plural label on the calendar's filter chips.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Filing => "Filing deadlines",
+            Self::CourtDate => "Court deadlines",
+            Self::Hearing => "Hearings",
+            Self::Discovery => "Discovery",
+            Self::Meeting => "Meetings",
+            Self::Task => "Tasks",
+        }
+    }
+}
+
+/// The Google Calendar color for a deadline: every matter calendar renders the same kind in the same color, the one
+/// the portal uses (see [`ItemKind`]).
+#[must_use]
+pub fn category_color(category: Option<&str>, authority_kind: &str) -> &'static str {
+    ItemKind::of_deadline(category, authority_kind).google_color()
 }
 
 /// The event a Deadline renders to, on the ICS feed's field basis.
@@ -672,7 +977,7 @@ pub fn deadline_event(
         project_code,
         base_url,
         SchedulingPolicy::default(),
-        false,
+        None,
     )
 }
 
@@ -681,7 +986,7 @@ fn event_with_policy(
     project_code: &str,
     base_url: Option<&str>,
     policy: SchedulingPolicy,
-    invitation: bool,
+    chosen: Option<&[i64]>,
 ) -> Result<CalendarEvent, MirrorError> {
     let start = DateTime::parse_from_rfc3339(deadline.due_at.trim()).map_err(|error| {
         MirrorError::InvalidDeadline(deadline.id, format!("unreadable due_at: {error}"))
@@ -697,14 +1002,12 @@ fn event_with_policy(
     let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
         .flatten();
-    let (summary, mut description) = if invitation {
-        invitation_text(deadline, project_code, base_url, category, appearance)
-    } else {
-        (
-            event_summary(deadline, project_code),
-            event_description(deadline, project_code, base_url),
-        )
-    };
+    // Every guest is a firm member working the matter, so an invitation carries the full event (Waleed,
+    // 2026-12-06): the hearing's name, notes and courtroom, not a redacted stand-in.
+    let (summary, mut description) = (
+        event_summary(deadline, project_code),
+        event_description(deadline, project_code, base_url),
+    );
     if let Some((from, until)) = window {
         push_line(
             &mut description,
@@ -716,7 +1019,7 @@ fn event_with_policy(
             ),
         );
     }
-    let mut reminders = reminder_minutes(deadline)?;
+    let mut reminders = reminder_minutes(deadline, chosen)?;
     if let Some(target) = submit_by {
         push_line(
             &mut description,
@@ -729,15 +1032,13 @@ fn event_with_policy(
     Ok(CalendarEvent {
         summary,
         description: Some(description),
-        location: if invitation {
-            None
-        } else {
-            deadline
-                .hearing
-                .as_ref()
-                .and_then(|hearing| hearing.location.clone())
-        },
-        color_id: category_color(deadline.category.as_deref()).map(str::to_string),
+        location: deadline
+            .hearing
+            .as_ref()
+            .and_then(|hearing| hearing.location.clone()),
+        color_id: Some(
+            category_color(deadline.category.as_deref(), &deadline.authority_kind).to_string(),
+        ),
         start: window.map_or(start, |(from, _)| from),
         timing: if let Some((from, until)) = window {
             cloud::calendar::EventTiming::Hearing(
@@ -754,61 +1055,20 @@ fn event_with_policy(
         },
         sequence: event_sequence(deadline)?,
         cancelled: deadline.status == project_deadlines::STATUS_CANCELLED,
-        reminder_minutes: reminders,
+        reminder_minutes: reminders.clone(),
         private_properties: BTreeMap::from([
             (MARKER_KEY.to_string(), MARKER_VALUE.to_string()),
             (DEADLINE_ID_KEY.to_string(), deadline.id.to_string()),
             (
                 BODY_SHA_KEY.to_string(),
-                body_sha_with_policy(deadline, project_code, base_url, policy),
+                body_sha_with_policy(deadline, project_code, base_url, policy, chosen),
+            ),
+            (
+                crate::reminders::EVENT_KEY.to_string(),
+                crate::reminders::recorded(&reminders),
             ),
         ]),
     })
-}
-
-fn invitation_text(
-    deadline: &Deadline,
-    project_code: &str,
-    base_url: Option<&str>,
-    category: Option<Category>,
-    appearance: bool,
-) -> (String, String) {
-    let kind = invitation_title(category, appearance);
-    let summary = model::project_deadlines::calendar_summary(
-        project_code,
-        kind,
-        &deadline.calendar_role,
-        "",
-        category,
-        &deadline.status,
-    );
-    let description = event_details(deadline, project_code, base_url, |details| {
-        model::project_deadlines::EventDetails {
-            title: Some(kind),
-            authority: "",
-            notes: None,
-            source_document: None,
-            ..*details
-        }
-        .description()
-    });
-    (summary, description)
-}
-
-fn invitation_title(category: Option<Category>, appearance: bool) -> &'static str {
-    match category {
-        Some(Category::TrialDay) => "Trial day",
-        Some(Category::Deposition) => "Deposition",
-        Some(Category::Conference) => "Conference",
-        Some(Category::Consult) => "Consultation",
-        Some(Category::Call) => "Call",
-        _ if appearance => "Hearing",
-        Some(Category::Court) => "Court deadline",
-        Some(Category::Discovery) => "Discovery deadline",
-        Some(Category::Internal) => "Internal deadline",
-        Some(Category::Tickler) => "Tickler",
-        _ => "Deadline",
-    }
 }
 
 /// The summary the ICS feed renders: the title, or the fallback by calendar
@@ -901,23 +1161,30 @@ fn event_sequence(deadline: &Deadline) -> Result<i32, MirrorError> {
     })
 }
 
-/// Court popup reminders and an open Deadline’s explicit internal lead.
-fn reminder_minutes(deadline: &Deadline) -> Result<Vec<i64>, MirrorError> {
-    model::project_deadlines::reminder_days(
+/// An open Deadline's popup reminders: the ones a lawyer chose, exactly; otherwise its kind's defaults with its
+/// explicit internal lead. A completed or cancelled Deadline reminds no one.
+fn reminder_minutes(deadline: &Deadline, chosen: Option<&[i64]>) -> Result<Vec<i64>, MirrorError> {
+    if deadline.status != project_deadlines::STATUS_OPEN {
+        return Ok(Vec::new());
+    }
+    if let Some(chosen) = chosen {
+        return Ok(chosen.to_vec());
+    }
+    model::project_deadlines::default_reminders(
         &deadline.status,
         deadline.category.as_deref().and_then(|s| s.parse().ok()),
+        &deadline.authority_kind,
         deadline.internal_lead_days,
     )
-    .into_iter()
-    .map(|days| {
-        days.checked_mul(24 * 60).ok_or_else(|| {
-            MirrorError::InvalidDeadline(
-                deadline.id,
-                format!("internal_lead_days {days} is too large for a reminder"),
-            )
-        })
+    .ok_or_else(|| {
+        MirrorError::InvalidDeadline(
+            deadline.id,
+            format!(
+                "internal_lead_days {} is too large for a reminder",
+                deadline.internal_lead_days.unwrap_or_default()
+            ),
+        )
     })
-    .collect()
 }
 
 /// The sha256 over the row content an event renders, hex-encoded. The
@@ -930,6 +1197,7 @@ pub fn body_sha(deadline: &Deadline, project_code: &str, base_url: Option<&str>)
         project_code,
         base_url,
         SchedulingPolicy::default(),
+        None,
     )
 }
 
@@ -938,6 +1206,7 @@ fn body_sha_with_policy(
     project_code: &str,
     base_url: Option<&str>,
     policy: SchedulingPolicy,
+    chosen: Option<&[i64]>,
 ) -> String {
     let mut payload = serde_json::json!({
         "title": deadline.title,
@@ -967,6 +1236,14 @@ fn body_sha_with_policy(
     if deadline.status == project_deadlines::STATUS_OPEN {
         payload["deadline_buffer_minutes"] = serde_json::json!(policy);
     }
+    // The kind's color (2026-12-05 scheme): recoloring rewrites each event once, so Google matches the portal.
+    payload["color"] = serde_json::json!(category_color(
+        deadline.category.as_deref(),
+        &deadline.authority_kind
+    ));
+    // The reminders the event carries (2026-12-05: per-kind defaults, or the lawyer's own), so a change rewrites it.
+    payload["reminders"] =
+        serde_json::json!(reminder_minutes(deadline, chosen).unwrap_or_default());
     let digest = Sha256::digest(payload.to_string().as_bytes());
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in &digest {
@@ -979,7 +1256,7 @@ fn body_sha_with_policy(
 mod tests {
     use super::{
         body_sha, category_color, deadline_event, event_sequence, event_summary, reconcile,
-        report_line, BODY_SHA_KEY, DEADLINE_ID_KEY, MARKER_KEY, MARKER_VALUE,
+        report_line, ItemKind, BODY_SHA_KEY, DEADLINE_ID_KEY, MARKER_KEY, MARKER_VALUE,
     };
     use crate::application_store::ApplicationStore;
     use crate::project_deadlines::{self, NewDeadline};
@@ -1112,7 +1389,8 @@ mod tests {
             ).await.unwrap();
             let all_day_entry = events.iter().find(|event| event.id == all_day_event.id).unwrap();
             assert_eq!(all_day_entry.transparency.as_deref(), Some("transparent"));
-            assert!(all_day_entry.summary.as_deref().unwrap().contains("Court deadline"));
+            // Guests are firm members on the matter, so the invitation carries the deadline's own title.
+            assert!(all_day_entry.summary.as_deref().unwrap().contains("Answering brief due"));
             assert!(guests(&saved(&second_id, other_row.id)).is_empty());
             assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
 
@@ -1193,6 +1471,234 @@ mod tests {
     }
 
     /// A court date published before the review gate was introduced.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_person_who_wants_every_matter_event_gets_calls_deadlines_and_tasks_in_full() {
+        use crate::firms::{self, FirmMembership, NewPersonFirmRole};
+        use crate::participation::{add_participant, AddParticipantCommand, DriActor, DriRequest};
+        use crate::persons::{self, NewPerson, Role};
+
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (project_id, firm_id) = crate::test_support::seed_calendar_project().await;
+            firms::set_calendar_owner(
+                &db,
+                Role::Owner,
+                None,
+                firm_id,
+                cloud::calendar::FAKE_CALENDAR_OWNER,
+            )
+            .await
+            .unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let mut people = std::collections::BTreeMap::new();
+            for name in ["wants", "declines"] {
+                let person = persons::create(
+                    &db,
+                    &NewPerson::with_role(name, format!("{name}@calendar.test"), Role::Lawyer),
+                )
+                .await
+                .unwrap();
+                persons::set_email_confirmed(&db, person.id, true)
+                    .await
+                    .unwrap();
+                firms::add_membership(
+                    &db,
+                    &NewPersonFirmRole {
+                        person_id: person.id,
+                        firm_id,
+                        membership: FirmMembership::Lawyer,
+                        is_dri: false,
+                    },
+                )
+                .await
+                .unwrap();
+                add_participant(
+                    &db,
+                    &AddParticipantCommand {
+                        project_id,
+                        person_id: person.id,
+                        dri: DriRequest::Unchanged,
+                        actor: DriActor::System,
+                    },
+                )
+                .await
+                .unwrap();
+                people.insert(name, person.id);
+            }
+            super::project_calendar::set_matter_invites(&pg, people["wants"], true)
+                .await
+                .unwrap();
+            assert!(
+                super::project_calendar::matter_invites(&pg, people["wants"])
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !super::project_calendar::matter_invites(&pg, people["declines"])
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                super::project_calendar::open_calendar_matters(&pg, people["wants"])
+                    .await
+                    .unwrap(),
+                Vec::<Uuid>::new(),
+                "no calendar recorded yet"
+            );
+
+            let call = project_deadlines::create(
+                &db,
+                &NewDeadline {
+                    due_at: "2099-11-02T17:00:00-08:00".into(),
+                    title: Some("Status call".into()),
+                    category: Some("call".into()),
+                    ..internal_task(project_id)
+                },
+            )
+            .await
+            .unwrap();
+            assert!(call.due_on.is_none(), "a call keeps its time");
+            let civil_date = model::project_deadlines::DueOn {
+                date: "2099-11-03".parse().unwrap(),
+                timezone: chrono_tz::UTC,
+                cutoff: None,
+            };
+            let all_day = previously_published(
+                &db,
+                &NewDeadline {
+                    due_at: civil_date.instant().unwrap().to_rfc3339(),
+                    due_on: Some(civil_date),
+                    ..sample(project_id)
+                },
+            )
+            .await;
+            assert!(all_day.due_on.is_some());
+            let task = crate::tasks::create(
+                &pg,
+                project_id,
+                people["declines"],
+                &crate::tasks::NewProjectTask {
+                    title: "Draft the reply outline".into(),
+                    body: None,
+                    assignee_id: None,
+                    due_on: "2099-11-04".parse().ok(),
+                },
+            )
+            .await
+            .unwrap();
+
+            let calendar = FakeCalendar::default();
+            super::project_calendar::ensure(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            let calendar_id = super::find_project(&db, project_id)
+                .await
+                .unwrap()
+                .calendar_id
+                .unwrap();
+            assert_eq!(
+                super::project_calendar::open_calendar_matters(&pg, people["wants"])
+                    .await
+                    .unwrap(),
+                [project_id]
+            );
+            let report = reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(report.upserted.len(), 2, "{report:?}");
+            assert_eq!(report.tasks.upserted, 1, "{report:?}");
+            let event = |key: &str, id: Uuid| {
+                calendar
+                    .events(&calendar_id)
+                    .into_iter()
+                    .find(|event| event.private_properties.get(key) == Some(&id.to_string()))
+                    .unwrap()
+            };
+            let guests = |key: &str, id: Uuid| {
+                event(key, id)
+                    .private_properties
+                    .into_iter()
+                    .filter(|(key, _)| key.starts_with("nv_invited_"))
+                    .map(|(_, email)| email)
+                    .collect::<Vec<_>>()
+            };
+            let task_key = crate::task_calendar::TASK_ID_KEY;
+            for (key, id) in [
+                (DEADLINE_ID_KEY, call.id),
+                (DEADLINE_ID_KEY, all_day.id),
+                (task_key, task.id),
+            ] {
+                assert_eq!(guests(key, id), ["wants@calendar.test"], "{key} {id}");
+            }
+            // An invited event carries the full details, not a redacted stand-in.
+            let rendered = calendar
+                .events_in_window(
+                    &calendar_id,
+                    DateTime::parse_from_rfc3339("2099-11-02T00:00:00Z").unwrap(),
+                    DateTime::parse_from_rfc3339("2099-11-04T00:00:00Z").unwrap(),
+                )
+                .await
+                .unwrap();
+            let call_event = rendered
+                .iter()
+                .find(|entry| entry.id == event(DEADLINE_ID_KEY, call.id).id)
+                .unwrap();
+            assert!(
+                call_event
+                    .summary
+                    .as_deref()
+                    .unwrap()
+                    .contains("Status call"),
+                "{call_event:?}"
+            );
+            // A second pass changes nothing.
+            let again = reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (again.upserted.len(), again.tasks.upserted),
+                (0, 0),
+                "{again:?}"
+            );
+
+            // Turning it off takes them off the next pass.
+            super::project_calendar::set_matter_invites(&pg, people["wants"], false)
+                .await
+                .unwrap();
+            reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            for (key, id) in [
+                (DEADLINE_ID_KEY, call.id),
+                (DEADLINE_ID_KEY, all_day.id),
+                (task_key, task.id),
+            ] {
+                assert!(guests(key, id).is_empty(), "{key} {id}");
+            }
+        })
+        .await;
+    }
+
     async fn previously_published(
         db: &ApplicationStore,
         input: &NewDeadline,
@@ -1307,13 +1813,23 @@ mod tests {
     }
 
     #[test]
-    fn each_category_has_its_fixed_color_and_nothing_else_does() {
-        assert_eq!(category_color(Some("court")), Some("11"));
-        assert_eq!(category_color(Some("hearing")), Some("3"));
-        assert_eq!(category_color(Some("discovery")), Some("5"));
-        assert_eq!(category_color(Some("internal")), Some("8"));
-        assert_eq!(category_color(None), None);
-        assert_eq!(category_color(Some("filing")), None);
+    fn each_kind_has_its_fixed_color() {
+        assert_eq!(category_color(Some("court"), "court_rule"), "11");
+        assert_eq!(category_color(Some("court"), "court_order"), "6");
+        assert_eq!(category_color(Some("court"), "statute"), "6");
+        assert_eq!(category_color(Some("hearing"), "court_order"), "3");
+        assert_eq!(category_color(Some("trial_day"), "court_order"), "3");
+        assert_eq!(category_color(Some("discovery"), "court_rule"), "10");
+        assert_eq!(category_color(Some("deposition"), "court_rule"), "10");
+        assert_eq!(category_color(Some("call"), "internal"), "7");
+        assert_eq!(category_color(Some("consult"), "contract"), "7");
+        assert_eq!(category_color(Some("internal"), "internal"), "8");
+        assert_eq!(category_color(Some("tickler"), "internal"), "8");
+        assert_eq!(category_color(None, "court_rule"), "11");
+        assert_eq!(category_color(None, "internal"), "8");
+        for kind in ItemKind::ALL {
+            assert_eq!(ItemKind::from_slug(kind.slug()), Some(kind));
+        }
     }
 
     #[tokio::test]
@@ -1323,10 +1839,10 @@ mod tests {
                 .await
                 .unwrap();
             let event = deadline_event(&created, "mirror-code", None).unwrap();
-            assert_eq!(event.color_id.as_deref(), Some("11"));
+            // A court-ordered date: Tangerine.
+            assert_eq!(event.color_id.as_deref(), Some("6"));
 
-            // A row whose category is cleared mirrors without a color, leaving
-            // the calendar's default.
+            // A row whose category is cleared still takes its kind from its authority.
             let cleared = project_deadlines::update(
                 db,
                 project_id,
@@ -1339,7 +1855,198 @@ mod tests {
             .await
             .unwrap();
             let event = deadline_event(&cleared, "mirror-code", None).unwrap();
-            assert_eq!(event.color_id, None);
+            assert_eq!(event.color_id.as_deref(), Some("6"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_date_and_title_changed_in_google_are_applied_to_the_deadline() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            assert!(deadline.due_on.is_some(), "a new deadline is all day");
+            let calendar = FakeCalendar::default();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let project = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let calendar_id = project.calendar_id.clone().unwrap();
+            let event = calendar.events(&calendar_id).remove(0);
+            let moved = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+            calendar.edit_event(
+                &calendar_id,
+                &event.id,
+                cloud::calendar::EventStart::Date(moved),
+                Some(&format!("{}: Opening brief due", project.code)),
+            );
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(
+                report.upserted,
+                vec![deadline.id],
+                "Navigator writes its rendering back"
+            );
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.due_on.as_ref().map(|on| on.date), Some(moved));
+            assert_eq!(
+                row.due_on.as_ref().and_then(|on| on.cutoff),
+                deadline.due_on.as_ref().and_then(|on| on.cutoff)
+            );
+            assert_eq!(row.title.as_deref(), Some("Opening brief due"));
+            let history = project_deadlines::history(db, deadline.id).await.unwrap();
+            assert_eq!(
+                history.last().and_then(|e| e.source.as_deref()),
+                Some("google"),
+                "{history:?}"
+            );
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event.can_write() && event.google_edit().is_none());
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(
+                again.upserted.is_empty() && again.failures.is_empty(),
+                "{again:?}"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_deadline_saved_before_all_day_dates_becomes_all_day_on_the_next_pass() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let hearing = previously_published(
+                db,
+                &NewDeadline {
+                    title: Some("Status hearing".into()),
+                    category: Some("hearing".into()),
+                    calendar_role: "hearing".into(),
+                    due_at: "2026-11-03T09:00:00-08:00".into(),
+                    ..sample(project_id)
+                },
+            )
+            .await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            // As saved before all-day dates: an instant with no civil date, and no recorded history.
+            sqlx::query("UPDATE project_deadlines SET due_on=NULL WHERE project_id=$1")
+                .bind(project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let timed = previously_published(
+                db,
+                &NewDeadline {
+                    title: Some("Call opposing counsel".into()),
+                    ..internal_task(project_id)
+                },
+            )
+            .await;
+            sqlx::query(
+                "DELETE FROM project_deadline_events WHERE deadline_id IN \
+                 (SELECT id FROM project_deadlines WHERE project_id=$1 AND id<>$2)",
+            )
+            .bind(project_id)
+            .bind(timed.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            // A lawyer sets this one at a time; it has history, so it stays timed.
+            sqlx::query("UPDATE project_deadlines SET due_on=NULL WHERE id=$1")
+                .bind(timed.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let calendar = FakeCalendar::default();
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                row.due_on.as_ref().map(|on| on.date.to_string()).as_deref(),
+                Some("2026-11-02")
+            );
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(&row.due_at).unwrap(),
+                chrono::DateTime::parse_from_rfc3339(&deadline.due_at).unwrap(),
+                "the instant is unchanged"
+            );
+            let hearing = project_deadlines::find(db, project_id, hearing.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(hearing.due_on.is_none(), "an appearance keeps its time");
+            let timed = project_deadlines::find(db, project_id, timed.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                timed.due_on.is_none(),
+                "a deadline a lawyer set at a time stays timed"
+            );
+            // A second pass has nothing left to settle.
+            assert!(project_deadlines::settle_saved_all_day(db, project_id)
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reminders_changed_in_google_become_the_deadlines_own() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let calendar_id = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .calendar_id
+                .unwrap();
+            let event = calendar.events(&calendar_id).remove(0);
+            let written = event.reminders.clone().unwrap();
+            assert_eq!(
+                event.private_properties.get(crate::reminders::EVENT_KEY),
+                Some(&crate::reminders::recorded(&written))
+            );
+            // A lawyer changes the reminders in Google Calendar: one day and two hours before.
+            calendar.set_event_reminders(&calendar_id, &event.id, vec![120, 1_440]);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(
+                crate::reminders::for_deadline(deadline.id).await.unwrap(),
+                Some(vec![1_440, 120])
+            );
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event.can_write());
+            assert_eq!(event.reminders, Some(vec![1_440, 120]));
+            assert_eq!(
+                event.private_properties.get(crate::reminders::EVENT_KEY),
+                Some(&"1440,120".to_string())
+            );
+            // The next pass leaves the event alone.
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.upserted.is_empty() && report.failures.is_empty());
         })
         .await;
     }
@@ -1960,7 +2667,8 @@ mod tests {
                 event.timing,
                 cloud::calendar::EventTiming::AllDay(_)
             ));
-            assert_eq!(event.reminder_minutes, vec![10080, 4320, 1440]);
+            // A filing deadline's defaults: 1 week, 4 days and 1 day before.
+            assert_eq!(event.reminder_minutes, vec![10080, 5760, 1440]);
             let description = event.description.as_deref().unwrap();
             let (details, target) = description.rsplit_once("\nSubmit by ").unwrap();
             assert!(
@@ -2213,15 +2921,41 @@ mod tests {
         );
     }
 
-    /// The sequence an open deadline carries is its internal lead days as a
-    /// popup; a closed or cancelled row stays silent, and an oversized lead
-    /// fails the mirror rather than overflowing.
+    /// An open deadline carries its kind's default reminders plus its internal lead days as a popup; a closed or
+    /// cancelled row stays silent, and an oversized lead fails the mirror rather than overflowing. Reminders a
+    /// lawyer chose replace the defaults exactly and change the event's fingerprint.
     #[test]
     fn reminder_minutes_follow_the_rows_status_and_limits() {
         let mut row = stored(sample(Uuid::now_v7()));
         row.internal_lead_days = Some(3);
         let event = super::deadline_event(&row, "ACME", None).unwrap();
-        assert_eq!(event.reminder_minutes, vec![10080, 4320, 1440, 15]);
+        assert_eq!(event.reminder_minutes, vec![10080, 5760, 4320, 1440, 15]);
+        let chosen = super::event_with_policy(
+            &row,
+            "ACME",
+            None,
+            model::project_deadlines::SchedulingPolicy::default(),
+            Some(&[1440]),
+        )
+        .unwrap();
+        assert_eq!(chosen.reminder_minutes, vec![1440, 15]);
+        assert_ne!(
+            chosen.private_properties[super::BODY_SHA_KEY],
+            event.private_properties[super::BODY_SHA_KEY]
+        );
+        // Every category's default is its kind's, so the portal, Google and the ICS export agree.
+        for category in model::project_deadlines::CATEGORIES {
+            for authority in ["court_rule", "court_order", "internal"] {
+                assert_eq!(
+                    model::project_deadlines::default_reminder_minutes(
+                        category.parse().ok(),
+                        authority
+                    ),
+                    super::ItemKind::of_deadline(Some(category), authority).default_reminders(),
+                    "{category} {authority}"
+                );
+            }
+        }
 
         row.status = project_deadlines::STATUS_COMPLETE.into();
         assert_eq!(

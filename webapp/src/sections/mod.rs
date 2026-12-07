@@ -562,7 +562,7 @@ list_section!(
 pub(crate) fn ProjectCostsSection(view: ProjectCostsView) -> Element {
     rsx! {
         section { class: "matter-section", "data-section": "project_costs",
-            h2 { "Project costs" }
+            h2 { "Matter costs" }
             if view.unavailable { p { class: "matter-section__empty", "Project costs are temporarily unavailable." } }
             else if view.rows.is_empty() { p { class: "matter-section__empty", "No receipt-backed costs are recorded." } }
             else {

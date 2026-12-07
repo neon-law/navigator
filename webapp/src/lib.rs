@@ -100,6 +100,7 @@ pub mod html_escape;
 pub mod inbox;
 pub mod inbox_triage;
 pub mod intake_review;
+pub mod item_drawer;
 pub mod keyboard;
 pub mod lawyer_dashboard;
 pub mod lawyer_project_communications;
@@ -117,6 +118,7 @@ pub mod marketing_page;
 pub mod matter_directory;
 pub mod matter_redesign;
 pub mod matter_surface;
+pub mod notation_show;
 pub mod notations_about;
 // The Same Day Legal subscription shell. `same-day-mobile/` launches it natively;
 // it lives here so the workspace suite renders and tests it.

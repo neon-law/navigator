@@ -988,6 +988,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::time_tracking_api::write_off),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/time-entries/{entry_id}/delete",
+            post(crate::time_tracking_api::delete),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/timer",
             get(crate::time_tracking_api::running_timer),
@@ -1734,6 +1739,13 @@ pub fn routes() -> Router<ApiState> {
         .fold(Router::new(), |router, (path, method_router)| {
             router.route(path, method_router)
         })
+        // The deadline and task drawer: an HTML fragment and its two forms, behind the same layers as the API.
+        .merge(crate::item_drawer::routes())
+        .route(
+            crate::calendar_invite_preference::PATH,
+            axum::routing::post(crate::calendar_invite_preference::save),
+        )
+        .merge(crate::calendar_items::routes())
 }
 
 /// The API-documentation surfaces — the Swagger UI shell at the
@@ -1992,6 +2004,8 @@ async fn update_person(
         bootstrap_owner_email: state.bootstrap_owner_email.as_deref(),
         actor_role: session.role,
         may_change_roles: may_change_roles(&session),
+        actor_person_id: session.person_id,
+        target_on_scoped_matter: false,
     };
     match crate::people_commands::update_person(&state.application_store, id, &input, &ctx).await {
         Ok(updated) => Json(updated).into_response(),
@@ -4809,12 +4823,36 @@ async fn list_review_documents_door(
 /// (lawyer tier; the firm's review queue).
 async fn list_expunge_requests_door(
     State(state): State<ApiState>,
-    _lawyer: LawyerSession,
+    lawyer: LawyerSession,
 ) -> Result<Response, ApiError> {
-    let requests = store::expunge_requests::list_pending(&state.application_store)
+    let pending = store::expunge_requests::list_pending(&state.application_store)
         .await
         .map_err(|e| ApiError::Db(e.to_string()))?;
+    // Security review S6: only requests on matters the caller may act on.
+    let mut requests = Vec::with_capacity(pending.len());
+    for request in pending {
+        if lawyer_may_act_on(&state, &lawyer.0, request.project_id).await? {
+            requests.push(request);
+        }
+    }
     Ok((StatusCode::OK, Json(requests)).into_response())
+}
+
+/// Whether the caller may act on this matter as a lawyer: the Owner, an
+/// Admin over its firm, or a Lawyer who is on it.
+async fn lawyer_may_act_on(
+    state: &ApiState,
+    session: &SessionData,
+    project_id: Uuid,
+) -> Result<bool, ApiError> {
+    store::projects::can_access_as_lawyer(
+        &state.application_store,
+        session.person_id,
+        session.role,
+        project_id,
+    )
+    .await
+    .map_err(|e| ApiError::Db(e.to_string()))
 }
 
 /// `POST /app/api/entities` — the Entity create command. Lawyer-tier only, like
@@ -12057,6 +12095,14 @@ async fn deny_expunge_door(
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     let resolver = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
+    // Security review S6: deny only a request on a matter the caller is on.
+    let request = store::expunge_requests::by_id(&state.application_store, id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if !lawyer_may_act_on(&state, &lawyer.0, request.project_id).await? {
+        return Err(ApiError::NotFound);
+    }
     match crate::expunge_request_route::deny_expunge_request(&state.application_store, id, resolver)
         .await
     {

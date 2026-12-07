@@ -72,34 +72,65 @@ fn seg(
     }
 }
 
-/// The prototype's item type for an entry, and its tag label.
+/// The six colored kinds, in filter order: the slug and the filter label. The same list as
+/// `store::deadline_calendar::ItemKind::ALL`, which the Google Calendar mirror colors from; a test holds them equal.
+pub(super) const KINDS: [(&str, &str); 6] = [
+    ("filing", "Filing deadlines"),
+    ("court", "Court deadlines"),
+    ("hearing", "Hearings"),
+    ("discovery", "Discovery"),
+    ("meeting", "Meetings"),
+    ("task", "Tasks"),
+];
+
+/// An entry's colored kind (one of [`KINDS`]), and its tag label.
 pub(super) fn item_type(entry: &Entry) -> (&'static str, String) {
     match entry.kind.as_str() {
-        "Deadline" if entry.category.as_deref() == Some("hearing") => {
-            ("hearing", "Court date".into())
-        }
-        "Deadline" => (
-            "deadline",
-            entry
+        "Deadline" => {
+            let label = entry
                 .category
                 .as_deref()
                 .filter(|c| !c.is_empty())
                 .map_or_else(
                     || "Deadline".into(),
                     |c| crate::project_deadlines::category_label(c).to_string(),
-                ),
-        ),
+                );
+            let tone = KINDS
+                .iter()
+                .map(|(slug, _)| *slug)
+                .find(|slug| *slug == entry.tone)
+                .unwrap_or_else(|| deadline_tone(entry.category.as_deref()));
+            let label = if tone == "hearing" && entry.category.as_deref() == Some("hearing") {
+                "Court date".into()
+            } else {
+                label
+            };
+            (tone, label)
+        }
         "Court date" => ("hearing", "Court date".into()),
         "Task" => ("task", "Task".into()),
         _ => ("meeting", "Meeting".into()),
     }
 }
 
+/// A deadline's kind from its category alone, for an entry built without one.
+fn deadline_tone(category: Option<&str>) -> &'static str {
+    match category {
+        Some("hearing" | "trial_day") => "hearing",
+        Some("discovery" | "deposition") => "discovery",
+        Some("conference" | "consult" | "call") => "meeting",
+        Some("internal" | "tickler") => "task",
+        _ => "filing",
+    }
+}
+
 pub(super) fn type_color(kind: &str) -> &'static str {
     match kind {
+        "court" => "var(--t-court)",
         "hearing" => "var(--t-hearing)",
-        "task" => "var(--t-task)",
+        "discovery" => "var(--t-discovery)",
         "meeting" => "var(--t-meeting)",
+        "task" => "var(--t-task)",
         _ => "var(--t-deadline)",
     }
 }
@@ -272,7 +303,7 @@ fn agenda_card(
     let scope = if everyone { "everyone" } else { "mine" };
     let range_s = range.to_string();
     let chips = [
-        ("Deadline", "deadline", "Deadlines"),
+        ("Deadline", "filing", "Deadlines"),
         ("Court date", "hearing", "Court dates"),
         ("Task", "task", "Tasks"),
     ];
@@ -645,14 +676,17 @@ pub(super) fn home(view: &Agenda, mode: &str, everyone: bool, range: u64, kind: 
 
 #[cfg(test)]
 mod tests {
+    use super::super::Slot;
     use super::*;
 
     fn entry(kind: &str, category: Option<&str>, href: &str) -> Entry {
         Entry {
+            slot: Slot::default(),
             mine: true,
             overdue: false,
             date: None,
             kind: kind.into(),
+            tone: String::new(),
             deadline: None,
             category: category.map(Into::into),
             title: "t".into(),
@@ -663,6 +697,36 @@ mod tests {
             time: None,
             owner: None,
         }
+    }
+
+    #[test]
+    fn a_deadline_takes_the_kind_the_store_gave_it() {
+        let mut ordered = entry("Deadline", Some("court"), "/app/projects/a");
+        ordered.tone = "court".into();
+        assert_eq!(item_type(&ordered).0, "court");
+        assert_eq!(
+            item_type(&entry("Deadline", Some("court"), "/app/projects/a")).0,
+            "filing"
+        );
+        assert_eq!(
+            item_type(&entry("Deadline", Some("deposition"), "/app/projects/a")).0,
+            "discovery"
+        );
+        assert_eq!(
+            item_type(&entry("Deadline", Some("call"), "/app/projects/a")).0,
+            "meeting"
+        );
+    }
+
+    /// The portal's kinds are the store's, so a color on the calendar is the color on Google.
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_portal_kinds_are_the_google_kinds() {
+        let store: Vec<_> = store::deadline_calendar::ItemKind::ALL
+            .iter()
+            .map(|kind| (kind.slug(), kind.label()))
+            .collect();
+        assert_eq!(store, KINDS.to_vec());
     }
 
     #[test]

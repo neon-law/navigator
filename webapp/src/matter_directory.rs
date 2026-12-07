@@ -216,18 +216,18 @@ pub fn matter_directory_body(view: &MatterDirectoryView) -> Element {
         Column::sortable("name", "Project"),
         Column::sortable("status", "Status"),
         Column::sortable("brand", "Brand"),
-        Column::sortable("dri", "Lawyer DRI"),
+        Column::sortable("dri", "Lead attorney"),
     ];
     let is_empty = view.rows.is_empty();
 
     rsx! {
-        document::Title { "{view.firm_name} | Admin | Projects" }
+        document::Title { "{view.firm_name} | Admin | Matters" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
         div { id: "matter-directory", class: "nav-theme",
             header { class: "page-header",
-                h1 { "Projects" }
+                h1 { "Matters" }
                 p { class: "nav-muted",
                     "Every project the firm carries and the lawyer accountable for it."
                 }

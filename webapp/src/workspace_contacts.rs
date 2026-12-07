@@ -331,7 +331,7 @@ pub(crate) fn matter_tab(code: &str, csrf: &str, data: &MatterContacts) -> Eleme
             {side_group(key, label, &data.contacts, csrf)}
         }
         div { class: "callout", style: "margin-top:14px",
-            "Navigator keeps these as People and Entities on the Project. The firm’s own people are on Participants."
+            "Navigator keeps these as People and Entities on the matter. The firm’s own people are on Participants."
         }
     }
 }

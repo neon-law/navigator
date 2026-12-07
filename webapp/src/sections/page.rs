@@ -246,7 +246,7 @@ impl MatterTab {
             Self::Tasks => "Tasks",
             Self::Communications => "Communications",
             Self::Documents => "Documents",
-            Self::Billing => "Finances",
+            Self::Billing => "Billing",
             Self::Participants => "Participants",
             Self::Contacts => "Contacts",
             Self::Testimonial => "Testimonial",
@@ -1602,7 +1602,7 @@ mod tests {
                     .filter(|href| href.as_str() == "/app/projects/m/finances")
                     .count(),
                 1,
-                "only the built-in Finances tab: {hrefs:?}"
+                "only the built-in Billing tab: {hrefs:?}"
             );
             let labels: Vec<String> = matter_tabs("m", &pages, store::access::MatterViewer::Lawyer)
                 .into_iter()

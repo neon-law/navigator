@@ -216,6 +216,15 @@ erDiagram
         string twilio_account_sid
         datetime updated_at
     }
+    calendar_watch_channels {
+        string calendar_id
+        datetime expires_at
+        uuid id
+        datetime inserted_at
+        uuid project_id
+        string resource_id
+        string token_sha256
+    }
     cap_table_holding {
         json holder_id
         uuid id
@@ -1694,6 +1703,7 @@ erDiagram
     person {
         string accounting_contact_id
         string apple_subject
+        boolean calendar_matter_invites
         datetime deactivated_at
         uuid deactivated_by
         string email
@@ -1768,10 +1778,13 @@ erDiagram
         datetime updated_at
     }
     person_firm_role {
+        uuid added_by
         uuid firm_id
         uuid id
         datetime inserted_at
+        boolean intake_access
         boolean is_dri
+        boolean is_principal
         string membership
         uuid person_id
         datetime updated_at
@@ -1797,7 +1810,12 @@ erDiagram
         string participation
         uuid person_id
         uuid project_id
+        string role_label
         datetime updated_at
+    }
+    person_sign_in {
+        datetime last_signed_in_at
+        uuid person_id
     }
     plan_fee_schedule {
         string covered_benefit
@@ -2066,6 +2084,21 @@ erDiagram
         string source_reference
         datetime updated_at
     }
+    project_deadline_events {
+        uuid actor_person_id
+        json after_state
+        json before_state
+        uuid deadline_id
+        uuid id
+        datetime occurred_at
+        string source
+    }
+    project_deadline_reminders {
+        uuid actor_person_id
+        uuid deadline_id
+        string minutes
+        datetime updated_at
+    }
     project_deadlines {
         string authority
         string authority_kind
@@ -2265,6 +2298,11 @@ erDiagram
         string title
         datetime updated_at
     }
+    project_task_calendar_opt_out {
+        uuid actor_person_id
+        datetime opted_out_at
+        uuid project_id
+    }
     project_task_events {
         uuid actor_person_id
         json after_state
@@ -2273,6 +2311,13 @@ erDiagram
         uuid id
         datetime occurred_at
         uuid project_task_id
+        string source
+    }
+    project_task_reminders {
+        uuid actor_person_id
+        string minutes
+        uuid task_id
+        datetime updated_at
     }
     purchase {
         datetime access_ends_at
@@ -2702,6 +2747,7 @@ erDiagram
     time_entry }o--|| billing_annotation : references
     brand }o--|| blog_video : references
     firm }o--|| brand : references
+    project }o--|| calendar_watch_channels : references
     firm }o--|| claim_member_birth_date : references
     person }o--|| claim_member_birth_date : references
     asset }o--|| communication : references
@@ -2878,6 +2924,7 @@ erDiagram
     person }o--|| person_mailbox : references
     person }o--|| person_project_role : references
     project }o--|| person_project_role : references
+    person }o--|| person_sign_in : references
     firm }o--|| plan_fee_schedule : references
     legal_plan }o--|| plan_fee_schedule : references
     conflict_check }o--|| plan_first_contact : references
@@ -2908,6 +2955,8 @@ erDiagram
     asset }o--|| project_costs : references
     matter_invoice }o--|| project_costs : references
     project }o--|| project_costs : references
+    project_deadlines }o--|| project_deadline_events : references
+    project_deadlines }o--|| project_deadline_reminders : references
     asset }o--|| project_deadlines : references
     person }o--|| project_deadlines : references
     project }o--|| project_deadlines : references
@@ -2942,8 +2991,10 @@ erDiagram
     person }o--|| project_task : references
     person_project_role }o--|| project_task : references
     project }o--|| project_task : references
+    project }o--|| project_task_calendar_opt_out : references
     person }o--|| project_task_events : references
     project_task }o--|| project_task_events : references
+    project_task }o--|| project_task_reminders : references
     project }o--|| purchase : references
     person }o--|| relationship : references
     project }o--|| relationship : references

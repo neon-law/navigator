@@ -125,7 +125,7 @@ pub fn StartDoorPage(
                     if intake.can_move {
                         form { method: "post", action: "{content.action}",
                             input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
-                            button { class: "nav-btn", r#type: "submit", name: "move_formation", value: "{intake.notation_id}", "Move this formation to its own Project" }
+                            button { class: "nav-btn", r#type: "submit", name: "move_formation", value: "{intake.notation_id}", "Move this formation to its own matter" }
                         }
                     }
                 }
@@ -139,7 +139,7 @@ pub fn StartDoorPage(
                             if !content.existing.is_empty() {
                                 "{content.separate_label}"
                             } else if !content.formation_projects.is_empty() {
-                                "Start in my personal Project"
+                                "Start in my personal matter"
                             } else {
                                 "{content.start_label}"
                             }
@@ -151,9 +151,9 @@ pub fn StartDoorPage(
                 if !content.formation_projects.is_empty() {
                     form { method: "post", action: "{content.action}",
                         input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
-                        label { r#for: "formation-project", "Client Project" }
+                        label { r#for: "formation-project", "Client matter" }
                         select { class: "nav-select", id: "formation-project", name: "formation_project", required: true,
-                            option { value: "", "Choose a Project" }
+                            option { value: "", "Choose a matter" }
                             for project in &content.formation_projects {
                                 option { value: "{project.id}", "{project.name}" }
                             }
@@ -231,7 +231,7 @@ mod tests {
         assert!(html.contains("First LLC"));
         assert!(html.contains("name=\"seen_notation\""));
         assert!(html.contains("Start another LLC"));
-        assert!(!html.contains("Start in my personal Project"));
+        assert!(!html.contains("Start in my personal matter"));
     }
 
     #[test]
@@ -264,6 +264,6 @@ mod tests {
         assert!(html.contains("action=\"/notations/nevada-llc-formation/start\""));
         assert!(html.contains("name=\"formation_project\""));
         assert!(html.contains("value=\"project-id\">Example Project"));
-        assert!(html.contains("Start in my personal Project"));
+        assert!(html.contains("Start in my personal matter"));
     }
 }

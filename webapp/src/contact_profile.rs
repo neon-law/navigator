@@ -110,7 +110,7 @@ pub fn ContactProfile() -> Element {
                     }
                 }
             }
-            h2 { "Shared Projects" }
+            h2 { "Shared matters" }
             ul {
                 for (code, name) in &person.projects {
                     li {

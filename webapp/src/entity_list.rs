@@ -24,6 +24,7 @@ pub struct EntityRow {
     pub name: String,
     pub entity_type: String,
     pub jurisdiction: String,
+    pub can_edit: bool,
     pub can_delete: bool,
 }
 
@@ -150,7 +151,9 @@ pub async fn get_entity_list() -> Result<EntityListView, ServerFnError> {
         .map(|e| EntityRow {
             entity_type: by_type(e.entity_type_id),
             jurisdiction: by_jur(e.jurisdiction_id),
-            can_delete: !is_bootstrap_company(&e.name),
+            // Editing and deleting an entity is Admin-only (security review S4).
+            can_edit: role.is_admin_tier(),
+            can_delete: role.is_admin_tier() && !is_bootstrap_company(&e.name),
             id: e.id.to_string(),
             name: e.name,
         })
@@ -251,7 +254,9 @@ pub fn LawyerEntityList() -> Element {
                             td { class: "entity-type", "{row.entity_type}" }
                             td { class: "entity-jurisdiction", "{row.jurisdiction}" }
                             td { class: "entity-actions",
-                                a { class: "nav-link", href: "/app/admin/entities/{row.id}/edit", "Edit" }
+                                if row.can_edit {
+                                    a { class: "nav-link", href: "/app/admin/entities/{row.id}/edit", "Edit" }
+                                }
                                 if row.can_delete {
                                     " "
                                     form {

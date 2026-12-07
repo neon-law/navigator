@@ -1,35 +1,95 @@
-//! The Reports page in the prototype's layout (`guieb-shook/navigator/v1/pages-reports.js`): the figures that sat on
-//! the lawyer workbench and the firm pages, over the same participating matters that supply the workbench.
+//! The Reports page in the prototype's layout (`guieb-shook/navigator/v1/pages-reports.js`), over the same
+//! participating matters that supply the workbench. It reports profitability and efficiency, not activity counts
+//! (Waleed, 2026-12-05):
 //!
-//! - **Counts:** deadlines met on time in the chosen range, open deadlines with how many are overdue, active matters,
-//!   court dates ahead, and the expected fees from the Contingency Pipeline.
-//! - **Charts:** deadlines completed per week, open deadlines by attorney, active matters by Case Stage, and practice
-//!   areas, each a single teal series with its values labelled.
-//! - **Contingency Pipeline**, the **conflicts check** (a name searched across every client and contact on the
-//!   viewer's matters, with the conflict graph's own findings beneath), the **Profit Digest** and **today's Daily
-//!   Alert**.
+//! - **Figures:** billable hours and the value worked, realization (billed against billed plus written off),
+//!   collection (collected against invoiced), the effective hourly rate (cash in over billable hours) and open
+//!   receivables, all from [`store::financial_reports`].
+//! - **Tables:** hours and fees by attorney, and worked, invoiced, collected, effective rate and net by matter and by
+//!   practice area; work-in-progress and receivables aging as of today.
+//! - The **Contingency Pipeline**, the **conflicts check** (a name searched across every client and contact on the
+//!   viewer's matters, with the conflict graph's own findings beneath) and the **Profit Digest**.
 use std::collections::BTreeMap;
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::NaiveDate;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::billing_entry::{dollars, hours};
 use crate::redesign::ic;
+
+/// One row of a financial table: an attorney, a matter, a practice area or the firm. Amounts are cents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct FinRow {
+    label: String,
+    /// The matter's billing tab, for a matter row.
+    href: Option<String>,
+    billable_minutes: i64,
+    other_minutes: i64,
+    worked: i64,
+    billed: i64,
+    written_off: i64,
+    /// Billable work not yet invoiced or written off (attorney rows).
+    unbilled: i64,
+    invoiced: i64,
+    collected: i64,
+    cash: i64,
+    unbilled_costs: i64,
+}
+
+impl FinRow {
+    #[cfg(feature = "server")]
+    fn add(&mut self, other: &Self) {
+        self.billable_minutes += other.billable_minutes;
+        self.other_minutes += other.other_minutes;
+        self.worked += other.worked;
+        self.billed += other.billed;
+        self.written_off += other.written_off;
+        self.unbilled += other.unbilled;
+        self.invoiced += other.invoiced;
+        self.collected += other.collected;
+        self.cash += other.cash;
+        self.unbilled_costs += other.unbilled_costs;
+    }
+
+    fn realization(&self) -> Option<i64> {
+        percent(self.billed, self.billed + self.written_off)
+    }
+
+    fn collection(&self) -> Option<i64> {
+        percent(self.collected, self.invoiced)
+    }
+
+    fn effective_rate(&self) -> Option<i64> {
+        per_hour(self.cash, self.billable_minutes)
+    }
+
+    fn net(&self) -> i64 {
+        self.cash - self.unbilled_costs
+    }
+}
+
+/// `part ÷ whole` as a whole percentage, rounded, or `None` when there is nothing to divide by.
+fn percent(part: i64, whole: i64) -> Option<i64> {
+    (whole > 0).then(|| (part * 100 + whole / 2) / whole)
+}
+
+/// Cents per hour from `cents` over `minutes`, or `None` for no hours.
+fn per_hour(cents: i64, minutes: i64) -> Option<i64> {
+    (minutes > 0).then(|| cents * 60 / minutes)
+}
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Measures {
-    stages: BTreeMap<String, usize>,
-    practices: BTreeMap<String, usize>,
-    owners: BTreeMap<String, usize>,
-    /// Completions keyed by ISO week, as `2026 W48`.
-    completed: BTreeMap<String, usize>,
+    start: Option<NaiveDate>,
+    firm: FinRow,
+    attorneys: Vec<FinRow>,
+    matters: Vec<FinRow>,
+    practices: Vec<FinRow>,
+    /// Unbilled work and open receivables by age: 0–30, 31–60, 61–90 and over 90 days.
+    wip: [i64; 4],
+    receivables: [i64; 4],
     finances: BTreeMap<String, ProfitSummary>,
-    open: usize,
-    hearings_ahead: usize,
-    /// Completed by the due time, and completed in all, within the range.
-    on_time: (usize, usize),
-    /// The overdue deadlines, oldest first: title, matter code, due day and owner.
-    overdue: Vec<(String, String, NaiveDate, String)>,
 }
 
 pub const PATH: &str = "/app/lawyer/reports";
@@ -110,6 +170,7 @@ struct Report {
 }
 
 /// The weeks the range covers.
+#[cfg(feature = "server")]
 fn weeks(range: &str) -> u64 {
     match range {
         "month" => 5,
@@ -172,87 +233,123 @@ async fn load(
     weeks: u64,
 ) -> Result<Measures, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
-    use std::collections::BTreeSet;
-    let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let codes: BTreeMap<_, _> = projects.iter().map(|p| (p.id, p.code.clone())).collect();
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
-    let stages = store::case_stages::board_stages(&pg, &ids)
+    let today = chrono::Utc::now().date_naive();
+    let window = store::financial_reports::Window {
+        start: today - chrono::Days::new(weeks * 7),
+        end: today,
+        today,
+    };
+    let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let figures = store::financial_reports::financials(&pg, &ids, window)
         .await
         .map_err(server_error)?;
-    let mut deadlines = store::project_deadlines::list_for_projects(&ids)
-        .await
-        .map_err(server_error)?;
-    deadlines.retain(|deadline| deadline.status == store::project_deadlines::STATUS_OPEN);
-    let owners = deadlines
-        .iter()
-        .filter_map(|d| d.owner_person_id)
-        .collect::<BTreeSet<_>>();
     let names: BTreeMap<_, _> =
-        store::persons::find_by_ids(db, &owners.into_iter().collect::<Vec<_>>())
+        store::persons::find_by_ids(db, &figures.attorneys.keys().copied().collect::<Vec<_>>())
             .await
             .map_err(server_error)?
             .into_iter()
             .map(|p| (p.id, p.name))
             .collect();
-    let mut result = Measures::default();
-    for project in projects.iter().filter(|p| p.status == "open") {
-        let stage = stages
-            .get(&project.code)
-            .map_or("No Case Stage", String::as_str);
-        *result.stages.entry(stage.to_string()).or_default() += 1;
-        let practice = project
-            .kit_version
-            .as_deref()
-            .and_then(|kit| kit.split('/').nth(1))
-            .unwrap_or("Unspecified");
-        *result.practices.entry(practice.to_string()).or_default() += 1;
-    }
-    let now = chrono::Utc::now();
-    for deadline in deadlines {
-        let (day, overdue) = crate::workspace_agenda::deadline_timing(&deadline.due_at, None, now)?;
-        let owner = deadline
-            .owner_person_id
-            .and_then(|id| names.get(&id))
-            .map_or("Unassigned", String::as_str);
-        *result.owners.entry(owner.to_string()).or_default() += 1;
-        result.open += 1;
-        if !overdue && matches!(deadline.category.as_deref(), Some("hearing" | "trial_day")) {
-            result.hearings_ahead += 1;
-        }
-        if overdue {
-            result.overdue.push((
-                deadline
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| deadline.authority.clone()),
-                codes.get(&deadline.project_id).cloned().unwrap_or_default(),
-                day,
-                owner.to_string(),
-            ));
-        }
-    }
-    result.overdue.sort_by_key(|o| o.2);
-    for (week, count) in store::project_deadlines::completion_weeks(&pg, &ids)
-        .await
-        .map_err(server_error)?
-    {
-        result.completed.insert(
-            week.unwrap_or_else(|| "Completion date unknown".into()),
-            usize::try_from(count).map_err(server_error)?,
-        );
-    }
-    let since = now - chrono::Duration::days(i64::try_from(weeks * 7).unwrap_or(91));
-    let (on_time, total) = store::project_deadlines::completed_on_time(&pg, &ids, since)
+    let mut result = Measures {
+        start: Some(window.start),
+        wip: figures.wip,
+        receivables: figures.receivables,
+        ..Measures::default()
+    };
+    let labels = store::project_labels::active_for_projects(&pg, &ids)
         .await
         .map_err(server_error)?;
-    result.on_time = (
-        usize::try_from(on_time).unwrap_or_default(),
-        usize::try_from(total).unwrap_or_default(),
-    );
+    let mut practices: BTreeMap<String, FinRow> = BTreeMap::new();
+    for project in projects {
+        let Some(f) = figures.matters.get(&project.id) else {
+            continue;
+        };
+        let row = FinRow {
+            label: project.name.clone(),
+            href: Some(format!("/app/projects/{}/finances", project.code)),
+            billable_minutes: f.billable_minutes,
+            other_minutes: f.other_minutes,
+            worked: f.worked_cents,
+            billed: f.billed_cents,
+            written_off: f.written_off_cents,
+            unbilled: 0,
+            invoiced: f.invoiced_cents,
+            collected: f.collected_cents,
+            cash: f.cash_cents,
+            unbilled_costs: f.unbilled_costs_cents,
+        };
+        let practice = practice_area(
+            labels.get(&project.id).map_or(&[][..], Vec::as_slice),
+            project.kit_version.as_deref(),
+        );
+        practices
+            .entry(practice.clone())
+            .or_insert_with(|| FinRow {
+                label: practice,
+                ..FinRow::default()
+            })
+            .add(&row);
+        result.firm.add(&row);
+        result.matters.push(row);
+    }
+    result.practices = practices.into_values().collect();
+    for (id, f) in &figures.attorneys {
+        result.attorneys.push(FinRow {
+            label: names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "Unknown timekeeper".into()),
+            billable_minutes: f.billable_minutes,
+            other_minutes: f.other_minutes,
+            worked: f.worked_cents,
+            billed: f.billed_cents,
+            written_off: f.written_off_cents,
+            unbilled: f.unbilled_cents,
+            ..FinRow::default()
+        });
+    }
+    result
+        .attorneys
+        .sort_by(|a, b| b.worked.cmp(&a.worked).then(a.label.cmp(&b.label)));
+    for rows in [&mut result.matters, &mut result.practices] {
+        rows.sort_by(|a, b| b.net().cmp(&a.net()).then(a.label.cmp(&b.label)));
+    }
     result.finances = profit_summaries(db, &pg, projects, role, actor).await?;
     Ok(result)
+}
+
+/// A matter's practice area as the Matters list shows it: its labels in a practice-area category (any label, when
+/// none is), else the Kit version's practice area (`{jurisdiction}/{practice_area}/{version}`) in words.
+#[cfg(feature = "server")]
+fn practice_area(labels: &[store::project_labels::Label], kit: Option<&str>) -> String {
+    let practice: Vec<&str> = labels
+        .iter()
+        .filter(|l| l.category.to_lowercase().contains("practice"))
+        .map(|l| l.name.as_str())
+        .collect();
+    let names = if practice.is_empty() {
+        labels.iter().map(|l| l.name.as_str()).collect()
+    } else {
+        practice
+    };
+    if !names.is_empty() {
+        return names.join(", ");
+    }
+    kit.and_then(|kit| kit.split('/').nth(1))
+        .filter(|area| !area.is_empty())
+        .map_or_else(
+            || "No practice area".to_string(),
+            |area| {
+                let words = area.replace(['-', '_'], " ");
+                let mut chars = words.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            },
+        )
 }
 
 #[cfg(feature = "server")]
@@ -314,81 +411,6 @@ async fn profit_summaries(
     Ok(finances)
 }
 
-/// The prototype's `hbars`: one row per label, a bar against the largest value, and the value at the end.
-fn hbars(rows: &[(String, usize)], unit: &str) -> Element {
-    if rows.is_empty() {
-        return rsx! { div { class: "small muted", "No matching records." } };
-    }
-    let max = rows.iter().map(|r| r.1).max().unwrap_or(1).max(1);
-    rsx! {
-        div { class: "hbars",
-            for (label, value) in rows {
-                div { class: "hb-row",
-                    div { class: "hb-label", title: "{label}", "{label}" }
-                    div { class: "hb-track",
-                        div { class: "hb-bar", style: "width:{value * 100 / max}%", title: "{label}: {value} {unit}", "data-tip": "{label}: {value} {unit}" }
-                    }
-                    div { class: "hb-v", "{value}" }
-                }
-            }
-        }
-    }
-}
-
-/// The prototype's `columns`: a weekly series against a grid rounded up to a multiple of four.
-fn columns(series: &[(String, usize)], unit: &str) -> Element {
-    let max = series.iter().map(|s| s.1).max().unwrap_or(0).max(1);
-    let top = max.div_ceil(4) * 4;
-    let last = series.len().saturating_sub(1);
-    rsx! {
-        div { class: "vc",
-            div { class: "vc-plot",
-                for g in [0, top / 2, top] {
-                    div { class: "vc-grid", style: "bottom:{g * 100 / top}%", span { "{g}" } }
-                }
-                for (i, (label, value)) in series.iter().enumerate() {
-                    div { class: "vc-col",
-                        div { class: if i == last { "vc-bar cur" } else { "vc-bar" }, style: "height:{value * 100 / top}%",
-                            title: "{label}: {value} {unit}", "data-tip": "{label}: {value} {unit}" }
-                    }
-                }
-            }
-            div { class: "vc-x",
-                for (i, (label, _)) in series.iter().enumerate() {
-                    span { if i % 2 == 0 || i == last { "{label}" } }
-                }
-            }
-        }
-    }
-}
-
-/// The last `weeks` weeks, oldest first, each labelled by its Monday and counted from the ISO-week keys.
-fn weekly(
-    completed: &BTreeMap<String, usize>,
-    today: NaiveDate,
-    weeks: u64,
-) -> Vec<(String, usize)> {
-    let monday = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
-    (0..weeks)
-        .rev()
-        .map(|k| {
-            let start = monday - Days::new(7 * k);
-            let iso = start.iso_week();
-            let key = format!("{} W{:02}", iso.year(), iso.week());
-            (
-                start.format("%b %-d").to_string(),
-                completed.get(&key).copied().unwrap_or(0),
-            )
-        })
-        .collect()
-}
-
-fn sorted(map: &BTreeMap<String, usize>) -> Vec<(String, usize)> {
-    let mut rows: Vec<_> = map.iter().map(|(k, v)| (k.clone(), *v)).collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    rows
-}
-
 fn range_href(firm: Option<uuid::Uuid>, range: &str) -> String {
     match firm {
         Some(firm) => format!("{PATH}?range={range}&firm={firm}"),
@@ -396,27 +418,148 @@ fn range_href(firm: Option<uuid::Uuid>, range: &str) -> String {
     }
 }
 
-fn stats(view: &Report) -> Element {
-    let m = &view.measures;
-    let (on_time, total) = m.on_time;
+fn pct(value: Option<i64>) -> String {
+    value.map_or_else(|| "—".into(), |v| format!("{v}%"))
+}
+
+fn rate(value: Option<i64>) -> String {
+    value.map_or_else(|| "—".into(), |cents| format!("{} / hr", dollars(cents)))
+}
+
+fn stats(m: &Measures) -> Element {
+    let f = &m.firm;
+    let open: i64 = m.receivables.iter().sum();
     rsx! {
         div { class: "stats",
-            div { class: "card stat", span { class: "label", "Deadlines met on time" }
-                if total == 0 { span { class: "v", "—" } } else { span { class: "v", "{on_time * 1000 / total / 10}.{on_time * 1000 / total % 10}%" } }
-                span { class: "s", "{on_time} of {total} completed in range" }
+            div { class: "card stat", span { class: "label", "Billable hours" } span { class: "v", "{hours(f.billable_minutes)}" }
+                span { class: "s", "{dollars(f.worked)} worked at standard rates" }
             }
-            div { class: "card stat", span { class: "label", "Open deadlines" } span { class: "v", "{m.open}" }
-                span { class: if m.overdue.is_empty() { "s" } else { "s bad" }, "{m.overdue.len()} overdue now" }
+            div { class: "card stat", span { class: "label", "Realization" } span { class: "v", "{pct(f.realization())}" }
+                span { class: "s", "{dollars(f.billed)} billed · {dollars(f.written_off)} written off" }
             }
-            div { class: "card stat", span { class: "label", "Active matters" } span { class: "v", "{m.stages.values().sum::<usize>()}" }
-                span { class: "s", "Your matters" }
+            div { class: "card stat", span { class: "label", "Collection" } span { class: "v", "{pct(f.collection())}" }
+                span { class: "s", "{dollars(f.collected)} of {dollars(f.invoiced)} invoiced" }
             }
-            div { class: "card stat", span { class: "label", "Court dates ahead" } span { class: "v", "{m.hearings_ahead}" }
-                span { class: "s", "Hearings and trial days" }
+            div { class: "card stat", span { class: "label", "Effective rate" } span { class: "v", "{rate(f.effective_rate())}" }
+                span { class: "s", "{dollars(f.cash)} received ÷ billable hours" }
             }
-            div { class: "card stat", span { class: "label", "Expected contingency fees" }
-                span { class: "v", if view.pipeline.unavailable { "—" } else { "{view.pipeline.expected_fees}" } }
-                span { class: "s", "Contingency Pipeline" }
+            div { class: "card stat", span { class: "label", "Open receivables" } span { class: "v", "{dollars(open)}" }
+                span { class: if m.receivables[3] > 0 { "s bad" } else { "s" }, "{dollars(m.receivables[3])} over 90 days" }
+            }
+        }
+    }
+}
+
+fn attorneys(rows: &[FinRow]) -> Element {
+    rsx! {
+        // A wide table scrolls sideways on a narrow screen; the region takes focus so a keyboard can scroll it.
+        div { class: "card table-wrap", tabindex: "0", role: "region", "aria-label": "Hours and fees by attorney",
+            div { class: "card-head", h2 { "Hours and fees by attorney" } span { class: "sub", "Time performed in the range, at each entry’s own rate" } }
+            if rows.is_empty() {
+                div { class: "empty", "No time in this range." }
+            } else {
+                table { class: "table",
+                    thead { tr { th { "Attorney" } th { class: "r", "Billable h" } th { class: "r hide-sm", "Other h" } th { class: "r", "Worked" }
+                        th { class: "r hide-sm", "Billed" } th { class: "r", "Realization" } th { class: "r hide-sm", "Unbilled" } } }
+                    tbody {
+                        for row in rows {
+                            tr {
+                                td { b { "{row.label}" } }
+                                td { class: "r num", "{hours(row.billable_minutes)}" }
+                                td { class: "r num hide-sm", "{hours(row.other_minutes)}" }
+                                td { class: "r num", "{dollars(row.worked)}" }
+                                td { class: "r num hide-sm", "{dollars(row.billed)}" }
+                                td { class: "r num", "{pct(row.realization())}" }
+                                td { class: "r num hide-sm", "{dollars(row.unbilled)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Worked, invoiced, collected, effective rate and net, one row per matter or practice area, with the firm's total.
+fn profitability(title: &str, first: &str, rows: &[FinRow], total: &FinRow) -> Element {
+    rsx! {
+        div { class: "card table-wrap", tabindex: "0", role: "region", "aria-label": "{title}",
+            div { class: "card-head", h2 { "{title}" } span { class: "sub", "Net is cash received less costs advanced and not billed" } }
+            if rows.is_empty() {
+                div { class: "empty", "No billing activity in this range." }
+            } else {
+                table { class: "table",
+                    thead { tr { th { "{first}" } th { class: "r hide-sm", "Hours" } th { class: "r hide-sm", "Worked" } th { class: "r", "Invoiced" }
+                        th { class: "r hide-sm", "Collected" } th { class: "r hide-sm", "Effective rate" } th { class: "r", "Net" } } }
+                    tbody {
+                        for row in rows {
+                            tr {
+                                td { if let Some(href) = &row.href { a { href: "{href}", "{row.label}" } } else { b { "{row.label}" } } }
+                                td { class: "r num hide-sm", "{hours(row.billable_minutes)}" }
+                                td { class: "r num hide-sm", "{dollars(row.worked)}" }
+                                td { class: "r num", "{dollars(row.invoiced)}" }
+                                td { class: "r num hide-sm", "{dollars(row.collected)}" }
+                                td { class: "r num hide-sm", "{rate(row.effective_rate())}" }
+                                td { class: if row.net() < 0 { "r num bad" } else { "r num" }, b { "{dollars(row.net())}" } }
+                            }
+                        }
+                        tr { class: "grp",
+                            td { "Firm" }
+                            td { class: "r num hide-sm", "{hours(total.billable_minutes)}" }
+                            td { class: "r num hide-sm", "{dollars(total.worked)}" }
+                            td { class: "r num", "{dollars(total.invoiced)}" }
+                            td { class: "r num hide-sm", "{dollars(total.collected)}" }
+                            td { class: "r num hide-sm", "{rate(total.effective_rate())}" }
+                            td { class: "r num", b { "{dollars(total.net())}" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const AGES: [&str; 4] = ["0–30 days", "31–60 days", "61–90 days", "Over 90 days"];
+
+/// Work in progress and receivables, each by age as of today.
+fn aging(m: &Measures) -> Element {
+    let series = [
+        (
+            "Unbilled work",
+            "Billable time not yet invoiced, by days since it was performed",
+            m.wip,
+        ),
+        (
+            "Receivables",
+            "Open invoice balances, by days past due",
+            m.receivables,
+        ),
+    ];
+    rsx! {
+        div { class: "rep-grid",
+            for (title, sub, buckets) in series {
+                div { class: "card",
+                    div { class: "card-head", h2 { "{title}" } span { class: "sub", "{sub}" } }
+                    div { class: "card-body", {money_bars(&buckets)} }
+                }
+            }
+        }
+    }
+}
+
+/// The prototype's `hbars` for amounts: one row per age, a bar against the largest, each labelled in dollars.
+fn money_bars(buckets: &[i64; 4]) -> Element {
+    let max = buckets.iter().copied().max().unwrap_or(0).max(1);
+    rsx! {
+        div { class: "hbars",
+            for (label, cents) in AGES.iter().zip(buckets) {
+                div { class: "hb-row",
+                    div { class: "hb-label", "{label}" }
+                    div { class: "hb-track",
+                        div { class: "hb-bar", style: "width:{cents * 100 / max}%", title: "{label}: {dollars(*cents)}", "data-tip": "{label}: {dollars(*cents)}" }
+                    }
+                    div { class: "hb-v", "{dollars(*cents)}" }
+                }
             }
         }
     }
@@ -424,7 +567,7 @@ fn stats(view: &Report) -> Element {
 
 fn pipeline(view: &crate::projected_cash::PipelineCardView) -> Element {
     rsx! {
-        div { class: "card table-wrap",
+        div { class: "card table-wrap", tabindex: "0", role: "region", "aria-label": "Contingency Pipeline",
             div { class: "card-head", h2 { "Contingency Pipeline" }
                 span { class: "sub", "Expected cash from open contingent matters, from the odds on each. A range, never a promise." }
             }
@@ -521,48 +664,23 @@ fn digest(measures: &Measures) -> Element {
     }
 }
 
-fn daily_alert(measures: &Measures) -> Element {
-    rsx! {
-        div { class: "card",
-            div { class: "card-head", h2 { "Today’s Daily Alert" } span { class: "sub", "What has slipped, as the weekday alert reports it" } }
-            ul { class: "feed",
-                for (title, code, day, owner) in measures.overdue.iter().take(4) {
-                    li {
-                        span { class: "ic", style: "color:var(--red)", {ic("flag")} }
-                        div { "{title}" div { class: "meta", "{code} · overdue since {day.format(\"%b %-d\")} · {owner}" } }
-                    }
-                }
-                if measures.overdue.is_empty() {
-                    li { span { class: "ic", {ic("check")} } div { "Nothing missed." } }
-                }
-                for summary in measures.finances.values() {
-                    if let Some(count) = summary.unanswered {
-                        li { span { class: "ic", {ic("inbox")} }
-                            div { "{count} conversations awaiting a reply for one business day" div { class: "meta", "{summary.name} · Inbox" } } }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn reports_body(view: &Report) -> Element {
     let m = &view.measures;
-    let series = weekly(&m.completed, view.today, weeks(&view.range));
-    let owners = sorted(&m.owners);
-    let stages = sorted(&m.stages);
-    let practices = sorted(&m.practices);
     let ranges = [
         ("month", "Month"),
         ("quarter", "Quarter"),
         ("year", "6 months"),
     ]
     .map(|(key, label)| (key, label, range_href(view.firm, key)));
+    let since = m
+        .start
+        .map(|start| format!("Since {}", start.format("%b %-d, %Y")))
+        .unwrap_or_default();
     rsx! {
         div { class: "page-head",
             div {
                 h1 { "Reports" }
-                p { "Deadlines, workload, conflicts, the Contingency Pipeline and the Profit Digest, in one place." }
+                p { "Realization, collection, effective rates, aging and net by matter, over your matters. {since}." }
             }
             div { class: "actions",
                 div { class: "seg",
@@ -572,24 +690,18 @@ fn reports_body(view: &Report) -> Element {
                 }
             }
         }
-        {stats(view)}
+        {stats(m)}
         div { class: "two",
             div { class: "stack",
-                div { class: "card",
-                    div { class: "card-head", h2 { "Deadlines completed per week" } span { class: "sub", "Your matters" } }
-                    div { class: "card-body", {columns(&series, "completed")} }
-                }
-                div { class: "rep-grid",
-                    div { class: "card", div { class: "card-head", h2 { "Open deadlines by attorney" } } div { class: "card-body", {hbars(&owners, "open deadlines")} } }
-                    div { class: "card", div { class: "card-head", h2 { "Active matters by Case Stage" } } div { class: "card-body", {hbars(&stages, "matters")} } }
-                }
-                {pipeline(&view.pipeline)}
+                {profitability("Profitability by matter", "Matter", &m.matters, &m.firm)}
+                {attorneys(&m.attorneys)}
+                {aging(m)}
             }
             div { class: "stack",
+                {profitability("By practice area", "Practice area", &m.practices, &m.firm)}
+                {pipeline(&view.pipeline)}
                 {conflicts(view)}
                 {digest(m)}
-                div { class: "card", div { class: "card-head", h2 { "Practice areas" } span { class: "sub", "Active matters" } } div { class: "card-body", {hbars(&practices, "matters")} } }
-                {daily_alert(m)}
             }
         }
     }
@@ -620,17 +732,90 @@ pub fn Reports() -> Element {
 mod tests {
     use super::*;
 
+    /// The figures read realization against what was resolved, collection against what was invoiced, and the
+    /// effective rate as cash over billable hours; a matter that lost money shows its net in red (Waleed,
+    /// 2026-12-05).
     #[test]
-    fn the_week_series_reads_the_iso_week_keys_and_ends_this_week() {
-        let mut completed = BTreeMap::new();
-        completed.insert("2026 W49".to_string(), 3);
-        completed.insert("2026 W47".to_string(), 2);
-        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-        let series = weekly(&completed, today, 5);
-        assert_eq!(series.len(), 5);
-        assert_eq!(series[4], ("Nov 30".to_string(), 3));
-        assert_eq!(series[2], ("Nov 16".to_string(), 2));
-        assert_eq!(series[3].1, 0);
+    fn the_figures_are_financial() {
+        let row = FinRow {
+            label: "Cruller v. Prine".into(),
+            href: Some("/app/projects/sample-litigation/finances".into()),
+            billable_minutes: 180,
+            worked: 60_000,
+            billed: 30_000,
+            written_off: 10_000,
+            invoiced: 30_000,
+            collected: 20_000,
+            cash: 24_000,
+            unbilled_costs: 30_000,
+            ..FinRow::default()
+        };
+        assert_eq!(row.realization(), Some(75));
+        assert_eq!(row.collection(), Some(67));
+        assert_eq!(row.effective_rate(), Some(8_000));
+        assert_eq!(row.net(), -6_000);
+        let measures = Measures {
+            firm: row.clone(),
+            matters: vec![row],
+            receivables: [10_000, 0, 0, 6_000],
+            ..Measures::default()
+        };
+        let html = dioxus_ssr::render_element(stats(&measures));
+        for figure in ["75%", "67%", "$80 / hr", "$160", "$60 over 90 days"] {
+            assert!(html.contains(figure), "{figure} in {html}");
+        }
+        let html = dioxus_ssr::render_element(profitability(
+            "Profitability by matter",
+            "Matter",
+            &measures.matters,
+            &measures.firm,
+        ));
+        assert!(html.contains(r#"href="/app/projects/sample-litigation/finances""#));
+        assert!(html.contains("r num bad"), "{html}");
+        assert!(!html.contains("Deadlines"));
+    }
+
+    #[test]
+    fn percent_and_rate_divide_safely() {
+        assert_eq!(percent(90, 100), Some(90));
+        assert_eq!(percent(2, 3), Some(67));
+        assert_eq!(percent(1, 0), None);
+        assert_eq!(per_hour(30_000, 90), Some(20_000));
+        assert_eq!(per_hour(1, 0), None);
+    }
+
+    #[test]
+    #[cfg(feature = "server")]
+    fn practice_areas_read_as_words() {
+        let label = |name: &str, category: &str| store::project_labels::Label {
+            id: uuid::Uuid::nil(),
+            key: name.to_lowercase(),
+            name: name.into(),
+            category: category.into(),
+            retired_at: None,
+        };
+        assert_eq!(
+            practice_area(
+                &[
+                    label("Family", "Practice area"),
+                    label("Urgent", "Priority")
+                ],
+                Some("nv/estate/1")
+            ),
+            "Family",
+            "a practice-area label wins over the Kit"
+        );
+        assert_eq!(
+            practice_area(&[label("Litigation", "Type")], None),
+            "Litigation"
+        );
+        assert_eq!(practice_area(&[], Some("nv/family-law/1")), "Family law");
+        assert_eq!(
+            practice_area(&[], Some("ca/estate_planning/2")),
+            "Estate planning"
+        );
+        assert_eq!(practice_area(&[], None), "No practice area");
+        assert_eq!(practice_area(&[], Some("nv//1")), "No practice area");
     }
 
     #[test]
@@ -653,10 +838,11 @@ mod tests {
     }
 
     #[test]
-    fn bars_scale_to_the_largest_value() {
-        let html =
-            dioxus_ssr::render_element(hbars(&[("A".into(), 4), ("B".into(), 2)], "matters"));
+    fn aging_bars_scale_to_the_largest_bucket() {
+        let html = dioxus_ssr::render_element(money_bars(&[40_000, 20_000, 0, 0]));
         assert!(html.contains("width:100%"), "{html}");
         assert!(html.contains("width:50%"), "{html}");
+        assert!(html.contains("Over 90 days"));
+        assert!(html.contains("$400"));
     }
 }

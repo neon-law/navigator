@@ -2802,6 +2802,11 @@ async fn complete_sign_in(
         }
     }
 
+    // The firm's member list shows each person's last sign-in. Best-effort: a failed stamp never blocks sign-in.
+    if let Err(e) = store::firm_membership_records::record_sign_in(person_id).await {
+        tracing::warn!(error = %e, person_id = %person_id, "auth: recording the sign-in failed");
+    }
+
     // First identity creation → drive the `onboarding__welcome` workflow,
     // fire-and-forget so the redirect doesn't wait on the broker. The
     // bootstrap-Owner and ordinary Client creation produce a `NewSignup`.

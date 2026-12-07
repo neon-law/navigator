@@ -137,7 +137,12 @@ fn render(kind: Kind, viewer: Viewer) -> String {
         },
     );
     dom.rebuild_in_place();
-    standalone_document(kind.title(), &brand_name, &dioxus_ssr::render(&dom))
+    let body = dioxus_ssr::render(&dom);
+    if viewer == Viewer::SignedIn {
+        signed_in_document(kind.title(), &brand_name, &body)
+    } else {
+        standalone_document(kind.title(), &brand_name, &body)
+    }
 }
 
 /// The licensed GORP Serif faces, built once from the process asset origin.
@@ -193,6 +198,30 @@ pub fn standalone_document(title: &str, brand_name: &str, body_html: &str) -> St
          <link rel=\"stylesheet\" href=\"{tokens}\">\
          {faces}\
          </head><body>{body_html}</body></html>"
+    )
+}
+
+/// Navigator's own Inter, declared as `navigator-redesign-app.css` declares it (four fixed weights, no optical
+/// sizing), and laid over every element but code. A standalone page shown to a signed-in person sits inside the
+/// portal, and every page of the portal, on every brand, reads in the prototype's Inter (Waleed, 2026-12-05).
+pub const NAVIGATOR_INTER: &str = concat!(
+    "<style>",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:400;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:500;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:600;font-display:swap}",
+    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:700;font-display:swap}",
+    "body,body :not(code):not(pre):not(kbd):not(samp){font-family:\"Inter Prototype\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Helvetica Neue\",sans-serif !important}",
+    "body{font-optical-sizing:none}",
+    "</style>"
+);
+
+/// [`standalone_document`] for a page a signed-in person sees: the same document, in Navigator's Inter.
+#[must_use]
+pub fn signed_in_document(title: &str, brand_name: &str, body_html: &str) -> String {
+    standalone_document(title, brand_name, body_html).replacen(
+        "</head>",
+        &format!("{NAVIGATOR_INTER}</head>"),
+        1,
     )
 }
 
@@ -406,6 +435,20 @@ mod tests {
             !html.contains("already engaged"),
             "the client-facing copy did not leak into the generic page: {html}"
         );
+    }
+
+    /// A signed-in person's error page is inside the portal, so it reads in Navigator's Inter; a visitor's stays in
+    /// the public site's type.
+    #[test]
+    fn a_signed_in_error_page_reads_in_navigators_inter() {
+        let signed_in = forbidden(Viewer::SignedIn).0;
+        assert!(
+            signed_in.contains("Inter Prototype") && signed_in.contains("InterVariable.woff2"),
+            "{signed_in}"
+        );
+        assert!(not_found_signed_in().0.contains("Inter Prototype"));
+        assert!(!forbidden(Viewer::Anonymous).0.contains("Inter Prototype"));
+        assert!(!not_found().0.contains("Inter Prototype"));
     }
 
     #[test]

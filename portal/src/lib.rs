@@ -89,6 +89,7 @@ pub mod brand_assets;
 pub mod brand_edit;
 pub mod brand_fonts;
 pub mod brand_tokens;
+pub(crate) mod calendar_items;
 pub mod claude_router;
 pub(crate) mod communications_api;
 pub(crate) mod contingency_api;
@@ -110,6 +111,7 @@ pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
 pub(crate) mod handoffs_api;
 pub(crate) mod inbox_import_api;
+pub(crate) mod item_drawer;
 pub(crate) mod lawyer_mailbox;
 pub(crate) mod matter_caption_api;
 pub(crate) mod matter_invoice_api;
@@ -143,8 +145,10 @@ pub use billing;
 pub mod admin_contract_reviews;
 pub mod admin_playbooks;
 pub(crate) mod attorney_calendars_api;
+pub(crate) mod calendar_invite_preference;
 /// The nightly Deadline mirror's host-side source.
 pub(crate) mod calendar_mirror;
+pub(crate) mod calendar_push;
 pub mod canonical_host;
 pub mod ci_auth;
 pub mod clauses;
@@ -810,6 +814,10 @@ fn public_ingress_routes() -> Router<AppState> {
             axum::routing::post(crate::twilio_sms::status),
         )
         .route(
+            crate::calendar_push::PATH,
+            axum::routing::post(crate::calendar_push::webhook),
+        )
+        .route(
             "/webhook/sms/inbound/{secret}",
             axum::routing::post(inbox::sms_inbound),
         )
@@ -1189,36 +1197,38 @@ pub fn bootstrap_with_forgejo_oidc(
     // the `/app` and `/app/lawyer` form routers apply. Without it a
     // cookie-authenticated `hx-post` of JSON to a mutating `/app/api/*` route
     // would bypass CSRF entirely.
+    let api_state = api::ApiState {
+        application_store: state.application_store.clone(),
+        email: state.email.clone(),
+        bootstrap_owner_email: state.bootstrap_owner_email.clone(),
+        bootstrap_company: admin::bootstrap_company_from_env(),
+        questionnaire_runtime: state.questionnaire_runtime.clone(),
+        storage: state.storage.clone(),
+        workflow_runtime: state.workflow_runtime.clone(),
+        assets_storage: state.assets_storage.clone(),
+        forms_registry: state.forms_registry.clone(),
+        signature_provider: state.signature_provider.clone(),
+        contract_reviewer: state.contract_reviewer.clone(),
+        integration_providers: state.integration_providers.clone(),
+        billing_provider: state.billing_provider.clone(),
+        canonical_base_url: state.canonical_host.host().map(str::to_string),
+        // The LAW-346 ZDR gate, read once at router build. Default
+        // closed: no flag, no key, no Jev client.
+        jev: match typesafe::gate_from_env() {
+            Ok(client) => Some(client),
+            Err(refusal) => {
+                tracing::info!(
+                    %refusal,
+                    "Jev assignment gate is closed; model-assisted assignment is off"
+                );
+                None
+            }
+        },
+    };
+    crate::deadlines_api::install_mirror(api_state.clone());
     let api = session_boundary(
         api::routes()
-            .with_state(api::ApiState {
-                application_store: state.application_store.clone(),
-                email: state.email.clone(),
-                bootstrap_owner_email: state.bootstrap_owner_email.clone(),
-                bootstrap_company: admin::bootstrap_company_from_env(),
-                questionnaire_runtime: state.questionnaire_runtime.clone(),
-                storage: state.storage.clone(),
-                workflow_runtime: state.workflow_runtime.clone(),
-                assets_storage: state.assets_storage.clone(),
-                forms_registry: state.forms_registry.clone(),
-                signature_provider: state.signature_provider.clone(),
-                contract_reviewer: state.contract_reviewer.clone(),
-                integration_providers: state.integration_providers.clone(),
-                billing_provider: state.billing_provider.clone(),
-                canonical_base_url: state.canonical_host.host().map(str::to_string),
-                // The LAW-346 ZDR gate, read once at router build. Default
-                // closed: no flag, no key, no Jev client.
-                jev: match typesafe::gate_from_env() {
-                    Ok(client) => Some(client),
-                    Err(refusal) => {
-                        tracing::info!(
-                            %refusal,
-                            "Jev assignment gate is closed; model-assisted assignment is off"
-                        );
-                        None
-                    }
-                },
-            })
+            .with_state(api_state)
             .route_layer(axum::middleware::from_fn_with_state(
                 state.application_store.clone(),
                 crate::api::scope_project_request,
@@ -2078,6 +2088,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let billing_rates = dioxus_app::csrf_page_router(
+        webapp::billing_pages::RATES_PATH,
+        webapp::billing_pages::BillingRates,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let daily_billing = dioxus_app::csrf_page_router(
         webapp::lawyer_dashboard::billing::PATH,
         webapp::lawyer_dashboard::billing::DailyBilling,
@@ -2174,6 +2192,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // through Dioxus at /app/forms. The download route stays on Axum.
     let dioxus_app_forms = dioxus_app::app_forms_router(
         state.application_store.clone(),
+        state.storage.clone(),
         &state.forms_registry,
         state.sessions.clone(),
         state.policy.clone(),
@@ -2568,6 +2587,7 @@ pub fn bootstrap_with_forgejo_oidc(
         billing_invoices,
         billing_reports,
         billing_settings,
+        billing_rates,
         dioxus_app_brands,
         dioxus_app_brands_edit,
         dioxus_app_owner,
@@ -2751,6 +2771,7 @@ pub fn bootstrap_with_forgejo_oidc(
             scope_branding,
         ))
         .layer(host_layer)
+        .layer(axum::middleware::from_fn(app_error_pages_in_inter))
         .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(PropagateRequestIdLayer::new(X_REQUEST_ID))
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -2825,6 +2846,39 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
     })
 }
 
+/// An error page under `/app` is shown inside the portal, so it reads in Navigator's Inter like every other signed-in
+/// page (Waleed, 2026-12-05), whichever handler refused and whichever error page it chose. Only HTML error responses
+/// under `/app` that do not already carry the type are rewritten.
+async fn app_error_pages_in_inter(req: Request<axum::body::Body>, next: Next) -> Response {
+    let path = req.uri().path();
+    let in_app = path == "/app" || path.starts_with("/app/");
+    let response = next.run(req).await;
+    let is_error = response.status().is_client_error() || response.status().is_server_error();
+    let is_html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    if !in_app || !is_error || !is_html {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let html = String::from_utf8_lossy(&bytes);
+    if html.contains("Inter Prototype") || !html.contains("</head>") {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let html = html.replacen(
+        "</head>",
+        &format!("{}</head>", webapp::error_pages::NAVIGATOR_INTER),
+        1,
+    );
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(html))
+}
+
 /// Redirect a `GET`/`HEAD` request for a registered path's trailing-slash
 /// variant to the canonical, slash-free path.
 ///
@@ -2840,7 +2894,62 @@ async fn redirect_trailing_slash(req: Request<axum::body::Body>, next: Next) -> 
                 .into_response();
         }
     }
-    next.run(req).await
+    let bare_app = bare_app_address(req.method(), req.uri().path());
+    let response = next.run(req).await;
+    if bare_app && response.status() == StatusCode::NOT_FOUND {
+        return axum::response::Redirect::to(BARE_APP_LANDING).into_response();
+    }
+    response
+}
+
+/// Where `/app` lands when nothing on the host serves it.
+const BARE_APP_LANDING: &str = "/app/start";
+
+/// `/app` is where a person types to reach Navigator (Waleed, 2026-12-05). A host that serves its own page there, such
+/// as Same Day Legal's public pricing and enrollment page, keeps it; on any other host the address would be "Not
+/// found", so it lands on the signed-in landing instead, which sends each person to their own home. The redirect is
+/// temporary, so a browser never caches it for a host that later serves the page.
+fn bare_app_address(method: &Method, path: &str) -> bool {
+    (method == Method::GET || method == Method::HEAD) && path == "/app"
+}
+
+#[cfg(test)]
+mod app_error_type_tests {
+    use axum::{body::Body, http::Request, routing::get, Router};
+    use tower::ServiceExt as _;
+
+    /// A handler's visitor 404 under `/app` comes back in Navigator's Inter; the same page off `/app` is untouched.
+    #[tokio::test]
+    async fn an_app_error_page_reads_in_inter_and_a_public_one_does_not() {
+        let refuse = || async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                webapp::error_pages::not_found(),
+            )
+        };
+        let router = Router::new()
+            .route("/app/projects/x", get(refuse))
+            .route("/somewhere", get(refuse))
+            .layer(axum::middleware::from_fn(super::app_error_pages_in_inter));
+        let body = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                String::from_utf8(bytes.to_vec()).unwrap()
+            }
+        };
+        assert!(body("/app/projects/x?preview=client")
+            .await
+            .contains("Inter Prototype"));
+        assert!(!body("/somewhere").await.contains("Inter Prototype"));
+    }
 }
 
 #[cfg(test)]
@@ -2876,6 +2985,38 @@ mod trailing_slash_tests {
     #[test]
     fn leaves_a_slash_free_path_alone() {
         assert_eq!(target(&Method::GET, "/app/projects"), None);
+    }
+
+    #[test]
+    fn the_bare_app_address_is_left_to_the_host_and_its_slash_form_folds_into_it() {
+        assert_eq!(target(&Method::GET, "/app"), None);
+        assert_eq!(target(&Method::GET, "/app/"), Some("/app".to_string()));
+        assert!(super::bare_app_address(&Method::GET, "/app"));
+        assert!(!super::bare_app_address(&Method::POST, "/app"));
+        assert!(!super::bare_app_address(&Method::GET, "/app/home"));
+    }
+
+    #[tokio::test]
+    async fn the_bare_app_address_lands_on_navigator_only_where_nothing_serves_it() {
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use tower::ServiceExt as _;
+        let fallback = Router::new()
+            .route("/app/home", get(|| async { "home" }))
+            .layer(axum::middleware::from_fn(super::redirect_trailing_slash));
+        let landed = fallback
+            .oneshot(Request::get("/app").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(landed.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(landed.headers()[axum::http::header::LOCATION], "/app/start");
+        let served = Router::new()
+            .route("/app", get(|| async { "pricing" }))
+            .layer(axum::middleware::from_fn(super::redirect_trailing_slash));
+        let kept = served
+            .oneshot(Request::get("/app").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(kept.status(), axum::http::StatusCode::OK);
     }
 
     #[test]

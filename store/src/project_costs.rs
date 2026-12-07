@@ -293,6 +293,57 @@ async fn live_document(
     Ok(asset)
 }
 
+/// Record the expense details a lawyer read off a receipt (amount, currency, payee, category) on the live Receipt
+/// Document, replacing any it carried. A receipt uploaded, moved or reclassified into Costs carries none, so this is
+/// what lets "Record expense" post it in one step (Waleed, 2026-12-05). A transaction the receipt already declared
+/// stays declared unless the caller names another.
+///
+/// # Errors
+/// [`ProjectCostError::Invalid`] for a document that is not a live receipt on this Project, or details that fail
+/// validation.
+pub async fn record_receipt_details(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    receipt_document_id: Uuid,
+    mut details: model::documents::ReceiptMetadata,
+) -> Result<model::documents::ReceiptMetadata, ProjectCostError> {
+    let asset = live_document(application_store, project_id, receipt_document_id).await?;
+    if asset.kind.as_deref() != Some("receipt") {
+        return Err(ProjectCostError::Invalid("Document kind must be receipt"));
+    }
+    let prior =
+        model::documents::ReceiptMetadata::from_asset_metadata("receipt", asset.metadata.as_ref())
+            .ok()
+            .flatten();
+    if details.transaction_id.is_none() && details.journal_entry_id.is_none() {
+        if let Some(prior) = prior.as_ref() {
+            details.transaction_id.clone_from(&prior.transaction_id);
+            details.journal_entry_id = prior.journal_entry_id;
+        }
+    }
+    details.payee = details.payee.trim().to_owned();
+    details.currency = details.currency.trim().to_ascii_uppercase();
+    details.validate("receipt").map_err(|error| match error {
+        model::documents::ReceiptMetadataError::Amount => {
+            ProjectCostError::Invalid("enter a positive amount and a three-letter currency")
+        }
+        model::documents::ReceiptMetadataError::Payee => {
+            ProjectCostError::Invalid("enter who was paid")
+        }
+        _ => ProjectCostError::Invalid("invalid receipt details"),
+    })?;
+    if prior.as_ref() != Some(&details) {
+        crate::assets::set_receipt_metadata(
+            application_store,
+            project_id,
+            receipt_document_id,
+            &details,
+        )
+        .await?;
+    }
+    Ok(details)
+}
+
 /// The expense evidence on a live, same-Project Receipt Document.
 pub async fn receipt_metadata(
     application_store: &ApplicationStore,
@@ -554,6 +605,155 @@ pub async fn create_hand_entered(
         Filed::Unchanged { asset_id } => asset_id,
     };
     Ok(create(application_store, pg, project_id, actor_id, &input).await?)
+}
+
+/// An expense a lawyer records from a receipt already filed on the matter, in Costs or already filed as a receipt:
+/// what they read off it.
+#[derive(Debug, Clone)]
+pub struct FiledReceiptExpense<'a> {
+    pub receipt_document_id: Uuid,
+    pub occurred_on: NaiveDate,
+    pub payee: &'a str,
+    pub category: ExpenseCategory,
+    pub description: &'a str,
+    pub amount_cents: i64,
+}
+
+/// The details saved on a receipt document, to prefill "Record expense": amount in dollars (`1875.00`), payee, and
+/// the stored category (`deposition_and_court_reporter`).
+#[must_use]
+pub fn saved_receipt_details(
+    metadata: Option<&serde_json::Value>,
+) -> Option<(String, String, String)> {
+    let saved = model::documents::ReceiptMetadata::from_asset_metadata("receipt", metadata)
+        .ok()
+        .flatten()?;
+    let category = serde_json::to_value(saved.category)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    Some((
+        format!(
+            "{}.{:02}",
+            saved.amount_cents / 100,
+            saved.amount_cents % 100
+        ),
+        saved.payee,
+        category,
+    ))
+}
+
+/// Whether a document's slug files it in the matter's Costs folder, where every document is a receipt.
+#[must_use]
+pub fn slug_in_costs(slug: Option<&str>) -> bool {
+    slug.is_some_and(|slug| slug.starts_with("Costs/"))
+}
+
+/// Record the expense a filed receipt supports (Waleed, 2026-12-05): "Record expense" on a receipt in Costs. A
+/// document in Costs that is not yet filed as a receipt becomes one; the details the lawyer read are stored on it;
+/// and the confirmed, unbilled cost is posted, named by the receipt so one receipt is one charge. Recording the same
+/// receipt again with the same details returns the cost it already posted.
+///
+/// # Errors
+/// [`ProjectCostError::Invalid`] for a document that is not a live receipt on this matter (or in its Costs folder),
+/// or details that fail validation; [`ProjectCostError::ReceiptTaken`] when the receipt already supports a different
+/// cost.
+pub async fn record_from_filed_receipt(
+    application_store: &ApplicationStore,
+    pg: &PostgresDb,
+    project_id: Uuid,
+    actor_id: Uuid,
+    expense: &FiledReceiptExpense<'_>,
+) -> Result<ProjectCost, ProjectCostError> {
+    let source_reference = hand_entry_source_reference(expense.receipt_document_id);
+    let input = NewProjectCost {
+        occurred_on: expense.occurred_on,
+        payee: expense.payee.trim().into(),
+        description: expense.description.trim().into(),
+        amount_cents: expense.amount_cents,
+        currency: "USD".into(),
+        amount_status: "confirmed".into(),
+        receipt_document_id: expense.receipt_document_id,
+        idempotency_key: source_reference.clone(),
+        source_reference: source_reference.clone(),
+    };
+    validate(&input)?;
+    // A receipt that already supports another cost keeps its saved details untouched.
+    let supported: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT source_reference FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(expense.receipt_document_id)
+    .fetch_optional(&pg.0)
+    .await?;
+    if supported.is_some_and(|source| source.as_deref() != Some(source_reference.as_str())) {
+        return Err(ProjectCostError::ReceiptTaken);
+    }
+    let asset = live_document(application_store, project_id, expense.receipt_document_id).await?;
+    if asset.kind.as_deref() != Some("receipt") {
+        if !slug_in_costs(asset.slug.as_deref()) {
+            return Err(ProjectCostError::Invalid(
+                "only a receipt, or a document in Costs, can record an expense",
+            ));
+        }
+        let accepted = asset
+            .kind
+            .as_deref()
+            .and_then(rules::kind::Kind::parse)
+            .is_some_and(|kind| kind.valid_for(rules::kind::Lane::Asset));
+        let filed = if accepted {
+            crate::assets::reclassify_accepted_kind(
+                application_store,
+                project_id,
+                asset.id,
+                "receipt",
+                false,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        } else {
+            crate::assets::reclassify_kind(
+                application_store,
+                project_id,
+                asset.id,
+                "receipt",
+                false,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        };
+        if let Err(error) = filed {
+            tracing::warn!(%error, document = %asset.id, "could not file the Costs document as a receipt");
+            return Err(ProjectCostError::Invalid(
+                "the document could not be filed as a receipt",
+            ));
+        }
+    }
+    record_receipt_details(
+        application_store,
+        project_id,
+        expense.receipt_document_id,
+        model::documents::ReceiptMetadata {
+            amount_cents: input.amount_cents,
+            currency: input.currency.clone(),
+            payee: input.payee.clone(),
+            category: expense.category,
+            journal_entry_id: None,
+            transaction_id: Some(source_reference),
+        },
+    )
+    .await?;
+    let (cost, _) = create_postgres(pg, project_id, actor_id, &input, true).await?;
+    if cost.receipt_document_id != expense.receipt_document_id
+        || cost.amount_cents != input.amount_cents
+        || cost.payee != input.payee
+        || cost.occurred_on != input.occurred_on
+    {
+        return Err(ProjectCostError::ReceiptTaken);
+    }
+    Ok(cost)
 }
 
 async fn create_postgres(
@@ -1262,6 +1462,104 @@ mod tests {
                     .await
                     .is_err()
             );
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn a_document_in_costs_records_its_expense_as_a_receipt() {
+        use crate::documents::{DocumentIdentity, IngestArgs};
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = crate::test_support::seed_project_id(&db, "costs-receipt").await;
+            let lawyer = crate::assistant_turns::postgres_tests::person(&pg).await;
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(crate::test_support::MemoryStorage::default());
+            let file = |slug: &'static str, bytes: &'static [u8]| {
+                let db = db.clone();
+                let storage = storage.clone();
+                async move {
+                    let identity = DocumentIdentity {
+                        slug: Some(slug),
+                        ..DocumentIdentity::default()
+                    };
+                    let args = IngestArgs {
+                        project_id: project,
+                        source: crate::documents::source::UPLOAD,
+                        filename: slug.rsplit('/').next().unwrap(),
+                        kind: "letter",
+                        content_type: "application/pdf",
+                        description: None,
+                        visibility: crate::documents::visibility::INTERNAL,
+                        secondary_storage_key: None,
+                    };
+                    match crate::assets::file_revision(&db, &storage, &args, &identity, bytes)
+                        .await
+                        .unwrap()
+                    {
+                        crate::assets::Filed::Revision(document) => document.asset_id,
+                        crate::assets::Filed::Unchanged { asset_id } => asset_id,
+                    }
+                }
+            };
+            let in_costs = file("Costs/2026.11.20_regal-invoice.pdf", b"%PDF-1.4 regal").await;
+            let elsewhere = file("Work Product/2026.11.20_memo.pdf", b"%PDF-1.4 memo").await;
+            let expense = super::FiledReceiptExpense {
+                receipt_document_id: in_costs,
+                occurred_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(),
+                payee: " Regal Court Reporting ",
+                category: model::documents::ExpenseCategory::DepositionAndCourtReporter,
+                description: "Deposition transcript",
+                amount_cents: 187_500,
+            };
+            let cost = super::record_from_filed_receipt(&db, &pg, project, lawyer, &expense)
+                .await
+                .unwrap();
+            assert_eq!(cost.payee, "Regal Court Reporting");
+            assert_eq!(cost.amount_status, "confirmed");
+            assert_eq!(cost.billing_status, "unbilled");
+            assert_eq!(cost.receipt_document_id, in_costs);
+            let receipt = crate::assets::find_by_id(&db, in_costs)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt.kind.as_deref(), Some("receipt"));
+            let details = super::receipt_metadata(&db, project, in_costs)
+                .await
+                .unwrap();
+            assert_eq!(details.amount_cents, 187_500);
+
+            // Recording it again finds the same cost; a different amount on the same receipt is refused.
+            let again = super::record_from_filed_receipt(&db, &pg, project, lawyer, &expense)
+                .await
+                .unwrap();
+            assert_eq!(again.id, cost.id);
+            let other = super::FiledReceiptExpense {
+                amount_cents: 100,
+                ..expense.clone()
+            };
+            assert!(
+                super::record_from_filed_receipt(&db, &pg, project, lawyer, &other)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                super::list_for_project(&pg, project).await.unwrap().len(),
+                1
+            );
+
+            // A document outside Costs that is not a receipt cannot carry an expense.
+            let memo = super::FiledReceiptExpense {
+                receipt_document_id: elsewhere,
+                ..expense
+            };
+            assert!(matches!(
+                super::record_from_filed_receipt(&db, &pg, project, lawyer, &memo).await,
+                Err(ProjectCostError::Invalid(_))
+            ));
+            let memo_row = crate::assets::find_by_id(&db, elsewhere)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(memo_row.kind.as_deref(), Some("letter"));
         })
         .await;
     }

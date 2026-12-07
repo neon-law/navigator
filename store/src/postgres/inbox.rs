@@ -1996,12 +1996,9 @@ async fn intake_scope(
         None
     } else if matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin) {
         Some(
-            crate::firms::memberships_for_person(db, actor_id)
+            crate::firm_membership_records::intake_firm_ids(actor_id)
                 .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
-                .into_iter()
-                .map(|membership| membership.firm_id)
-                .collect::<Vec<_>>(),
+                .map_err(|error| InboxError::Db(error.to_string()))?,
         )
     } else {
         return Err(InboxError::Denied);
@@ -2151,11 +2148,9 @@ pub(crate) async fn intake_detail_on(
         .ok_or(InboxError::NotFound)?;
     if actor.role != Role::Owner
         && (!matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin)
-            || !crate::firms::memberships_for_person(db, actor_id)
+            || !crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
                 .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
-                .iter()
-                .any(|membership| membership.firm_id == conversation.firm_id))
+                .map_err(|error| InboxError::Db(error.to_string()))?)
     {
         return Err(InboxError::Denied);
     }
@@ -2774,7 +2769,8 @@ pub(crate) async fn unprocessed_inbox_scoped_on(
         .map(|scope| &scope.page)
         .or(interactive.as_ref());
     let (after_time, after_id) = page.and_then(|page| page.after).unzip();
-    let rows = sqlx::query(
+    let reaches_intake = crate::firm_membership_records::reaches_intake_sql("pfr");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT m.id, m.conversation_id, c.firm_id, c.project_id, c.channel, \
          m.provider_message_id, c.external_address, c.external_name, c.subject, m.body, \
          m.occurred_at, m.inserted_at FROM message m JOIN inbox_conversation c \
@@ -2789,10 +2785,11 @@ pub(crate) async fn unprocessed_inbox_scoped_on(
              AND EXISTS (SELECT 1 FROM person actor WHERE actor.id = $8 AND
                  (actor.role = 'owner' OR (actor.role IN ('admin', 'lawyer', 'clerk')
                      AND EXISTS (SELECT 1 FROM person_firm_role pfr
-                                 WHERE pfr.person_id = actor.id AND pfr.firm_id = $2)))))) \
+                                 WHERE pfr.person_id = actor.id AND pfr.firm_id = $2
+                                   AND {reaches_intake})))))) \
          AND ($5::timestamptz IS NULL OR (m.inserted_at, m.id) > ($5, $6::uuid)) \
          ORDER BY m.inserted_at, m.id LIMIT $7",
-    )
+    )))
     .bind(visible_firms)
     .bind(mailbox.as_ref().map(|page| page.firm_id))
     .bind(mailbox.as_ref().map(|page| page.brand_key))

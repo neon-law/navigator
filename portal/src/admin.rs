@@ -350,12 +350,16 @@ pub fn routes(
         .route(webapp::billing_dashboard::PATH, post(crate::project_billing_forms::save_for_review))
         .route(webapp::lawyer_dashboard::billing::PATH, post(crate::project_billing_forms::daily_billing))
         .route(webapp::billing_pages::SETTINGS_PATH, post(crate::project_billing_forms::set_rate_from_settings))
+        .route(webapp::billing_pages::RATES_PATH, post(crate::project_billing_forms::rates_form))
         .route(
             webapp::billing_expenses::PATH,
             post(crate::expense_forms::create)
                 .layer(DefaultBodyLimit::max(crate::expense_forms::MAX_RECEIPT_BYTES + 64 * 1024)),
         )
         .route("/app/portal/time-entries/{id}", post(crate::project_billing_forms::edit_time_entry))
+        // `/app` itself is where a signed-in person lands: their own home (Waleed, 2026-12-05).
+        .route("/app/start", get(app_landing))
+        .route("/app/portal/time-entries/{id}/delete", post(crate::project_billing_forms::delete_time_entry))
         .route("/app/owner/firms", post(firms_create))
         .route("/app/owner/firms/new/entity", post(firms_new_entity_inline))
         .route("/app/owner/firms/new/admin", post(firms_new_admin_inline))
@@ -363,6 +367,7 @@ pub fn routes(
         // renders the form; axum merges the Dioxus GET with this POST).
         .route("/app/owner/firms/move-brand", post(firms_move_brand));
     r = register_firm_matter_routes(r, "/app/lawyer");
+    r = r.route(webapp::firm_show::MY_FIRM_PATH, get(my_firm));
     r = register_firm_admin_routes(r, "/app/admin");
     // Firm brand fonts — the licensed GORP Serif desktop family, served as one
     // ZIP from the *private* documents bucket, so a direct object URL can never
@@ -749,6 +754,10 @@ fn register_firm_admin_routes(r: Router<AdminState>, prefix: &str) -> Router<Adm
             post(firm_member_remove),
         )
         .route(
+            &format!("{prefix}/firms/{{id}}/members/intake"),
+            post(firm_member_intake),
+        )
+        .route(
             &format!("{prefix}/firms/{{id}}/secrets"),
             post(firm_secrets_put),
         )
@@ -984,6 +993,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         .route(
             &format!("{prefix}/{{project_code}}/tasks"),
             post(crate::project_tasks_forms::create),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/tasks/calendar"),
+            post(crate::project_tasks_forms::calendar),
         )
         .route(
             &format!("{prefix}/{{project_code}}/tasks/{{task_id}}/assign"),
@@ -1508,6 +1521,16 @@ fn admin_gated_message(is_admin: bool, detail: &str, generic: &str) -> String {
     }
 }
 
+/// `GET /app/start` (where a browser's plain `GET /app` and `/app/` are sent): the signed-in person's home, as after sign-in.
+async fn app_landing(session: Option<Extension<SessionData>>) -> Response {
+    match session {
+        Some(Extension(session)) => {
+            Redirect::to(&crate::oauth::post_login_landing(session.role, "")).into_response()
+        }
+        None => Redirect::to("/auth/login").into_response(),
+    }
+}
+
 pub(crate) fn not_found_response() -> Response {
     (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response()
 }
@@ -1704,6 +1727,8 @@ async fn admin_person_update(
             .as_deref()
             .map_or(store::persons::Role::Client, |s| s.role),
         may_change_roles: can_change_roles(session.as_deref()),
+        actor_person_id: session.as_deref().and_then(|s| s.person_id),
+        target_on_scoped_matter: false,
     };
     match crate::people_commands::update_person(&s.application_store, id, &command, &ctx).await {
         Ok(_) => Redirect::to(&format!("/app/admin/people/{id}")).into_response(),
@@ -3505,6 +3530,78 @@ pub(crate) async fn firm_member_remove(
     }
 }
 
+/// `GET /app/admin/firm` — the Admin page's Firm tile. An Admin goes to the firm they administer (one of them, if
+/// several, chosen stably); the Owner, who governs every firm, to the firm list. Anyone else, or an Admin of no firm, gets 404.
+pub(crate) async fn my_firm(
+    State(state): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    let Some(Extension(session_data)) = session else {
+        return not_found_response();
+    };
+    if session_data.role == store::persons::Role::Owner {
+        return Redirect::to("/app/owner").into_response();
+    }
+    let Some(person_id) = session_data.person_id else {
+        return not_found_response();
+    };
+    if session_data.role != store::persons::Role::Admin {
+        return not_found_response();
+    }
+    let mut firms: Vec<_> =
+        store::firms::memberships_for_person(&state.application_store, person_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|membership| membership.membership == store::firms::FirmMembership::Admin)
+            .map(|membership| membership.firm_id)
+            .collect();
+    firms.sort_unstable();
+    match firms.first() {
+        Some(firm_id) => Redirect::to(&format!("/app/admin/firms/{firm_id}")).into_response(),
+        None => not_found_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmMemberIntakeInput {
+    person_id: Uuid,
+    grant: bool,
+}
+
+/// `POST /app/admin/firms/{id}/members/intake` — grant or remove a member's intake access through
+/// `store::firm_membership_records::set_intake_access`, which authorizes the firm's admins (and the Owner) itself
+/// (security review S9 and S11: intake is granted, not implied by membership).
+pub(crate) async fn firm_member_intake(
+    Path(id): Path<Uuid>,
+    session: Option<Extension<SessionData>>,
+    Form(input): Form<FirmMemberIntakeInput>,
+) -> Response {
+    let Some(Extension(session_data)) = session else {
+        return not_found_response();
+    };
+    match store::firm_membership_records::set_intake_access(
+        session_data.role,
+        session_data.person_id,
+        id,
+        input.person_id,
+        input.grant,
+    )
+    .await
+    {
+        // Back to the member table, not the top of the page.
+        Ok(()) => Redirect::to(&format!("/app/admin/firms/{id}#firm-members")).into_response(),
+        Err(store::firms::FirmError::NotAuthorized | store::firms::FirmError::NoSuchFirm(_)) => {
+            not_found_response()
+        }
+        Err(error) => {
+            let mut query = String::new();
+            push_query(&mut query, "member_error", &error.user_message());
+            back_to_firm_show(id, &query)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct FirmSecretPutInput {
     #[serde(default)]
@@ -4360,6 +4457,9 @@ struct ProjectParticipationInput {
     /// the control was locked, which reads as "leave the markers alone".
     #[serde(default)]
     dri: Option<String>,
+    /// The firm's own name for the person's role on the matter; blank clears it. Display only.
+    #[serde(default)]
+    role_label: Option<String>,
 }
 
 impl ProjectParticipationInput {
@@ -4515,11 +4615,31 @@ fn refuse_participation(
     if let Some(dri) = input.dri.as_deref() {
         push_query(&mut query, "dri", dri);
     }
+    if let Some(label) = input
+        .role_label
+        .as_deref()
+        .filter(|label| !label.is_empty())
+    {
+        push_query(&mut query, "role_label", label);
+    }
     let path = participation_form_path(project_code, role_id);
     if query.is_empty() {
         Redirect::to(&path).into_response()
     } else {
         Redirect::to(&format!("{path}?{query}")).into_response()
+    }
+}
+
+/// Save the role label the form carried. The person is already on the matter, so a failure here is logged rather than
+/// undoing the assignment; the People page shows the label that stuck.
+async fn save_role_label(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    role_id: Uuid,
+    label: Option<&str>,
+) {
+    if let Err(error) = store::projects::set_role_label(application_store, role_id, label).await {
+        tracing::error!(%error, %project_id, %role_id, "project participation: role label not saved");
     }
 }
 
@@ -4551,6 +4671,10 @@ async fn project_participation_create(
     if !people.iter().any(|p| p.id == person_id) {
         return refuse_participation(&project_code, None, &input, "That person was not found.");
     }
+    let role_label = match store::projects::clean_role_label(input.role_label.as_deref()) {
+        Ok(label) => label,
+        Err(message) => return refuse_participation(&project_code, None, &input, message),
+    };
     // Route the write through the shared command — the same boundary
     // `POST /app/api/projects/{id}/participants` uses (#355). It owns the
     // participation validation, the one-row-per-person+matter rule, and the
@@ -4568,7 +4692,8 @@ async fn project_participation_create(
     )
     .await
     {
-        Ok(_) => {
+        Ok(row) => {
+            save_role_label(&application_store, id, row.id, role_label.as_deref()).await;
             Redirect::to(&project_participants_path(&application_store, id).await).into_response()
         }
         Err(e) => {
@@ -4622,6 +4747,10 @@ async fn project_participation_update(
             "That person was not found.",
         );
     }
+    let role_label = match store::projects::clean_role_label(input.role_label.as_deref()) {
+        Ok(label) => label,
+        Err(message) => return refuse_participation(&project_code, Some(role_id), &input, message),
+    };
     // Route the write through the shared command (#355) — it owns the
     // participation validation, the duplicate rule, and the lawyer-DRI-lockout
     // invariant; the form resolves the person field and renders the outcome.
@@ -4639,7 +4768,8 @@ async fn project_participation_update(
     )
     .await
     {
-        Ok(_) => {
+        Ok(row) => {
+            save_role_label(&application_store, id, row.id, role_label.as_deref()).await;
             Redirect::to(&project_participants_path(&application_store, id).await).into_response()
         }
         Err(e) => {
@@ -5560,6 +5690,7 @@ mod tests {
             participation: "client".into(),
             is_lawyer_dri: false,
             is_client_dri,
+            role_label: None,
             inserted_at: String::new(),
             updated_at: String::new(),
         }

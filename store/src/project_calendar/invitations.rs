@@ -21,10 +21,52 @@ pub async fn invitation_policy(
         "SELECT event_id, person_ids FROM project_calendar_guest_override WHERE project_id = $1 AND calendar_id = $2")
         .bind(project.id).bind(&project.calendar_id).fetch_all(db.pool()).await.map_err(sync_db)?
         .into_iter().collect();
+    let matter_invitees = sqlx::query_scalar::<_, Uuid>(
+        "SELECT r.person_id FROM person_project_role r JOIN person p ON p.id = r.person_id
+         WHERE r.project_id = $1 AND p.calendar_matter_invites",
+    )
+    .bind(project.id)
+    .fetch_all(db.pool())
+    .await
+    .map_err(sync_db)?
+    .into_iter()
+    .collect();
     Ok(ProjectGuestPolicy {
         invite_participants,
         overrides,
+        matter_invitees,
     })
+}
+
+/// Whether a person asked for an invitation to every event on the matters they work.
+pub async fn matter_invites(
+    db: &PostgresDb,
+    person_id: Uuid,
+) -> Result<bool, ProjectCalendarError> {
+    Ok(
+        sqlx::query_scalar("SELECT calendar_matter_invites FROM person WHERE id = $1")
+            .bind(person_id)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(sync_db)?
+            .unwrap_or(false),
+    )
+}
+
+/// The person's own choice, from their profile: an invitation to every event on every matter they work, now and
+/// later, timed and all-day, tasks included.
+pub async fn set_matter_invites(
+    db: &PostgresDb,
+    person_id: Uuid,
+    enabled: bool,
+) -> Result<(), ProjectCalendarError> {
+    sqlx::query("UPDATE person SET calendar_matter_invites = $2 WHERE id = $1")
+        .bind(person_id)
+        .bind(enabled)
+        .execute(db.pool())
+        .await
+        .map_err(sync_db)?;
+    Ok(())
 }
 
 pub async fn set_invite_participants(
@@ -85,4 +127,23 @@ pub async fn set_guest_override(
             .bind(project.id).bind(calendar).bind(event).execute(db.pool()).await.map_err(sync_db)?;
     }
     Ok(())
+}
+
+/// The open matters with a recorded calendar that a person works firm-side, to refresh after they change their
+/// invitation choice.
+pub async fn open_calendar_matters(
+    db: &PostgresDb,
+    person_id: Uuid,
+) -> Result<Vec<Uuid>, ProjectCalendarError> {
+    sqlx::query_scalar(
+        "SELECT pr.id FROM person_project_role r JOIN project pr ON pr.id = r.project_id
+         WHERE r.person_id = $1 AND pr.status = 'open' AND pr.calendar_id IS NOT NULL
+           AND NOT r.is_client_dri AND r.participation <> ALL($2::text[])
+         ORDER BY pr.id",
+    )
+    .bind(person_id)
+    .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+    .fetch_all(db.pool())
+    .await
+    .map_err(sync_db)
 }

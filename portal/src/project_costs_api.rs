@@ -188,6 +188,61 @@ pub(crate) struct ReceiptInput {
     #[serde(default)]
     preview: bool,
     transaction_id: Option<Uuid>,
+    /// The amount read off the receipt, in cents. With `payee` and `category`, records the receipt's details on the
+    /// document first, so a receipt that carries none (uploaded, moved or reclassified into Costs) posts in one step.
+    #[serde(default)]
+    amount_cents: Option<i64>,
+    /// Three-letter currency; USD when absent.
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    payee: Option<String>,
+    #[serde(default)]
+    category: Option<model::documents::ExpenseCategory>,
+}
+
+impl ReceiptInput {
+    /// The details the caller read off the receipt, when it gave them.
+    fn details(&self) -> Result<Option<model::documents::ReceiptMetadata>, &'static str> {
+        match (self.amount_cents, self.payee.as_deref(), self.category) {
+            (None, None, None) if self.currency.is_none() => Ok(None),
+            (Some(amount_cents), Some(payee), Some(category)) => {
+                Ok(Some(model::documents::ReceiptMetadata {
+                    amount_cents,
+                    currency: self.currency.clone().unwrap_or_else(|| "USD".into()),
+                    payee: payee.to_owned(),
+                    category,
+                    journal_entry_id: None,
+                    transaction_id: None,
+                }))
+            }
+            _ => Err("give amount_cents, payee and category together"),
+        }
+    }
+}
+
+/// The Mercury charges that could be this receipt's. The match is optional (Waleed, 2026-12-05): without it the
+/// expense posts as estimated, and the charge can confirm it later.
+async fn mercury_candidates(
+    state: &ApiState,
+    project_id: Uuid,
+    receipt: &model::documents::ReceiptMetadata,
+    input: &ReceiptInput,
+) -> Option<Vec<crate::receipt_mercury::Candidate>> {
+    if let Ok(Ok(candidates)) = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        crate::receipt_mercury::candidates(state, project_id, receipt, input.occurred_on),
+    )
+    .await
+    {
+        return candidates;
+    }
+    tracing::warn!(
+        event = "receipt_mercury_search_unavailable",
+        project_id = %project_id,
+        receipt_document_id = %input.receipt_document_id
+    );
+    None
 }
 
 /// `POST /app/api/projects/{id}/costs/from-receipt`.
@@ -209,13 +264,32 @@ pub(crate) async fn create_from_receipt(
     if !viewer.is_some_and(store::access::MatterViewer::is_firm_side) {
         return Err(ApiError::NotFound);
     }
-    let receipt = match costs::receipt_metadata(
-        &state.application_store,
-        project_id,
-        input.receipt_document_id,
-    )
-    .await
-    {
+    let details = match input.details() {
+        Ok(details) => details,
+        Err(reason) => return Ok(receipt_refused(StatusCode::UNPROCESSABLE_ENTITY, reason)),
+    };
+    let receipt = match details {
+        // A preview never writes; it shows what would post.
+        Some(details) if input.preview => Ok(details),
+        Some(details) => {
+            costs::record_receipt_details(
+                &state.application_store,
+                project_id,
+                input.receipt_document_id,
+                details,
+            )
+            .await
+        }
+        None => {
+            costs::receipt_metadata(
+                &state.application_store,
+                project_id,
+                input.receipt_document_id,
+            )
+            .await
+        }
+    };
+    let receipt = match receipt {
         Ok(receipt) => receipt,
         Err(e) => return Ok(receipt_error(&e, project_id)),
     };
@@ -226,20 +300,7 @@ pub(crate) async fn create_from_receipt(
     let candidates = if declared.is_some() {
         Some(Vec::new())
     } else {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(25),
-            crate::receipt_mercury::candidates(&state, project_id, &receipt, input.occurred_on),
-        )
-        .await
-        {
-            Ok(Ok(candidates)) => candidates,
-            _ => {
-                return Ok(receipt_refused(
-                    StatusCode::BAD_GATEWAY,
-                    "Mercury charge search is unavailable",
-                ))
-            }
-        }
+        mercury_candidates(&state, project_id, &receipt, &input).await
     };
     if input.preview {
         return Ok(Json(serde_json::json!({

@@ -32,7 +32,162 @@ pub enum CostCmd {
         /// Mercury transaction UUID selected from the receipt's review.
         #[arg(long, requires = "confirm")]
         transaction_id: Option<Uuid>,
+        #[command(flatten)]
+        details: ReceiptDetails,
     },
+    /// Copy a receipt (an emailed .eml, a PDF, a photo) into this checkout's documents/Costs/ under the firm's
+    /// dated name. The original stays where it is: an email filed under mail/ is copied, never moved. Upload the
+    /// copy with `navigator project sync --only`, then record its expense.
+    FileReceipt {
+        /// The receipt to copy.
+        from: std::path::PathBuf,
+        /// The name in Costs. Defaults to `YYYY.MM.DD_<name>` from the file's own name, dated today when the name
+        /// carries no date.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+/// What the receipt says, for a receipt that carries no saved details (one uploaded, moved or reclassified into
+/// Costs). Given together, they are stored on the receipt and the expense posts from them in one step.
+#[derive(clap::Args, Default)]
+pub struct ReceiptDetails {
+    /// The amount paid, as on the receipt: 409.70, $1,875 or 1875.00.
+    #[arg(long, requires_all = ["payee", "category"])]
+    amount: Option<String>,
+    /// Who was paid, as on the receipt.
+    #[arg(long, requires = "amount")]
+    payee: Option<String>,
+    /// court-filing-fee, e-filing-service-fee, deposition-and-court-reporter, transcript, certified-mail-and-postage,
+    /// process-service, copies, travel, mileage, expert-fees, ai-model-usage or other.
+    #[arg(long, requires = "amount")]
+    category: Option<String>,
+    /// Three-letter currency. Defaults to USD.
+    #[arg(long, requires = "amount")]
+    currency: Option<String>,
+}
+
+impl ReceiptDetails {
+    /// The request fields these details add, or none.
+    fn fields(&self) -> Result<Option<serde_json::Value>> {
+        let Some(amount) = self.amount.as_deref() else {
+            return Ok(None);
+        };
+        let category = self
+            .category
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .replace('-', "_");
+        let category: model::documents::ExpenseCategory =
+            serde_json::from_value(serde_json::Value::String(category.clone()))
+                .with_context(|| format!("unknown --category {category}"))?;
+        Ok(Some(serde_json::json!({
+            "amount_cents": amount_cents(amount)?,
+            "payee": self.payee.as_deref().unwrap_or_default().trim(),
+            "category": category,
+            "currency": self.currency.as_deref().map_or("USD", str::trim).to_ascii_uppercase(),
+        })))
+    }
+}
+
+/// The firm's dated name for a receipt: the file's own name, lowercased and hyphenated, opening with its date
+/// (`2026.11.20_`) or today's.
+fn receipt_name(original: &str, today: NaiveDate) -> String {
+    let (stem, ext) = original
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or((original, None), |(stem, ext)| {
+            (stem, Some(ext.to_ascii_lowercase()))
+        });
+    let (day, rest) = match stem
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y.%m.%d").ok())
+    {
+        Some(day) => (day, stem[10..].trim_start_matches(['_', '-', ' '])),
+        None => (today, stem),
+    };
+    let mut slug = String::new();
+    for c in rest.chars() {
+        if c.is_alphanumeric() {
+            slug.extend(c.to_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "receipt" } else { slug };
+    let day = day.format("%Y.%m.%d");
+    ext.map_or_else(
+        || format!("{day}_{slug}"),
+        |ext| format!("{day}_{slug}.{ext}"),
+    )
+}
+
+/// Copy `from` into the checkout's `documents/Costs/`, never over an existing file. Returns the copy's path from
+/// the checkout root.
+fn file_receipt(
+    here: &std::path::Path,
+    from: &std::path::Path,
+    name: Option<&str>,
+    today: NaiveDate,
+) -> Result<String> {
+    let root = here
+        .ancestors()
+        .find(|dir| dir.join(crate::projects::manifest::FILE).is_file())
+        .context("run this inside a matter checkout: no navigator.yaml here or above")?;
+    anyhow::ensure!(from.is_file(), "{} is not a file", from.display());
+    let original = from
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("the receipt's file name is not readable")?;
+    let name = match name {
+        Some(name) => {
+            let name = name.trim();
+            anyhow::ensure!(
+                !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.'),
+                "--name takes a plain file name"
+            );
+            name.to_owned()
+        }
+        None => receipt_name(original, today),
+    };
+    let costs = root.join("documents").join("Costs");
+    std::fs::create_dir_all(&costs).with_context(|| format!("create {}", costs.display()))?;
+    let target = costs.join(&name);
+    // Never replace a filed receipt.
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .with_context(|| format!("documents/Costs/{name} already exists or cannot be written"))?;
+    let mut input =
+        std::fs::File::open(from).with_context(|| format!("read {}", from.display()))?;
+    std::io::copy(&mut input, &mut out)
+        .with_context(|| format!("copy into {}", target.display()))?;
+    Ok(format!("documents/Costs/{name}"))
+}
+
+/// "$1,875.50" → 187550. At most two decimals; no negatives.
+fn amount_cents(amount: &str) -> Result<i64> {
+    let cleaned: String = amount
+        .trim()
+        .trim_start_matches('$')
+        .chars()
+        .filter(|c| *c != ',')
+        .collect();
+    let (whole, fraction) = cleaned.split_once('.').unwrap_or((&cleaned, ""));
+    if whole.is_empty()
+        || !whole.chars().all(|c| c.is_ascii_digit())
+        || fraction.len() > 2
+        || !fraction.chars().all(|c| c.is_ascii_digit())
+    {
+        bail!("--amount takes a number like 409.70");
+    }
+    let cents = format!("{fraction:0<2}");
+    let total = whole.parse::<i64>()? * 100 + cents.parse::<i64>()?;
+    anyhow::ensure!(total > 0, "--amount must be more than zero");
+    Ok(total)
 }
 
 pub async fn run(action: CostCmd) -> ExitCode {
@@ -44,13 +199,22 @@ pub async fn run(action: CostCmd) -> ExitCode {
             occurred_on,
             confirm,
             transaction_id,
+            details,
         } => {
+            let details = match details.fields() {
+                Ok(details) => details,
+                Err(error) => {
+                    eprintln!("navigator project cost: {error:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
             if !confirm {
                 return match preview(
                     host.host.as_deref(),
                     project.as_deref(),
                     receipt,
                     occurred_on,
+                    details.as_ref(),
                 )
                 .await
                 {
@@ -67,8 +231,30 @@ pub async fn run(action: CostCmd) -> ExitCode {
                 receipt,
                 occurred_on,
                 transaction_id,
+                details.as_ref(),
             )
             .await
+        }
+        CostCmd::FileReceipt { from, name } => {
+            let here = match std::env::current_dir() {
+                Ok(here) => here,
+                Err(error) => {
+                    eprintln!("navigator project cost: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let today = chrono::Local::now().date_naive();
+            return match file_receipt(&here, &from, name.as_deref(), today) {
+                Ok(relative) => {
+                    println!("Copied {} to {relative}", from.display());
+                    println!("Upload it: navigator project sync --dry-run --only \"{relative}\"");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("navigator project cost: {error:#}");
+                    ExitCode::FAILURE
+                }
+            };
         }
     };
     match outcome {
@@ -125,11 +311,17 @@ async fn receipt_command(
     occurred_on: NaiveDate,
     preview: bool,
     transaction_id: Option<Uuid>,
+    details: Option<&serde_json::Value>,
 ) -> Result<(String, bool)> {
     let mut input = serde_json::json!({
         "receipt_document_id": receipt_document_id,
         "occurred_on": occurred_on,
     });
+    if let Some(serde_json::Value::Object(details)) = details {
+        for (key, value) in details {
+            input[key] = value.clone();
+        }
+    }
     if preview {
         input["preview"] = serde_json::Value::Bool(true);
     }
@@ -160,9 +352,18 @@ async fn receipt_review(
     project: Option<&str>,
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
+    details: Option<&serde_json::Value>,
 ) -> Result<Review> {
-    let (body, _) =
-        receipt_command(host, project, receipt_document_id, occurred_on, true, None).await?;
+    let (body, _) = receipt_command(
+        host,
+        project,
+        receipt_document_id,
+        occurred_on,
+        true,
+        None,
+        details,
+    )
+    .await?;
     serde_json::from_str(&body).context("parse receipt review response")
 }
 
@@ -173,7 +374,8 @@ pub(crate) async fn verify_mercury_receipt_match(
     occurred_on: NaiveDate,
     transaction_id: Uuid,
 ) -> Result<()> {
-    let review = receipt_review(host, Some(project), receipt_document_id, occurred_on).await?;
+    let review =
+        receipt_review(host, Some(project), receipt_document_id, occurred_on, None).await?;
     anyhow::ensure!(
         review.mercury_available
             && review.source_reference.is_none()
@@ -190,8 +392,9 @@ async fn preview(
     project: Option<&str>,
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
+    details: Option<&serde_json::Value>,
 ) -> Result<()> {
-    let review = receipt_review(host, project, receipt_document_id, occurred_on).await?;
+    let review = receipt_review(host, project, receipt_document_id, occurred_on, details).await?;
     let receipt = review.receipt;
     println!(
         "{} {}.{:02} · {} · {} · {}",
@@ -226,6 +429,7 @@ async fn create(
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
     transaction_id: Option<Uuid>,
+    details: Option<&serde_json::Value>,
 ) -> Result<(Uuid, bool)> {
     #[derive(serde::Deserialize)]
     struct ReceiptCost {
@@ -241,6 +445,7 @@ async fn create(
         occurred_on,
         false,
         transaction_id,
+        details,
     )
     .await?;
     let cost: ReceiptCost = serde_json::from_str(&body).context("parse Project Cost response")?;
@@ -276,13 +481,122 @@ mod tests {
             occurred_on: occurred_on(),
             confirm: true,
             transaction_id: None,
+            details: ReceiptDetails::default(),
         }
+    }
+
+    #[test]
+    fn a_receipt_is_copied_into_costs_under_its_dated_name() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(
+            receipt_name("2026.11.20_Regal Invoice #88.PDF", today),
+            "2026.11.20_regal-invoice-88.pdf"
+        );
+        assert_eq!(
+            receipt_name("Direct Legal receipt.eml", today),
+            "2026.12.05_direct-legal-receipt.eml"
+        );
+        assert_eq!(receipt_name("???.pdf", today), "2026.12.05_receipt.pdf");
+
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            "project: synthetic\n",
+        )
+        .unwrap();
+        let mail = checkout.path().join("mail");
+        std::fs::create_dir_all(&mail).unwrap();
+        let email = mail.join("Direct Legal receipt.eml");
+        std::fs::write(&email, b"From: billing\r\n\r\nPaid $409.70").unwrap();
+        let relative = file_receipt(&mail, &email, None, today).unwrap();
+        assert_eq!(
+            relative,
+            "documents/Costs/2026.12.05_direct-legal-receipt.eml"
+        );
+        let copy = checkout.path().join(&relative);
+        assert_eq!(
+            std::fs::read(&copy).unwrap(),
+            std::fs::read(&email).unwrap()
+        );
+        assert!(email.is_file(), "the email stays in mail/");
+        // A second copy never replaces the first; a path is not a name; outside a checkout nothing is copied.
+        assert!(file_receipt(&mail, &email, None, today).is_err());
+        assert!(file_receipt(&mail, &email, Some("../x.eml"), today).is_err());
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(file_receipt(elsewhere.path(), &email, None, today).is_err());
+    }
+
+    #[test]
+    fn amounts_read_as_cents() {
+        assert_eq!(amount_cents("409.70").unwrap(), 40_970);
+        assert_eq!(amount_cents("$1,875").unwrap(), 187_500);
+        assert_eq!(amount_cents("1875.5").unwrap(), 187_550);
+        for bad in ["", "$", "-5", "1.234", "12a", "0", "0.00", ".50x"] {
+            assert!(amount_cents(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn receipt_details_become_request_fields() {
+        let details = ReceiptDetails {
+            amount: Some("$1,875.00".into()),
+            payee: Some(" Regal Court Reporting ".into()),
+            category: Some("deposition-and-court-reporter".into()),
+            currency: None,
+        };
+        assert_eq!(
+            details.fields().unwrap(),
+            Some(serde_json::json!({
+                "amount_cents": 187_500,
+                "payee": "Regal Court Reporting",
+                "category": "deposition_and_court_reporter",
+                "currency": "USD",
+            }))
+        );
+        assert!(ReceiptDetails::default().fields().unwrap().is_none());
+        let unknown = ReceiptDetails {
+            category: Some("lunch".into()),
+            ..details
+        };
+        assert!(unknown.fields().is_err());
+    }
+
+    #[test]
+    fn details_flags_go_together() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: CostCmd,
+        }
+        let receipt = Uuid::nil().to_string();
+        let base = [
+            "x",
+            "create",
+            "--project",
+            "p",
+            "--receipt",
+            &receipt,
+            "--occurred-on",
+            "2026-01-15",
+        ];
+        assert!(Cli::try_parse_from(base.iter().copied().chain(["--amount", "5"])).is_err());
+        assert!(Cli::try_parse_from(base.iter().copied().chain(["--payee", "Regal"])).is_err());
+        assert!(Cli::try_parse_from(base.iter().copied().chain([
+            "--amount",
+            "5",
+            "--payee",
+            "Regal",
+            "--category",
+            "copies"
+        ]))
+        .is_ok());
     }
 
     #[tokio::test]
     async fn create_fails_before_login_without_a_project() {
         let receipt = Uuid::now_v7();
-        let error = create(None, None, receipt, occurred_on(), None)
+        let error = create(None, None, receipt, occurred_on(), None, None)
             .await
             .unwrap_err();
         assert!(
@@ -321,9 +635,16 @@ mod tests {
             .mount(&server)
             .await;
         let host = server.uri();
-        let posted = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
-            .await
-            .unwrap();
+        let posted = create(
+            Some(&host),
+            Some(PROJECT),
+            receipt,
+            occurred_on(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(posted, (cost, true));
         assert_eq!(
             run(command(Some(&host), Some(PROJECT), receipt)).await,
@@ -344,9 +665,16 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": cost})))
             .mount(&server)
             .await;
-        let skipped = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
-            .await
-            .unwrap();
+        let skipped = create(
+            Some(&host),
+            Some(PROJECT),
+            receipt,
+            occurred_on(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(skipped, (cost, false));
         assert_eq!(
             run(command(Some(&host), Some(PROJECT), receipt)).await,
@@ -389,7 +717,7 @@ mod tests {
             })))
             .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": cost})))
             .expect(1).mount(&server).await;
-        preview(Some(&host), Some(PROJECT), receipt, occurred_on())
+        preview(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -398,7 +726,8 @@ mod tests {
                 Some(PROJECT),
                 receipt,
                 occurred_on(),
-                Some(transaction)
+                Some(transaction),
+                None
             )
             .await
             .unwrap(),
@@ -429,9 +758,16 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let duplicate = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
-            .await
-            .unwrap_err();
+        let duplicate = create(
+            Some(&host),
+            Some(PROJECT),
+            receipt,
+            occurred_on(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             duplicate.to_string(),
             "409 Conflict: duplicate — already posted"
@@ -447,9 +783,16 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
             .mount(&server)
             .await;
-        let missing = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
-            .await
-            .unwrap_err();
+        let missing = create(
+            Some(&host),
+            Some(PROJECT),
+            receipt,
+            occurred_on(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(
             missing
                 .to_string()
@@ -472,9 +815,16 @@ mod tests {
             .respond_with(ResponseTemplate::new(201).set_body_string("not-json"))
             .mount(&server)
             .await;
-        let unparsed = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
-            .await
-            .unwrap_err();
+        let unparsed = create(
+            Some(&host),
+            Some(PROJECT),
+            receipt,
+            occurred_on(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(
             format!("{unparsed:#}").contains("parse Project Cost response"),
             "{unparsed:#}"

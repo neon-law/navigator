@@ -144,6 +144,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         webapp::billing_pages::INVOICES_PATH => webapp::billing_pages::BillingInvoices,
         webapp::billing_pages::REPORTS_PATH => webapp::billing_pages::BillingReports,
         webapp::billing_pages::SETTINGS_PATH => webapp::billing_pages::BillingSettings,
+        webapp::billing_pages::RATES_PATH => webapp::billing_pages::BillingRates,
         _ => return None,
     })
 }

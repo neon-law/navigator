@@ -1566,7 +1566,7 @@ mod render_tests {
         assert!(html.contains(&format!("href=\"{href}\"")));
         assert_eq!(html.matches(">Download invoice PDF</a>").count(), 1);
         let unavailable = html.find("Invoice PDF unavailable").unwrap();
-        assert!(unavailable < html.find("Project costs").unwrap());
+        assert!(unavailable < html.find("Matter costs").unwrap());
     }
 
     /// The client panel includes only deadline rows prepared through the

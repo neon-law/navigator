@@ -344,6 +344,10 @@ pub struct FeeStructureView {
     /// The matter's current agreed flat fee, server-formatted. `None` when
     /// none is agreed — the matter bills hourly.
     pub flat_fee: Option<String>,
+    /// The firm's people whose rate on this matter the viewer may set; empty unless the viewer is a principal of the
+    /// matter's firm (Waleed, 2026-12-05). The viewer comes first.
+    #[serde(default)]
+    pub rate_people: Vec<(uuid::Uuid, String)>,
 }
 
 /// One dated Attorney Rate visible from this matter's Fee structure section.
@@ -946,15 +950,30 @@ pub fn BillingTab(
                 p { class: "nav-muted",
                     "A matter override takes effect on its effective date. Otherwise, your firm-wide rate applies. New rates never change Time Entries already recorded."
                 }
-                form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/rates",
-                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                    label { class: "nav-label", "Hourly rate"
-                        input { class: "nav-input", name: "hourly_rate", r#type: "number", min: "0", step: "0.01", required: true }
+                if fees.rate_people.is_empty() {
+                    p { class: "nav-muted",
+                        "Only the firm’s principals set or change rates. "
+                        a { href: crate::billing_pages::RATES_PATH, "See every rate" }
+                        "."
                     }
-                    label { class: "nav-label", "Effective on"
-                        input { class: "nav-input", name: "effective_on", r#type: "date", value: "{today}", required: true }
+                } else {
+                    form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/rates",
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        label { class: "nav-label", "Whose rate"
+                            select { class: "nav-input", name: "person", required: true,
+                                for (id, name) in fees.rate_people.iter() {
+                                    option { value: "{id}", "{name}" }
+                                }
+                            }
+                        }
+                        label { class: "nav-label", "Hourly rate"
+                            input { class: "nav-input", name: "hourly_rate", r#type: "number", min: "0", step: "0.01", required: true }
+                        }
+                        label { class: "nav-label", "Effective on"
+                            input { class: "nav-input", name: "effective_on", r#type: "date", value: "{today}", required: true }
+                        }
+                        button { class: "nav-btn", r#type: "submit", "Add matter override" }
                     }
-                    button { class: "nav-btn", r#type: "submit", "Add matter override" }
                 }
                 if !fees.rate_history.is_empty() {
                     h4 { "Rate history" }
@@ -1077,8 +1096,8 @@ pub fn BillingTab(
                     }
                 }
                 if let Some(form) = entry.as_ref() {
-                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
-                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
+                    document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
                     div { class: "billing-app matter-time-entry", "data-today": "{today}",
                         div { class: "matter-time-entry__bar",
                             {crate::billing_entry::new_entry_button()}
@@ -1344,8 +1363,8 @@ pub fn BillingTab(
             section { class: "lawyer-detail__subsection matter-billing-expenses",
                 h3 { "Expenses" }
                 if let Some(form) = expense.as_ref() {
-                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
-                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
+                    document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
                     div { class: "billing-app matter-time-entry", "data-today": "{today}",
                         div { class: "matter-time-entry__bar",
                             {crate::billing_expenses::new_expense_button(false)}
@@ -1353,6 +1372,7 @@ pub fn BillingTab(
                         }
                         {crate::billing_expenses::drawer(form)}
                     }
+                    {crate::billing_expenses::pending_receipts(&code, &form.pending)}
                 }
                 if expenses.is_empty() {
                     Empty {
@@ -1717,11 +1737,30 @@ pub(crate) async fn read_billing(
         .map_err(crate::lawyer_project_detail::server_error)?
         .map(crate::portal_project_detail::format_usd);
 
-    let repository_url = store::projects::find_by_id(application_store, project_id)
+    let project = store::projects::find_by_id(application_store, project_id)
         .await
         .ok()
-        .flatten()
-        .and_then(|project| project.repository_url);
+        .flatten();
+    let rate_people = match (viewer_person_id, project.as_ref().and_then(|p| p.firm_id)) {
+        (Some(viewer), Some(firm_id))
+            if store::firm_principals::principal_firm_ids(viewer)
+                .await
+                .map_err(crate::lawyer_project_detail::server_error)?
+                .contains(&firm_id) =>
+        {
+            let mut people: Vec<(uuid::Uuid, String)> =
+                store::firm_principals::rate_people(firm_id)
+                    .await
+                    .map_err(crate::lawyer_project_detail::server_error)?
+                    .into_iter()
+                    .map(|person| (person.id, person.name))
+                    .collect();
+            people.sort_by_key(|(id, _)| *id != viewer);
+            people
+        }
+        _ => Vec::new(),
+    };
+    let repository_url = project.and_then(|project| project.repository_url);
     let annotations = pending
         .into_iter()
         .map(|row| AnnotationRow {
@@ -1750,6 +1789,7 @@ pub(crate) async fn read_billing(
             hourly_rate,
             rate_history,
             flat_fee,
+            rate_people,
         },
     })
 }
@@ -2341,6 +2381,7 @@ mod tests {
                     hourly_rate: hourly_rate.map(String::from),
                     rate_history: Vec::new(),
                     flat_fee: None,
+                    rate_people: Vec::new(),
                 },
                 invoices,
                 expenses: Vec::new(),
@@ -2528,10 +2569,6 @@ mod tests {
             "the date field shows a placeholder"
         );
         assert!(
-            html.contains(r#"value="2026-11-04""#),
-            "the date field opens on today"
-        );
-        assert!(
             html.contains("Nov 3, 2026"),
             "the entry's date reads as a date"
         );
@@ -2560,8 +2597,11 @@ mod tests {
                 code: "acme".into(),
                 name: "Acme v. Roadrunner".into(),
                 rate_cents: None,
+                priceable: false,
             }],
             return_to: "/app/projects/acme/finances".into(),
+            receipt: None,
+            pending: Vec::new(),
         };
         let html = dioxus_ssr::render_element(rsx! {
             BillingTab {
@@ -2601,6 +2641,7 @@ mod tests {
                 code: "acme".into(),
                 name: "Acme v. Roadrunner".into(),
                 rate_cents: Some(25_000),
+                priceable: false,
             }],
             return_to: "/app/projects/acme/finances".into(),
         };
@@ -2771,6 +2812,7 @@ mod tests {
                     hourly_rate: Some("$325.00".to_string()),
                     rate_history: Vec::new(),
                     flat_fee: Some("$5,000.00".to_string()),
+                    rate_people: Vec::new(),
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -2824,6 +2866,7 @@ mod tests {
                         hourly_rate: "$100.00".to_string(),
                     }],
                     flat_fee: None,
+                    rate_people: vec![(uuid::Uuid::from_u128(7), "Waleed Amer".to_string())],
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -2837,6 +2880,27 @@ mod tests {
         assert!(html.contains("Rate history"));
         assert!(html.contains("2026-11-01"));
         assert!(html.contains("/app/projects/acme/rates"));
+        assert!(html.contains("Whose rate"));
+        assert!(
+            html.contains(r#"value="2026-11-25""#),
+            "the rate's date opens on today"
+        );
+        assert!(html.contains("Waleed Amer"));
+    }
+
+    /// Only a principal of the matter's firm gets the rate form; everyone else is sent to Rates (Waleed, 2026-12-05).
+    #[test]
+    fn only_a_principal_gets_the_matter_rate_form() {
+        let html = ssr_billing_fees(
+            Vec::new(),
+            Vec::new(),
+            Some("$250.00"),
+            GenerateInvoiceView::default(),
+            false,
+        );
+        assert!(!html.contains("/app/projects/acme/rates"));
+        assert!(html.contains("Only the firm’s principals set or change rates."));
+        assert!(html.contains(crate::billing_pages::RATES_PATH));
     }
 
     #[test]

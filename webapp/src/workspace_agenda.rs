@@ -1,5 +1,7 @@
 //! The participating lawyer's agenda, scoped before aggregating rows or counts.
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::NaiveDate;
+#[cfg(feature = "server")]
+use chrono::{Datelike, Days};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -73,6 +75,9 @@ pub fn return_path(candidate: &str) -> Option<&str> {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Entry {
+    /// How the calendar may move it, and how it sits on the grid.
+    #[serde(default)]
+    slot: Slot,
     mine: bool,
     #[serde(default)]
     overdue: bool,
@@ -94,6 +99,25 @@ struct Entry {
     /// Who the item belongs to: a deadline's owner or a task's assignee.
     #[serde(default)]
     owner: Option<String>,
+    /// Which of the six colored kinds the item is (`store::deadline_calendar::ItemKind::slug`), the same as its
+    /// Google Calendar color. Empty when not yet known; [`home::item_type`] falls back on the category.
+    #[serde(default)]
+    tone: String,
+}
+
+/// What the calendar needs to place an item and let a lawyer move it (Waleed, 2026-12-05: the calendar works like a
+/// small Google Calendar).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct Slot {
+    /// `deadline:{id}` or `task:{id}` for an open item a lawyer can drag; `None` for a docket court date, a Google
+    /// event or a finished item.
+    item: Option<String>,
+    /// Shown all day, as on Google Calendar: a dated deadline or a task.
+    all_day: bool,
+    /// An appearance's length in minutes, which a drag on its edge changes.
+    minutes: Option<u32>,
+    /// A hearing or other appearance: it always has a time.
+    needs_time: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -286,6 +310,18 @@ pub(crate) fn deadline_timing(
         civil_day.unwrap_or_else(|| cutoff.date_naive()),
         cutoff < now,
     ))
+}
+
+/// A stored instant's day and `HH:MM` on a matter calendar's clock.
+#[cfg(feature = "server")]
+fn on_clock<Z: chrono::TimeZone>(due_at: &str, zone: &Z) -> Option<(NaiveDate, String)>
+where
+    Z::Offset: std::fmt::Display,
+{
+    let at = chrono::DateTime::parse_from_rfc3339(due_at)
+        .ok()?
+        .with_timezone(zone);
+    Some((at.date_naive(), at.format("%H:%M").to_string()))
 }
 
 #[cfg(feature = "server")]
@@ -564,6 +600,85 @@ async fn deadline_owner_names(
 }
 
 #[cfg(feature = "server")]
+/// A deadline's colored kind, as its Google Calendar event shows it.
+fn deadline_tone(category: Option<&str>, authority_kind: &str) -> String {
+    store::deadline_calendar::ItemKind::of_deadline(category, authority_kind)
+        .slug()
+        .into()
+}
+
+/// Each matter calendar's time zone, for the matters with a timed deadline. A timed deadline (a hearing or meeting) is
+/// stored as an instant; it is shown on its matter calendar's own clock, as the drawer and Google Calendar show it, not
+/// in UTC.
+#[cfg(feature = "server")]
+async fn matter_zones(
+    db: &store::application_store::ApplicationStore,
+    deadlines: &[store::project_deadlines::Deadline],
+    by_id: &std::collections::HashMap<Uuid, &store::projects::Project>,
+) -> Result<std::collections::HashMap<Uuid, store::projects::CalendarZone>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let mut zones = std::collections::HashMap::new();
+    for d in deadlines.iter().filter(|d| d.due_on.is_none()) {
+        if zones.contains_key(&d.project_id) {
+            continue;
+        }
+        if let Some(p) = by_id.get(&d.project_id) {
+            let zone = store::projects::calendar_timezone(db, p)
+                .await
+                .map_err(server_error)?;
+            zones.insert(d.project_id, zone);
+        }
+    }
+    Ok(zones)
+}
+
+/// A deadline's day, whether its cutoff has passed, and its `HH:MM`: a dated deadline's own day and cutoff, a timed one's
+/// on its matter calendar's clock.
+#[cfg(feature = "server")]
+fn deadline_day_and_time(
+    d: &store::project_deadlines::Deadline,
+    zone: Option<&store::projects::CalendarZone>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(NaiveDate, bool, Option<String>), ServerFnError> {
+    let local = match (&d.due_on, zone) {
+        (None, Some(zone)) => on_clock(&d.due_at, zone),
+        _ => None,
+    };
+    let (date, past_cutoff) = deadline_timing(
+        &d.due_at,
+        d.due_on
+            .as_ref()
+            .map(|day| day.date)
+            .or_else(|| local.as_ref().map(|(day, _)| *day)),
+        now,
+    )?;
+    let time = match &d.due_on {
+        Some(day) => day.cutoff.map(|t| t.format("%H:%M").to_string()),
+        None => local.map(|(_, time)| time),
+    };
+    Ok((date, past_cutoff, time))
+}
+
+/// How a deadline sits on the calendar: movable while open, all day unless it is an appearance, and an appearance's
+/// length.
+#[cfg(feature = "server")]
+fn deadline_slot(d: &store::project_deadlines::Deadline) -> Slot {
+    let appearance = model_appearance(&d.calendar_role, d.category.as_deref());
+    Slot {
+        item: (d.status == store::project_deadlines::STATUS_OPEN)
+            .then(|| format!("deadline:{}", d.id)),
+        all_day: d.due_on.is_some() && !appearance,
+        minutes: appearance.then(|| {
+            d.hearing
+                .as_ref()
+                .and_then(|h| h.duration_minutes)
+                .map_or(90, std::num::NonZeroU32::get)
+        }),
+        needs_time: appearance,
+    }
+}
+
+#[cfg(feature = "server")]
 async fn recorded_agenda_entries(
     db: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
@@ -596,19 +711,13 @@ async fn recorded_agenda_entries(
             .into_iter()
             .map(|person| (person.id, person.name))
             .collect();
+    let zones = matter_zones(db, &deadlines, by_id).await?;
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
             continue;
         };
-        let (date, past_cutoff) =
-            deadline_timing(&d.due_at, d.due_on.as_ref().map(|day| day.date), now)?;
-        let time = match &d.due_on {
-            Some(day) => day.cutoff.map(|t| t.format("%H:%M").to_string()),
-            None => chrono::DateTime::parse_from_rfc3339(&d.due_at)
-                .ok()
-                .map(|at| at.format("%H:%M").to_string()),
-        };
+        let (date, past_cutoff, time) = deadline_day_and_time(&d, zones.get(&d.project_id), now)?;
         let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
         let title = deadline_title(
             d.title.as_deref(),
@@ -616,40 +725,15 @@ async fn recorded_agenda_entries(
             &d.authority,
             d.category.as_deref(),
         );
+        let slot = deadline_slot(&d);
         entries.push(Entry {
+            slot,
             overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
             mine: actor.is_some() && actor == d.owner_person_id,
             date: Some(date),
             kind: "Deadline".into(),
-            deadline: Some(DeadlineDetails {
-                owner: d.owner_person_id.map_or_else(
-                    || "Unassigned".into(),
-                    |id| {
-                        owners
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_else(|| "Owner name unavailable".into())
-                    },
-                ),
-                effort_minutes: d.effort_minutes,
-                authority: d.authority,
-                authority_kind: crate::project_deadlines::authority_kind_label(&d.authority_kind)
-                    .into(),
-                source_href: d
-                    .source_document_id
-                    .map(|id| format!("/app/projects/{}/documents/{id}/download", p.code)),
-                cutoff: d.due_on.map_or(d.due_at, |day| match day.cutoff {
-                    Some(_) => day.display_date(),
-                    None => format!("{} · {}", day.display_date(), day.timezone),
-                }),
-                awaiting_review: d.calendar_review_pending,
-                complete_href: Some(format!(
-                    "/app/api/projects/{}/deadlines/{}/complete",
-                    p.id, d.id
-                )),
-                internal_lead_days: d.internal_lead_days,
-                client_lead_days: d.client_lead_days,
-            }),
+            deadline: Some(deadline_details(&d, &p.code, p.id, &owners)),
+            tone: deadline_tone(d.category.as_deref(), &d.authority_kind),
             category: d.category,
             title,
             project: p.name.clone(),
@@ -668,6 +752,53 @@ async fn recorded_agenda_entries(
         &assignees,
     ));
     Ok(entries)
+}
+
+/// The drawer details of one deadline on the agenda.
+#[cfg(feature = "server")]
+fn deadline_details(
+    d: &store::project_deadlines::Deadline,
+    code: &str,
+    project_id: Uuid,
+    owners: &std::collections::HashMap<Uuid, String>,
+) -> DeadlineDetails {
+    DeadlineDetails {
+        owner: d.owner_person_id.map_or_else(
+            || "Unassigned".into(),
+            |id| {
+                owners
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| "Owner name unavailable".into())
+            },
+        ),
+        effort_minutes: d.effort_minutes,
+        authority: d.authority.clone(),
+        authority_kind: crate::project_deadlines::authority_kind_label(&d.authority_kind).into(),
+        source_href: d
+            .source_document_id
+            .map(|id| format!("/app/projects/{code}/documents/{id}/download")),
+        cutoff: d.due_on.as_ref().map_or_else(
+            || d.due_at.clone(),
+            |day| match day.cutoff {
+                Some(_) => day.display_date(),
+                None => format!("{} · {}", day.display_date(), day.timezone),
+            },
+        ),
+        awaiting_review: d.calendar_review_pending,
+        complete_href: Some(format!(
+            "/app/api/projects/{}/deadlines/{}/complete",
+            project_id, d.id
+        )),
+        internal_lead_days: d.internal_lead_days,
+        client_lead_days: d.client_lead_days,
+    }
+}
+
+/// A hearing or other appearance, which always has a time.
+#[cfg(feature = "server")]
+fn model_appearance(role: &str, category: Option<&str>) -> bool {
+    store::project_deadlines::is_appearance_role(role, category)
 }
 
 /// The matter page row an agenda item opens on: `/app/projects/{code}/deadlines#deadline-{id}` or
@@ -693,10 +824,16 @@ fn task_and_court_entries(
             continue;
         };
         entries.push(Entry {
+            slot: Slot {
+                item: (t.state != store::tasks::TaskState::Done).then(|| format!("task:{}", t.id)),
+                all_day: true,
+                ..Slot::default()
+            },
             overdue: false,
             mine: actor.is_some() && actor == t.assignee_id,
             date: t.due_on,
             kind: "Task".into(),
+            tone: "task".into(),
             deadline: None,
             category: None,
             owner: t.assignee_id.and_then(|id| assignees.get(&id).cloned()),
@@ -716,10 +853,12 @@ fn task_and_court_entries(
             continue;
         };
         entries.push(Entry {
+            slot: Slot::default(),
             overdue: false,
             mine: true,
             date: Some(a.scheduled_on.date_naive()),
             kind: "Court date".into(),
+            tone: "hearing".into(),
             deadline: None,
             category: None,
             title: a.title,
@@ -946,10 +1085,12 @@ fn calendar_entry(
         event.summary.unwrap_or_else(|| "Calendar event".into())
     };
     Some(Entry {
+        slot: Slot::default(),
         overdue: false,
         mine: false,
         date: Some(date),
         kind: "Project Calendar".into(),
+        tone: "meeting".into(),
         deadline: None,
         category: None,
         title,
@@ -1309,6 +1450,7 @@ pub(super) mod tests {
     pub(super) fn sample_agenda() -> Agenda {
         let today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let pending = Entry {
+            slot: Slot::default(),
             overdue: true,
             mine: true,
             date: today.pred_opt(),
@@ -1322,8 +1464,10 @@ pub(super) mod tests {
             done_href: None,
             time: None,
             owner: None,
+            tone: String::new(),
         };
         let finished = Entry {
+            slot: Slot::default(),
             overdue: false,
             title: "Completed fixture filing".into(),
             state: "complete".into(),
@@ -1437,6 +1581,7 @@ pub(super) mod tests {
     fn a_dated_task_appears_in_tasks_and_on_calendar_until_hidden() {
         let mut view = sample_agenda();
         view.entries.push(Entry {
+            slot: Slot::default(),
             kind: "Task".into(),
             title: "Review the synthetic exhibit index".into(),
             state: "todo".into(),
@@ -1472,11 +1617,13 @@ pub(super) mod tests {
         .unwrap();
         let template = view.entries[0].clone();
         view.entries.extend((1..=25).map(|i| Entry {
+            slot: Slot::default(),
             date: Some(view.today),
             title: format!("Due on cutoff {i}"),
             ..template.clone()
         }));
         view.entries.push(Entry {
+            slot: Slot::default(),
             date: view.today.succ_opt(),
             title: "After cutoff".into(),
             ..template
@@ -1487,6 +1634,29 @@ pub(super) mod tests {
     }
 
     #[cfg(feature = "server")]
+    #[test]
+    fn a_timed_deadline_shows_on_the_matter_calendars_clock_not_utc() {
+        // A 10:15 meeting in New York (UTC-4 in September) is stored as 14:15 UTC.
+        let new_york = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+        assert_eq!(
+            on_clock("2026-09-15T14:15:00+00:00", &new_york),
+            Some((
+                NaiveDate::from_ymd_opt(2026, 9, 15).unwrap(),
+                "10:15".into()
+            ))
+        );
+        // A late hearing stays on its own day, not the next UTC day.
+        let pacific = chrono::FixedOffset::west_opt(7 * 3600).unwrap();
+        assert_eq!(
+            on_clock("2026-09-16T03:30:00Z", &pacific),
+            Some((
+                NaiveDate::from_ymd_opt(2026, 9, 15).unwrap(),
+                "20:30".into()
+            ))
+        );
+        assert_eq!(on_clock("not a time", &pacific), None);
+    }
+
     #[test]
     fn overdue_follows_the_recorded_instant_across_midnight_and_offsets() {
         let now = "2026-11-29T01:00:00Z".parse().unwrap();
@@ -1511,6 +1681,7 @@ pub(super) mod tests {
     fn assigned_home_total_and_deadline_link_follow_the_selected_assignee() {
         let mut view = sample_agenda();
         view.entries.push(Entry {
+            slot: Slot::default(),
             mine: false,
             title: "Another lawyer's filing".into(),
             ..view.entries[0].clone()
@@ -1589,6 +1760,7 @@ pub(super) mod tests {
         );
         let original_entries = view.entries.clone();
         view.entries.extend((1..=25).map(|i| Entry {
+            slot: Slot::default(),
             title: format!("Synthetic deadline {i}"),
             ..original_entries[0].clone()
         }));

@@ -45,7 +45,7 @@ impl MirrorSource for ScheduledMirror {
         let _guard = crate::integrations_api::calendar_lock(project_id)
             .await
             .map_err(|()| "Calendar reconcile lock unavailable")?;
-        store::deadline_calendar::reconcile(
+        let report = store::deadline_calendar::reconcile(
             &self.application_store,
             calendar.as_ref(),
             project_id,
@@ -53,7 +53,21 @@ impl MirrorSource for ScheduledMirror {
             dry_run,
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        // Keep the matter's Google push channel open, so a change made in Google arrives at once.
+        if !dry_run {
+            if let Err(error) = crate::calendar_push::ensure_channel(
+                &self.application_store,
+                calendar.as_ref(),
+                project_id,
+                self.base_url.as_deref(),
+            )
+            .await
+            {
+                tracing::warn!(%project_id, %error, "opening the matter's Google Calendar push channel");
+            }
+        }
+        Ok(report)
     }
 }
 

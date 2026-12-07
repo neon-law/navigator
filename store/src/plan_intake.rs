@@ -608,6 +608,7 @@ pub async fn review_firm(
     if person.role == Role::Owner {
         return Ok(firm);
     }
+    // Plan intake is the firm's intake too: a lawyer or admin membership must also reach it (security review S9).
     if person.role.is_lawyer_tier()
         && crate::firms::membership_for_person(application_store, actor_id, firm)
             .await?
@@ -617,6 +618,9 @@ pub async fn review_firm(
                     FirmMembership::Admin | FirmMembership::Lawyer
                 )
             })
+        && crate::firm_membership_records::reaches_intake(actor_id, firm)
+            .await
+            .map_err(|error| PlanIntakeError::from(crate::firms::FirmError::from(error)))?
     {
         return Ok(firm);
     }

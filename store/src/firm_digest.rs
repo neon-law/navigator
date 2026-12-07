@@ -476,7 +476,7 @@ pub async fn minutes_by_attorney_and_stage(
          JOIN project p ON p.id = te.project_id \
          LEFT JOIN person per ON per.id = te.attorney_id \
          LEFT JOIN stage_definition sd ON sd.id = te.stage \
-         WHERE p.firm_id = $1 AND te.performed_on BETWEEN $2 AND $3 \
+         WHERE p.firm_id = $1 AND te.billing_status <> 'deleted' AND te.performed_on BETWEEN $2 AND $3 \
          GROUP BY te.attorney_id, per.name, \
                   CASE WHEN p.legal_plan_id IS NOT NULL THEN 'plan' ELSE 'other' END, \
                   te.stage, sd.label, sd.position \
@@ -534,7 +534,7 @@ pub async fn last_activity(
          CASE WHEN p.legal_plan_id IS NOT NULL THEN 'plan' ELSE 'other' END AS line, \
          (SELECT MAX(se.occurred_at) FROM stage_event se WHERE se.project_id = p.id) \
             AS last_stage_at, \
-         (SELECT MAX(te.performed_on) FROM time_entry te WHERE te.project_id = p.id) \
+         (SELECT MAX(te.performed_on) FROM time_entry te WHERE te.project_id = p.id AND te.billing_status <> 'deleted') \
             AS last_entry_on \
          FROM project p WHERE p.firm_id = $1 AND p.status = 'open' ORDER BY p.code, p.id",
     )

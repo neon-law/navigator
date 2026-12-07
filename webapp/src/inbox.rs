@@ -1719,7 +1719,7 @@ fn inbox_head(page: &InboxPage) -> Element {
     } else if page.sent_only {
         "Conversations someone at the firm wrote in, newest first."
     } else if page.project_code.is_some() {
-        "Conversations assigned to this Project, newest first."
+        "Conversations assigned to this matter, newest first."
     } else {
         "Email, texts, calls and social messages, each filed to its matter. Open one to read it, assign it or reply."
     };
@@ -2752,7 +2752,7 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                         if fi_metadata {
                             p { class: "small muted", "Imported Fi history cannot send external replies." }
                         } else if page.reply_action.is_none() {
-                            p { class: "small muted", "Replies require an assigned Project and active Lawyer or Clerk participation. Owner and the Firm Admin DRI may reply to texts and supported social interactions." }
+                            p { class: "small muted", "Replies require an assigned matter and active Lawyer or Clerk participation. Owner and the firm administrator may reply to texts and supported social interactions." }
                         }
                     }
                     div { class: "stack",

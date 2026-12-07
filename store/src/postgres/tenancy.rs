@@ -160,7 +160,8 @@ pub(crate) async fn create_firm_on(
                 _ => firms::FirmError::Postgres(TenancyError::Query(error)),
             }
         })?;
-    sqlx::query("INSERT INTO person_firm_role (id,person_id,firm_id,membership,is_dri) VALUES ($1,$2,$3,'admin',true)")
+    // A new firm's Admin DRI is its first principal, who names any others.
+    sqlx::query("INSERT INTO person_firm_role (id,person_id,firm_id,membership,is_dri,is_principal) VALUES ($1,$2,$3,'admin',true,true)")
         .bind(membership_id).bind(input.admin_dri_person_id).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     firm(&row).map_err(firms::FirmError::Postgres)

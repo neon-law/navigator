@@ -1106,6 +1106,7 @@ mod tests {
             participation: "client".into(),
             is_client_dri: true,
             is_lawyer_dri: false,
+            role_label: None,
             inserted_at: String::new(),
             updated_at: String::new(),
         };

@@ -805,6 +805,9 @@ async fn assert_mailbox_preview_scope(f: Fixture) {
     .execute(f.pg.pool())
     .await
     .unwrap();
+    // Membership alone reaches no intake; a firm admin's grant does (security review S9/S11).
+    assert!(page(f.lawyer, f.firm, None).await.unwrap().is_empty());
+    crate::firm_membership_records::grant_intake_for_test(f.lawyer, f.firm, true).await;
     assert_eq!(
         page(f.lawyer, f.firm, None).await.unwrap()[0].id,
         selected[0]
@@ -909,6 +912,9 @@ async fn assert_interactive_preview_page(f: Fixture) {
     .execute(f.pg.pool())
     .await
     .unwrap();
+    // Membership alone reaches no intake; a firm admin's grant does (security review S9/S11).
+    assert!(page(f.lawyer, None).await.unwrap().is_empty());
+    crate::firm_membership_records::grant_intake_for_test(f.lawyer, f.firm, true).await;
     assert_eq!(page(f.lawyer, None).await.unwrap()[0].id, selected[0]);
 }
 
@@ -2566,6 +2572,7 @@ async fn assert_native_attachment_scope(fixture: Fixture) {
     )
     .await
     .unwrap();
+    crate::firm_membership_records::grant_intake_for_test(fixture.lawyer, fixture.firm, true).await;
     let attachment = seed_native_attachment(&fixture, ingested.message_id).await;
     let asset = attachment.asset_id;
     let attached = pg_inbox::message_assets_on(&fixture.pg, fixture.firm, ingested.message_id)

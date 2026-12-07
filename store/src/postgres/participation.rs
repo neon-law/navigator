@@ -44,6 +44,7 @@ fn row(row: &sqlx::postgres::PgRow) -> Result<PersonProjectRole, ParticipationEr
         participation: row.try_get("participation")?,
         is_lawyer_dri: row.try_get("is_lawyer_dri")?,
         is_client_dri: row.try_get("is_client_dri")?,
+        role_label: row.try_get("role_label")?,
         inserted_at: time("inserted_at")?,
         updated_at: time("updated_at")?,
     })
@@ -262,6 +263,24 @@ pub async fn update_on(
     let result = result.as_ref().map(row).transpose()?;
     tx.commit().await?;
     Ok(result)
+}
+
+/// Set or clear the firm's own name for this person's role on the matter. Display only: access never reads it.
+pub async fn set_role_label_on(
+    pg: &PostgresDb,
+    id: Uuid,
+    label: Option<&str>,
+) -> Result<Option<PersonProjectRole>, ParticipationError> {
+    sqlx::query(
+        "UPDATE person_project_role SET role_label=$2,updated_at=clock_timestamp() WHERE id=$1 RETURNING *",
+    )
+    .bind(id)
+    .bind(label)
+    .fetch_optional(pg.pool())
+    .await?
+    .as_ref()
+    .map(row)
+    .transpose()
 }
 
 /// Remove one row idempotently. Callers enforce the last-lawyer invariant.

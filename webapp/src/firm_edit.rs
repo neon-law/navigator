@@ -383,9 +383,9 @@ fn edit_form(view: &FirmEditView) -> Element {
     if view.can_appoint_dri {
         fields.push(
             Field::person_picker(
-                "Admin DRI",
+                "Firm administrator",
                 "admin_dri_person_id",
-                "— pick the Admin DRI —",
+                "— pick the firm administrator —",
                 view.dri_candidates.clone(),
                 view.admin_dri_person_id.clone(),
             )
@@ -437,12 +437,12 @@ fn integration_cards(view: &FirmEditView) -> Element {
             csrf_token: Some(view.csrf_token.clone()),
             fields: vec![
                 on_off("Google Calendar", "google_calendar", view.google_workspace_calendar_owner.is_some())
-                    .help("On gives each Project a shared Project Calendar and shows it on the Project page. Off hides Calendar; record dates as Deadlines and hand out ICS files."),
+                    .help("On gives each matter a shared matter calendar and shows it on the matter page. Off hides Calendar; record dates as Deadlines and hand out ICS files."),
                 Field::email(
                     "Google Workspace calendar owner",
                     "google_workspace_calendar_owner",
                     view.google_workspace_calendar_owner.clone().unwrap_or_default(),
-                ).help("The Google Workspace mailbox that creates and owns the Firm’s Project Calendars. Required when Calendar is on."),
+                ).help("The Google Workspace mailbox that creates and owns the Firm’s matter calendars. Required when Calendar is on."),
             ],
         }
         FormCard {
@@ -470,7 +470,7 @@ fn integration_cards(view: &FirmEditView) -> Element {
                 heading: Heading::H2,
                 csrf_token: Some(view.csrf_token.clone()),
                 fields: vec![on_off("Google Drive", "google_drive", view.google_drive)
-                    .help("On gives each Project a private Drive folder and shows it on the Project page. Off hides Drive.")],
+                    .help("On gives each matter a private Drive folder and shows it on the matter page. Off hides Drive.")],
             }
         }
 
@@ -709,7 +709,8 @@ mod tests {
     fn a_refusal_names_the_rule() {
         let mut view = view();
         view.error = Some(
-            "This firm must always have an Admin DRI. Transfer the designation first.".to_string(),
+            "This firm must always have a firm administrator. Transfer the designation first."
+                .to_string(),
         );
         let html = render(&view);
         assert!(html.contains("Transfer the designation first."), "{html}");

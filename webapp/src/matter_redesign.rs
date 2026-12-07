@@ -523,6 +523,7 @@ fn team_card(view: &LawyerDetailView) -> Element {
     let mut people: Vec<_> = view.participations.iter().collect();
     people.sort_by_key(|p| (!p.is_lawyer_dri, p.is_client_dri, p.person_role == "client"));
     let participants = MatterTab::Participants.href(&view.code);
+    let clients = people.iter().filter(|p| p.person_role == "client").count();
     rsx! {
         div { class: "card",
             div { class: "card-head", h2 { "Team" } div { class: "right", a { class: "link", href: "{participants}", "Participants" } } }
@@ -534,15 +535,72 @@ fn team_card(view: &LawyerDetailView) -> Element {
                         div {
                             b { "{p.person_name}" }
                             div { class: "meta",
-                                if p.is_lawyer_dri { "Lawyer DRI" }
-                                else if p.is_client_dri { "Client DRI" }
-                                else { {participation_label(&p.participation)} }
+                                {role_label(&RoleOnMatter {
+                                    lead: p.is_lawyer_dri,
+                                    primary: p.is_client_dri,
+                                    participation: &p.participation,
+                                    tier: &p.person_role,
+                                    label: p.role_label.as_deref(),
+                                    clients,
+                                })}
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// One person's place on a matter, as [`role_label`] reads it.
+pub struct RoleOnMatter<'a> {
+    /// Carries the lead attorney marker (`is_lawyer_dri`).
+    pub lead: bool,
+    /// Carries the primary client marker (`is_client_dri`).
+    pub primary: bool,
+    /// The participation word on the row.
+    pub participation: &'a str,
+    /// The person's system tier, which decides which side of the matter they are on.
+    pub tier: &'a str,
+    /// The firm's own name for the role, when it typed one.
+    pub label: Option<&'a str>,
+    /// How many clients the matter has.
+    pub clients: usize,
+}
+
+/// How the firm names someone's place on a matter (Waleed, 2026-12-05). A label the firm typed ("Paralegal",
+/// "Co-counsel") wins; otherwise the lead attorney, any other attorney, the client (the primary client when the matter
+/// has several), and the clerk. A firm member’s label uses their firm role even if an old row names them as a client.
+#[must_use]
+pub fn role_label(role: &RoleOnMatter<'_>) -> String {
+    if let Some(label) = role.label.map(str::trim).filter(|label| !label.is_empty()) {
+        return label.to_string();
+    }
+    let firm_member = matches!(role.tier, "owner" | "admin" | "lawyer" | "clerk");
+    let side = if firm_member && role.participation == "client" {
+        role.tier
+    } else {
+        role.participation
+    };
+    match side {
+        _ if role.lead => "Lead attorney".into(),
+        "client" if role.primary && role.clients > 1 => "Primary client".into(),
+        "client" => "Client".into(),
+        "lawyer" | "owner" | "admin" => "Attorney".into(),
+        "clerk" => "Clerk".into(),
+        other => participation_label(other),
+    }
+}
+
+/// What a person's account reaches, in the firm's words: the tier without the internal names.
+#[must_use]
+pub fn access_label(tier: &str) -> &'static str {
+    match tier {
+        "owner" | "admin" => "Administrator",
+        "lawyer" => "Attorney",
+        "clerk" => "Clerk",
+        "client" => "Client",
+        _ => "Limited",
     }
 }
 
@@ -1001,6 +1059,61 @@ fn render_timeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(
+        lead: bool,
+        primary: bool,
+        participation: &str,
+        tier: &str,
+        label: Option<&str>,
+        clients: usize,
+    ) -> String {
+        role_label(&RoleOnMatter {
+            lead,
+            primary,
+            participation,
+            tier,
+            label,
+            clients,
+        })
+    }
+
+    /// A custom label takes precedence. The fallback for a firm member uses their firm role.
+    #[test]
+    fn the_firm_names_each_role_and_keeps_firm_members_distinct_from_clients() {
+        assert_eq!(
+            named(false, false, "clerk", "clerk", Some("Paralegal"), 1),
+            "Paralegal"
+        );
+        assert_eq!(
+            named(
+                false,
+                false,
+                "clerk",
+                "clerk",
+                Some("  Case coordinator "),
+                1
+            ),
+            "Case coordinator"
+        );
+        assert_eq!(named(false, false, "client", "clerk", None, 1), "Clerk");
+        assert_eq!(
+            named(false, false, "clerk", "clerk", Some("   "), 1),
+            "Clerk"
+        );
+        assert_eq!(
+            named(true, false, "lawyer", "lawyer", None, 1),
+            "Lead attorney"
+        );
+        assert_eq!(named(false, false, "lawyer", "lawyer", None, 1), "Attorney");
+        assert_eq!(named(false, true, "client", "client", None, 1), "Client");
+        assert_eq!(
+            named(false, true, "client", "client", None, 2),
+            "Primary client"
+        );
+        assert_eq!(access_label("clerk"), "Clerk");
+        assert_eq!(access_label("owner"), "Administrator");
+    }
 
     #[component]
     fn TimelinePreview(view: LawyerDetailView, order: TimelineOrder) -> Element {

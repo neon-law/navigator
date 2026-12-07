@@ -427,6 +427,8 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                             } else {
                                 a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former members" }
                             }
+                            " "
+                            a { class: "nav-btn nav-btn--secondary", href: crate::billing_pages::RATES_PATH, "Rates" }
                         }
                         if let Some(error) = error.as_ref() {
                             p { class: "nav-form-error", role: "alert", "{error}" }

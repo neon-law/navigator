@@ -152,14 +152,14 @@ pub fn LawyerPersonEntityRoles() -> Element {
 /// Lawyer notations directory. Gate first, then read, then project.
 #[server]
 pub async fn list_notations() -> Result<AdminListingView, ServerFnError> {
-    // Gate before touching the query, so a non-lawyer caller never
-    // triggers it.
-    let role = crate::admin_listing::require_lawyer().await?;
-
+    // Scoped to the caller's own matters (security review S12); Owner and
+    // Admin read every row.
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let rows = store::notations::list_all(&application_store)
+    let (role, scope) = crate::admin_listing::require_lawyer_in_matters(&application_store).await?;
+    let mut rows = store::notations::list_all(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
+    scope.retain(&mut rows, |notation| Some(notation.project_id));
 
     Ok(crate::admin_listing::view(
         role,
@@ -255,9 +255,10 @@ pub fn LawyerAnswers() -> Element {
 /// Gate first, then read, then project.
 #[server]
 pub async fn list_addresses() -> Result<AdminListingView, ServerFnError> {
-    // Gate before touching the query, so a non-lawyer caller never
-    // triggers it.
-    let role = crate::admin_listing::require_lawyer().await?;
+    // Gate before touching the query. Every address in the deployment is
+    // Owner/Admin only (security review S5); a lawyer reads a client's
+    // address on the matter itself.
+    let role = crate::admin_listing::require_admin().await?;
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let rows = store::addresses::list_all(&application_store)
@@ -346,14 +347,17 @@ pub fn LawyerAssets() -> Element {
     render_resource(&resource)
 }
 
-/// Lawyer person-project roles directory.
+/// Lawyer person-project roles directory, scoped to the caller's matters.
 #[server]
 pub async fn list_person_project_roles() -> Result<AdminListingView, ServerFnError> {
-    let role = crate::admin_listing::require_lawyer().await?;
+    // Scoped to the caller's own matters (security review S7); Owner and
+    // Admin read every row.
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let rows = store::projects::all_participations(&application_store)
+    let (role, scope) = crate::admin_listing::require_lawyer_in_matters(&application_store).await?;
+    let mut rows = store::projects::all_participations(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
+    scope.retain(&mut rows, |row| Some(row.project_id));
     Ok(crate::admin_listing::view(
         role,
         "Lawyer | Person-project roles",
@@ -493,7 +497,8 @@ pub fn LawyerRelationshipLogs() -> Element {
 /// to `admin_listing::view` rather than the single-entity `load`.
 #[server]
 pub async fn list_mailrooms() -> Result<AdminListingView, ServerFnError> {
-    let role = crate::admin_listing::require_lawyer().await?;
+    // Owner/Admin only (security review S5).
+    let role = crate::admin_listing::require_admin().await?;
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let mailrooms = store::mailrooms::list_all(&application_store)
         .await

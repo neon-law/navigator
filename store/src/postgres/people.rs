@@ -706,6 +706,7 @@ const MERGE_UNIQUE_LINKS: &[(&str, &[&str])] = &[
     ("person_phone", &["e164"]),
     ("person_calendar", &["calendar_id"]),
     ("person_birth_details", &[]),
+    ("person_sign_in", &[]),
 ];
 
 async fn deduplicate_merged_links(

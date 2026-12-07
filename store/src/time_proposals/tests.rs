@@ -223,7 +223,7 @@ async fn proposals_refuse_future_work_outside_timekeepers_and_reused_requests() 
             proposal(fixture.lawyer, today + Duration::days(1), 6),
             "future",
         ),
-        (proposal(fixture.lawyer, today, 0), "minutes"),
+        (proposal(fixture.lawyer, today, -1), "minutes"),
         (proposal(fixture.lawyer, today, 1_441), "minutes"),
     ] {
         let error = add(&pg, project, fixture.lawyer, &input).await.unwrap_err();
@@ -573,7 +573,7 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
             matter.project_id,
             NewProposal {
                 request_id: Uuid::now_v7(),
-                minutes: 0,
+                minutes: 1_441,
                 ..request
             },
         ),

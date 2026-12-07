@@ -223,7 +223,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<TimeEntry, TimeEntryError> {
 }
 
 fn validate(input: &NewTimeEntry) -> Result<(), TimeEntryError> {
-    if !(1..=MAX_MINUTES_PER_DAY).contains(&input.minutes) {
+    if !minutes_allowed(input.minutes, input.billable) {
         return Err(TimeEntryError::Invalid("minutes"));
     }
     if input.description.trim().is_empty() || input.description.trim().len() > 2000 {
@@ -233,6 +233,12 @@ fn validate(input: &NewTimeEntry) -> Result<(), TimeEntryError> {
         return Err(TimeEntryError::Invalid("rate"));
     }
     Ok(())
+}
+
+/// Up to a day of time; 0 only for no-charge time, which notes the work without billing it.
+#[must_use]
+pub const fn minutes_allowed(minutes: i32, billable: bool) -> bool {
+    minutes <= MAX_MINUTES_PER_DAY && (minutes >= 1 || (minutes == 0 && !billable))
 }
 
 async fn set_audit_context(
@@ -365,7 +371,7 @@ pub async fn mark_invoiced(
     let before = sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE id = ANY($1) \
+         inserted_at,updated_at FROM time_entry WHERE id = ANY($1) AND billing_status<>'deleted' \
          ORDER BY performed_on, id FOR UPDATE",
     )
     .bind(entry_ids)
@@ -491,7 +497,7 @@ pub async fn edit(
     actor_id: Uuid,
     change: &TimeEntryEdit,
 ) -> Result<TimeEntry, TimeEntryError> {
-    if !(1..=MAX_MINUTES_PER_DAY).contains(&change.minutes) {
+    if !minutes_allowed(change.minutes, change.billable) {
         return Err(TimeEntryError::Invalid("minutes"));
     }
     let description = change.description.trim();
@@ -539,6 +545,31 @@ pub async fn edit(
     fetch(pg, id).await
 }
 
+/// Delete an unbilled entry a lawyer recorded by mistake. The row stays, marked deleted, with a `deleted` event holding
+/// its whole state, and every read leaves it out. Time drawn into a billing batch, invoiced or written off is never
+/// deleted; the database refuses it too.
+///
+/// # Errors
+///
+/// [`TimeEntryError::Invalid`] for an entry that is no longer unbilled; [`TimeEntryError::NotFound`] when there is no
+/// such entry or it is already deleted.
+pub async fn delete(pg: &PostgresDb, id: Uuid, actor_id: Uuid) -> Result<(), TimeEntryError> {
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.billing_status != BillingStatus::Unbilled {
+        return Err(TimeEntryError::Invalid("entry is no longer deletable"));
+    }
+    refuse_claim_time(&mut tx, &[id]).await?;
+    set_audit_context(&mut tx, actor_id, "deleted").await?;
+    sqlx::query("UPDATE time_entry SET billing_status='deleted',updated_at=$2 WHERE id=$1")
+        .bind(id)
+        .bind(Utc::now())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Draw unbilled entries into a pending billing batch: Unbilled → Reserved,
 /// all-or-nothing. A reserved entry cannot be written off — the batch's
 /// provider call bills it, or the batch releases it back here.
@@ -571,7 +602,7 @@ pub(crate) async fn reserve_in_tx(
     let before = sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE id = ANY($1) \
+         inserted_at,updated_at FROM time_entry WHERE id = ANY($1) AND billing_status<>'deleted' \
          ORDER BY performed_on, id FOR UPDATE",
     )
     .bind(entry_ids)
@@ -720,7 +751,7 @@ pub async fn list_for_project(
     sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE project_id=$1 \
+         inserted_at,updated_at FROM time_entry WHERE project_id=$1 AND billing_status<>'deleted' \
          ORDER BY performed_on DESC, id",
     )
     .bind(project_id)
@@ -739,7 +770,7 @@ pub async fn project_timekeepers(
 ) -> Result<Vec<(Uuid, String)>, TimeEntryError> {
     Ok(sqlx::query_as(
         "SELECT id, name FROM person WHERE id=$1 OR id IN
-         (SELECT attorney_id FROM time_entry WHERE project_id = ANY($2))
+         (SELECT attorney_id FROM time_entry WHERE project_id = ANY($2) AND billing_status<>'deleted')
          ORDER BY name, id",
     )
     .bind(reviewer)
@@ -770,6 +801,7 @@ pub async fn for_project_period(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE project_id = ANY($1) AND performed_on BETWEEN $2 AND $3 \
+         AND billing_status<>'deleted' \
          ORDER BY performed_on DESC, inserted_at DESC, id",
     )
     .bind(projects)
@@ -793,7 +825,7 @@ pub(crate) async fn for_billing(
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry
          WHERE project_id=$1 AND ($2::uuid IS NULL OR attorney_id=$2)
-         AND performed_on<=$3 ORDER BY performed_on DESC,id",
+         AND billing_status<>'deleted' AND performed_on<=$3 ORDER BY performed_on DESC,id",
     )
     .bind(project_id)
     .bind(attorney_id)
@@ -894,7 +926,7 @@ async fn fetch_for_update(
     sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE id=$1 FOR UPDATE",
+         inserted_at,updated_at FROM time_entry WHERE id=$1 AND billing_status<>'deleted' FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -909,7 +941,7 @@ async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<TimeEntry, TimeEntryError> {
     sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE id=$1",
+         inserted_at,updated_at FROM time_entry WHERE id=$1 AND billing_status<>'deleted'",
     )
     .bind(id)
     .fetch_optional(&pg.0)
@@ -1422,6 +1454,184 @@ mod tests {
                 .execute(&mut *tx)
                 .await;
             assert!(moved.is_err(), "an edit never reprices a saved entry");
+        }
+
+        #[tokio::test]
+        #[allow(clippy::too_many_lines)]
+        async fn an_unbilled_entry_is_deleted_with_its_history_and_leaves_every_read() {
+            use super::super::{
+                delete, find_by_id, for_project_period, project_timekeepers, wip_totals,
+            };
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let kept = create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                .await
+                .unwrap();
+            let mistake = create(&pg, seed.project_id, actor, &entry(seed.attorney, 90, true))
+                .await
+                .unwrap();
+
+            delete(&pg, mistake.id, actor).await.unwrap();
+
+            // The history keeps the whole entry and who deleted it.
+            let events = list_events(&pg, mistake.id).await.unwrap();
+            let last = events.last().unwrap();
+            assert_eq!(last.event_kind, "deleted");
+            assert_eq!(last.actor_person_id, actor);
+            assert_eq!(last.before_state.as_ref().unwrap()["minutes"], 90);
+
+            // Every read leaves it out.
+            assert!(matches!(
+                find_by_id(&pg, mistake.id).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let listed = list_for_project(&pg, seed.project_id).await.unwrap();
+            assert_eq!(
+                listed.iter().map(|e| e.id).collect::<Vec<_>>(),
+                vec![kept.id]
+            );
+            let day = kept.performed_on;
+            let period = for_project_period(&pg, &[seed.project_id], day, day)
+                .await
+                .unwrap();
+            assert_eq!(period.len(), 1);
+            assert_eq!(
+                unbilled_billable(&pg, seed.project_id).await.unwrap().len(),
+                1
+            );
+            let wip = wip_totals(&pg, &[seed.project_id]).await.unwrap();
+            assert_eq!(
+                wip,
+                vec![(seed.project_id, 12_500)],
+                "only the kept half hour"
+            );
+            let other = person(&pg, "Other").await;
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')",
+            )
+            .bind(other)
+            .bind(seed.project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let only_deleted = create(&pg, seed.project_id, actor, &entry(other, 10, true))
+                .await
+                .unwrap();
+            delete(&pg, only_deleted.id, actor).await.unwrap();
+            let keepers = project_timekeepers(&pg, &[seed.project_id], actor)
+                .await
+                .unwrap();
+            assert!(
+                keepers.iter().all(|(id, _)| *id != other),
+                "a timekeeper whose only entry was deleted drops off"
+            );
+
+            // A deleted entry is gone for good: no second delete, no edit.
+            assert!(matches!(
+                delete(&pg, mistake.id, actor).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let change = TimeEntryEdit {
+                performed_on: mistake.performed_on,
+                minutes: 15,
+                description: "Brought back".into(),
+                activity: None,
+                billable: true,
+                rate_when_newly_billable: None,
+            };
+            assert!(matches!(
+                edit(&pg, mistake.id, actor, &change).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let mut tx = pg.0.begin().await.unwrap();
+            set_audit_context(&mut tx, actor, "edited").await.unwrap();
+            let revived = sqlx::query(
+                "UPDATE time_entry SET billing_status='unbilled',minutes=15 WHERE id=$1",
+            )
+            .bind(mistake.id)
+            .execute(&mut *tx)
+            .await;
+            assert!(
+                revived.is_err(),
+                "the database never changes a deleted entry"
+            );
+            drop(tx);
+
+            // Billed or written-off time is never deleted.
+            let invoice = ledger_invoice(&pg, seed.project_id).await;
+            mark_invoiced(&pg, &[kept.id], actor, invoice, false)
+                .await
+                .unwrap();
+            assert!(matches!(
+                delete(&pg, kept.id, actor).await,
+                Err(TimeEntryError::Invalid("entry is no longer deletable"))
+            ));
+            let written = create(&pg, seed.project_id, actor, &entry(seed.attorney, 20, true))
+                .await
+                .unwrap();
+            write_off(&pg, written.id, actor, "courtesy").await.unwrap();
+            assert!(matches!(
+                delete(&pg, written.id, actor).await,
+                Err(TimeEntryError::Invalid("entry is no longer deletable"))
+            ));
+            let mut tx = pg.0.begin().await.unwrap();
+            set_audit_context(&mut tx, actor, "deleted").await.unwrap();
+            let forced = sqlx::query(
+                "UPDATE time_entry SET billing_status='deleted',matter_invoice_id=NULL WHERE id=$1",
+            )
+            .bind(kept.id)
+            .execute(&mut *tx)
+            .await;
+            assert!(
+                forced.is_err(),
+                "the database refuses to delete billed time"
+            );
+        }
+
+        #[tokio::test]
+        async fn zero_hours_is_only_for_no_charge_time() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let noted = create(&pg, seed.project_id, actor, &entry(seed.attorney, 0, false))
+                .await
+                .unwrap();
+            assert_eq!(noted.minutes, 0);
+            assert!(matches!(
+                create(&pg, seed.project_id, actor, &entry(seed.attorney, 0, true)).await,
+                Err(TimeEntryError::Invalid("minutes"))
+            ));
+            let mut change = TimeEntryEdit {
+                performed_on: noted.performed_on,
+                minutes: 0,
+                description: "Noted the call".into(),
+                activity: None,
+                billable: true,
+                rate_when_newly_billable: Some(25_000),
+            };
+            assert!(
+                matches!(
+                    edit(&pg, noted.id, actor, &change).await,
+                    Err(TimeEntryError::Invalid("minutes"))
+                ),
+                "turning 0 hours billable is refused"
+            );
+            change.billable = false;
+            edit(&pg, noted.id, actor, &change).await.unwrap();
+            let mut tx = pg.0.begin().await.unwrap();
+            set_audit_context(&mut tx, actor, "edited").await.unwrap();
+            let forced = sqlx::query("UPDATE time_entry SET billable=true WHERE id=$1")
+                .bind(noted.id)
+                .execute(&mut *tx)
+                .await;
+            assert!(forced.is_err(), "the database refuses billable 0 hours");
         }
 
         #[tokio::test]

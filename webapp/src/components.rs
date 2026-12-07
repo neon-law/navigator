@@ -528,9 +528,11 @@ mod control_contract {
         ("project_list.rs", 4),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
-        ("billing_entry.rs", 36),
+        // 38: the rate field only a firm principal sees (Waleed, 2026-12-05).
+        ("billing_entry.rs", 38),
         ("billing_expenses.rs", 11),
-        ("billing_pages.rs", 13),
+        // 15: the Rates page, whose forms only a firm principal sees (Waleed, 2026-12-05).
+        ("billing_pages.rs", 15),
         ("lawyer_dashboard/billing.rs", 10),
         ("matter_redesign.rs", 8),
     ];

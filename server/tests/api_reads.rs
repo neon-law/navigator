@@ -688,6 +688,192 @@ async fn response_text(response: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+async fn calendar_item_form(
+    fx: &Fixture,
+    auth: &str,
+    path: &str,
+    referer: &str,
+    fields: &[(&str, &str)],
+) -> axum::http::Response<Body> {
+    let token = auth.strip_prefix("Bearer ").unwrap();
+    let session = SessionStore::new(KEY).decode(token).unwrap();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("_csrf", &session.csrf_token)
+        .extend_pairs(fields.iter().copied())
+        .finish();
+    fx.app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "www.neonlaw.com")
+                .header(
+                    "cookie",
+                    format!("{}={token}", portal::session::SESSION_COOKIE_NAME),
+                )
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("referer", referer)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // The two item kinds share the same create, edit, move, and delete contract.
+async fn calendar_drawers_keep_deadline_and_task_changes_scoped_to_the_matter() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let day = chrono::Utc::now().date_naive();
+        let booked = (day + chrono::Days::new(7)).to_string();
+        let moved = (day + chrono::Days::new(8)).to_string();
+        let calendar = format!("https://www.neonlaw.com/app/calendar?date={booked}");
+        let new = format!(
+            "/app/items/new?date={booked}&matter={}&time=09:00",
+            fx.project_code
+        );
+        let drawer = get(&fx, &new, Some(&fx.lawyer)).await;
+        assert_eq!(drawer.status(), StatusCode::OK);
+        let html = response_text(drawer).await;
+        assert!(html.contains(&format!(r#"value="{booked}""#)));
+        assert!(html.contains(&fx.project_code));
+
+        for item_kind in ["deadline", "task"] {
+            let create = calendar_item_form(
+                &fx,
+                &fx.lawyer,
+                "/app/items/new",
+                &calendar,
+                &[
+                    ("kind", item_kind),
+                    ("matter", &fx.project_code),
+                    ("title", "Review sample record"),
+                    ("date", &booked),
+                    ("category", "hearing"),
+                    ("time", "09:00"),
+                ],
+            )
+            .await;
+            assert_eq!(create.status(), StatusCode::SEE_OTHER);
+            let location = url::Url::parse(&format!(
+                "https://www.neonlaw.com{}",
+                create.headers()["location"].to_str().unwrap(),
+            ))
+            .unwrap();
+            let item = location
+                .query_pairs()
+                .find(|(key, _)| key == "item")
+                .unwrap()
+                .1;
+            let (kind, raw_id) = item.split_once(':').unwrap();
+            assert_eq!(kind, item_kind);
+            let item_id = Uuid::parse_str(raw_id).unwrap();
+            let item_path = format!("/app/items/{kind}/{item_id}");
+            let referer = location.as_str();
+            let edit_path = format!("{item_path}/edit");
+            let changes = [
+                ("title", "Review revised sample record"),
+                ("description", "Check the updated draft"),
+                ("date", &booked),
+                ("time", "09:30"),
+                ("effort_hours", "1.5"),
+                ("reminders_shown", "1"),
+                ("reminder", "30"),
+                ("reminder_amount", "2"),
+                ("reminder_unit", "hours"),
+            ];
+
+            assert_eq!(
+                get(&fx, &item_path, Some(&fx.outsider)).await.status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                calendar_item_form(&fx, &fx.outsider, &edit_path, referer, &changes)
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND,
+            );
+            let initial = get(&fx, &item_path, Some(&fx.lawyer)).await;
+            assert_eq!(initial.status(), StatusCode::OK);
+            assert!(response_text(initial)
+                .await
+                .contains("Review sample record"));
+            assert_eq!(
+                calendar_item_form(&fx, &fx.lawyer, &edit_path, referer, &changes)
+                    .await
+                    .status(),
+                StatusCode::SEE_OTHER,
+            );
+            let move_path = format!("{item_path}/move");
+            let movement = [
+                ("date", moved.as_str()),
+                ("time", "10:00"),
+                ("minutes", "45"),
+            ];
+            assert_eq!(
+                calendar_item_form(&fx, &fx.lawyer, &move_path, referer, &movement)
+                    .await
+                    .status(),
+                StatusCode::NO_CONTENT,
+            );
+            let updated = response_text(get(&fx, &item_path, Some(&fx.lawyer)).await).await;
+            assert!(updated.contains("Review revised sample record"));
+            assert!(updated.contains("Check the updated draft"));
+            assert!(updated.contains(&moved));
+
+            let pg = PostgresDb::application().await.unwrap();
+            if kind == "deadline" {
+                let row = store::project_deadlines::find_by_id(&fx.application_store, item_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.effort_minutes, 90);
+                assert_eq!(row.hearing.unwrap().duration_minutes.unwrap().get(), 45);
+                assert_eq!(
+                    store::reminders::for_deadline(item_id).await.unwrap(),
+                    Some(vec![120, 30])
+                );
+            } else {
+                assert_eq!(
+                    store::reminders::for_task(&pg, item_id).await.unwrap(),
+                    vec![120, 30]
+                );
+            }
+
+            let delete_path = format!("{item_path}/delete");
+            let deleted = calendar_item_form(&fx, &fx.lawyer, &delete_path, referer, &[]).await;
+            assert_eq!(deleted.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                deleted.headers()["location"],
+                format!("/app/calendar?date={booked}")
+            );
+            if kind == "deadline" {
+                let row = store::project_deadlines::find_by_id(&fx.application_store, item_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.status, store::project_deadlines::STATUS_CANCELLED);
+                assert_eq!(
+                    calendar_item_form(&fx, &fx.lawyer, &move_path, referer, &movement)
+                        .await
+                        .status(),
+                    StatusCode::BAD_REQUEST,
+                );
+            } else {
+                let events = store::tasks::list_events(&pg, item_id).await.unwrap();
+                assert!(events.iter().any(|event| event.event_kind == "deleted"));
+                assert_eq!(
+                    get(&fx, &item_path, Some(&fx.lawyer)).await.status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
+        }
+    })
+    .await;
+}
+
 async fn seed_confirmed_plan_project(fx: &Fixture, project: &store::projects::Project) {
     let pg = PostgresDb::application().await.unwrap();
     let plan = store::legal_plans::create(
@@ -979,8 +1165,32 @@ async fn check_two_brand_portal() {
             StatusCode::OK
         );
     }
+    let attorney_id = lawyer.person_id.unwrap();
+    store::time_entries::create(
+        &PostgresDb::application().await.unwrap(),
+        sibling.id,
+        attorney_id,
+        &store::time_entries::NewTimeEntry {
+            attorney_id,
+            performed_on: chrono::Utc::now().date_naive(),
+            minutes: 60,
+            description: "Review the sample record".into(),
+            activity: None,
+            billable: true,
+            rate_cents_per_hour: 40_000,
+            source: store::time_entries::TimeEntrySource::Manual,
+        },
+    )
+    .await
+    .unwrap();
     let reports_path = webapp::lawyer_dashboard::reports::PATH;
-    for (firm, has_open_matters) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)] {
+    let profitability =
+        scraper::Selector::parse(r#"[role="region"][aria-label="Profitability by matter"]"#)
+            .unwrap();
+    let matter_links = scraper::Selector::parse("tbody a[href]").unwrap();
+    let finances_path = format!("/app/projects/{}/finances", sibling.code);
+    for (firm, has_billing_activity) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)]
+    {
         let response = request(
             invited_host,
             &format!("{reports_path}?firm={firm}"),
@@ -991,20 +1201,15 @@ async fn check_two_brand_portal() {
         assert_eq!(response.status(), StatusCode::OK);
         let page = scraper::Html::parse_document(&response_text(response).await);
         let section = page
-            .select(&scraper::Selector::parse(".card").unwrap())
-            .find(|card| {
-                card.text()
-                    .any(|text| text == "Active matters by Case Stage")
-            })
-            .expect("the reports use the participating lawyer's scoped projects");
+            .select(&profitability)
+            .next()
+            .expect("matter profitability report");
         assert_eq!(
             section
-                .select(&scraper::Selector::parse(".hb-row").unwrap())
-                .count()
-                > 0,
-            has_open_matters
+                .select(&matter_links)
+                .any(|link| link.attr("href") == Some(finances_path.as_str())),
+            has_billing_activity
         );
-        assert!(!section.html().contains("unavailable"));
     }
     for lower_tier in [&client, &clerk] {
         assert_ne!(

@@ -313,7 +313,14 @@ fn switch_decision(
 pub(crate) struct SetRateForm {
     hourly_rate: String,
     effective_on: String,
+    /// Whose rate: the signed-in lawyer when blank.
+    #[serde(default)]
+    person: String,
 }
+
+/// The refusal for anyone who is not a principal of the firm.
+pub(crate) const PRINCIPALS_ONLY: &str =
+    "Only the firm’s principals set or change rates. Ask one of them to change this rate.";
 
 /// Parse a decimal-dollar field into integer cents without floating point.
 fn hourly_rate_cents(raw: &str) -> Option<i32> {
@@ -354,6 +361,26 @@ pub(crate) async fn set_matter_rate(
     };
     if !firm_side_viewer(&application_store, &session, project.id).await {
         return not_found_response();
+    }
+    // Whose rate on this matter: blank is the signed-in lawyer's. Only a principal of the matter's firm sets one.
+    let actor = person_id;
+    let person_id = match input.person.trim() {
+        "" => person_id,
+        raw => match raw.parse::<Uuid>() {
+            Ok(person) => person,
+            Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+        },
+    };
+    match store::firm_principals::may_set_rate(actor, person_id, Some(project.id)).await {
+        Ok(true) => {}
+        Ok(false) => return back_to_billing(&code, None, Some(PRINCIPALS_ONLY)),
+        Err(_) => {
+            return back_to_billing(
+                &code,
+                None,
+                Some("Billing is unavailable. Try again shortly."),
+            )
+        }
     }
     let Some(hourly_rate_cents) = hourly_rate_cents(&input.hourly_rate) else {
         return back_to_billing(
@@ -402,6 +429,139 @@ pub(crate) async fn set_matter_rate(
             None,
             Some("Billing is unavailable. Try again shortly."),
         ),
+    }
+}
+
+/// The Rates page's forms: a person's default rate, their rate on one matter, or naming or removing a principal.
+#[derive(Deserialize)]
+pub(crate) struct RatesForm {
+    firm: Uuid,
+    /// `default`, `matter`, `principal_add` or `principal_remove`.
+    action: String,
+    person: Uuid,
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    hourly_rate: String,
+    #[serde(default)]
+    effective_on: String,
+}
+
+fn principal_flash(add: bool) -> &'static str {
+    if add {
+        "Principal added."
+    } else {
+        "Principal removed."
+    }
+}
+
+/// What to tell a principal whose change was refused; `None` when the database failed.
+fn principal_refusal(error: &store::firm_principals::PrincipalError) -> Option<&'static str> {
+    use store::firm_principals::PrincipalError;
+    match error {
+        PrincipalError::LastPrincipal => {
+            Some("The firm keeps at least one principal. Add another before removing this one.")
+        }
+        PrincipalError::NotAMember => Some("A principal must be a member of the firm."),
+        PrincipalError::NotAllowed => Some(PRINCIPALS_ONLY),
+        PrincipalError::Tenancy(_) | PrincipalError::Query(_) => None,
+    }
+}
+
+/// `POST /app/portal/rates` — only a principal of the firm sets or changes a rate for the firm's people, their own
+/// included, or names the firm's principals (Waleed, 2026-12-05). Rates are history: each new rate takes effect on its
+/// date, and saved entries keep the rate they were made at.
+pub(crate) async fn rates_form(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Form(input): Form<RatesForm>,
+) -> Response {
+    let back = |key: &str, message: &str| {
+        Redirect::to(&format!(
+            "{}?{key}={}#firm-{}",
+            webapp::billing_pages::RATES_PATH,
+            encode_query_value(message),
+            input.firm
+        ))
+        .into_response()
+    };
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let principal = match store::firm_principals::principal_firm_ids(actor).await {
+        Ok(firms) => firms.contains(&input.firm),
+        Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !principal {
+        return back("error", PRINCIPALS_ONLY);
+    }
+    if let Some(add) = match input.action.as_str() {
+        "principal_add" => Some(true),
+        "principal_remove" => Some(false),
+        _ => None,
+    } {
+        return match store::firm_principals::set_principal(actor, input.firm, input.person, add)
+            .await
+        {
+            Ok(()) => back("flash", principal_flash(add)),
+            Err(error) => principal_refusal(&error).map_or_else(
+                || axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                |message| back("error", message),
+            ),
+        };
+    }
+    let project_id = match input.action.as_str() {
+        "default" => None,
+        "matter" => {
+            let Ok(Some(project)) = store::projects::find_by_code(&db, input.project.trim()).await
+            else {
+                return back("error", "Choose one of the firm’s matters.");
+            };
+            if project.firm_id != Some(input.firm) {
+                return back("error", "Choose one of the firm’s matters.");
+            }
+            Some(project.id)
+        }
+        _ => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+    };
+    match store::firm_principals::may_set_rate(actor, input.person, project_id).await {
+        Ok(true) => {}
+        Ok(false) => return back("error", "Choose one of the firm’s people."),
+        Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let Some(hourly_rate_cents) = hourly_rate_cents(&input.hourly_rate) else {
+        return back("error", "Enter a non-negative hourly rate in dollars.");
+    };
+    let Ok(effective_on) = chrono::NaiveDate::parse_from_str(input.effective_on.trim(), "%Y-%m-%d")
+    else {
+        return back("error", "Give the date this hourly rate takes effect.");
+    };
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match store::attorney_rates::set_hourly_rate(
+        &pg,
+        store::attorney_rates::NewAttorneyRate {
+            person_id: input.person,
+            project_id,
+            hourly_rate_cents,
+            effective_on,
+        },
+    )
+    .await
+    {
+        Ok(_) => back(
+            "flash",
+            "Rate added. Entries dated from its effective date use it; saved entries keep theirs.",
+        ),
+        Err(store::attorney_rates::FeeStructureError::Conflict) => back(
+            "error",
+            "A rate already exists for that date. Add a rate with a new effective date.",
+        ),
+        Err(_) => back("error", "Billing is unavailable. Try again shortly."),
     }
 }
 
@@ -459,14 +619,8 @@ pub(crate) async fn set_rate_from_settings(
     else {
         return back("error", "Give the date this hourly rate takes effect.");
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
-        &db,
-        Some(actor),
-        session.role,
-        brand.as_str(),
-    )
-    .await
+    let Ok(projects) =
+        store::access::billing_projects_for_lawyer(&db, Some(actor), session.role).await
     else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -483,32 +637,21 @@ pub(crate) async fn set_rate_from_settings(
     let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    // Whose rate. Each lawyer sets their own; an Owner may set anyone's who works on these matters (on the one
-    // matter, for a matter rate).
+    // Whose rate: blank is the signed-in lawyer's. Only a principal of the firm sets anyone's, their own included.
     let person_id = match input.person.trim() {
         "" => actor,
         raw => {
             let Ok(person) = raw.parse::<Uuid>() else {
                 return axum::http::StatusCode::BAD_REQUEST.into_response();
             };
-            if person != actor {
-                if session.role != store::persons::Role::Owner {
-                    return back("error", "Only an Owner can set another attorney’s rate.");
-                }
-                let scope: Vec<Uuid> = match project_id {
-                    Some(id) => vec![id],
-                    None => projects.iter().map(|p| p.id).collect(),
-                };
-                let Ok(people) = store::attorney_rates::timekeepers(&pg, &scope).await else {
-                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
-                };
-                if !people.iter().any(|(id, _)| *id == person) {
-                    return back("error", "Choose someone who works on this matter.");
-                }
-            }
             person
         }
     };
+    match store::firm_principals::may_set_rate(actor, person_id, project_id).await {
+        Ok(true) => {}
+        Ok(false) => return back("error", PRINCIPALS_ONLY),
+        Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     match store::attorney_rates::set_hourly_rate(
         &pg,
         store::attorney_rates::NewAttorneyRate {
@@ -534,7 +677,7 @@ async fn set_cycle_from_settings(
     db: &store::application_store::ApplicationStore,
     session: &SessionData,
     actor: Uuid,
-    brand: Option<Extension<views::brand::BrandKey>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
     input: &SettingsRateForm,
     back: impl Fn(&str, &str) -> Response,
 ) -> Response {
@@ -545,14 +688,8 @@ async fn set_cycle_from_settings(
     else {
         return back("error", "Give the day the billing cycle starts.");
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
-        db,
-        Some(actor),
-        session.role,
-        brand.as_str(),
-    )
-    .await
+    let Ok(projects) =
+        store::access::billing_projects_for_lawyer(db, Some(actor), session.role).await
     else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -621,7 +758,7 @@ fn daily_billing_minutes(hours: &str) -> Option<i32> {
     {
         return None;
     }
-    proposal_minutes(hours)
+    proposal_minutes(hours).filter(|&minutes| minutes > 0)
 }
 
 /// Manual proposals use a six-minute billing unit, rounded up once per entry.
@@ -633,6 +770,9 @@ fn proposal_minutes(input: &str) -> Option<i32> {
             .flatten()
     }
     let input = input.trim();
+    if input.is_empty() || input == "." {
+        return None;
+    }
     let minutes = if let Some((hours, minutes)) = input.split_once(':') {
         let minutes = (minutes.len() == 2)
             .then(|| digits(minutes))
@@ -659,7 +799,8 @@ fn proposal_minutes(input: &str) -> Option<i32> {
             + u32::from(decimals.any(|b| b != b'0'));
         whole.checked_mul(60)?.checked_add(tenth * 6)?
     };
-    (1..=1440)
+    // 0 is a no-charge note of the work (Waleed, 2026-12-05); billable time is refused at 0 where it is saved.
+    (0..=1440)
         .contains(&minutes)
         .then(|| i32::try_from(minutes.div_ceil(6) * 6).expect("at most 24 hours"))
 }
@@ -675,7 +816,7 @@ fn proposal_minutes(input: &str) -> Option<i32> {
 pub(crate) async fn save_for_review(
     State(db): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
-    brand: Option<Extension<views::brand::BrandKey>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
     RawForm(body): RawForm,
 ) -> Response {
     let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
@@ -684,14 +825,8 @@ pub(crate) async fn save_for_review(
     let Some(actor) = session.person_id else {
         return not_found_response();
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
-        &db,
-        Some(actor),
-        session.role,
-        brand.as_str(),
-    )
-    .await
+    let Ok(projects) =
+        store::access::billing_projects_for_lawyer(&db, Some(actor), session.role).await
     else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -723,6 +858,20 @@ pub(crate) async fn save_for_review(
         let Some(project) = projects.iter().find(|p| p.code == row.code) else {
             return not_found_response();
         };
+        // A rate typed on one entry overrides the matter's and the default; only the firm's principals set one.
+        if row.rate_cents.is_some() {
+            match store::firm_principals::may_price_entry(actor, project.id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Redirect::to(&format!(
+                        "{back}?error={}",
+                        encode_query_value(PRINCIPALS_ONLY)
+                    ))
+                    .into_response()
+                }
+                Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
         decisions.push(row.decision);
         rates.push(row.rate_cents);
         proposals.push((
@@ -858,7 +1007,7 @@ fn manual_rows(
         else {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         };
-        if description.trim().is_empty() {
+        if description.trim().is_empty() || (minutes == 0 && billable) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         rows.push(ManualRow {
@@ -1053,20 +1202,14 @@ async fn approve_selected(
 pub(crate) async fn daily_billing(
     State(db): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
-    brand: Option<Extension<views::brand::BrandKey>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
     Form(form): Form<DailyBillingForm>,
 ) -> Response {
     let Some(Extension(actor)) = session else {
         return not_found_response();
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
-        &db,
-        actor.person_id,
-        actor.role,
-        brand.as_str(),
-    )
-    .await
+    let Ok(projects) =
+        store::access::billing_projects_for_lawyer(&db, actor.person_id, actor.role).await
     else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -1248,8 +1391,8 @@ enum EntryAccess {
 
 /// The attorney who did the work edits their own entry, and the Owner edits any on a matter they reach. An admin of the
 /// matter's Firm (its principals, who audit every associate's and paralegal's time) edits any entry at that Firm from
-/// the Firm's own host, on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`);
-/// never another Firm's, and never from another Brand's host. A read failure answers no.
+/// any Brand's host, on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`); never
+/// another Firm's. A read failure answers no.
 fn entry_decision(firm_admin_here: bool, on_matter: bool, own_or_owner: bool) -> EntryAccess {
     if firm_admin_here {
         EntryAccess::Edit
@@ -1266,7 +1409,6 @@ async fn entry_access(
     application_store: &store::application_store::ApplicationStore,
     session: &SessionData,
     actor: Uuid,
-    brand: &views::brand::BrandKey,
     entry: &store::time_entries::TimeEntry,
 ) -> EntryAccess {
     let project = store::projects::find_by_id(application_store, entry.project_id)
@@ -1278,12 +1420,7 @@ async fn entry_access(
         let admin_firms = store::firms::admin_firm_ids(application_store, actor)
             .await
             .unwrap_or_default();
-        let host_firm = store::firms::firm_id_for_brand_key(application_store, brand.as_str())
-            .await
-            .ok()
-            .flatten();
-        firm_admin_here =
-            store::access::reviews_as_firm_admin(project, &admin_firms, host_firm, brand.as_str());
+        firm_admin_here = store::access::reviews_as_firm_admin(project, &admin_firms);
     }
     let on_matter = firm_side_viewer(application_store, session, entry.project_id).await;
     entry_decision(
@@ -1296,7 +1433,7 @@ async fn entry_access(
 pub(crate) async fn edit_time_entry(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
-    brand: Option<Extension<views::brand::BrandKey>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
     Path(entry_id): Path<Uuid>,
     Form(input): Form<TimeEntryEditForm>,
 ) -> Response {
@@ -1317,8 +1454,7 @@ pub(crate) async fn edit_time_entry(
     let Ok(entry) = store::time_entries::find_by_id(&pg, entry_id).await else {
         return not_found_response();
     };
-    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
-    match entry_access(&application_store, &session, actor, &brand, &entry).await {
+    match entry_access(&application_store, &session, actor, &entry).await {
         EntryAccess::Hidden => return not_found_response(),
         EntryAccess::NotTheirs => {
             return back_to_page(
@@ -1392,6 +1528,73 @@ pub(crate) async fn edit_time_entry(
             page,
             None,
             Some("The entry could not be saved — try again shortly."),
+        ),
+    }
+}
+
+/// Where a delete returns to; the Edit drawer posts its whole form, and only this field matters.
+#[derive(Deserialize)]
+pub(crate) struct TimeEntryDeleteForm {
+    #[serde(default)]
+    return_to: String,
+}
+
+/// `POST /app/portal/time-entries/{id}/delete` — delete time recorded by mistake before it is invoiced (Waleed,
+/// 2026-12-05: lawyers keep full control). The same people who may edit the entry may delete it. The entry leaves every
+/// list and can never be invoiced; its history keeps it.
+pub(crate) async fn delete_time_entry(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    _brand: Option<Extension<views::brand::BrandKey>>,
+    Path(entry_id): Path<Uuid>,
+    Form(input): Form<TimeEntryDeleteForm>,
+) -> Response {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let page = timer_return(&input.return_to).unwrap_or(webapp::lawyer_dashboard::billing::PATH);
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return back_to_page(
+            page,
+            None,
+            Some("The time record is unavailable right now — try again shortly."),
+        );
+    };
+    let Ok(entry) = store::time_entries::find_by_id(&pg, entry_id).await else {
+        return not_found_response();
+    };
+    match entry_access(&application_store, &session, actor, &entry).await {
+        EntryAccess::Hidden => return not_found_response(),
+        EntryAccess::NotTheirs => {
+            return back_to_page(
+                page,
+                None,
+                Some("Only the attorney who did the work, or an admin of the firm, can delete this entry."),
+            );
+        }
+        EntryAccess::Edit => {}
+    }
+    match store::time_entries::delete(&pg, entry_id, actor).await {
+        Ok(()) => back_to_page(page, Some("Entry deleted."), None),
+        Err(store::time_entries::TimeEntryError::Invalid("entry is no longer deletable")) => {
+            back_to_page(
+                page,
+                None,
+                Some("This entry is on an invoice or written off now, so it can no longer be deleted."),
+            )
+        }
+        Err(store::time_entries::TimeEntryError::Invalid(_)) => back_to_page(
+            page,
+            None,
+            Some("This entry is part of a legal plan claim, so it can't be deleted."),
+        ),
+        Err(_) => back_to_page(
+            page,
+            None,
+            Some("The entry could not be deleted — try again shortly."),
         ),
     }
 }
@@ -2444,12 +2647,14 @@ mod tests {
             ("0.01", 6),
             (".20", 12),
             ("23:59", 1440),
+            ("0", 0),
+            ("0:00", 0),
         ] {
             assert_eq!(super::proposal_minutes(input), Some(minutes), "{input}");
         }
         for input in [
             "",
-            "0",
+            ".",
             "-1",
             "+1",
             "1e2",

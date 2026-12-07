@@ -169,29 +169,10 @@ pub(super) async fn read(
         Err(refusal) => return Ok(refusal),
     };
     let db = &state.application_store;
-    let notation = match store::signatures::by_provider(
-        db,
-        store::signatures::SignatureProvider::DocuSign,
-        &envelope_id.to_string(),
-    )
-    .await
-    .map_err(internal)?
-    {
-        Some(signature) => store::notations::find_by_id(db, signature.notation_id).await?,
-        None => None,
-    };
-    let project = if let Some(notation) = notation.as_ref() {
-        Ok(notation.project_id)
-    } else {
-        let (fields, names) = provider
-            .envelope_project_hints(envelope_id)
-            .await
-            .map_err(internal)?;
-        crate::docusign_completion::identify_project(db, firm, &envelope, &fields, &names)
-            .await
-            .map_err(internal)?
-            .map(|project| project.id)
-    };
+    let (notation, project) =
+        envelope_matter(&state, firm, &provider, &envelope, envelope_id).await?;
+    // Security review S8: an envelope on a matter the caller is not on is
+    // not theirs to read (its signers name the matter's people).
     let (code, reason) = match project {
         Ok(id) if participates_as_firm(&state, &lawyer, id).await => (
             store::projects::find_by_id(db, id)
@@ -200,7 +181,7 @@ pub(super) async fn read(
                 .map(|project| project.code),
             None,
         ),
-        Ok(_) => (None, Some("project_not_visible")),
+        Ok(_) => return Err(ApiError::NotFound),
         Err(reason) => (None, Some(reason)),
     };
     let visible = code.is_some();
@@ -241,10 +222,16 @@ pub(super) async fn void(
             &format!("Give a reason of 1 to {VOID_REASON_MAX} characters; DocuSign shows it to the recipients"),
         ));
     }
-    let (_, provider, envelope) = match locate(&state, &lawyer, envelope_id).await? {
+    let (firm, provider, envelope) = match locate(&state, &lawyer, envelope_id).await? {
         Ok(found) => found,
         Err(refusal) => return Ok(refusal),
     };
+    // Security review S8: only someone on the envelope's matter may void it.
+    if let (_, Ok(id)) = envelope_matter(&state, firm, &provider, &envelope, envelope_id).await? {
+        if !participates_as_firm(&state, &lawyer, id).await {
+            return Err(ApiError::NotFound);
+        }
+    }
     let outcome = match envelope.status.as_str() {
         "voided" => Ok("voided"),
         "created" => provider.delete_draft(envelope_id).await.map(|()| "deleted"),
@@ -266,6 +253,51 @@ pub(super) async fn void(
         }
         Err(error) => Err(ApiError::SignatureUnavailable(error)),
     }
+}
+
+/// The notation recorded for an envelope, and the matter it belongs to:
+/// the notation's matter when Navigator recorded it, otherwise the matter
+/// DocuSign's own fields point at. The inner `Err` says why no matter was
+/// identified.
+async fn envelope_matter(
+    state: &ApiState,
+    firm: Uuid,
+    provider: &DocuSignSignatureProvider,
+    envelope: &ExternalEnvelope,
+    envelope_id: Uuid,
+) -> Result<
+    (
+        Option<store::notations::Notation>,
+        Result<Uuid, &'static str>,
+    ),
+    ApiError,
+> {
+    use crate::signature_adoption::internal;
+    let db = &state.application_store;
+    let notation = match store::signatures::by_provider(
+        db,
+        store::signatures::SignatureProvider::DocuSign,
+        &envelope_id.to_string(),
+    )
+    .await
+    .map_err(internal)?
+    {
+        Some(signature) => store::notations::find_by_id(db, signature.notation_id).await?,
+        None => None,
+    };
+    let project = if let Some(notation) = notation.as_ref() {
+        Ok(notation.project_id)
+    } else {
+        let (fields, names) = provider
+            .envelope_project_hints(envelope_id)
+            .await
+            .map_err(internal)?;
+        crate::docusign_completion::identify_project(db, firm, envelope, &fields, &names)
+            .await
+            .map_err(internal)?
+            .map(|project| project.id)
+    };
+    Ok((notation, project))
 }
 
 /// Find the envelope in the first Firm account the caller may reach that

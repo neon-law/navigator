@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 #[derive(Subcommand)]
 pub enum RateAction {
-    /// Add an hourly rate effective on the given date.
+    /// Add an hourly rate effective on the given date. Only a principal of the firm may.
     Set {
         #[arg(long)]
         attorney: String,
@@ -138,6 +138,11 @@ async fn request(request: reqwest::RequestBuilder, action: &str) -> Result<Value
         .text()
         .await
         .with_context(|| format!("read {action} response"))?;
+    if status == reqwest::StatusCode::FORBIDDEN && action == "set Attorney Rate" {
+        return Err(anyhow!(
+            "{action} refused: only the firm’s principals set or change rates, their own included"
+        ));
+    }
     if !status.is_success() {
         return Err(anyhow!("{action} refused: {status} {}", first_line(&body)));
     }

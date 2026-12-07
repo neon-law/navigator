@@ -42,6 +42,9 @@ pub(crate) struct CreateDeadlineRequest {
     internal_lead_days: Option<i64>,
     client_lead_days: Option<i64>,
     replay_key: Option<String>,
+    /// The deadline's own reminders, in minutes before (at most five, up to four weeks); omitted takes its kind's
+    /// default. They are written to its Google Calendar event.
+    reminder_minutes: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -66,6 +69,38 @@ pub(crate) struct UpdateDeadlineRequest {
     internal_lead_days: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present_client_lead")]
     client_lead_days: Option<Option<i64>>,
+    /// New reminders, in minutes before; `null` returns the deadline to its kind's default.
+    #[serde(default, deserialize_with = "present_reminders")]
+    reminder_minutes: Option<Option<Vec<i64>>>,
+}
+
+#[allow(clippy::option_option)]
+fn present_reminders<'de, D>(deserializer: D) -> Result<Option<Option<Vec<i64>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// A reminder list the API was given, checked before anything is written.
+fn checked_reminders(minutes: Option<&[i64]>) -> Result<Option<Vec<i64>>, ApiError> {
+    minutes
+        .map(|list| {
+            store::reminders::clean(list)
+                .map_err(|reason| ApiError::DeadlineInvalid(format!("reminder_minutes: {reason}")))
+        })
+        .transpose()
+}
+
+/// Save a deadline's reminders, before the write's mirror pass carries them to Google.
+async fn save_reminders(
+    deadline_id: Uuid,
+    minutes: Option<&[i64]>,
+    actor: Option<Uuid>,
+) -> Result<(), ApiError> {
+    store::reminders::set_for_deadline(deadline_id, minutes, actor)
+        .await
+        .map_err(map_deadline)
 }
 
 #[allow(clippy::option_option)]
@@ -93,7 +128,7 @@ async fn require_participant(
     }
 }
 
-fn map_deadline(error: store::project_deadlines::DeadlineError) -> ApiError {
+pub(crate) fn map_deadline(error: store::project_deadlines::DeadlineError) -> ApiError {
     match error {
         store::project_deadlines::DeadlineError::Invalid(message) => {
             ApiError::DeadlineInvalid(message)
@@ -170,7 +205,25 @@ pub(crate) async fn apply_task_disposition(
 }
 
 /// The stored Deadline remains authoritative when Google needs a retry.
-async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
+/// The API state the calendar mirror runs with, installed once when the router is built, so a write made outside the
+/// API (a task form on a matter's page) can bring the matter's Google Calendar up to date too.
+static MIRROR_STATE: std::sync::OnceLock<ApiState> = std::sync::OnceLock::new();
+
+/// Install the state [`mirror_soon`] uses. A second call keeps the first.
+pub(crate) fn install_mirror(state: ApiState) {
+    let _ = MIRROR_STATE.set(state);
+}
+
+/// Reconcile a matter's calendar (its deadlines and tasks) in the background, after a write that does not wait for
+/// Google. Does nothing before [`install_mirror`] (tests, or a deployment without the API router).
+pub(crate) fn mirror_soon(project_id: Uuid) {
+    if let Some(state) = MIRROR_STATE.get() {
+        let state = state.clone();
+        tokio::spawn(async move { mirror_after_write(&state, project_id).await });
+    }
+}
+
+pub(crate) async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
     match store::projects::find_by_id(&state.application_store, project_id).await {
         Ok(Some(project)) => {
             let result = crate::integrations_api::mirror_one(state, &project, false).await;
@@ -210,7 +263,7 @@ fn scheduled_row(
     value
 }
 
-async fn apply_calendar_schedule(
+pub(crate) async fn apply_calendar_schedule(
     state: &ApiState,
     row: &store::project_deadlines::Deadline,
     actor: Option<Uuid>,
@@ -241,12 +294,28 @@ async fn apply_calendar_schedule(
     })
 }
 
+/// Name the lawyer on the history event their write just recorded. A failure only leaves the event unsigned.
+pub(crate) async fn stamp_history(state: &ApiState, deadline_id: Uuid, actor: Option<Uuid>) {
+    let Some(actor) = actor else { return };
+    if let Err(error) = store::project_deadlines::stamp_latest_event(
+        &state.application_store,
+        deadline_id,
+        actor,
+        "navigator",
+    )
+    .await
+    {
+        tracing::warn!(%error, %deadline_id, "deadline history event left unsigned");
+    }
+}
+
 async fn saved_deadline(
     state: &ApiState,
     row: &store::project_deadlines::Deadline,
     policy: model::project_deadlines::SchedulingPolicy,
     actor: Option<Uuid>,
 ) -> serde_json::Value {
+    stamp_history(state, row.id, actor).await;
     mirror_after_write(state, row.project_id).await;
     let schedule = apply_calendar_schedule(state, row, actor).await;
     let mut result = scheduled_row(row, policy);
@@ -295,6 +364,7 @@ pub(crate) async fn create_deadline(
     ) {
         return Err(ApiError::DeadlineInvalid("Queue this court date with navigator project deadline review queue and confirm its evidence in Navigator.".into()));
     }
+    let reminders = checked_reminders(input.reminder_minutes.as_deref())?;
     let (due_at, due_on) = store::project_deadlines::resolve_due(
         &state.application_store,
         id,
@@ -355,7 +425,13 @@ pub(crate) async fn create_deadline(
     )
     .await
     .map_err(map_deadline)?;
-    let result = saved_deadline(&state, &row, policy, session.person_id).await;
+    if let Some(list) = &reminders {
+        save_reminders(row.id, Some(list), session.person_id).await?;
+    }
+    let mut result = saved_deadline(&state, &row, policy, session.person_id).await;
+    if let Some(list) = reminders {
+        result["reminder_minutes"] = serde_json::json!(list);
+    }
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 
@@ -367,6 +443,10 @@ pub(crate) async fn update_deadline(
     Json(input): Json<UpdateDeadlineRequest>,
 ) -> Result<Response, ApiError> {
     require_participant(&state, session.person_id, session.role, id).await?;
+    let reminders = match &input.reminder_minutes {
+        Some(list) => Some(checked_reminders(list.as_deref())?),
+        None => None,
+    };
     let (due_at, due_on) = if input.due_at.is_some() || input.due_on.is_some() {
         let (at, on) = store::project_deadlines::resolve_due(
             &state.application_store,
@@ -408,7 +488,13 @@ pub(crate) async fn update_deadline(
     )
     .await
     .map_err(map_deadline)?;
-    let result = saved_deadline(&state, &row, policy, session.person_id).await;
+    if let Some(list) = &reminders {
+        save_reminders(row.id, list.as_deref(), session.person_id).await?;
+    }
+    let mut result = saved_deadline(&state, &row, policy, session.person_id).await;
+    if let Some(list) = reminders {
+        result["reminder_minutes"] = serde_json::json!(list);
+    }
     Ok(Json(result).into_response())
 }
 

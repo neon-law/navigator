@@ -50,7 +50,7 @@ const ANSWERS_TAB_TITLE: &str = "Answers";
 pub const BUILTIN_TAB_TITLES: &[&str] = &[
     "Onboarding",
     "Deadlines",
-    "Finances",
+    "Billing",
     "Tasks",
     "Communications",
     "Documents",
@@ -704,7 +704,7 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
     #[test]
     fn a_built_in_tab_title_is_refused() {
         for (title, reserved) in [
-            ("finances", "Finances"),
+            ("billing", "Billing"),
             ("answers", "Answers"),
             ("CuSToM FiELDs", "Answers"),
         ] {

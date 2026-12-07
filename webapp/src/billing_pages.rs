@@ -16,6 +16,7 @@ pub const MATTERS_PATH: &str = "/app/portal/matters";
 pub const INVOICES_PATH: &str = "/app/portal/invoices";
 pub const REPORTS_PATH: &str = "/app/portal/reports";
 pub const SETTINGS_PATH: &str = "/app/portal/settings";
+pub const RATES_PATH: &str = "/app/portal/rates";
 pub use crate::billing_expenses::PATH as EXPENSES_PATH;
 
 /// One matter's billing cycle and the period it is in today.
@@ -85,12 +86,10 @@ async fn load() -> Result<Loaded, ServerFnError> {
         .await
         .ok_or_else(|| ServerFnError::new("A signed-in attorney is required."))?;
     let db = consume_context::<store::application_store::ApplicationStore>();
-    let brand = crate::app_chrome::request_brand().await;
-    let mut projects = store::access::visible_lawyer_projects_for_brand(
+    let mut projects = store::access::billing_projects_for_lawyer(
         &db,
         Some(actor),
         crate::lawyer_dashboard::store_role(role),
-        brand.as_str(),
     )
     .await
     .map_err(server_error)?;
@@ -138,12 +137,14 @@ async fn load() -> Result<Loaded, ServerFnError> {
             }
         })
         .collect();
+    let principal_of = crate::billing_entry::principal_firms(Some(actor)).await;
     let matters = projects
         .iter()
         .map(|p| EntryMatter {
             code: p.code.clone(),
             name: p.name.clone(),
             rate_cents: rates.get(&p.id).copied(),
+            priceable: p.firm_id.is_some_and(|firm| principal_of.contains(&firm)),
         })
         .collect();
     Ok(Loaded {
@@ -211,8 +212,8 @@ fn frame(common: &Common, crumb: &str, sub: &str, path: &str, body: Element) -> 
     let can_add = !common.matters.is_empty();
     rsx! {
         document::Title { "{crumb} · Billing · Navigator" }
-        document::Stylesheet { href: "/public/css/billing-redesign.css" }
-        document::Script { src: "/public/js/billing-redesign.js", defer: true }
+        document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
+        document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
         crate::redesign::Shell {
             destinations: crate::app_chrome::app_destinations(common.role),
             active: "Billing",
@@ -345,6 +346,8 @@ fn expenses_body(view: &ExpensesView) -> Element {
         day: view.common.today,
         matters: view.common.matters.clone(),
         return_to: EXPENSES_PATH.into(),
+        receipt: None,
+        pending: Vec::new(),
     };
     let tab = |key: &'static str, label: &'static str| {
         let on = view.show == key;
@@ -712,7 +715,7 @@ fn invoices_body(view: &InvoicesView) -> Element {
         rsx! { button { name: "tab", value: key, class: if tab == key { "on" } else { "" }, "{label} " span { class: "muted", "{n}" } } }
     };
     let body = rsx! {
-        div { class: "page-head", div { h1 { "Invoices" } p { "Every matter’s invoices in one place. Entries lock when their invoice is sent. Each matter’s Finances tab generates, sends and records payments." } } }
+        div { class: "page-head", div { h1 { "Invoices" } p { "Every matter’s invoices in one place. Entries lock when their invoice is sent. Each matter’s " a { href: "/app/projects", "Billing tab" } " generates, sends and records payments." } } }
         div { class: "stats",
             div { class: "card stat", div { class: "k", "Drafts" } div { class: "v", "{dollars(drafts_total)}" } div { class: "d", "{view.drafts.len()} awaiting review" } }
             div { class: "card stat", div { class: "k", "Outstanding" } div { class: "v", "{dollars(outstanding)}" } div { class: "d", "{open.len()} unpaid invoices" } }
@@ -763,7 +766,7 @@ fn invoices_body(view: &InvoicesView) -> Element {
         } else if view.drafts.is_empty() {
             div { class: "card", div { class: "empty", style: "padding:56px 24px",
                 b { "No drafts waiting" }
-                div { style: "max-width:520px;margin:6px auto 0", "Generate an invoice from a matter’s Finances tab; its draft waits here for review until it is sent." }
+                div { style: "max-width:520px;margin:6px auto 0", "Generate an invoice from a matter’s Billing tab; its draft waits here for review until it is sent." }
             } }
         } else {
             div { class: "card",
@@ -1023,28 +1026,15 @@ fn reports_body(view: &ReportsView) -> Element {
 
 // ---------------------------------------------------------------- Settings
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct RateRow {
-    id: Uuid,
-    name: String,
-    default_cents: Option<i32>,
-    since: Option<chrono::NaiveDate>,
-    overrides: usize,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
     common: Common,
-    rates: Vec<RateRow>,
     flash: Option<String>,
     error: Option<String>,
-    /// Owners set any attorney's rates; everyone else sets their own.
-    owner: bool,
 }
 
 #[server]
 pub async fn get_billing_settings() -> Result<SettingsView, ServerFnError> {
-    use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
     #[derive(Deserialize)]
     struct Query {
@@ -1054,34 +1044,10 @@ pub async fn get_billing_settings() -> Result<SettingsView, ServerFnError> {
     let axum::extract::Query(query) =
         FullstackContext::extract::<axum::extract::Query<Query>, _>().await?;
     let loaded = load().await?;
-    let today = loaded.common.today;
-    let ids: Vec<_> = loaded.projects.iter().map(|p| p.id).collect();
-    let people = store::attorney_rates::timekeepers(&loaded.pg, &ids)
-        .await
-        .map_err(server_error)?;
-    let mut rates = Vec::new();
-    for (id, name) in people {
-        let history = store::attorney_rates::rates_for_person(&loaded.pg, id)
-            .await
-            .map_err(server_error)?;
-        let current = history
-            .iter()
-            .find(|r| r.project_id.is_none() && r.effective_on <= today);
-        rates.push(RateRow {
-            id,
-            name,
-            default_cents: current.map(|r| r.hourly_rate_cents),
-            since: current.map(|r| r.effective_on),
-            overrides: history.iter().filter(|r| r.project_id.is_some()).count(),
-        });
-    }
-    let owner = loaded.common.role == ViewerRole::Owner;
     Ok(SettingsView {
         common: loaded.common,
-        rates,
         flash: query.flash,
         error: query.error,
-        owner,
     })
 }
 
@@ -1097,13 +1063,13 @@ pub fn BillingSettings() -> Element {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "The page mirrors the prototype's settings cards and both rate tables."
+    reason = "The page mirrors the prototype's settings cards."
 )]
 fn settings_body(view: &SettingsView) -> Element {
     let (start, end) = month(view.common.today);
     let invoice_day = end.succ_opt().unwrap_or(end);
     let body = rsx! {
-        div { class: "page-head", div { h1 { "Settings" } p { "Firm-wide billing settings. Both partners see the same values." } } }
+        div { class: "page-head", div { h1 { "Settings" } p { "Each matter’s billing cycle and the firm’s time rules. Rates have their own page." } } }
         if let Some(error) = &view.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
         if let Some(flash) = &view.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
         div { class: "card", id: "billing-cycles", style: "margin-bottom:18px",
@@ -1149,76 +1115,343 @@ fn settings_body(view: &SettingsView) -> Element {
                     p { class: "help", style: "margin-top:14px", "Each attorney can edit their own entries on Time entries, and the firm’s admins can edit anyone’s at the firm, until they go on an invoice; then they are locked, and every edit stays in the entry’s history. Time increments are tenths of an hour (6 minutes), rounded up." }
                 }
             }
-            div { class: "card", div { class: "card-head", h2 { "Hourly rates" } span { class: "sub", "firm-wide defaults" } }
+            div { class: "card", div { class: "card-head", h2 { "Rates" } }
                 div { class: "card-body",
-                    for r in &view.rates {
-                        // One block per attorney, all alike: the name and current rate, and beneath it the same form,
-                        // at the same indent, wherever this person may set that rate.
-                        div { style: "border-bottom:1px solid var(--rule);padding:10px 0",
-                            div { class: "tk-row", style: "border-bottom:0;padding:0",
-                                span { class: "avatar", "{crate::redesign::initials(&r.name)}" }
-                                span { class: "nm", "{r.name}" if r.id == view.common.actor { span { class: "muted", " (you)" } } }
-                                span { class: "vals",
-                                    b { class: "num", if let Some(c) = r.default_cents { "{dollars(i64::from(c))} / hr" } else { "No default rate" } }
-                                    span {
-                                        if let Some(d) = r.since { {format!("since {}", d.format("%b %-d, %Y"))} }
-                                        if r.overrides > 0 { {format!(" · {} matter rate{}", r.overrides, if r.overrides == 1 { "" } else { "s" })} }
-                                    }
-                                }
-                            }
-                            if view.owner || r.id == view.common.actor {
-                                form { class: "rate-form", method: "post", action: SETTINGS_PATH,
-                                    input { r#type: "hidden", name: "_csrf", value: "{view.common.csrf}" }
-                                    input { r#type: "hidden", name: "scope", value: "default" }
-                                    input { r#type: "hidden", name: "person", value: "{r.id}" }
-                                    span { class: "muted", "$" }
-                                    input { class: "field num", name: "hourly_rate", inputmode: "decimal", required: true, placeholder: "0.00", "aria-label": "Default hourly rate for {r.name}" }
-                                    span { class: "muted", "/ hr from" }
-                                    input { class: "field", r#type: "date", name: "effective_on", value: "{view.common.today}", required: true, "aria-label": "Takes effect on" }
-                                    button { class: "btn sm", "Set" }
-                                }
-                            }
-                        }
-                    }
-                    p { class: "help", "A new rate applies to entries dated from its effective date; saved entries keep the rate they were made at. A matter’s own rate, below, comes before the default, and a rate typed on a single entry comes before both." }
-                    if view.owner { p { class: "help", "As an Owner you can set every attorney’s rates; each attorney can set their own." } }
-                }
-            }
-        }
-        div { class: "card", style: "margin-top:18px",
-            div { class: "card-head", h2 { "Matter rates" } span { class: "sub", "your rate on each matter today" } }
-            table { class: "mtable",
-                thead { tr { th { "Matter" } th { class: "r", "Your rate" } th { class: "r", "New rate" } } }
-                tbody {
-                    for m in &view.common.matters {
-                        tr { style: "cursor:default",
-                            td { class: "mname", a { href: "/app/projects/{m.code}/finances", b { "{m.name}" } span { "{m.code}" } } }
-                            td { class: "r num", if let Some(c) = m.rate_cents { "{dollars(i64::from(c))} / hr" } else { span { class: "muted", "No rate" } } }
-                            td { class: "r",
-                                form { method: "post", action: SETTINGS_PATH, style: "display:inline-flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap",
-                                    input { r#type: "hidden", name: "_csrf", value: "{view.common.csrf}" }
-                                    input { r#type: "hidden", name: "scope", value: "matter" }
-                                    input { r#type: "hidden", name: "project", value: "{m.code}" }
-                                    if view.owner {
-                                        select { class: "field", style: "width:auto;height:32px", name: "person", "aria-label": "Whose rate on {m.name}",
-                                            for r in &view.rates {
-                                                option { value: "{r.id}", selected: r.id == view.common.actor, "{r.name}" }
-                                            }
-                                        }
-                                    }
-                                    span { class: "muted", "$" }
-                                    input { class: "field num", style: "width:90px;height:32px;text-align:right", name: "hourly_rate", inputmode: "decimal", required: true, "aria-label": "New hourly rate for {m.name}" }
-                                    input { class: "field", style: "width:auto;height:32px", r#type: "date", name: "effective_on", value: "{view.common.today}", required: true, "aria-label": "Takes effect on" }
-                                    button { class: "btn sm", "Set" }
-                                }
-                            }
-                        }
-                    }
+                    p { "Default hourly rates, their history and each person’s rate on particular matters are on the Rates page. Only the firm’s principals set or change them." }
+                    a { class: "btn sm", href: RATES_PATH, style: "margin-top:10px", "Open Rates" }
                 }
             }
         }
     };
     frame(&view.common, "Settings", "Settings", SETTINGS_PATH, body)
+}
+
+// ---------------------------------------------------------------- Rates
+
+/// One rate in a person's history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RateLine {
+    /// "Default" or the matter's name.
+    scope: String,
+    cents: i32,
+    since: chrono::NaiveDate,
+    /// In effect today (the newest that has started, per scope).
+    current: bool,
+}
+
+/// One of a firm's people and their rates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RatePersonRow {
+    id: Uuid,
+    name: String,
+    /// What they do at the firm, in the firm's words: Attorney, Clerk, or on its matters without a membership.
+    role: String,
+    member: bool,
+    principal: bool,
+    default_cents: Option<i32>,
+    since: Option<chrono::NaiveDate>,
+    history: Vec<RateLine>,
+}
+
+/// One firm's Rates card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct FirmRates {
+    id: Uuid,
+    name: String,
+    /// The signed-in person is one of its principals, so the card shows the forms.
+    principal: bool,
+    principals: Vec<String>,
+    people: Vec<RatePersonRow>,
+    /// The firm's matters the signed-in person bills, for a matter rate: (code, name).
+    matters: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RatesView {
+    common: Common,
+    firms: Vec<FirmRates>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[cfg(feature = "server")]
+fn role_label(membership: Option<&str>) -> String {
+    match membership {
+        Some("admin" | "lawyer") => "Attorney",
+        Some("clerk") => "Clerk",
+        _ => "On the firm’s matters",
+    }
+    .into()
+}
+
+/// One person's row on Rates: their default rate in effect today, and every default and matter rate they have had.
+#[cfg(feature = "server")]
+async fn rate_person_row(
+    loaded: &Loaded,
+    person: &store::firm_principals::RatePerson,
+    names: &mut std::collections::HashMap<Uuid, String>,
+) -> Result<RatePersonRow, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let today = loaded.common.today;
+    let history = store::attorney_rates::rates_for_person(&loaded.pg, person.id)
+        .await
+        .map_err(server_error)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = Vec::new();
+    for rate in &history {
+        let scope = match rate.project_id {
+            None => "Default".to_string(),
+            Some(project_id) => {
+                if let Some(name) = names.get(&project_id) {
+                    name.clone()
+                } else {
+                    let name = store::projects::find_by_id(&loaded.db, project_id)
+                        .await
+                        .map_err(server_error)?
+                        .map_or_else(|| "A matter".to_string(), |p| p.name);
+                    names.insert(project_id, name.clone());
+                    name
+                }
+            }
+        };
+        // History is newest first, so the first started rate in each scope is the one in effect.
+        let current = rate.effective_on <= today && seen.insert(rate.project_id);
+        lines.push(RateLine {
+            scope,
+            cents: rate.hourly_rate_cents,
+            since: rate.effective_on,
+            current,
+        });
+    }
+    let default = history
+        .iter()
+        .find(|r| r.project_id.is_none() && r.effective_on <= today);
+    Ok(RatePersonRow {
+        id: person.id,
+        name: person.name.clone(),
+        role: role_label(person.membership.as_deref()),
+        member: person.membership.is_some(),
+        principal: person.principal,
+        default_cents: default.map(|r| r.hourly_rate_cents),
+        since: default.map(|r| r.effective_on),
+        history: lines,
+    })
+}
+
+/// Rates: every billable person at each of the signed-in person's firms, with their default rate, its history and their
+/// matter rates. Only a firm's principals set or change them (Waleed, 2026-12-05).
+#[server]
+pub async fn get_billing_rates() -> Result<RatesView, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    use dioxus_fullstack_core::FullstackContext;
+    #[derive(Deserialize)]
+    struct Query {
+        flash: Option<String>,
+        error: Option<String>,
+    }
+    let axum::extract::Query(query) =
+        FullstackContext::extract::<axum::extract::Query<Query>, _>().await?;
+    let loaded = load().await?;
+    let actor = loaded.common.actor;
+    let mut firm_ids: Vec<Uuid> = store::firms::memberships_for_person(&loaded.db, actor)
+        .await
+        .map_err(server_error)?
+        .into_iter()
+        .map(|m| m.firm_id)
+        .collect();
+    if firm_ids.is_empty() && loaded.common.role == ViewerRole::Owner {
+        firm_ids = store::firms::all(&loaded.db)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+    }
+    let principal_of = store::firm_principals::principal_firm_ids(actor)
+        .await
+        .map_err(server_error)?;
+    let mut names: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    let mut firms = Vec::new();
+    for firm_id in firm_ids {
+        let Some(firm) = store::firms::find_by_id(&loaded.db, firm_id)
+            .await
+            .map_err(server_error)?
+        else {
+            continue;
+        };
+        let people = store::firm_principals::rate_people(firm_id)
+            .await
+            .map_err(server_error)?;
+        let mut rows = Vec::new();
+        for person in &people {
+            rows.push(rate_person_row(&loaded, person, &mut names).await?);
+        }
+        firms.push(FirmRates {
+            id: firm_id,
+            name: firm.name,
+            principal: principal_of.contains(&firm_id),
+            principals: people
+                .iter()
+                .filter(|p| p.principal)
+                .map(|p| p.name.clone())
+                .collect(),
+            people: rows,
+            matters: loaded
+                .projects
+                .iter()
+                .filter(|p| p.firm_id == Some(firm_id))
+                .map(|p| (p.code.clone(), p.name.clone()))
+                .collect(),
+        });
+    }
+    firms.sort_by(|a, b| b.principal.cmp(&a.principal).then(a.name.cmp(&b.name)));
+    Ok(RatesView {
+        common: loaded.common,
+        firms,
+        flash: query.flash,
+        error: query.error,
+    })
+}
+
+#[component]
+pub fn BillingRates() -> Element {
+    let view = use_server_future(get_billing_rates)?;
+    let view = view.read();
+    match &*view {
+        Some(Ok(view)) => rates_body(view),
+        _ => unavailable("Rates"),
+    }
+}
+
+fn rate_text(cents: Option<i32>) -> String {
+    cents.map_or_else(
+        || "No default rate".into(),
+        |c| format!("{} / hr", dollars(i64::from(c))),
+    )
+}
+
+fn names_list(names: &[String]) -> String {
+    match names {
+        [] => "no one yet".into(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "One card per firm: its people, their rates and history, and the principals' forms."
+)]
+fn rates_body(view: &RatesView) -> Element {
+    let csrf = view.common.csrf.clone();
+    let today = view.common.today;
+    let body = rsx! {
+        div { class: "page-head", div { h1 { "Rates" } p { "Every billable person at the firm: their default hourly rate, its history, and their rate on particular matters. Only the firm’s principals set or change rates." } } }
+        if let Some(error) = &view.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
+        if let Some(flash) = &view.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
+        if view.firms.is_empty() { div { class: "card", div { class: "card-body muted", "You are not a member of a firm, so there are no rates to show." } } }
+        for firm in &view.firms {
+            div { class: "card", style: "margin-bottom:18px", id: "firm-{firm.id}",
+                div { class: "card-head", h2 { "{firm.name}" } span { class: "sub", "Set by the firm’s principals: {names_list(&firm.principals)}" } }
+                table { class: "mtable rates-table",
+                    thead { tr { th { "Person" } th { class: "hide-sm", "Role" } th { "Default rate" } th { class: "hide-sm", "Matter rates" } } }
+                    tbody {
+                        for person in &firm.people {
+                            tr { style: "cursor:default",
+                                td {
+                                    span { style: "display:inline-flex;align-items:center;gap:10px",
+                                        span { class: "avatar sm", "{crate::redesign::initials(&person.name)}" }
+                                        b { style: "font-weight:600", "{person.name}" }
+                                        if person.id == view.common.actor { span { class: "muted", "(you)" } }
+                                        if person.principal { span { class: "tag grey", "Principal" } }
+                                    }
+                                    if !person.history.is_empty() {
+                                        details { class: "rate-history",
+                                            summary { "History" }
+                                            ul {
+                                                for line in &person.history {
+                                                    li { class: if line.current { "" } else { "muted" },
+                                                        {format!("{} · {} / hr from {}", line.scope, dollars(i64::from(line.cents)), line.since.format("%b %-d, %Y"))}
+                                                        if line.current { " · in effect" }
+                                                        if line.since > today { " · upcoming" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if firm.principal {
+                                        form { class: "rate-form", method: "post", action: RATES_PATH,
+                                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                            input { r#type: "hidden", name: "firm", value: "{firm.id}" }
+                                            input { r#type: "hidden", name: "action", value: "default" }
+                                            input { r#type: "hidden", name: "person", value: "{person.id}" }
+                                            span { class: "muted", "$" }
+                                            input { class: "field num", name: "hourly_rate", inputmode: "decimal", required: true, placeholder: "0.00", "aria-label": "Default hourly rate for {person.name}" }
+                                            span { class: "muted", "/ hr from" }
+                                            input { class: "field", r#type: "date", name: "effective_on", value: "{today}", required: true, "aria-label": "Takes effect on" }
+                                            button { class: "btn sm", "Set" }
+                                        }
+                                    }
+                                }
+                                td { class: "hide-sm", "{person.role}" }
+                                td { b { class: "num", "{rate_text(person.default_cents)}" }
+                                    if let Some(since) = person.since { div { class: "muted small", {format!("since {}", since.format("%b %-d, %Y"))} } }
+                                }
+                                td { class: "hide-sm small",
+                                    for line in person.history.iter().filter(|l| l.current && l.scope != "Default") {
+                                        div { {format!("{}: {} / hr", line.scope, dollars(i64::from(line.cents)))} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if firm.principal {
+                    div { class: "card-body", style: "border-top:1px solid var(--rule)",
+                        h3 { class: "lbl", "Rate on one matter" }
+                        p { class: "help", "A matter’s own rate comes before the person’s default on that matter. Entries keep the rate they were saved at." }
+                        form { class: "rate-form", method: "post", action: RATES_PATH, style: "flex-wrap:wrap",
+                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                            input { r#type: "hidden", name: "firm", value: "{firm.id}" }
+                            input { r#type: "hidden", name: "action", value: "matter" }
+                            select { class: "field", style: "width:auto", name: "person", required: true, "aria-label": "Whose rate",
+                                option { value: "", "Choose a person" }
+                                for person in &firm.people { option { value: "{person.id}", "{person.name}" } }
+                            }
+                            select { class: "field", style: "width:auto", name: "project", required: true, "aria-label": "On which matter",
+                                option { value: "", "Choose a matter" }
+                                for (code, name) in &firm.matters { option { value: "{code}", "{name}" } }
+                            }
+                            span { class: "muted", "$" }
+                            input { class: "field num", name: "hourly_rate", inputmode: "decimal", required: true, placeholder: "0.00", "aria-label": "Hourly rate on the matter" }
+                            span { class: "muted", "/ hr from" }
+                            input { class: "field", r#type: "date", name: "effective_on", value: "{today}", required: true, "aria-label": "Takes effect on" }
+                            button { class: "btn sm", "Set" }
+                        }
+                        h3 { class: "lbl", style: "margin-top:16px", "Principals" }
+                        p { class: "help", "The firm’s owners or managing members. Only they set or change rates, a rate typed on one entry included. The firm keeps at least one." }
+                        div { style: "display:flex;flex-wrap:wrap;gap:8px",
+                            for person in firm.people.iter().filter(|p| p.member) {
+                                form { method: "post", action: RATES_PATH,
+                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                    input { r#type: "hidden", name: "firm", value: "{firm.id}" }
+                                    input { r#type: "hidden", name: "person", value: "{person.id}" }
+                                    input { r#type: "hidden", name: "action", value: if person.principal { "principal_remove" } else { "principal_add" } }
+                                    button { class: if person.principal { "btn sm" } else { "btn sm ghost" }, r#type: "submit",
+                                        "aria-pressed": if person.principal { "true" } else { "false" },
+                                        if person.principal { "Remove {person.name}" } else { "Add {person.name}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "card-body help", style: "border-top:1px solid var(--rule)", "Only the firm’s principals set or change rates. Ask {names_list(&firm.principals)} to change one." }
+                }
+            }
+        }
+    };
+    frame(&view.common, "Rates", "Rates", RATES_PATH, body)
 }
 
 const SEARCH: &str = r#"<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
@@ -1248,6 +1481,7 @@ mod tests {
             code: "sample".into(),
             name: "Sample matter".into(),
             rate_cents: None,
+            priceable: false,
         }];
         let receipt = Uuid::now_v7();
         let html = dioxus_ssr::render_element(expenses_body(&ExpensesView {
@@ -1374,46 +1608,98 @@ mod tests {
         assert!(html.contains("3.0") && html.contains("$900") && html.contains("Dec 1 – Dec 31"));
     }
 
-    #[test]
-    fn only_an_owner_gets_rate_forms_for_other_attorneys() {
-        let other = Uuid::from_u128(7);
-        let rate = |id, name: &str| RateRow {
-            id,
+    fn firm(principal: bool) -> FirmRates {
+        let person = |n: u128, name: &str, principal: bool, member: bool| RatePersonRow {
+            id: Uuid::from_u128(n),
             name: name.into(),
+            role: if member {
+                "Attorney"
+            } else {
+                "On the firm’s matters"
+            }
+            .into(),
+            member,
+            principal,
             default_cents: Some(32_500),
-            since: None,
-            overrides: 0,
-        };
-        let mut c = common();
-        c.matters = vec![EntryMatter {
-            code: "sample".into(),
-            name: "Sample".into(),
-            rate_cents: None,
-        }];
-        let mut view = SettingsView {
-            common: c,
-            rates: vec![
-                rate(Uuid::nil(), "Olive Owner"),
-                rate(other, "Nicholas Shook"),
+            since: chrono::NaiveDate::from_ymd_opt(2026, 1, 1),
+            history: vec![
+                RateLine {
+                    scope: "Default".into(),
+                    cents: 32_500,
+                    since: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    current: true,
+                },
+                RateLine {
+                    scope: "Sample matter".into(),
+                    cents: 40_000,
+                    since: chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+                    current: true,
+                },
             ],
+        };
+        FirmRates {
+            id: Uuid::from_u128(1),
+            name: "Example Law Firm".into(),
+            principal,
+            principals: vec!["Firm Principal".into(), "Second Principal".into()],
+            people: vec![
+                person(2, "Firm Principal", true, true),
+                person(3, "Billing Member", false, true),
+                person(4, "Contract Counsel", false, false),
+            ],
+            matters: vec![("sample".into(), "Sample matter".into())],
+        }
+    }
+
+    /// Rates lists every billable person with their default, history and matter rates; only a principal sees the forms
+    /// (Waleed, 2026-12-05).
+    #[test]
+    fn only_a_principal_gets_the_rate_forms() {
+        let view = RatesView {
+            common: common(),
+            firms: vec![firm(true)],
             flash: None,
             error: None,
-            owner: true,
         };
-        let html = dioxus_ssr::render_element(settings_body(&view));
+        let html = dioxus_ssr::render_element(rates_body(&view));
+        for name in ["Firm Principal", "Billing Member", "Contract Counsel"] {
+            assert!(
+                html.contains(&format!("Default hourly rate for {name}")),
+                "{name}"
+            );
+        }
+        assert!(html.contains("Set by the firm’s principals: Firm Principal and Second Principal"));
+        assert!(html.contains("Sample matter: $400 / hr"), "{html}");
+        assert!(html.contains("Rate on one matter"));
         assert!(
-            html.contains(&format!("value=\"{other}\"")),
-            "an owner can pick another attorney"
+            html.contains("Add Billing Member"),
+            "a member can be named a principal"
         );
-        assert!(html.contains("Default hourly rate for Nicholas Shook"));
+        assert!(html.contains("Remove Firm Principal"));
         assert!(
-            html.contains("Default hourly rate for Olive Owner"),
-            "the owner sets their own in the same layout"
+            !html.contains("Add Contract Counsel"),
+            "only members can be principals"
         );
-        view.owner = false;
-        let html = dioxus_ssr::render_element(settings_body(&view));
-        assert!(!html.contains(&format!("value=\"{other}\"")));
-        assert!(!html.contains("Default hourly rate for Nicholas Shook"));
-        assert!(html.contains("Default hourly rate for Olive Owner"));
+        let view = RatesView {
+            firms: vec![firm(false)],
+            ..view
+        };
+        let html = dioxus_ssr::render_element(rates_body(&view));
+        assert!(!html.contains("Default hourly rate for"));
+        assert!(!html.contains("Rate on one matter"));
+        assert!(html.contains("Ask Firm Principal and Second Principal to change one."));
+        assert!(html.contains("$325 / hr"), "everyone can read the rates");
+    }
+
+    #[test]
+    fn settings_send_rates_to_their_page() {
+        let html = dioxus_ssr::render_element(settings_body(&SettingsView {
+            common: common(),
+            flash: None,
+            error: None,
+        }));
+        assert!(html.contains(&format!("href=\"{RATES_PATH}\"")));
+        assert!(!html.contains("Both partners"));
+        assert!(!html.contains("hourly_rate"));
     }
 }

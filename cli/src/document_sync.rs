@@ -456,6 +456,11 @@ async fn resolve_pointer_for_binary(
         },
         |pointer| pointer.kind.as_str(),
     );
+    if existing_pointer.is_none() {
+        if let Some(note) = receipt_outside_costs(relative, kind) {
+            eprintln!("{note}");
+        }
+    }
     let desired_visibility = existing_pointer.map_or_else(
         || "internal".to_string(),
         |pointer| pointer.visibility.clone(),
@@ -3378,6 +3383,37 @@ fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
     Ok(binaries)
 }
 
+/// Costs is the complete accounting of a matter's receipts (Waleed, 2026-12-05): a new file named as a receipt but
+/// filed elsewhere earns a note saying where it belongs. Saved email stays in its mail folder, and a copy goes in Costs.
+fn receipt_outside_costs(relative: &Path, kind: &str) -> Option<String> {
+    use model::document_pointers::MatterFolder;
+    if kind == "receipt" {
+        return None;
+    }
+    let name = relative.file_name()?.to_str()?.to_ascii_lowercase();
+    if !name.contains("receipt") {
+        return None;
+    }
+    let path = relative.to_string_lossy();
+    let in_mail = [
+        MatterFolder::Emails.as_str(),
+        MatterFolder::MailCorrespondence.as_str(),
+        "mail/",
+    ]
+    .iter()
+    .any(|folder| path.contains(folder));
+    let eml = std::path::Path::new(&name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("eml"));
+    Some(if in_mail || eml {
+        format!(
+            "note: {path} looks like a receipt. Keep the email where it is and file a copy in documents/Costs/ as a receipt."
+        )
+    } else {
+        format!("note: {path} looks like a receipt. Receipts belong in documents/Costs/; move it there before syncing.")
+    })
+}
+
 fn inferred_kind(relative: &Path) -> &'static str {
     match top_folder(relative) {
         Some("pleadings") => "filing",
@@ -4073,6 +4109,20 @@ mod tests {
         assert!(authority_class_belongs_in_folder("administrative", "rules"));
         assert!(authority_class_belongs_in_folder("secondary", "rules"));
         assert!(!authority_class_belongs_in_folder("case_law", "rules"));
+    }
+
+    #[test]
+    fn a_receipt_filed_outside_costs_earns_a_note() {
+        use super::receipt_outside_costs;
+        let note =
+            receipt_outside_costs(Path::new("Work Product/court-receipt.pdf"), "unclassified")
+                .unwrap();
+        assert!(note.contains("move it there"), "{note}");
+        let mail = receipt_outside_costs(Path::new("mail/2026.09.27_court-receipt.eml"), "letter")
+            .unwrap();
+        assert!(mail.contains("Keep the email where it is"), "{mail}");
+        assert!(receipt_outside_costs(Path::new("Costs/receipt.pdf"), "receipt").is_none());
+        assert!(receipt_outside_costs(Path::new("Work Product/memo.pdf"), "memo").is_none());
     }
 
     #[test]

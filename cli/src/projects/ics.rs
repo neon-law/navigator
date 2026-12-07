@@ -303,15 +303,24 @@ impl Out {
             ));
             self.line("END:VALARM");
         }
-        for days in model::project_deadlines::reminder_days(
+        for minutes in model::project_deadlines::default_reminders(
             &event.status,
             event.category,
+            &event.authority_kind,
             event.internal_lead_days,
-        ) {
+        )
+        .unwrap_or_default()
+        {
             self.line("BEGIN:VALARM");
             self.line("ACTION:DISPLAY");
             self.line(&format!("DESCRIPTION:{}", escape(&summary)));
-            self.line(&format!("TRIGGER:-P{days}D"));
+            self.line(&if minutes % 1_440 == 0 {
+                format!("TRIGGER:-P{}D", minutes / 1_440)
+            } else if minutes % 60 == 0 {
+                format!("TRIGGER:-PT{}H", minutes / 60)
+            } else {
+                format!("TRIGGER:-PT{minutes}M")
+            });
             self.line("END:VALARM");
         }
         self.line("END:VEVENT");
@@ -410,7 +419,8 @@ mod tests {
             .contains("Due: Wednesday\\, 12 Jul 2028 · 23:59:00 America/Los_Angeles"));
         assert!(result.contains("SUMMARY:sample: File response"));
         assert!(result.contains("TRIGGER;VALUE=DATE-TIME:20280713T064400Z"));
-        for lead in [7, 3, 1] {
+        // A filing deadline's defaults: 1 week, 4 days and 1 day before.
+        for lead in [7, 4, 1] {
             assert!(result.contains(&format!("TRIGGER:-P{lead}D")));
         }
     }

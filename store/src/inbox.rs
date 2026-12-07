@@ -1409,21 +1409,20 @@ pub(crate) async fn triage_reviewer_may_assign(
 
 /// Whether the actor may act on a triage row that names no Project —
 /// privilege resolution and re-runs. Owner always; Admin, Lawyer, or
-/// Clerk when they belong to the row's Firm (the same visibility the queue
+/// Clerk when they reach the row's Firm's intake (its admins and principals,
+/// and members a firm admin granted intake; the same visibility the queue
 /// list grants); a Client never.
 pub(crate) async fn triage_reviewer_may_resolve(
-    db: &ApplicationStore,
+    _db: &ApplicationStore,
     actor: &persons::Person,
     firm_id: Uuid,
 ) -> Result<bool, InboxError> {
     match actor.role {
         Role::Owner => Ok(true),
         Role::Admin | Role::Lawyer | Role::Clerk => {
-            Ok(crate::firms::memberships_for_person(db, actor.id)
+            crate::firm_membership_records::reaches_intake(actor.id, firm_id)
                 .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
-                .iter()
-                .any(|membership| membership.firm_id == firm_id))
+                .map_err(|error| InboxError::Db(error.to_string()))
         }
         Role::Client => Ok(false),
     }
@@ -1839,11 +1838,11 @@ pub async fn set_trashed(
         .ok_or(InboxError::NotFound)?;
     let allowed = match actor.role {
         Role::Owner => true,
-        Role::Lawyer | Role::Clerk => crate::firms::memberships_for_person(db, actor_id)
-            .await
-            .map_err(|error| InboxError::Db(error.to_string()))?
-            .iter()
-            .any(|membership| membership.firm_id == conversation.firm_id),
+        Role::Lawyer | Role::Clerk => {
+            crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
+                .await
+                .map_err(|error| InboxError::Db(error.to_string()))?
+        }
         Role::Admin | Role::Client => false,
     };
     if !allowed {
@@ -2045,12 +2044,9 @@ async fn read_unprocessed_inbox(
         None
     } else if matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin) {
         Some(
-            crate::firms::memberships_for_person(db, actor_id)
+            crate::firm_membership_records::intake_firm_ids(actor_id)
                 .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
-                .into_iter()
-                .map(|membership| membership.firm_id)
-                .collect::<Vec<_>>(),
+                .map_err(|error| InboxError::Db(error.to_string()))?,
         )
     } else {
         return Err(InboxError::Denied);
@@ -2175,12 +2171,9 @@ pub async fn process_context(
         if !matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin) {
             return Err(InboxError::Denied);
         }
-        let memberships = crate::firms::memberships_for_person(db, actor_id)
+        if !crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
             .await
-            .map_err(|error| InboxError::Db(error.to_string()))?;
-        if !memberships
-            .iter()
-            .any(|membership| membership.firm_id == conversation.firm_id)
+            .map_err(|error| InboxError::Db(error.to_string()))?
         {
             return Err(InboxError::NotFound);
         }
@@ -2736,6 +2729,10 @@ mod tests {
             )
             .await
             .unwrap();
+        }
+        // The firm's lawyer and clerk work its intake inbox, which a firm admin grants (security review S9/S11).
+        for person_id in [lawyer, clerk] {
+            crate::firm_membership_records::grant_intake_for_test(person_id, firm, true).await;
         }
         let project = open_project(db, "alpha-matter", "Alpha Matter", firm).await;
         let other_project = open_project(db, "beta-matter", "Beta Matter", firm).await;
@@ -5363,6 +5360,11 @@ let world = world(&db).await;
         let lawyer_ids: Vec<Uuid> = lawyer_view.iter().map(|row| row.id).collect();
         assert!(lawyer_ids.contains(&firm_message));
         assert!(!lawyer_ids.contains(&foreign_message));
+
+        // Membership alone reaches no intake: without the grant, the lawyer's view is empty.
+        crate::firm_membership_records::grant_intake_for_test(world.lawyer, world.firm, false).await;
+        assert!(unprocessed_inbox(&db, world.lawyer).await.unwrap().is_empty());
+        crate::firm_membership_records::grant_intake_for_test(world.lawyer, world.firm, true).await;
 
         assert!(matches!(
             unprocessed_inbox(&db, world.client).await,

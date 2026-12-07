@@ -319,7 +319,11 @@ pub fn ClerkProjects() -> Element {
         document::Title { "{view.firm_name} | Clerk projects" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_list_body(&view)} }
+        if view.found {
+            crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_list_body(&view)} }
+        } else {
+            {clerk_list_body(&view)}
+        }
     }
 }
 
@@ -382,7 +386,11 @@ pub fn ClerkProjectDetail() -> Element {
         document::Title { "{view.firm_name} | Clerk project" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_detail_body(&view)} }
+        if view.project.is_some() {
+            crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_detail_body(&view)} }
+        } else {
+            {clerk_detail_body(&view)}
+        }
     }
 }
 
@@ -406,7 +414,7 @@ fn clerk_detail_body(view: &ClerkProjectDetailView) -> Element {
             div { class: "page-head",
                 div {
                     h1 { "{project.name}" }
-                    p { "Supervised by {project.lawyer_dri} (licensed lawyer DRI). A clerk sees facts and logistics only." }
+                    p { "Supervised by {project.lawyer_dri} (lead attorney). A clerk sees facts and logistics only." }
                 }
             }
             {crate::sections::page::tab_strip(&view.page_tabs, &current)}
@@ -482,7 +490,7 @@ mod tests {
         let html = dioxus_ssr::render_element(clerk_detail_body(&view));
         assert!(html.contains("<h1>Acme v. Roe</h1>"), "{html}");
         assert!(
-            html.contains("Supervised by Nicholas Shook (licensed lawyer DRI)"),
+            html.contains("Supervised by Nicholas Shook (lead attorney)"),
             "{html}"
         );
         assert!(

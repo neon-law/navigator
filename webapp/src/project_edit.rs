@@ -410,7 +410,7 @@ pub(crate) const SHARED_NOTION_HELP: &str =
 ///
 /// The optional coordinate for adopting a folder during Project setup.
 const DRIVE_FOLDER_HELP: &str =
-    "To use an existing folder, enter its link or ID from the firm’s Projects shared drive.";
+    "To use an existing folder, enter its link or ID from the firm’s matters shared drive.";
 
 /// The Drive card: the matter's one firm-only folder, so unlike
 /// [`resource_card`] it has no client-sharing toggle.
@@ -569,7 +569,7 @@ fn edit_body(view: &ProjectEditView) -> Element {
     .placeholder("https://github.com/an-organization/a-project")
     .help(REPOSITORY_URL_HELP);
     rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Projects | Edit project" }
+        document::Title { "{view.firm_name} | Lawyer | Matters | Edit matter" }
         header { class: "page-header",
             h1 { "Edit project" }
         }
@@ -609,9 +609,9 @@ fn brand_change_form(view: &ProjectEditView) -> Element {
         .map(|(key, name)| Choice::new(key.clone(), name.clone()))
         .collect();
     let help = if view.role == ViewerRole::Owner {
-        "Choosing another Firm's Brand moves the Project to that Firm. For a Project with a repository, update its navigator.yaml to match before generating new drafts."
+        "Choosing another Firm's Brand moves the matter to that Firm. For a matter with a repository, update its navigator.yaml to match before generating new drafts."
     } else {
-        "For a Project with a repository, update its navigator.yaml to match before generating new drafts."
+        "For a matter with a repository, update its navigator.yaml to match before generating new drafts."
     };
     rsx! {
         if view.brands.iter().any(|(key, _)| key != &view.brand) {
