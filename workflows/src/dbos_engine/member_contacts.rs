@@ -9,7 +9,7 @@ use store::contact_sync::{self, ContactSyncReport};
 use store::postgres::PostgresDb;
 
 const WORKFLOW: &str = "MemberContacts";
-const PERIOD_SECONDS: i64 = 5 * 60;
+const PERIOD_SECONDS: i64 = 6 * 60 * 60;
 
 pub struct Context {
     pub pg: PostgresDb,
@@ -52,8 +52,7 @@ pub(super) fn register(dbos: &DBOS, context: Context) -> dbos::Result<super::Sch
                         ..Default::default()
                     }) => result,
                 };
-                let until_next =
-                    u64::try_from(PERIOD_SECONDS - now.rem_euclid(PERIOD_SECONDS)).unwrap_or(300);
+                let until_next = (PERIOD_SECONDS - now.rem_euclid(PERIOD_SECONDS)).unsigned_abs();
                 let delay = if let Err(error) = submission {
                     tracing::warn!(workflow_id = id, %error, "Member Contacts submission failed");
                     until_next.min(60)
