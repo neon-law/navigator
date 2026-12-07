@@ -69,23 +69,6 @@ spec:
             dash0-enabled: "true"
           labels:
             workflow: forgejo_actions
-    - name: forgejo-gate-failed-on-main
-      interval: 1m
-      rules:
-        # A gate-style workflow failing on a push to main. A pull request's
-        # failure stays in the pull request.
-        - alert: ForgejoGateFailedOnMain
-          expr: |
-            max by (forgejo_repository, forgejo_run_number) (
-              {otel_metric_name="navigator.forgejo.queue.recent_failure", forgejo_workflow="gate.yml"}
-            ) > 0
-          for: 0m
-          annotations:
-            summary: "Forgejo: gate run {{ $labels.forgejo_run_number }} failed on main in {{ $labels.forgejo_repository }}"
-            description: "Open YOUR_FORGEJO_ROOT_URL/{{ $labels.forgejo_repository }}/actions/runs/{{ $labels.forgejo_run_number }}."
-            dash0-enabled: "true"
-          labels:
-            workflow: forgejo_actions
     - name: forgejo-cd-failed
       interval: 1m
       rules:
