@@ -13,8 +13,10 @@ sets in motion: who to tell, which claims to file, such as a life insurance clai
 check runs only while the client also holds an active [Same Day Legal](same-day-legal.md) subscription. Vesta's home
 links to DeleteYourData.com, and DeleteYourData.com's home links back.
 
-Vesta acceptsprivate estate-plan inquiries at `/private/estate-plan/start`. The operator sets
-`NAVIGATOR_VESTA_PLAN_INVITATION` to a JSON object with an `audience` label, a positive integer `fee_dollars` and a
-`password` in the deployment secret store. The invitation requires HTTP Basic authentication with the username `vesta`
-for both the page and its intake form. Without a valid configuration, the route returns 404. A submitted inquiry enters
-Vesta's lead intake for attorney follow-up.
+Vesta accepts private estate-plan inquiries at `/private/estate-plan/start` and, for current and former Apple employees,
+at `/apple`. Both pages and their intake forms are always mounted and require HTTP Basic authentication with the
+username `vesta`. The operator sets each password in the deployment secret store: `NAVIGATOR_VESTA_PLAN_PASSWORD` and
+`NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD`. Without a password, the page refuses every login. The Apple fee comes from
+`NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS`; without it, the page promises the fee in writing. The Apple rate applies once
+the firm confirms current or past Apple employment on the client's LinkedIn profile. A submitted inquiry enters Vesta's
+lead intake for attorney follow-up.

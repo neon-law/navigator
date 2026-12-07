@@ -6,74 +6,70 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::post,
     Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde::Deserialize;
 use std::sync::Arc;
 use views::brand::BrandKey;
 
-#[derive(Deserialize)]
-struct Invitation {
-    audience: String,
-    fee_dollars: u32,
-    password: String,
-}
-
-/// Mount the invitation only when its deployment secret supplies the offer.
+/// Mount a Vesta invitation page and its intake behind HTTP Basic
+/// authentication with the username `vesta`.
+///
+/// The route is always mounted. Without a password, every credential is
+/// refused, so the page fails closed instead of disappearing.
 pub fn private_estate_plan_router(
     state: &AppState,
     path: &str,
-    invitation: Option<&str>,
-    content: impl FnOnce(&str, u32) -> webapp::marketing_page::PageContent,
+    password: Option<&str>,
+    content: webapp::marketing_page::PageContent,
 ) -> Router {
-    let invitation = invitation
-        .and_then(|raw| serde_json::from_str::<Invitation>(raw).ok())
-        .filter(|offer| {
-            !offer.password.is_empty() && !offer.audience.trim().is_empty() && offer.fee_dollars > 0
-        });
-    let Some(offer) = invitation else {
-        return Router::new().route(
+    let password = password.filter(|password| !password.is_empty());
+    if password.is_none() {
+        tracing::warn!(
             path,
-            get(|| async { StatusCode::NOT_FOUND }).post(|| async { StatusCode::NOT_FOUND }),
+            "Vesta invitation has no password; refusing every credential"
         );
-    };
+    }
     let intake = Router::new()
         .route(path, post(submit))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state.clone());
     let page = crate::dioxus_app::marketing_page_router(
         path,
-        content(&offer.audience, offer.fee_dollars),
+        content,
         state.sessions.clone(),
         crate::secure_cookies(state),
     );
-    protect(page.merge(intake), &offer.password).layer(from_fn_with_state(
-        state.rate_limit.clone(),
-        crate::rate_limit::enforce,
-    ))
+    let credential: Option<Arc<str>> =
+        password.map(|password| STANDARD.encode(format!("vesta:{password}")).into());
+    page.merge(intake)
+        .layer(from_fn_with_state(credential, authenticate))
+        .layer(from_fn_with_state(
+            state.rate_limit.clone(),
+            crate::rate_limit::enforce,
+        ))
 }
 
-fn protect(router: Router, password: &str) -> Router {
-    let credential: Arc<str> = STANDARD.encode(format!("vesta:{password}")).into();
-    router.layer(from_fn_with_state(credential, authenticate))
-}
-
-async fn authenticate(State(expected): State<Arc<str>>, mut req: Request, next: Next) -> Response {
-    let authorized = req
-        .headers_mut()
-        .remove(header::AUTHORIZATION)
-        .and_then(|value| {
-            let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
-            Some(
+async fn authenticate(
+    State(expected): State<Option<Arc<str>>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let presented = req.headers_mut().remove(header::AUTHORIZATION);
+    let authorized = expected.zip(presented).is_some_and(|(expected, value)| {
+        value
+            .to_str()
+            .ok()
+            .and_then(|value| value.split_once(' '))
+            .is_some_and(|(scheme, token)| {
                 scheme.eq_ignore_ascii_case("basic")
-                    && crate::csrf::constant_time_eq(expected.as_bytes(), token.as_bytes()),
-            )
-        });
+                    && crate::csrf::constant_time_eq(expected.as_bytes(), token.as_bytes())
+            })
+    });
     let mut response = if req.extensions().get::<BrandKey>() != Some(&BrandKey::Vesta) {
         StatusCode::NOT_FOUND.into_response()
-    } else if authorized == Some(true) {
+    } else if authorized {
         next.run(req).await
     } else {
         (
