@@ -522,6 +522,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
         rate_limit: crate::rate_limit::RateLimit::from_env(),
         canonical_host,
         portal_only,
+        page_flow: None,
         sessions,
         github_oidc: crate::github_oidc::GitHubOidc::github_actions(),
         github_org: std::env::var(cloud::workspace::NAVIGATOR_GITHUB_ORG)
@@ -684,6 +685,10 @@ pub struct Site {
     /// The brand's public Dioxus SSR routers. A brand that supplies none here
     /// 404s its own home page whenever its real pages are Dioxus ports.
     pub public_dioxus: PublicDioxusRouters,
+    /// The shared G&S page flow's copy, from the brand's catalog. `None` —
+    /// every deployment that does not ship the flow — renders the portal
+    /// sign-in as the standalone card.
+    pub page_flow: Option<webapp::page_flow::GsFlowCopy>,
 }
 
 /// Boot one brand: telemetry, the shared runtime, that brand's composition,
@@ -766,6 +771,10 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let telemetry_guard = telemetry::init(brand.service_name);
 
     let mut rt = build_from_env(brand.seed).await?;
+
+    // The brand's own copy travels with its `Site`: the deployment's
+    // page-flow copy reaches the portal sign-in through app state.
+    rt.state.page_flow = brand.page_flow.clone();
 
     // The tenant shape lights the existing portal-only mode rather than adding
     // a second way to express "no public surface". A mounted brand manifest

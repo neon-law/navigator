@@ -34,22 +34,22 @@ use serde::{Deserialize, Serialize};
 use crate::charts::{BarChart, DeltaTone, DonutChart, LineChart, Series, SeriesPoint, StatCard};
 use crate::components::aster::{AsterArtwork, AsterPose};
 use crate::components::{
-    wire_runs, Accordion, ActionItem, ActionList, AppLogo, AppNavbar, AppProfileMenu, Avatar,
-    BackBreadcrumb, Badge, BadgeTone, Callout, CalloutTone, Card, CatalogHero, Choice, ChoiceGroup,
-    ChoiceGroupOption, CitationHighlight, CitationRect, CiteCheckCitation, CiteCheckPane,
-    CiteCheckSide, CiteCheckStatus, CiteCheckView, CodeBlock, Column, ConfirmDelete, CopyRun,
-    DataTable, Empty, ExternalLink, FactCard, FactGrid, Feed, FeedAccent, FeedPost, FeedSource,
-    Field, FooterAttorney, FooterBarLicense, FooterMembership, FooterNavLink, FooterOffice,
-    FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign, HeroLevel, Honeypot, Icon, IconName,
-    LawyerPortalBreadcrumb, LegalBlueprintDisclaimer, NavigatorDestination, NavigatorFooter,
-    NavigatorFooterLink, NavigatorNavbar, NavigatorShell, NotationDocument, NotationDocumentData,
-    OpenTermLink, Pagination, Panel, PeopleListInputs, PersonChoice, PersonPicker, PricingCard,
-    PricingSection, Progress, PublicShell, QuestionStage, RowActions, RunParagraph,
-    SampleMattersBanner, SealRole, SealSigner, SealState, Separator, SeparatorOrientation,
-    SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader, SiteNavLink, SocialMeta,
-    SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid, StatusCell, StatusStrip,
-    StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard, TestimonialCards,
-    TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
+    wire_runs, Accordion, ActionItem, ActionList, AffiliationRibbon, AppLogo, AppNavbar,
+    AppProfileMenu, Avatar, BackBreadcrumb, Badge, BadgeTone, Callout, CalloutLink, CalloutTone,
+    Card, CatalogHero, Choice, ChoiceGroup, ChoiceGroupOption, CitationHighlight, CitationRect,
+    CiteCheckCitation, CiteCheckPane, CiteCheckSide, CiteCheckStatus, CiteCheckView, CodeBlock,
+    Column, ConfirmDelete, CopyRun, DataTable, Empty, ExternalLink, FactCard, FactGrid, Feed,
+    FeedAccent, FeedPost, FeedSource, Field, FooterAttorney, FooterBarLicense, FooterMembership,
+    FooterNavLink, FooterOffice, FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign,
+    HeroLevel, Honeypot, Icon, IconName, LawyerPortalBreadcrumb, LegalBlueprintDisclaimer,
+    NavigatorDestination, NavigatorFooter, NavigatorFooterLink, NavigatorNavbar, NavigatorShell,
+    NotationDocument, NotationDocumentData, OpenTermLink, Pagination, Panel, PeopleListInputs,
+    PersonChoice, PersonPicker, PricingCard, PricingSection, Progress, PublicShell, QuestionStage,
+    ReducedFeesCallout, RowActions, RunParagraph, SampleMattersBanner, SealRole, SealSigner,
+    SealState, Separator, SeparatorOrientation, SignatureSeal, SignatureSealData, SiteFooterLegal,
+    SiteHeader, SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StarRepoButton, StatEntry,
+    StatGrid, StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard,
+    TestimonialCards, TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
     THEME_STYLESHEET_HREF,
 };
 // The vendor marks come from their own module rather than the theme root: they
@@ -1287,6 +1287,24 @@ fn BandShowcase() -> Element {
                         priced_step("trial", &["contested"], "Trial", Some("$2,500"), "Each day in the courtroom."),
                         priced_step("judgment", &["agree", "contested", "trial"], "Final judgment", None, "Where every path ends."),
                     ],
+                }],
+            }
+            h3 { "Affiliation ribbon and reduced-fees callout" }
+            p {
+                "The shared page flow's two net-new bands: the ribbon attributes a "
+                "consumer brand to the firm that stands behind it, and the callout "
+                "explains a fee posture without publishing prices."
+            }
+            AffiliationRibbon {
+                attribution: Some("A practice of Guieb & Shook P.C.".to_string()),
+                memberships: vec![],
+            }
+            ReducedFeesCallout {
+                title: "Reduced fees".to_string(),
+                body: "Flat fees, reduced for the work a matter actually needs.".to_string(),
+                links: vec![CalloutLink {
+                    label: "Daybridge Divorce".to_string(),
+                    href: "https://daybridgedivorce.com".to_string(),
                 }],
             }
             h3 { "Testimonials" }

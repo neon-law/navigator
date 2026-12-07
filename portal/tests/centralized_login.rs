@@ -93,6 +93,7 @@ fn portal_router(
         identity_admin: None,
         secure_cookies: false,
         canonical_host: canonical_host.clone(),
+        page_flow: None,
     };
     let auth_config = portal::auth::AuthConfig::new(false, None);
     let portal_stub = portal::session_boundary(

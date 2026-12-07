@@ -1007,6 +1007,9 @@ pub struct AuthState {
     /// the routes 404 and the email-confirm gate falls through (no admin
     /// credential ⇒ nothing to write). See [`crate::idp_admin`].
     pub identity_admin: Option<crate::idp_admin::IdentityAdminConfig>,
+    /// The shared G&S page flow's copy, from the deployment's `Site`.
+    /// `None` renders the sign-in as the standalone card.
+    pub page_flow: Option<webapp::page_flow::GsFlowCopy>,
     /// Whether auth cookies (`session`, pre-auth, login-CSRF) carry the
     /// `Secure` flag. Derived in `bootstrap` from the OAuth redirect
     /// URI scheme: `true` for an `https://` deployment, `false` for the
@@ -1305,7 +1308,8 @@ async fn login(
             notice.as_ref().map(NoticeText::as_login_notice),
             Some(webapp::auth_pages::PortalWelcome { project_name }),
             StatusCode::OK,
-        );
+        )
+        .await;
     }
 
     // A chooser is only meaningful when there is something to choose: a
@@ -1322,7 +1326,8 @@ async fn login(
             notice.as_ref().map(NoticeText::as_login_notice),
             None,
             StatusCode::OK,
-        );
+        )
+        .await;
     }
     // A brand host never starts a provider itself: the provider returns only
     // to the callback origin, which would arrive without this host's
@@ -1391,11 +1396,30 @@ fn start_provider(
     Redirect::to(&authorize_url(cfg, &pre)).into_response()
 }
 
+/// The shared page flow's payload for a portal-framed sign-in: the
+/// deployment's flow copy and the G&S brand's published testimonials. A
+/// deployment without flow copy, a store that cannot answer, or a brand
+/// with no published testimonials renders the sign-in as the standalone
+/// card, or the flow's testimonial band without cards.
+async fn portal_flow_payload(s: &AuthState) -> Option<webapp::auth_pages::PortalFlow> {
+    let copy = s.page_flow.clone()?;
+    let testimonials =
+        store::testimonials::published_for_brand_owner(views::brand::BrandKey::GuiebShook.as_str())
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(webapp::testimonials_page::public_testimonial_card)
+                    .collect()
+            })
+            .unwrap_or_default();
+    Some(webapp::auth_pages::PortalFlow { copy, testimonials })
+}
+
 /// Render the password sign-in page, mint a fresh login-CSRF token, and
 /// drop it as a signed cookie (the double-submit pair to the form's
 /// hidden field). Used for the initial GET and for re-rendering after a
 /// rejected attempt (with `error` set and a 401 status).
-fn login_chooser_response(
+async fn login_chooser_response(
     s: &AuthState,
     cookies: &Cookies,
     return_to: &str,
@@ -1418,6 +1442,7 @@ fn login_chooser_response(
             error,
             notice,
             portal,
+            portal_flow_payload(s).await,
         ),
         None => webapp::auth_pages::login(
             return_to,
@@ -1658,15 +1683,18 @@ async fn password_login(
             };
             complete_sign_in(&s, &cookies, None, claims, &form.return_to).await
         }
-        Err(PasswordError::Rejected) => login_chooser_response(
-            &s,
-            &cookies,
-            &form.return_to,
-            Some(LOGIN_FAILED),
-            None,
-            None,
-            StatusCode::UNAUTHORIZED,
-        ),
+        Err(PasswordError::Rejected) => {
+            login_chooser_response(
+                &s,
+                &cookies,
+                &form.return_to,
+                Some(LOGIN_FAILED),
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            )
+            .await
+        }
         Err(PasswordError::Upstream) => {
             (StatusCode::BAD_GATEWAY, "sign-in service unavailable").into_response()
         }

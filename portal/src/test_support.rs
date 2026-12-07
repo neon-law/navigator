@@ -113,6 +113,7 @@ pub async fn app_state(application_store: store::application_store::ApplicationS
         workshops: WorkshopIndex::empty(),
         auth: AuthConfig::new(true, None),
         google_oauth: crate::google_oauth::GoogleOauthConfig::passthrough(),
+        page_flow: None,
         rate_limit: crate::rate_limit::RateLimit::disabled(),
         canonical_host: CanonicalHost::new(None),
         portal_only: crate::PortalOnly::default(),

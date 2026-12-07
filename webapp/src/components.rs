@@ -28,6 +28,7 @@
 
 pub mod accordion;
 pub mod action_list;
+pub mod affiliation_ribbon;
 pub mod app_navbar;
 pub mod aster;
 pub mod avatar;
@@ -66,6 +67,7 @@ pub mod pricing;
 pub mod progress;
 pub mod public_shell;
 pub mod question_stage;
+pub mod reduced_fees_callout;
 pub mod resource_mark;
 pub mod row_actions;
 pub mod sample_matters_banner;
@@ -86,6 +88,7 @@ pub mod utc_time;
 
 pub use accordion::Accordion;
 pub use action_list::{ActionItem, ActionList};
+pub use affiliation_ribbon::{Affiliation, AffiliationRibbon};
 pub use app_navbar::{AppLogo, AppNavLink, AppNavbar, AppProfileMenu};
 pub use avatar::{initials, Avatar};
 pub use badge::{Badge, BadgeTone};
@@ -140,6 +143,7 @@ pub use pricing::{DayRateBadge, PricingCard, PricingSection};
 pub use progress::Progress;
 pub use public_shell::{PublicShell, PUBLIC_SHELL_MARKER};
 pub use question_stage::QuestionStage;
+pub use reduced_fees_callout::{CalloutLink, ReducedFeesCallout};
 pub use row_actions::RowActions;
 #[cfg(feature = "server")]
 pub use sample_matters_banner::render_sample_matters_banner;

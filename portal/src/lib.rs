@@ -416,6 +416,9 @@ pub struct AppState {
     /// `/app/projects`. Disabled by default. Sourced from
     /// the mounted brand manifest. See [`portal_only`].
     pub portal_only: PortalOnly,
+    /// The shared G&S page flow's copy, from the brand's `Site`. `None`
+    /// renders the sign-in as the standalone card.
+    pub page_flow: Option<webapp::page_flow::GsFlowCopy>,
     pub sessions: SessionStore,
     /// Verifier for GitHub Actions OIDC tokens presented to `/auth/ci/seed-token`.
     pub github_oidc: github_oidc::GitHubOidc,
@@ -1769,6 +1772,7 @@ pub fn bootstrap_with_forgejo_oidc(
             // loop so cookies still round-trip in dev. The redirect URI
             // carries the external scheme even behind a TLS-terminating LB.
             secure_cookies: oauth.redirect_uri().starts_with("https://"),
+            page_flow: state.page_flow.clone(),
             canonical_host: state
                 .canonical_host
                 .clone()

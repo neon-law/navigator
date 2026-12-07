@@ -118,6 +118,7 @@ pub mod matter_directory;
 pub mod matter_redesign;
 pub mod matter_surface;
 pub mod notations_about;
+pub mod page_flow;
 // The Same Day Legal subscription shell. `same-day-mobile/` launches it natively;
 // it lives here so the workspace suite renders and tests it.
 pub mod contact_profile;

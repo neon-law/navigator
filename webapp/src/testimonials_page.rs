@@ -52,7 +52,7 @@ async fn testimonials_page_data() -> Result<TestimonialsPageView, ServerFnError>
 }
 
 #[cfg(feature = "server")]
-pub(crate) fn public_testimonial_card(
+pub fn public_testimonial_card(
     testimonial: store::testimonials::PublishedTestimonial,
 ) -> crate::components::TestimonialCard {
     crate::components::TestimonialCard {

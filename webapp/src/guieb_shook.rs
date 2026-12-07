@@ -27,6 +27,10 @@ pub struct Website {
     pub legal: Vec<LegalCopy>,
     pub contact_booking_label: String,
     pub testimonials_heading: String,
+    /// The shared page flow's copy. A catalog without the block renders the
+    /// home's own bands and no flow furniture.
+    #[serde(default)]
+    pub gs_flow: Option<crate::page_flow::GsFlowCopy>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -68,7 +72,7 @@ struct Namesake {
     paragraphs: Vec<String>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, Clone)]
 pub struct PracticeCopy {
     pub path: String,
     title: String,
@@ -153,21 +157,34 @@ impl Website {
 }
 
 #[server]
-async fn page_context() -> Result<(LeadCaptureContext, Vec<ChromeNavLink>), ServerFnError> {
+async fn page_context() -> Result<
+    (
+        LeadCaptureContext,
+        Vec<ChromeNavLink>,
+        crate::public_chrome::PublicChrome,
+    ),
+    ServerFnError,
+> {
     let lead = copy_from_request_or_context(LeadCaptureContext::default).await;
     let utility = copy_from_request_or_context(PublicUtility::default).await;
-    Ok((lead, utility.0))
+    let chrome = crate::public_chrome::firm_public_chrome_from_context().await;
+    Ok((lead, utility.0, chrome))
 }
 
 #[component]
 pub fn WebsiteEntry(site: Arc<Website>, page: Page, phone: String, consent: String) -> Element {
     let context = use_server_future(page_context)?;
     let context = context.read();
-    let Some(Ok((lead, utility))) = context.as_ref() else {
+    let Some(Ok((lead, utility, chrome))) = context.as_ref() else {
         return rsx! {};
     };
     rsx! {
-        WebsitePage { site, page, phone, consent, lead: lead.clone(), utility: utility.clone() }
+        WebsitePage {
+            site, page, phone, consent,
+            lead: lead.clone(),
+            utility: utility.clone(),
+            chrome: chrome.clone(),
+        }
     }
 }
 
@@ -179,6 +196,7 @@ pub fn WebsitePage(
     consent: String,
     lead: LeadCaptureContext,
     utility: Vec<ChromeNavLink>,
+    chrome: crate::public_chrome::PublicChrome,
 ) -> Element {
     let (title, description) = site.heading(page);
     let title = if title.is_empty() {
@@ -217,7 +235,7 @@ pub fn WebsitePage(
             Header { site: site.clone(), home: page == Page::Home, utility }
             main { id: "top", class: if page == Page::Story { "story-page" },
                 match page {
-                    Page::Home => rsx! { Home { site: site.clone() } },
+                    Page::Home => rsx! { Home { site: site.clone(), chrome: chrome.clone() } },
                     Page::Story => rsx! { Story { site: site.clone() } },
                     Page::Testimonials => rsx! {
                         section { class: "wrap legal-head firm-testimonials",
@@ -382,7 +400,68 @@ fn video(class: &str, clip: &str) -> Element {
 }
 
 #[component]
-fn Home(site: Arc<Website>) -> Element {
+fn Home(site: Arc<Website>, chrome: crate::public_chrome::PublicChrome) -> Element {
+    // The shared flow is opt-in per catalog: without a `gs_flow` block the
+    // home renders its own bands in their original order and the flow's
+    // furniture never appears.
+    let Some(flow) = site.gs_flow.clone() else {
+        return rsx! { HomeBands { site: site.clone() } };
+    };
+    let callout_links = vec![
+        crate::components::CalloutLink {
+            label: "Daybridge Divorce".to_string(),
+            href: format!(
+                "https://{}",
+                views::brand::BrandKey::Daybridge.canonical_host()
+            ),
+        },
+        crate::components::CalloutLink {
+            label: "Vesta Estate Planning".to_string(),
+            href: format!("https://{}", views::brand::BrandKey::Vesta.canonical_host()),
+        },
+    ];
+    rsx! {
+        crate::page_flow::PageFlow {
+            key: "{flow.callout_title}",
+            chrome: chrome.clone(),
+            copy: crate::page_flow::PageFlowCopy {
+                callout_title: flow.callout_title.clone(),
+                callout_body: flow.callout_body.clone(),
+                callout_links,
+                testimonials_heading: site.testimonials_heading.clone(),
+                process_heading: flow.process_heading.clone(),
+                process_steps: flow.process_steps.clone(),
+                fees_heading: flow.fees_heading.clone(),
+                fees_body: flow.fees_body.clone(),
+                social_heading: flow.social_heading.clone(),
+                social: chrome.social.clone(),
+            },
+            testimonials: rsx! { FirmTestimonials {} },
+            hero: rsx! { Hero { site: site.clone() } },
+            practice: rsx! { PracticeList { site: site.clone(), flow: flow.clone() } },
+            attorneys: rsx! { Attorneys { site: site.clone() } },
+            closing: rsx! { ClosingBand {} },
+        }
+    }
+}
+
+/// The home's own bands, in their original order, for a catalog that ships
+/// no flow copy.
+#[component]
+fn HomeBands(site: Arc<Website>) -> Element {
+    rsx! {
+        Hero { site: site.clone() }
+        About { body: site.home.about.clone() }
+        PracticeList { site: site.clone(), flow: crate::page_flow::GsFlowCopy::default() }
+        Attorneys { site: site.clone() }
+        ContactBand {}
+        ClosingBand {}
+    }
+}
+
+/// The hero carousel, the flow's hero band on the composed home.
+#[component]
+fn Hero(site: Arc<Website>) -> Element {
     rsx! {
         section { class: "hero", aria_roledescription: "carousel", aria_label: "Introduction",
             div { class: "hero-media", {video("hero-video is-shown", &site.home.slides[0].video)} }
@@ -410,7 +489,16 @@ fn Home(site: Arc<Website>) -> Element {
                 button { class: "nav-slideshow-pause", r#type: "button", aria_label: "Pause slideshow", span {} }
             }
         }
-        About { body: site.home.about.clone() }
+    }
+}
+
+/// The illustrative practice list, in the concept's order when the flow
+/// copy carries one, with the concept's gold accent on its highlighted
+/// paths. Catalogued practices omitted from the order stay on the list.
+#[component]
+fn PracticeList(site: Arc<Website>, flow: crate::page_flow::GsFlowCopy) -> Element {
+    let ordered = ordered_practices(&site.practice, &flow.practice_order);
+    rsx! {
         section { id: "practice", class: "practice",
             div { class: "wrap",
                 div { class: "center-head",
@@ -419,12 +507,37 @@ fn Home(site: Arc<Website>) -> Element {
                     p { "{site.home.practice_intro}" }
                 }
                 ul { class: "practice-list",
-                    for copy in &site.practice {
-                        li { a { href: "{copy.path}", span { b { "{copy.title}" } small { "{copy.summary}" } } } }
+                    for copy in ordered {
+                        li { class: if flow.practice_accent.contains(&copy.path) { "is-accented" },
+                            a { href: "{copy.path}", span { b { "{copy.title}" } small { "{copy.summary}" } } }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// The catalog's practices in the concept's order, followed by any
+/// catalogued practice the order omits, so every published page stays
+/// reachable from the home.
+fn ordered_practices(practice: &[PracticeCopy], order: &[String]) -> Vec<PracticeCopy> {
+    let mut ordered: Vec<PracticeCopy> = order
+        .iter()
+        .filter_map(|path| practice.iter().find(|copy| &copy.path == path).cloned())
+        .collect();
+    for copy in practice {
+        if !ordered.iter().any(|seen| seen.path == copy.path) {
+            ordered.push(copy.clone());
+        }
+    }
+    ordered
+}
+
+/// The attorneys band, the flow's attorneys slot on the composed home.
+#[component]
+fn Attorneys(site: Arc<Website>) -> Element {
+    rsx! {
         section { id: "attorneys", class: "attorneys-section",
             div { class: "wrap",
                 div { class: "center-head",
@@ -445,6 +558,13 @@ fn Home(site: Arc<Website>) -> Element {
                 }
             }
         }
+    }
+}
+
+/// The contact band, the flow's contact slot on the composed home.
+#[component]
+fn ContactBand() -> Element {
+    rsx! {
         section { id: "contact", class: "contact has-video",
             {video("contact-video", "contact-path")}
             div { class: "wrap",
@@ -456,6 +576,13 @@ fn Home(site: Arc<Website>) -> Element {
                 div { class: "center", a { class: "btn", href: CONTACT, "Contact us" } }
             }
         }
+    }
+}
+
+/// The closing bridge band, the flow's final slot on the composed home.
+#[component]
+fn ClosingBand() -> Element {
+    rsx! {
         div { class: "closing-band", aria_hidden: "true",
             img { class: "bridge bridge-brooklyn", src: "/public/brand/guieb-shook/bridge-brooklyn.svg", alt: "" }
             img { src: "{ASSETS}/Guieb-Shook-badge-cream.svg", alt: "" }
@@ -732,5 +859,109 @@ fn Contact(phone: String, consent: String, lead: LeadCaptureContext) -> Element 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal catalog: every field the home renderer reads, with one
+    /// slide, one practice, and one attorney so the composed bands have
+    /// something to render.
+    fn test_site() -> Website {
+        serde_yaml::from_str::<Website>(
+            r#"
+home:
+  description: Synthetic description
+  slides:
+    - video: /public/video/synthetic.mp4
+      eyebrow: Synthetic eyebrow
+      heading: ["Synthetic", "heading"]
+  about: Synthetic about
+  practice_intro: Synthetic practice intro
+story:
+  description: Synthetic story
+  intro: Synthetic intro
+  boroughs: []
+  names: []
+practice:
+  - path: /practice/synthetic
+    title: Synthetic practice
+    description: Synthetic description
+    summary: Synthetic summary
+    photo: /public/photo/synthetic.jpg
+    alt: Synthetic alt
+    lead: Synthetic lead
+    body: Synthetic body
+attorneys:
+  - path: /attorneys/synthetic
+    title: Synthetic attorney
+    description: Synthetic description
+    role: Synthetic role
+    email: synthetic@example.com
+    portrait: /public/portrait/synthetic.jpg
+    body: Synthetic body
+    facts: []
+legal: []
+contact_booking_label: Book a consultation
+testimonials_heading: Client testimonials
+gs_flow:
+  callout_title: Reduced fees
+  callout_body: Flat fees, reduced for the work a matter actually needs.
+  process_heading: How we work
+  process_steps:
+    - ["Write to us", "We listen."]
+  fees_heading: Fees
+  fees_body: Flat fees, reduced where the work allows.
+  social_heading: Follow along
+  testimonials_heading: Client testimonials
+  practice_order: ["/practice/synthetic"]
+  practice_accent: ["/practice/synthetic"]
+  hero_eyebrow: Synthetic eyebrow
+  hero_heading: Synthetic heading
+"#,
+        )
+        .expect("invariant: the synthetic catalog parses")
+    }
+
+    /// The composed home renders the flow's eight sections, in the flow's
+    /// order: each marker's first occurrence follows the previous marker's.
+    #[test]
+    fn home_renders_the_flow_sections_in_order() {
+        let site = Arc::new(test_site());
+        let chrome = crate::public_chrome::firm_public_chrome(vec![]);
+        let mut dom = VirtualDom::new_with_props(Home, HomeProps { site, chrome });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        let mut position = 0;
+        for marker in crate::page_flow::FLOW_MARKERS {
+            let found = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("the home never rendered the {marker} section: {html}"));
+            assert!(
+                found > position,
+                "the {marker} section renders out of order: {html}"
+            );
+            position = found;
+        }
+    }
+
+    /// A catalog without a `gs_flow` block renders the home's own bands and
+    /// none of the flow's furniture — the opt-in stays opt-in.
+    #[test]
+    fn home_without_flow_copy_renders_no_flow_furniture() {
+        let mut site = test_site();
+        site.gs_flow = None;
+        let site = Arc::new(site);
+        let chrome = crate::public_chrome::firm_public_chrome(vec![]);
+        let mut dom = VirtualDom::new_with_props(Home, HomeProps { site, chrome });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(!html.contains("nav-affiliation-ribbon"), "{html}");
+        assert!(!html.contains("nav-reduced-fees-callout"), "{html}");
+        assert!(!html.contains("gs-hero"), "{html}");
     }
 }

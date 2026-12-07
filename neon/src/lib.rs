@@ -614,5 +614,6 @@ pub fn brand() -> Site {
         public_routes: public_routes(),
         public_paths: PUBLIC_PATHS,
         public_dioxus: Box::new(public_dioxus_routers),
+        page_flow: guieb_shook::gs_flow(),
     }
 }
