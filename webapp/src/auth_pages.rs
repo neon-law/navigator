@@ -691,6 +691,7 @@ mod tests {
             PortalWelcome {
                 project_name: Some("Estate of Bigfoot".into()),
             },
+            None,
         )
         .0;
         let firm = crate::public_chrome::firm_public_chrome(vec![]).firm_name;
@@ -725,6 +726,7 @@ mod tests {
             None,
             None,
             PortalWelcome { project_name: None },
+            None,
         )
         .0;
         let firm = crate::public_chrome::firm_public_chrome(vec![]).firm_name;

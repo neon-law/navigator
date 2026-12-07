@@ -69,7 +69,11 @@ mod tests {
             }
         });
         assert!(html.contains("nav-affiliation-ribbon"), "{html}");
-        assert!(html.contains("A practice of Guieb & Shook P.C."), "{html}");
+        // SSR escapes the ampersand in the firm's name.
+        assert!(
+            html.contains("A practice of Guieb &#38; Shook P.C."),
+            "{html}"
+        );
     }
 
     #[test]

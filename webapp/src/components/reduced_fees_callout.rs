@@ -46,7 +46,11 @@ mod tests {
     #[test]
     fn callout_without_body_renders_nothing() {
         let html = dioxus_ssr::render_element(rsx! {
-            ReducedFeesCallout { title: "t".into(), body: "".into(), links: vec![] }
+            ReducedFeesCallout {
+                title: "t".to_string(),
+                body: String::new(),
+                links: vec![],
+            }
         });
         assert!(html.is_empty(), "{html}");
     }
@@ -55,11 +59,11 @@ mod tests {
     fn callout_renders_title_body_and_links() {
         let html = dioxus_ssr::render_element(rsx! {
             ReducedFeesCallout {
-                title: "Reduced fees".into(),
-                body: "Flat fees, reduced for the work a matter actually needs.".into(),
+                title: "Reduced fees".to_string(),
+                body: "Flat fees, reduced for the work a matter actually needs.".to_string(),
                 links: vec![CalloutLink {
-                    label: "Daybridge Divorce".into(),
-                    href: "https://daybridgedivorce.com".into(),
+                    label: "Daybridge Divorce".to_string(),
+                    href: "https://daybridgedivorce.com".to_string(),
                 }],
             }
         });
@@ -73,8 +77,8 @@ mod tests {
     fn callout_without_links_renders_no_link_row() {
         let html = dioxus_ssr::render_element(rsx! {
             ReducedFeesCallout {
-                title: "t".into(),
-                body: "b".into(),
+                title: "t".to_string(),
+                body: "b".to_string(),
                 links: vec![],
             }
         });
