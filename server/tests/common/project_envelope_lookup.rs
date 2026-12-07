@@ -256,10 +256,17 @@ async fn the_refresh_reports_and_stores_a_declined_then_voided_envelope_with_tim
     let entry = &body["envelopes"][0]["envelope"];
     assert_eq!(entry["status"], "declined");
     assert_eq!(entry["declinedDateTime"], "2026-01-02T03:04:05Z");
-    assert_eq!(entry["signers"][0]["declinedDateTime"], "2026-01-02T03:04:05Z");
+    assert_eq!(
+        entry["signers"][0]["declinedDateTime"],
+        "2026-01-02T03:04:05Z"
+    );
     assert_eq!(entry["signers"][0]["declinedReason"], "Refused the terms");
-    let stored = serde_json::to_value(&store::project_envelopes::for_project(&fx.pg, fx.project).await.unwrap()[0])
-        .unwrap();
+    let stored = serde_json::to_value(
+        &store::project_envelopes::for_project(&fx.pg, fx.project)
+            .await
+            .unwrap()[0],
+    )
+    .unwrap();
     assert_eq!(stored["status"], "declined");
     assert_eq!(stored["declinedDateTime"], "2026-01-02T03:04:05Z");
 
@@ -269,8 +276,12 @@ async fn the_refresh_reports_and_stores_a_declined_then_voided_envelope_with_tim
     assert_eq!(entry["status"], "voided");
     assert_eq!(entry["voidedDateTime"], "2026-01-02T04:05:06Z");
     assert_eq!(entry["voidedReason"], "Withdrawn by sender");
-    let stored = serde_json::to_value(&store::project_envelopes::for_project(&fx.pg, fx.project).await.unwrap()[0])
-        .unwrap();
+    let stored = serde_json::to_value(
+        &store::project_envelopes::for_project(&fx.pg, fx.project)
+            .await
+            .unwrap()[0],
+    )
+    .unwrap();
     assert_eq!(stored["status"], "voided");
     assert_eq!(stored["voidedDateTime"], "2026-01-02T04:05:06Z");
     assert_eq!(stored["voidedReason"], "Withdrawn by sender");
