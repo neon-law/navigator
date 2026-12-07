@@ -450,8 +450,8 @@ fn AsterNote() -> Element {
 fn WorldMapSection(aster_asset_href: String) -> Element {
     rsx! {
         section { class: "world-page__map", "aria-label": "Calculated specimen chart",
-            AsterOverlay { aster_asset_href }
-            crate::astrocartography::AstrocartographyDesign {}
+            AsterOverlay { aster_asset_href: aster_asset_href.clone() }
+            crate::astrocartography::AstrocartographyDesign { aster_asset_href }
         }
         AsterNote {}
     }
