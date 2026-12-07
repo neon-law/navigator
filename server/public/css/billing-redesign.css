@@ -1172,7 +1172,8 @@
   --shadow-2: 0 18px 48px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06);
   --body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif;
   --wide: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif; }
-.billing-app {font-feature-settings: "cv11", "ss01"; background: var(--paper); }
+/* No font-feature-settings: GORP Serif's ss01 swaps every figure for its boxed alternate. */
+.billing-app {background: var(--paper); }
 .billing-app .eyebrow {font-stretch: 100%; letter-spacing: .06em; font-size: 11px; }
 .billing-app .erow.head, .billing-app .erow.head:hover, .billing-app .mtable th, .billing-app .drawer-foot, .billing-app .hours-input button, .billing-app .calc {background: #fafbfc; }
 .billing-app .btn:hover {background: #fafbfc; border-color: #c2c9d4; }
