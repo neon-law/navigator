@@ -51,8 +51,8 @@ pub async fn load_assistant_chat() -> Result<ChatView, ServerFnError> {
 
 #[cfg(feature = "server")]
 async fn chat_view() -> Result<ChatView, ServerFnError> {
-    use dioxus_fullstack_core::FullstackContext;
     use crate::lawyer_project_detail::server_error;
+    use dioxus_fullstack_core::FullstackContext;
     use store::assistant_turns::TurnKind;
     let Some(person) = crate::admin_listing::injected_person_id().await else {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
@@ -239,4 +239,3 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
         }
     }
 }
-
