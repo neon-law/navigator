@@ -1475,6 +1475,8 @@ impl SignatureProvider for FakeSignatureProvider {
                 status: String::new(),
                 signed_date_time: None,
                 routing_order: Some(recipient.routing_order.to_string()),
+                declined_date_time: None,
+                declined_reason: None,
             })
             .collect())
     }
