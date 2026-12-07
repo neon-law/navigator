@@ -253,11 +253,24 @@ cargo run -p hudson -- ops assets fonts upload \
   --dir '/path/to/GORP Serif/WOFF'
 ```
 
-The command targets `NAVIGATOR_ASSETS_BUCKET` (or `--bucket`) and refuses a partial delivery. Navigator code is
-copyright Neon Law IP LLC; [GORP Serif](https://trashtype.com/fonts/gorp) is font software licensed separately from
-TrashType. Follow the [TrashType terms](https://trashtype.com/legal) and keep the local notice in
-`server/public/fonts/gorp-serif/LICENSE.txt` with the source files. Before the first upload, rerun `hudson ops gcp
-setup` so the public assets bucket receives the font-fetch CORS policy.
+When the delivery on hand holds only the desktop `.otf` faces, convert each one to WOFF2 without subsetting, so every
+glyph survives, and upload the result:
+
+```bash
+python3 -c 'import sys, pathlib; from fontTools.ttLib import TTFont
+for p in map(pathlib.Path, sys.argv[1:]):
+    f = TTFont(p); f.flavor = "woff2"; f.save(p.with_suffix(".woff2").name)' \
+  '/path/to/GORP Serif'/GORPSerif-*.otf
+```
+
+The command targets `NAVIGATOR_ASSETS_BUCKET` (or `--bucket`) and refuses a partial delivery. A change that adds a
+weight to `GORP_SERIF_WEIGHTS` needs that upload in every deployment's bucket, staging and production, before the
+release ships: the `ops ship` asset preflight otherwise refuses the roll. Run the command from the checkout that adds
+the weight, since an older installed `hudson` uploads only the weights it knows. Navigator code is copyright Neon Law IP
+LLC; [GORP Serif](https://trashtype.com/fonts/gorp) is font software licensed separately from TrashType. Follow the
+[TrashType terms](https://trashtype.com/legal) and keep the local notice in `server/public/fonts/gorp-serif/LICENSE.txt`
+with the source files. Before the first upload, rerun `hudson ops gcp setup` so the public assets bucket receives the
+font-fetch CORS policy.
 
 The desktop `.otf` family from the same delivery is a _restricted_ download for firm workers who need the installable
 faces. It is published separately, as one ZIP — and, crucially, to the **private documents bucket**
