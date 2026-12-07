@@ -533,4 +533,19 @@ mod tests {
             "no waiver cell: {out}"
         );
     }
+
+    #[test]
+    fn a_row_with_a_form_number_renders_it() {
+        fn app() -> Element {
+            let mut content = jurisdiction();
+            content.courts[0].forms[0].form_number = Some("NC-100".to_string());
+            rsx! { FreeResourcesJurisdictionPage { chrome: PublicChrome::default(), content } }
+        }
+        let out = ssr(app);
+        assert!(out.contains("NC-100"), "form number: {out}");
+        assert!(
+            out.contains("Petition for Adult Name Change"),
+            "title still renders: {out}"
+        );
+    }
 }

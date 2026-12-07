@@ -267,6 +267,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
         "learn catalog",
         "Klabnik",
         "M-STATIC-VERIFICATION",
+        "M-LINT-OVERRIDE-EXPECT",
         "M-UPSTREAM-GUIDELINES",
         "M-REGULAR-FN",
         "M-AVOID-WRAPPERS",
@@ -274,6 +275,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
         "M-INTEGRATION-TESTS",
         "M-DESIGN-FOR-AI",
         "Writing Automated Tests",
+        "Test Organization",
         "instrument-coverage",
         "coverage floor",
         "fail-under-lines",
@@ -289,7 +291,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
 /// a conscious choice made when the catalog owner decides that skill should
 /// grow. Add an entry here to put a new skill under the same policy instead
 /// of writing another bespoke size-gate test.
-const SKILL_DOCUMENTATION_SIZE_POLICIES: &[(&str, usize)] = &[("random-refactor", 81)];
+const SKILL_DOCUMENTATION_SIZE_POLICIES: &[(&str, usize)] = &[("random-refactor", 83)];
 
 /// Every skill named in [`SKILL_DOCUMENTATION_SIZE_POLICIES`] must stay at or
 /// under its ceiling. One shared test enforces every policy so the check

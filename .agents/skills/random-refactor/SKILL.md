@@ -27,14 +27,16 @@ Record the path, the crate, and `rtk git log -1 --oneline -- <path>`. Refuse `ta
 
 ## 2. Read the references that apply
 
-rustc, clippy, and rustfmt review first (`M-STATIC-VERIFICATION`): `cargo fmt --check` and `rtk cargo clippy -p <crate>
---all-targets -- -D warnings`. Grep std at `$(rustc --print sysroot)/lib/rustlib/src/rust/library/std` (`rustup
-component add rust-src`) before a local helper; never invent a std API. Read only the
-[Book](https://doc.rust-lang.org/book/) and [Rust by Example](https://doc.rust-lang.org/rust-by-example/) chapters the
-file uses (Foundation [learn catalog](https://www.rust-lang.org/learn); Klabnik/Nichols). When tests are the finding,
-read [Writing Automated Tests](https://doc.rust-lang.org/book/ch11-00-testing.html). Cite the [API
-Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) (C-CONV, C-GETTER, C-CTOR, C-GOOD-ERR), the
-[Clippy lint index](https://rust-lang.github.io/rust-clippy/master/), or Microsoft's [Pragmatic Rust
+rustc, clippy, and rustfmt review first (`M-STATIC-VERIFICATION`); lint overrides use `#[expect]`
+(`M-LINT-OVERRIDE-EXPECT`). `cargo fmt --check` and `rtk cargo clippy -p <crate> --all-targets -- -D warnings`. Grep std
+at `$(rustc --print sysroot)/lib/rustlib/src/rust/library/std` (`rustup component add rust-src`) before a local helper;
+never invent a std API.
+
+- Read only the Book and Rust by Example chapters the file uses (Foundation learn catalog; Klabnik/Nichols/Krycho).
+- When tests are the finding, read the Book chapters Writing Automated Tests and Test Organization.
+
+Cite the [API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) (C-CONV, C-GETTER, C-CTOR,
+C-GOOD-ERR), the [Clippy lint index](https://rust-lang.github.io/rust-clippy/master/), or Microsoft's [Pragmatic Rust
 Guidelines](https://microsoft.github.io/rust-guidelines/) (`M-UPSTREAM-GUIDELINES`, `M-REGULAR-FN`, `M-AVOID-WRAPPERS`,
 `M-LOG-STRUCTURED`) only for the finding that rests on them. A public item with no caller is unused.
 
