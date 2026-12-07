@@ -27,6 +27,10 @@ pub struct Website {
     pub legal: Vec<LegalCopy>,
     pub contact_booking_label: String,
     pub testimonials_heading: String,
+    /// The shared page flow's copy. A catalog without the block renders the
+    /// home's own bands and no flow furniture.
+    #[serde(default)]
+    pub gs_flow: Option<crate::page_flow::GsFlowCopy>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -153,21 +157,29 @@ impl Website {
 }
 
 #[server]
-async fn page_context() -> Result<(LeadCaptureContext, Vec<ChromeNavLink>), ServerFnError> {
+async fn page_context()
+-> Result<(LeadCaptureContext, Vec<ChromeNavLink>, crate::public_chrome::PublicChrome), ServerFnError>
+{
     let lead = copy_from_request_or_context(LeadCaptureContext::default).await;
     let utility = copy_from_request_or_context(PublicUtility::default).await;
-    Ok((lead, utility.0))
+    let chrome = crate::public_chrome::firm_public_chrome_from_context().await;
+    Ok((lead, utility.0, chrome))
 }
 
 #[component]
 pub fn WebsiteEntry(site: Arc<Website>, page: Page, phone: String, consent: String) -> Element {
     let context = use_server_future(page_context)?;
     let context = context.read();
-    let Some(Ok((lead, utility))) = context.as_ref() else {
+    let Some(Ok((lead, utility, chrome))) = context.as_ref() else {
         return rsx! {};
     };
     rsx! {
-        WebsitePage { site, page, phone, consent, lead: lead.clone(), utility: utility.clone() }
+        WebsitePage {
+            site, page, phone, consent,
+            lead: lead.clone(),
+            utility: utility.clone(),
+            chrome: chrome.clone(),
+        }
     }
 }
 
@@ -217,7 +229,7 @@ pub fn WebsitePage(
             Header { site: site.clone(), home: page == Page::Home, utility }
             main { id: "top", class: if page == Page::Story { "story-page" },
                 match page {
-                    Page::Home => rsx! { Home { site: site.clone() } },
+                    Page::Home => rsx! { Home { site: site.clone(), chrome: chrome.clone() } },
                     Page::Story => rsx! { Story { site: site.clone() } },
                     Page::Testimonials => rsx! {
                         section { class: "wrap legal-head firm-testimonials",
@@ -383,6 +395,63 @@ fn video(class: &str, clip: &str) -> Element {
 
 #[component]
 fn Home(site: Arc<Website>) -> Element {
+    // The shared flow is opt-in per catalog: without a `gs_flow` block the
+    // home renders its own bands in their original order and the flow's
+    // furniture never appears.
+    let Some(flow) = site.gs_flow.clone() else {
+        return rsx! { HomeBands { site: site.clone() } };
+    };
+    let callout_links = vec![
+        crate::components::CalloutLink {
+            label: "Daybridge Divorce".to_string(),
+            href: format!("https://{}", views::brand::BrandKey::Daybridge.canonical_host()),
+        },
+        crate::components::CalloutLink {
+            label: "Vesta Estate Planning".to_string(),
+            href: format!("https://{}", views::brand::BrandKey::Vesta.canonical_host()),
+        },
+    ];
+    rsx! {
+        crate::page_flow::PageFlow {
+            key: "{flow.callout_title}",
+            copy: crate::page_flow::PageFlowCopy {
+                callout_title: flow.callout_title.clone(),
+                callout_body: flow.callout_body.clone(),
+                callout_links,
+                testimonials_heading: site.testimonials_heading.clone(),
+                process_heading: flow.process_heading.clone(),
+                process_steps: flow.process_steps.clone(),
+                fees_heading: flow.fees_heading.clone(),
+                fees_body: flow.fees_body.clone(),
+                social_heading: flow.social_heading.clone(),
+                social: site.chrome_social.clone(),
+            },
+            testimonials: rsx! { FirmTestimonials {} },
+            hero: rsx! { Hero { site: site.clone() } },
+            practice: rsx! { PracticeList { site: site.clone(), flow: flow.clone() } },
+            attorneys: rsx! { Attorneys { site: site.clone() } },
+            closing: rsx! { ClosingBand {} },
+        }
+    }
+}
+
+/// The home's own bands, in their original order, for a catalog that ships
+/// no flow copy.
+#[component]
+fn HomeBands(site: Arc<Website>) -> Element {
+    rsx! {
+        Hero { site: site.clone() }
+        About { body: site.home.about.clone() }
+        PracticeList { site: site.clone(), flow: crate::page_flow::GsFlowCopy::default() }
+        Attorneys { site: site.clone() }
+        ContactBand {}
+        ClosingBand {}
+    }
+}
+
+/// The hero carousel, the flow's hero band on the composed home.
+#[component]
+fn Hero(site: Arc<Website>) -> Element {
     rsx! {
         section { class: "hero", aria_roledescription: "carousel", aria_label: "Introduction",
             div { class: "hero-media", {video("hero-video is-shown", &site.home.slides[0].video)} }
@@ -410,7 +479,16 @@ fn Home(site: Arc<Website>) -> Element {
                 button { class: "nav-slideshow-pause", r#type: "button", aria_label: "Pause slideshow", span {} }
             }
         }
-        About { body: site.home.about.clone() }
+    }
+}
+
+/// The illustrative practice list, in the concept's order when the flow
+/// copy carries one, with the concept's gold accent on its highlighted
+/// paths. Catalogued practices omitted from the order stay on the list.
+#[component]
+fn PracticeList(site: Arc<Website>, flow: crate::page_flow::GsFlowCopy) -> Element {
+    let ordered = ordered_practices(&site.practice, &flow.practice_order);
+    rsx! {
         section { id: "practice", class: "practice",
             div { class: "wrap",
                 div { class: "center-head",
@@ -419,12 +497,40 @@ fn Home(site: Arc<Website>) -> Element {
                     p { "{site.home.practice_intro}" }
                 }
                 ul { class: "practice-list",
-                    for copy in &site.practice {
-                        li { a { href: "{copy.path}", span { b { "{copy.title}" } small { "{copy.summary}" } } } }
+                    for copy in ordered {
+                        li { class: if flow.practice_accent.contains(&copy.path) { "is-accented" },
+                            a { href: "{copy.path}", span { b { "{copy.title}" } small { "{copy.summary}" } } }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// The catalog's practices in the concept's order, followed by any
+/// catalogued practice the order omits, so every published page stays
+/// reachable from the home.
+fn ordered_practices(
+    practice: &[PracticeCopy],
+    order: &[String],
+) -> Vec<PracticeCopy> {
+    let mut ordered: Vec<PracticeCopy> = order
+        .iter()
+        .filter_map(|path| practice.iter().find(|copy| &copy.path == path).cloned())
+        .collect();
+    for copy in practice {
+        if !ordered.iter().any(|seen| seen.path == copy.path) {
+            ordered.push(copy.clone());
+        }
+    }
+    ordered
+}
+
+/// The attorneys band, the flow's attorneys slot on the composed home.
+#[component]
+fn Attorneys(site: Arc<Website>) -> Element {
+    rsx! {
         section { id: "attorneys", class: "attorneys-section",
             div { class: "wrap",
                 div { class: "center-head",
@@ -445,6 +551,13 @@ fn Home(site: Arc<Website>) -> Element {
                 }
             }
         }
+    }
+}
+
+/// The contact band, the flow's contact slot on the composed home.
+#[component]
+fn ContactBand() -> Element {
+    rsx! {
         section { id: "contact", class: "contact has-video",
             {video("contact-video", "contact-path")}
             div { class: "wrap",
@@ -456,6 +569,13 @@ fn Home(site: Arc<Website>) -> Element {
                 div { class: "center", a { class: "btn", href: CONTACT, "Contact us" } }
             }
         }
+    }
+}
+
+/// The closing bridge band, the flow's final slot on the composed home.
+#[component]
+fn ClosingBand() -> Element {
+    rsx! {
         div { class: "closing-band", aria_hidden: "true",
             img { class: "bridge bridge-brooklyn", src: "/public/brand/guieb-shook/bridge-brooklyn.svg", alt: "" }
             img { src: "{ASSETS}/Guieb-Shook-badge-cream.svg", alt: "" }

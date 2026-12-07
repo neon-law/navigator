@@ -45,6 +45,41 @@ practices:
     href: /services
 
 website:
+  gs_flow:
+    callout_title: Reduced fees
+    callout_body: >-
+      Flat fees, reduced for the work a matter actually needs. Our divorce
+      and estate-planning practices publish their prices on their own sites.
+    process_heading: Start with a conversation
+    process_steps:
+      - - Write to us
+        - Email the practice with the legal problem, the relevant timing, and
+          how we can reach you.
+      - - We listen and check
+        - We ask the questions needed to understand the request and check
+          whether we can represent you.
+      - - We explain the scope
+        - If the work may fit, we explain what the engagement would cover
+          before it begins.
+    fees_heading: Fees in writing
+    fees_body: >-
+      We confirm the lawyers, the scope, and the fees in a written engagement
+      before work begins.
+    social_heading: Follow the firm
+    practice_order:
+      - /practice/dispute-resolution
+      - /practice/business-litigation
+      - /practice/corporate-governance
+      - /practice/startups-venture
+      - /practice/contracts-commercial
+      - /practice/estate-planning-trusts
+      - /practice/real-estate
+      - /practice/privacy-data-protection
+    practice_accent:
+      - /practice/contracts-commercial
+      - /practice/estate-planning-trusts
+    hero_eyebrow: Guieb & Shook P.C.
+    hero_heading: East Coast rigor, West Coast Vibes.
   testimonials_heading: Client testimonials
   contact_booking_label: Book a consultation
   practice:
