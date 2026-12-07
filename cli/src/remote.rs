@@ -507,6 +507,37 @@ pub async fn merge_people(host: Option<String>, keep: &str, drop: &str) -> ExitC
 }
 
 /// One `POST /app/api/seed`, returning the server's JSON report.
+pub(crate) async fn import_person_phone(
+    session: &(String, String),
+    email: &str,
+    number: &str,
+    label: &str,
+    dry_run: bool,
+) -> Result<SeedCounts> {
+    let record = serde_json::json!({
+        "email": email,
+        "phones": [{ "number": number, "label": label }],
+    });
+    let yaml = seed_document(&["email"], &[record])?;
+    let (counts, _) = send_chunk(
+        session,
+        "person",
+        &yaml,
+        1,
+        SeedOptions {
+            dry_run,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|error| error.into_error(0))?;
+    anyhow::ensure!(
+        counts.created == 0 && counts.updated + counts.unchanged == 1,
+        "the server omitted the Person Phone import result"
+    );
+    Ok(counts)
+}
+
 async fn send_seed(
     (base, token): &(String, String),
     model: &str,

@@ -447,7 +447,7 @@ fn add_person_mailbox_operations(document: &mut Value) {
     });
     document["paths"]["/app/api/people/resolve"] = json!({
         "post": {
-            "summary": "Resolve a Person by primary or secondary email",
+            "summary": "Resolve a Person and read their saved phones by primary or secondary email",
             "requestBody": body.clone(),
             "responses": responses.clone()
         }
@@ -2691,7 +2691,7 @@ fn canonical_document(base: &str) -> Value {
           "post": {
             "summary": "Sync each firm member's Google Contacts with their matters (admin)",
             "description":
-              "For every firm-side participant on each selected Project, makes the contacts Navigator manages in that member's own Google Contacts exactly the other people on the member's open matters: creates missing ones, updates changed names, emails, and phone numbers, and removes people no longer on any of the member's open matters. Google Voice and Google Fi read those contacts to name a caller. Contacts Navigator did not create are never read or changed. Each provider write is verified by reading the managed contact back. Outcomes: `synced` with a `detail` of counts, `verification_failed`, `runtime_not_configured`, `credential_unusable`, `provider_unavailable`, `address_not_recorded`. The response carries counts only, never names or numbers. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
+              "For every firm-side participant on each selected Project, makes the contacts Navigator manages in that member's own Google Contacts exactly the other people on the member's open matters: creates missing ones, updates changed names, emails, and phone numbers, and removes people no longer on any of the member's open matters. Google Voice and Google Fi read those contacts to name a caller. Contacts Navigator did not create are never read or changed. Each provider write is verified by reading the managed contact back. Outcomes: `present` when already current, `synced` after changes, `verification_failed`, `runtime_not_configured`, `credential_unusable`, and `provider_unavailable`. The response carries counts only, never names or numbers. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
             "requestBody": { "required": true, "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/ProjectSelector" }
             } } },

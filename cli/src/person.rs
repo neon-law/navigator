@@ -29,6 +29,11 @@ pub enum PersonCmd {
         #[command(flatten)]
         host: crate::HostOpt,
     },
+    /// Work with a Person's phone numbers.
+    Phone {
+        #[command(subcommand)]
+        action: PhoneCmd,
+    },
     /// Correct the primary email on an existing Person and verify the saved address.
     SetEmail {
         person_id: uuid::Uuid,
@@ -49,6 +54,24 @@ pub enum PersonCmd {
     Merge {
         keep: String,
         drop: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PhoneCmd {
+    /// Add a labeled number to an existing Person and read it back.
+    Add {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        phone: String,
+        #[arg(long, default_value = "mobile", value_parser = ["mobile", "work", "home", "fax", "other"])]
+        label: String,
+        /// Preview the change without saving it.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         host: crate::HostOpt,
     },
@@ -93,6 +116,22 @@ pub async fn run(action: PersonCmd) -> ExitCode {
         PersonCmd::Show { email, host } => {
             person_email(host.host.as_deref(), "/app/api/people/resolve", &email).await
         }
+        PersonCmd::Phone {
+            action:
+                PhoneCmd::Add {
+                    email,
+                    phone,
+                    label,
+                    dry_run,
+                    host,
+                },
+        } => print_result(
+            async {
+                let session = crate::remote::resolve(host.host.as_deref())?;
+                add_phone(&session, &email, &phone, &label, dry_run).await
+            }
+            .await,
+        ),
         PersonCmd::SetEmail {
             person_id,
             email,
@@ -198,26 +237,80 @@ async fn create_contact(
     Ok(())
 }
 
+async fn add_phone(
+    session: &(String, String),
+    email: &str,
+    phone: &str,
+    label: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value> {
+    let number = model::person_phones::normalize_e164(phone)
+        .map_err(|_| anyhow!("supply a phone number in E.164 format"))?;
+    let endpoint = "/app/api/people/resolve";
+    let person = request_person(session, endpoint, email).await?;
+    let primary_email = person["email"]
+        .as_str()
+        .context("Person response omitted its email")?;
+    let counts =
+        crate::remote::import_person_phone(session, primary_email, &number, label, dry_run).await?;
+    if dry_run {
+        let outcome = if counts.updated == 1 {
+            "would_add"
+        } else {
+            "unchanged"
+        };
+        return Ok(serde_json::json!({ "outcome": outcome, "e164": number }));
+    }
+
+    let saved = request_person(session, endpoint, primary_email).await?;
+    anyhow::ensure!(
+        saved["id"] == person["id"],
+        "the Person changed before phone readback"
+    );
+    let phone = saved["phones"]
+        .as_array()
+        .and_then(|phones| phones.iter().find(|phone| phone["e164"] == number))
+        .context("the server did not confirm the saved Person Phone")?;
+    let outcome = if counts.updated == 1 {
+        "saved"
+    } else {
+        "already_present"
+    };
+    Ok(serde_json::json!({ "outcome": outcome, "phone": phone }))
+}
+
+async fn request_person(
+    (base, token): &(String, String),
+    endpoint: &str,
+    email: &str,
+) -> Result<serde_json::Value> {
+    let response = reqwest::Client::new()
+        .post(format!("{base}{endpoint}"))
+        .timeout(std::time::Duration::from_secs(30))
+        .bearer_auth(token)
+        .json(&serde_json::json!({"email": email}))
+        .send()
+        .await
+        .context("request Person email action")?;
+    let status = response.status();
+    let json: serde_json::Value = response.json().await.context("read Person response")?;
+    if !status.is_success() {
+        let message = json["message"].as_str().unwrap_or("Person request refused");
+        anyhow::bail!("{message} (HTTP {status})");
+    }
+    Ok(json)
+}
+
 async fn person_email(host: Option<&str>, endpoint: &str, email: &str) -> ExitCode {
-    let result: Result<serde_json::Value> = async {
-        let (base, token) = crate::remote::resolve(host)?;
-        let response = reqwest::Client::new()
-            .post(format!("{base}{endpoint}"))
-            .timeout(std::time::Duration::from_secs(30))
-            .bearer_auth(token)
-            .json(&serde_json::json!({"email": email}))
-            .send()
-            .await
-            .context("request Person email action")?;
-        let status = response.status();
-        let json: serde_json::Value = response.json().await.context("read Person response")?;
-        if !status.is_success() {
-            let message = json["message"].as_str().unwrap_or("Person request refused");
-            anyhow::bail!("{message} (HTTP {status})");
-        }
-        Ok(json)
+    let result = async {
+        let session = crate::remote::resolve(host)?;
+        request_person(&session, endpoint, email).await
     }
     .await;
+    print_result(result)
+}
+
+fn print_result(result: Result<serde_json::Value>) -> ExitCode {
     match result {
         Ok(person) => {
             println!("{person}");
@@ -227,5 +320,60 @@ async fn person_email(host: Option<&str>, endpoint: &str, email: &str) -> ExitCo
             eprintln!("navigator site person: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_phone;
+    use serde_json::json;
+    use wiremock::matchers::{body_json, body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn phone_add_previews_then_reads_back_the_saved_number() {
+        let server = MockServer::start().await;
+        let session = (server.uri(), "test-token".to_string());
+        let email = "contact@example.test";
+        let phone = format!("+1{}{}", 202, 5_550_101);
+        let held = json!({ "id": "synthetic", "email": email, "phones": [] });
+        Mock::given(method("POST"))
+            .and(path("/app/api/people/resolve"))
+            .and(body_json(json!({ "email": email })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(held))
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        for dry_run in [true, false] {
+            Mock::given(method("POST"))
+                .and(path("/app/api/seed"))
+                .and(body_partial_json(
+                    json!({ "model": "person", "dry_run": dry_run }),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "updated": 1 })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/app/api/people/resolve"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "synthetic", "email": email,
+                "phones": [{ "e164": phone, "label": "mobile", "is_primary": true }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let preview = add_phone(&session, email, &phone, "mobile", true)
+            .await
+            .unwrap();
+        assert_eq!(preview["outcome"], "would_add");
+        let saved = add_phone(&session, email, &phone, "mobile", false)
+            .await
+            .unwrap();
+        assert_eq!(saved["outcome"], "saved");
+        assert_eq!(saved["phone"]["e164"], phone);
+        assert_eq!(saved["phone"]["is_primary"], true);
     }
 }

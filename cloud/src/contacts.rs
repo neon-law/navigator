@@ -18,9 +18,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts";
+/// OAuth scope granted to the deployment service account in Workspace Admin.
+pub const CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts";
 const PEOPLE_BASE_URL: &str = "https://people.googleapis.com/v1";
-const PERSON_FIELDS: &str = "names,emailAddresses,phoneNumbers,clientData";
+const PERSON_FIELDS: &str = "names,emailAddresses,phoneNumbers,clientData,metadata";
 const UPDATE_FIELDS: &str = "names,emailAddresses,phoneNumbers";
 
 /// The `clientData` key that marks a contact as Navigator's, holding the
@@ -52,7 +53,7 @@ pub struct ManagedContact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredContact {
     pub resource_name: String,
-    pub etag: String,
+    source: Option<ApiSource>,
     pub contact: ManagedContact,
 }
 
@@ -211,8 +212,8 @@ struct ConnectionsPage {
 struct ApiPerson {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     resource_name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    etag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<ApiMetadata>,
     #[serde(default)]
     names: Vec<ApiName>,
     #[serde(default)]
@@ -221,6 +222,20 @@ struct ApiPerson {
     phone_numbers: Vec<ApiPhone>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     client_data: Vec<ApiClientData>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ApiMetadata {
+    sources: Vec<ApiSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct ApiSource {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+    #[serde(default)]
+    etag: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -288,7 +303,12 @@ impl ApiPerson {
             .clone();
         Some(StoredContact {
             resource_name: self.resource_name,
-            etag: self.etag,
+            source: self.metadata.and_then(|metadata| {
+                metadata
+                    .sources
+                    .into_iter()
+                    .find(|source| source.kind == "CONTACT")
+            }),
             contact: ManagedContact {
                 person_id,
                 name: self
@@ -322,7 +342,11 @@ impl ContactBook for GoogleContactBook {
         let mut managed = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
-            let mut query = vec![("personFields", PERSON_FIELDS), ("pageSize", "1000")];
+            let mut query = vec![
+                ("personFields", PERSON_FIELDS),
+                ("pageSize", "1000"),
+                ("sources", "READ_SOURCE_TYPE_CONTACT"),
+            ];
             if let Some(token) = page_token.as_deref() {
                 query.push(("pageToken", token));
             }
@@ -364,7 +388,9 @@ impl ContactBook for GoogleContactBook {
     ) -> Result<(), ContactsError> {
         let mut body = ApiPerson::from_contact(contact);
         body.resource_name.clone_from(&stored.resource_name);
-        body.etag.clone_from(&stored.etag);
+        body.metadata = Some(ApiMetadata {
+            sources: vec![stored.source.clone().ok_or(ContactsError::NotVerified)?],
+        });
         let request = self
             .http
             .patch(format!(
@@ -383,10 +409,12 @@ impl ContactBook for GoogleContactBook {
             self.base_url, stored.resource_name
         ));
         self.send(request, "deleting a contact").await?;
-        if self.managed_contacts().await?.iter().any(|current| {
-            current.resource_name == stored.resource_name
-                || current.contact.person_id == stored.contact.person_id
-        }) {
+        if self
+            .managed_contacts()
+            .await?
+            .iter()
+            .any(|current| current.resource_name == stored.resource_name)
+        {
             return Err(ContactsError::NotVerified);
         }
         Ok(())
@@ -474,7 +502,7 @@ impl ContactBook for FakeContactBook {
             book.values()
                 .map(|contact| StoredContact {
                     resource_name: format!("people/{}", contact.person_id),
-                    etag: "etag".to_string(),
+                    source: None,
                     contact: contact.clone(),
                 })
                 .collect()
@@ -510,7 +538,7 @@ mod tests {
 
     use super::{
         ContactBook, ContactPhone, ContactsError, GoogleContactBook, GoogleContactBooks,
-        ManagedContact, StoredContact, MANAGED_KEY, UPDATE_FIELDS,
+        ManagedContact, MANAGED_KEY, UPDATE_FIELDS,
     };
 
     #[derive(Debug)]
@@ -626,17 +654,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn updates_with_the_etag_and_deletes_by_resource_name() {
+    async fn updates_with_the_contact_source_and_deletes_by_resource_name() {
         let server = MockServer::start().await;
-        let stored = StoredContact {
-            resource_name: "people/c2".into(),
-            etag: "e2".into(),
-            contact: contact(),
-        };
         Mock::given(method("PATCH"))
             .and(path("/people/c2:updateContact"))
             .and(query_param("updatePersonFields", UPDATE_FIELDS))
-            .and(body_partial_json(serde_json::json!({ "etag": "e2" })))
+            .and(body_partial_json(serde_json::json!({
+                "metadata": { "sources": [{ "type": "CONTACT", "id": "c2", "etag": "source-etag" }] }
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)
             .mount(&server)
@@ -652,14 +677,14 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "connections": [{
                     "resourceName": "people/c2",
-                    "etag": "e2",
+                    "metadata": { "sources": [{ "type": "CONTACT", "id": "c2", "etag": "source-etag" }] },
                     "names": [{ "unstructuredName": "Ada Client" }],
                     "emailAddresses": [{ "value": "ada@example.com" }],
                     "phoneNumbers": [{ "value": "+15555550100", "type": "mobile" }],
                     "clientData": [{ "key": MANAGED_KEY, "value": "person-1" }]
                 }]
             })))
-            .up_to_n_times(1)
+            .up_to_n_times(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -670,6 +695,7 @@ mod tests {
             .mount(&server)
             .await;
         let book = book(&server);
+        let stored = book.managed_contacts().await.unwrap().remove(0);
         book.update_contact(&stored, &contact()).await.unwrap();
         book.delete_contact(&stored).await.unwrap();
     }

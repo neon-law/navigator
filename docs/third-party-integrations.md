@@ -178,9 +178,12 @@ names the gap.
   reads also need `https://www.googleapis.com/auth/calendar.freebusy` and
   `https://www.googleapis.com/auth/calendar.readonly`, and a missing one reads as `Insufficient scope`. The web workload
   signs delegation through Workload Identity and the Token Creator grant from `ops gcp setup`.
-- **Contacts** ([Member Contacts](glossary/member-contacts.md)) uses the Drive delegation configuration and acts as each
-  firm member. Workspace Admin grants the service-account client ID the `https://www.googleapis.com/auth/contacts`
-  scope.
+- **Contacts** ([Member Contacts](glossary/member-contacts.md)) uses Drive delegation and acts as each firm member.
+  `hudson ops gcp setup` enables the Calendar and People APIs. In Workspace Admin, add the Contacts scope
+  (`https://www.googleapis.com/auth/contacts`) to the deployment service account's existing delegation scopes. Test with
+  a synthetic Project and a dedicated staging member mailbox. Set `NAVIGATOR_DBOS_MEMBER_CONTACTS_ENABLED=true` in the
+  deployment row to reconcile every six hours. Give each member book a single deployment as its writer so one deployment
+  cannot remove contacts managed by another.
 
 After setting the values, apply and restart the deployment:
 

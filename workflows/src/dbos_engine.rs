@@ -36,6 +36,7 @@ pub mod general_nag;
 pub mod heartbeat;
 pub mod invoice_reconciliation;
 pub mod linear_backlog;
+pub mod member_contacts;
 pub mod notation_reset;
 pub mod plan_retainers;
 pub mod profit_digest;
@@ -209,6 +210,7 @@ pub struct Schedules {
     pub deadline_mirror: Option<deadline_mirror::Context>,
     pub plan_retainers: Option<Arc<dyn plan_retainers::Source>>,
     pub project_calendar: Option<Arc<dyn project_calendar::Source>>,
+    pub member_contacts: Option<member_contacts::Context>,
     pub purchase_activation: Option<purchase_activation::Context>,
     pub relationship_graph: Option<relationship_graph::Context>,
     pub stripe_invoice_reconciliation: Option<Arc<dyn invoice_reconciliation::Source>>,
@@ -242,6 +244,7 @@ impl Schedules {
             deadline_mirror: application.deadline_mirror,
             plan_retainers: application.plan_retainers,
             project_calendar: application.project_calendar,
+            member_contacts: application.member_contacts,
             purchase_activation: application.purchase_activation,
             relationship_graph: application.relationship_graph,
             stripe_invoice_reconciliation: application.stripe_invoice_reconciliation,
@@ -570,6 +573,8 @@ impl Executor {
             schedules.project_calendar,
             project_calendar::register_schedule,
         )?;
+        let contacts =
+            register_optional(&dbos, schedules.member_contacts, member_contacts::register)?;
         let activation = register_optional(
             &dbos,
             schedules.purchase_activation,
@@ -611,6 +616,7 @@ impl Executor {
                 .into_iter()
                 .chain(retainers)
                 .chain(calendar)
+                .chain(contacts)
                 .chain(register_external(&dbos)?);
         launch_with_native_schedules(&dbos, schedules.forge_parity, assistant_chat_purge.as_ref())
             .await?;
