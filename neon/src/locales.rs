@@ -1177,13 +1177,18 @@ fn home_pricing(
                 .iter()
                 .find(|step| step.id.as_ref() == Some(id))
                 .unwrap_or_else(|| panic!("homepage pricing refers to unknown service {id}"));
+            let price = step
+                .price
+                .as_deref()
+                .expect("highlighted service has a price");
+            let (price, cadence) = match copy.starting_at_label.as_deref() {
+                Some(label) => (format!("{label} {price}"), None),
+                None => (price.to_owned(), step.cadence.clone()),
+            };
             webapp::home::HomePrice {
                 title: step.title.clone(),
-                price: step.price.clone().expect("highlighted service has a price"),
-                cadence: step
-                    .cadence
-                    .clone()
-                    .expect("highlighted service has a billing unit"),
+                price,
+                cadence,
             }
         })
         .collect();

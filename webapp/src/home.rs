@@ -209,7 +209,7 @@ pub struct HomePricing {
 pub struct HomePrice {
     pub title: String,
     pub price: String,
-    pub cadence: String,
+    pub cadence: Option<String>,
 }
 
 #[component]
@@ -223,7 +223,9 @@ fn HomePricingSummary(pricing: HomePricing) -> Element {
                         dt { "{offer.title}" }
                         dd {
                             strong { "{offer.price}" }
-                            " {offer.cadence}"
+                            if let Some(cadence) = &offer.cadence {
+                                " {cadence}"
+                            }
                         }
                     }
                 }

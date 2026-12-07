@@ -187,7 +187,7 @@ async fn assert_published_fee_schedules(app: axum::Router) {
             views::brand::BrandKey::Vesta,
             "vesta-title",
             "See full estate planning pricing",
-            &["$1,111"][..],
+            &["From $1,111"][..],
             ["$1,111", "$300"],
         ),
     ] {

@@ -170,6 +170,7 @@ pub struct HomeCopy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomePricingCopy {
     pub service_ids: Vec<String>,
+    pub starting_at_label: Option<String>,
     pub link_label: String,
     pub note: String,
 }

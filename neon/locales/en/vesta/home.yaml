@@ -12,6 +12,7 @@ lead: >-
 contact_label: Contact us to learn more
 pricing:
   service_ids: [plan]
+  starting_at_label: From
   link_label: See full estate planning pricing
   note: The basic plan covers one person. Add-ons and trusts are priced separately.
 estate:
