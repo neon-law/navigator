@@ -251,6 +251,12 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
 
     // An envelope naming people on a matter is visible to its participants.
     assert_eq!(as_lawyer().await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        post_json(&fx, format!("{route}/void"), json!({"reason": "Declined"}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     fx.participate().await;
     let response = as_lawyer().await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -319,11 +325,17 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .up_to_n_times(1)
             .mount(&http)
             .await;
-        Mock::given(method("GET"))
-            .and(path(format!("{base}/recipients")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"signers":[]})))
-            .mount(&http)
-            .await;
+        for (suffix, body) in [
+            ("recipients", json!({"signers": []})),
+            ("custom_fields", json!({"textCustomFields": []})),
+            ("documents", json!({"envelopeDocuments": []})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("{base}/{suffix}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&http)
+                .await;
+        }
     }
     Mock::given(method("GET"))
         .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
