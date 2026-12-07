@@ -210,6 +210,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/forms/{code}/blank", get(form_blank)),
         ("POST", "/app/api/firms/{id}/people", post(create_firm_person)),
         ("POST", "/app/api/firms/{id}/members", post(crate::firm_admin_api::add_member)),
+        ("DELETE", "/app/api/firms/{id}/members", delete(crate::firm_admin_api::remove_member)),
         ("POST", "/app/api/people/merge", post(merge_people)),
         ("GET", "/app/api/people/{id}", get(get_person)),
         ("PATCH", "/app/api/people/{id}", patch(update_person)),

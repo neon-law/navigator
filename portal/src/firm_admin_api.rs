@@ -35,7 +35,8 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::NoSuchFirm(_)
         | FirmError::UnknownBrand(_)
         | FirmError::BrandHasNoFirm(_)
-        | FirmError::NoSuchPerson(_) => ApiError::NotFound.into_response(),
+        | FirmError::NoSuchPerson(_)
+        | FirmError::NotAMember(_, _) => ApiError::NotFound.into_response(),
         FirmError::InvalidCalendarOwner | FirmError::GmailCalendarOwner => {
             ApiError::MalformedBody(error.user_message()).into_response()
         }
@@ -44,7 +45,8 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::FirmOwnsBrands(_)
         | FirmError::ThemeBrandNotOwned(_, _)
         | FirmError::DuplicateMembership
-        | FirmError::ClientCannotJoinFirm(_) => conflict(&error.user_message()),
+        | FirmError::ClientCannotJoinFirm(_)
+        | FirmError::WouldLeaveFirmWithoutAdminDri(_) => conflict(&error.user_message()),
         _ => {
             tracing::error!(%error, "api: firm administration failed");
             ApiError::Db(error.to_string()).into_response()
@@ -351,6 +353,40 @@ pub(crate) async fn add_member(
             })),
         )
             .into_response(),
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+/// `DELETE /app/api/firms/{id}/members` — remove the Person who answers to
+/// `email` from the Firm, through `store::firms::remove_membership`: Owner,
+/// or an Admin of the Firm; removing an Admin takes the Firm's Admin DRI, and
+/// the Admin DRI itself is refused. A Person the caller may not reach is the
+/// same `404` as an unknown address or a non-member.
+pub(crate) async fn remove_member(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+    Json(body): Json<AddMember>,
+) -> Response {
+    if session.scope.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    let person =
+        match store::persons::find_by_any_email(&state.application_store, &body.email).await {
+            Ok(Some(person)) => person,
+            Ok(None) => return ApiError::NotFound.into_response(),
+            Err(error) => return ApiError::Db(error.to_string()).into_response(),
+        };
+    match store::firms::remove_membership(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        person.id,
+        firm_id,
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => firm_refusal(&error),
     }
 }
