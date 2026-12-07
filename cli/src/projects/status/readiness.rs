@@ -380,6 +380,20 @@ fn client_update_summary(update: &Value) -> String {
     }
 }
 
+fn billing_summary(billing: &Value) -> String {
+    if billing.is_null() || billing.get("error").is_some() {
+        return "Unavailable".into();
+    }
+    format!(
+        "{} actions, {} fee projections, {} other claims",
+        billing["needs_my_action"].as_array().map_or(0, Vec::len),
+        billing["verified_projected_fees"]
+            .as_array()
+            .map_or(0, Vec::len),
+        billing["other_claims"].as_array().map_or(0, Vec::len)
+    )
+}
+
 fn print(report: &Value) {
     let mut table = Table::new();
     let mut exceptions = Vec::new();
@@ -406,18 +420,7 @@ fn print(report: &Value) {
         let billing = &project["billing"];
         let code = project["code"].as_str().unwrap_or_default();
         billing_exceptions(code, billing, &mut exceptions);
-        let fees = if billing.is_null() || billing.get("error").is_some() {
-            "Unavailable".into()
-        } else {
-            format!(
-                "{} actions, {} fee projections, {} other claims",
-                billing["needs_my_action"].as_array().map_or(0, Vec::len),
-                billing["verified_projected_fees"]
-                    .as_array()
-                    .map_or(0, Vec::len),
-                billing["other_claims"].as_array().map_or(0, Vec::len)
-            )
-        };
+        let fees = billing_summary(billing);
         let update = client_update_summary(&project["client_update"]);
         table.add_row([
             project["practice_area"].as_str().unwrap_or("Unassigned"),
