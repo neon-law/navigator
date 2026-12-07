@@ -98,8 +98,19 @@ pub fn PageFlow(
 ) -> Element {
     rsx! {
         crate::components::AffiliationRibbon {
-            attribution: chrome.attribution.clone(),
-            memberships: vec![],
+            attribution: if chrome.attribution.is_empty() {
+                None
+            } else {
+                Some(chrome.attribution.clone())
+            },
+            memberships: chrome
+                .memberships
+                .iter()
+                .map(|membership| crate::components::Affiliation {
+                    name: membership.standing.clone(),
+                    href: if membership.href.is_empty() { None } else { Some(membership.href.clone()) },
+                })
+                .collect(),
         }
         crate::components::ReducedFeesCallout {
             title: copy.callout_title.clone(),
