@@ -123,6 +123,9 @@ async fn ensure_static_ip(
     classify(result, "reserve gateway IP")
 }
 
+/// The GKE monitoring packages a Navigator cluster collects.
+const CLUSTER_MONITORING: &str = "SYSTEM,DEPLOYMENT";
+
 async fn ensure_cluster(
     client: &GcpClient,
     project_id: &str,
@@ -137,6 +140,12 @@ async fn ensure_cluster(
     // but didn't reliably reconcile on the GKE version we ended up
     // on. The cluster currently doesn't have either addon active;
     // IAM bindings are managed via direct `gcloud` calls instead.
+    //
+    // `--monitoring` keeps the system metrics and the DEPLOYMENT package
+    // that `web-monitoring.yaml`'s ready-pods alert reads. The Autopilot
+    // default adds cAdvisor and kubelet scraping, which bills every
+    // container's network, CPU, and disk counters as Managed Prometheus
+    // samples that no alert or dashboard reads.
     let result = client
         .shell_out(
             "gcloud",
@@ -158,6 +167,8 @@ async fn ensure_cluster(
                 "--enable-private-nodes",
                 "--enable-secret-manager",
                 "--enable-fleet",
+                "--monitoring",
+                CLUSTER_MONITORING,
             ],
         )
         .await?;
@@ -339,6 +350,11 @@ mod tests {
         assert!(
             calls[1].url.contains("--enable-private-nodes"),
             "step 2 keeps Autopilot nodes off public IP quota: {}",
+            calls[1].url
+        );
+        assert!(
+            calls[1].url.contains("--monitoring SYSTEM,DEPLOYMENT"),
+            "step 2 collects only system metrics and the alerted DEPLOYMENT package: {}",
             calls[1].url
         );
         assert!(

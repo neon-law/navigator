@@ -613,7 +613,11 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap();
         assert!(!text.contains("ENC["));
         assert!(!text.contains("gcp_kms"));
-        assert_eq!(requests.len(), 2);
+        let writes = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST")
+            .count();
+        assert_eq!(writes, 2, "create and addVersion, nothing else");
     }
 
     /// A copy of the synthetic tree, with or without the two service files

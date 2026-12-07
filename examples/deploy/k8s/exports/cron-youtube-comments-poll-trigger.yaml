@@ -27,3 +27,11 @@ spec:
                     secretKeyRef:
                       name: navigator-web-secrets
                       key: NAVIGATOR_DBOS_INGRESS_TOKEN
+              # Without requests Autopilot defaults the pod to 500m/2Gi every
+              # fifteen minutes; the trigger only posts to the DBOS ingress.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

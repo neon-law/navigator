@@ -22,9 +22,11 @@
 //!
 //! [`ensure_secret`] POSTs unconditionally and treats HTTP 409 Conflict as
 //! success, the same convention every other `ensure_*` in this pipeline
-//! follows. [`add_version`] is deliberately *not* idempotent: each call adds a
-//! new version and moves `versions/latest`, which is exactly what applying a
-//! rotated value means.
+//! follows. [`add_version`] converges on a value: when `versions/latest`
+//! already holds it nothing is written, and when it adds a version it destroys
+//! every live version older than the newest [`RETAINED_VERSIONS`]. Secret
+//! Manager bills each enabled or disabled version every month, and a deploy
+//! that re-applied every object added one per object per release.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -63,7 +65,13 @@ pub async fn ensure_secret(
     }
 }
 
-/// Add `value` as a new version of `secret_id` and make it `versions/latest`.
+/// Live versions kept after a write: the new `versions/latest` and the one it
+/// replaced, so a rollback can still pin the previous value.
+pub const RETAINED_VERSIONS: usize = 2;
+
+/// Make `value` `versions/latest` of `secret_id`: skip the write when latest
+/// already holds it, otherwise add it and destroy the live versions older than
+/// the newest [`RETAINED_VERSIONS`].
 ///
 /// `value` is base64-encoded into the request body because that is the wire
 /// format `SecretPayload.data` requires; it is not a confidentiality measure.
@@ -73,6 +81,12 @@ pub async fn add_version(
     secret_id: &str,
     value: &[u8],
 ) -> SetupResult<()> {
+    if access_version(client, project_id, secret_id, "latest")
+        .await?
+        .is_some_and(|live| constant_time_eq(&live, value))
+    {
+        return Ok(());
+    }
     let response = client
         .post_json(
             GcpService::SecretManager,
@@ -82,16 +96,93 @@ pub async fn add_version(
         .await?;
 
     let status = response.status_u16();
-    if (200..=299).contains(&status) {
-        return Ok(());
+    if !(200..=299).contains(&status) {
+        return Err(SetupError::BadStatus {
+            // The secret is named; the value it carries is not. A non-2xx body
+            // from Secret Manager describes the request, never echoes the payload.
+            operation: format!("add a version of {secret_id} in {project_id}"),
+            status,
+            body: response.into_text(),
+        });
     }
-    Err(SetupError::BadStatus {
-        // The secret is named; the value it carries is not. A non-2xx body
-        // from Secret Manager describes the request, never echoes the payload.
-        operation: format!("add a version of {secret_id} in {project_id}"),
-        status,
-        body: response.into_text(),
-    })
+    prune_versions(client, project_id, secret_id).await
+}
+
+/// Destroy every enabled or disabled version of `secret_id` older than the
+/// newest [`RETAINED_VERSIONS`]. Secret Manager lists versions newest first.
+pub async fn prune_versions(
+    client: &GcpClient,
+    project_id: &str,
+    secret_id: &str,
+) -> SetupResult<()> {
+    let base = format!("/v1/projects/{project_id}/secrets/{secret_id}/versions");
+    let mut live = Vec::new();
+    let mut page_token = String::new();
+    loop {
+        let token = if page_token.is_empty() {
+            String::new()
+        } else {
+            format!("&pageToken={page_token}")
+        };
+        let url =
+            format!("{base}?filter=state%3AENABLED%20OR%20state%3ADISABLED&pageSize=100{token}");
+        let response = client.get(GcpService::SecretManager, &url).await?;
+        let status = response.status_u16();
+        if status == 404 {
+            return Ok(());
+        }
+        if !(200..=299).contains(&status) {
+            return Err(SetupError::BadStatus {
+                operation: format!("list versions of {secret_id} in {project_id}"),
+                status,
+                body: response.into_text(),
+            });
+        }
+        let body: serde_json::Value =
+            serde_json::from_str(&response.into_text()).map_err(|source| SetupError::Json {
+                what: "secret version list",
+                source,
+            })?;
+        live.extend(
+            body.get("versions")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|version| version.get("name")?.as_str())
+                .filter_map(|name| name.rsplit('/').next())
+                .map(ToOwned::to_owned),
+        );
+        match body
+            .get("nextPageToken")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(token) if !token.is_empty() => token.clone_into(&mut page_token),
+            _ => break,
+        }
+    }
+    for version in live.iter().skip(RETAINED_VERSIONS) {
+        let response = client
+            .post_json(
+                GcpService::SecretManager,
+                &format!("{base}/{version}:destroy"),
+                &json!({}),
+            )
+            .await?;
+        let status = response.status_u16();
+        if !(200..=299).contains(&status) {
+            return Err(SetupError::BadStatus {
+                operation: format!("destroy {secret_id}/versions/{version} in {project_id}"),
+                status,
+                body: response.into_text(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Byte equality without an early return on the first differing byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// The state of one secret version — `ENABLED`, `DISABLED`, or `DESTROYED` —
@@ -252,6 +343,93 @@ mod tests {
         )
         .await
         .expect("the version is added");
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_value_adds_no_version() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/v1/projects/example-test/secrets/SESSION_SECRET/versions/latest:access",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "payload": { "data": STANDARD.encode(b"same-value") },
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        add_version(
+            &client(&server),
+            "example-test",
+            "SESSION_SECRET",
+            b"same-value",
+        )
+        .await
+        .expect("an unchanged value converges");
+    }
+
+    #[tokio::test]
+    async fn a_new_version_destroys_live_versions_beyond_the_newest_two() {
+        let server = MockServer::start().await;
+        let versions = "/v1/projects/example-test/secrets/SESSION_SECRET/versions";
+        Mock::given(method("GET"))
+            .and(path(format!("{versions}/latest:access")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "payload": { "data": STANDARD.encode(b"old-value") },
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/v1/projects/example-test/secrets/SESSION_SECRET:addVersion",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(versions))
+            .and(query_param("filter", "state:ENABLED OR state:DISABLED"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "versions": [
+                    { "name": "projects/1/secrets/SESSION_SECRET/versions/4" },
+                    { "name": "projects/1/secrets/SESSION_SECRET/versions/3" },
+                    { "name": "projects/1/secrets/SESSION_SECRET/versions/2" },
+                    { "name": "projects/1/secrets/SESSION_SECRET/versions/1" },
+                ],
+            })))
+            .mount(&server)
+            .await;
+        for retired in ["1", "2"] {
+            Mock::given(method("POST"))
+                .and(path(format!("{versions}/{retired}:destroy")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        for kept in ["3", "4"] {
+            Mock::given(method("POST"))
+                .and(path(format!("{versions}/{kept}:destroy")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
+
+        add_version(
+            &client(&server),
+            "example-test",
+            "SESSION_SECRET",
+            b"new-value",
+        )
+        .await
+        .expect("the version is added and older ones pruned");
     }
 
     #[tokio::test]
