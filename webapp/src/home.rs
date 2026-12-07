@@ -1217,6 +1217,7 @@ mod tests {
                         lead: "Our clients are law firms.".to_string(),
                         contact_href: "mailto:contact@neonlaw.com".to_string(),
                         contact_label: "Contact us".to_string(),
+                        pricing: None,
                         phone: String::new(),
                         lead_heading: String::new(),
                         lead_intro: String::new(),

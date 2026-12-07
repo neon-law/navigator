@@ -207,10 +207,9 @@ async fn assert_published_fee_schedules(app: axum::Router) {
             .await
             .unwrap();
         let html = std::str::from_utf8(&bytes).unwrap();
-        let nav = html
+        let (nav, _) = html
             .split_once("site-header__links")
             .and_then(|(_, rest)| rest.split_once("</ul>"))
-            .map(|(nav, _)| nav)
             .unwrap_or_else(|| panic!("{brand:?}: missing site navigation"));
         let hero = html
             .split_once(&format!(r#"aria-labelledby="{hero}""#))
