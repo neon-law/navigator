@@ -1,0 +1,96 @@
+//! Reconcile member books from current Navigator records on a durable UTC cadence.
+use std::sync::Arc;
+use std::time::Duration;
+
+use cloud::contacts::ContactBooks;
+use dbos::DBOS;
+use serde::{Deserialize, Serialize};
+use store::contact_sync::{self, ContactSyncReport};
+use store::postgres::PostgresDb;
+
+const WORKFLOW: &str = "MemberContacts";
+const PERIOD_SECONDS: i64 = 5 * 60;
+
+pub struct Context {
+    pub pg: PostgresDb,
+    pub books: Arc<dyn ContactBooks>,
+}
+
+#[derive(Debug, Deserialize, Serialize, thiserror::Error)]
+#[error("Member Contacts reconciliation failed")]
+struct SyncFailed;
+
+pub(super) fn register(dbos: &DBOS, context: Context) -> dbos::Result<super::ScheduleStarter> {
+    let context = Arc::new(context);
+    let workflow = dbos.register_workflow(WORKFLOW, move |(): ()| {
+        let context = Arc::clone(&context);
+        async move {
+            dbos::step_with(
+                "reconcile-member-books",
+                dbos::StepOptions {
+                    max_attempts: 3,
+                    ..Default::default()
+                },
+                move || {
+                    let context = Arc::clone(&context);
+                    async move { reconcile(&context).await.map_err(dbos::Error::Application) }
+                },
+            )
+            .await
+        }
+    })?;
+    Ok(Box::new(move |stop| {
+        tokio::spawn(async move {
+            loop {
+                let now = chrono::Utc::now().timestamp();
+                let slot = now.div_euclid(PERIOD_SECONDS);
+                let id = format!("{WORKFLOW}:{slot}");
+                let submission = tokio::select! {
+                    () = stop.cancelled() => break,
+                    result = workflow.start_with((), dbos::StartOptions {
+                        workflow_id: Some(&id),
+                        ..Default::default()
+                    }) => result,
+                };
+                let until_next =
+                    u64::try_from(PERIOD_SECONDS - now.rem_euclid(PERIOD_SECONDS)).unwrap_or(300);
+                let delay = if let Err(error) = submission {
+                    tracing::warn!(workflow_id = id, %error, "Member Contacts submission failed");
+                    until_next.min(60)
+                } else {
+                    until_next
+                };
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                }
+            }
+        })
+    }))
+}
+
+async fn reconcile(context: &Context) -> Result<ContactSyncReport, SyncFailed> {
+    let candidates = contact_sync::member_candidates(&context.pg, None)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Member Contacts candidates unavailable");
+            SyncFailed
+        })?;
+    let mut report = ContactSyncReport::default();
+    let mut failed = 0;
+    for member_id in candidates {
+        match contact_sync::sync_member_by_id(&context.pg, member_id, context.books.as_ref()).await
+        {
+            Ok(counts) => report += counts,
+            Err(error) => {
+                tracing::warn!(%member_id, %error, "Member Contacts book failed");
+                failed += 1;
+            }
+        }
+    }
+    tracing::info!(?report, failed, "Member Contacts reconciliation finished");
+    if failed > 0 {
+        return Err(SyncFailed);
+    }
+    Ok(report)
+}

@@ -979,6 +979,29 @@ async fn dbos_schedules(
     let linear_backlog = dbos_engine::linear_backlog::Context::from_lookup(slack, lookup)?;
     let daily_cost_export = workflows::flags::daily_cost_export(lookup)?;
 
+    let pg = store::postgres::PostgresDb::application().await?;
+    let member_contacts = if dbos_engine::flag_enabled(
+        workflows::flags::MEMBER_CONTACTS_ENABLED,
+        lookup(workflows::flags::MEMBER_CONTACTS_ENABLED).as_deref(),
+    )? {
+        match rt.state.integration_providers.contacts().await {
+            Ok(books) => Some(dbos_engine::member_contacts::Context {
+                pg: pg.clone(),
+                books,
+            }),
+            Err(error) => {
+                tracing::warn!(
+                    outcome = error.slug(),
+                    detail = error.detail(),
+                    "Member Contacts schedule unavailable"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     Ok(dbos_engine::Schedules {
         forge_parity: true,
         daily_cost_export,
@@ -986,7 +1009,8 @@ async fn dbos_schedules(
         project_recovery,
         source_imports,
         retention_purge,
-        assistant_chat_purge: Some(store::postgres::PostgresDb::application().await?),
+        assistant_chat_purge: Some(pg),
+        member_contacts,
         deadline_mirror,
         plan_retainers: Some({
             Arc::new(crate::plan_retainers::PlanRetainers(rt.state.clone()))

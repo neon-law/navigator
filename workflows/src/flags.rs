@@ -148,3 +148,6 @@ mod daily_cost_tests {
         assert!(daily_cost_export(|_| None).unwrap().is_none());
     }
 }
+
+/// Enable the one-way Workspace Member Contacts mirror on this deployment.
+pub const MEMBER_CONTACTS_ENABLED: &str = "NAVIGATOR_DBOS_MEMBER_CONTACTS_ENABLED";

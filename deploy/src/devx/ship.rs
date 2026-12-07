@@ -637,6 +637,13 @@ where
             "            - name: {key}\n              value: {quoted}"
         )?;
     }
+    let contacts_key = workflows::flags::MEMBER_CONTACTS_ENABLED;
+    if workflows::flags::flag_enabled(contacts_key, get(contacts_key).as_deref())? {
+        writeln!(
+            env,
+            "            - name: {contacts_key}\n              value: \"true\""
+        )?;
+    }
     if let Some(channel) = non_empty_env(LINEAR_BACKLOG_CHANNEL, get) {
         let quoted = serde_json::to_string(&channel)?;
         writeln!(

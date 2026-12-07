@@ -88,6 +88,30 @@ async fn contact_sync_uses_open_project_participants_and_removes_closed_people()
     );
     assert!(books.contacts("client@example.test").is_empty());
 
+    assert_eq!(
+        contact_sync::member_candidates(&pg, None).await.unwrap(),
+        [lawyer]
+    );
+    sqlx::query("UPDATE person_phone SET label = 'work' WHERE person_id = $1")
+        .bind(client)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let updated = contact_sync::sync_member_by_id(&pg, lawyer, &books)
+        .await
+        .unwrap();
+    assert_eq!((updated.created, updated.updated), (0, 1));
+    let held = books.contacts("lawyer@example.test");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[&client.to_string()].phones[0].label, "work");
+    assert_eq!(
+        contact_sync::sync_member_by_id(&pg, lawyer, &books)
+            .await
+            .unwrap()
+            .updated,
+        0,
+    );
+
     sqlx::query("UPDATE project SET status='closed' WHERE id=$1")
         .bind(project.id)
         .execute(pg.pool())

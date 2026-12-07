@@ -22,5 +22,8 @@ Navigator's management key are read or changed. Every provider write is read bac
 `verification_failed` and a repeated sync safely retries it. `navigator project setup` runs the sync for every firm-side
 participant on the Project, and `--all` covers every visible matter.
 
+When enabled, DBOS runs `MemberContacts` every five minutes. Navigator is the source of truth for managed contacts. Each
+run reads current Navigator records, including saved phone changes, and retries failed reconciliation.
+
 - Provider: [`cloud::contacts`](../../cloud/src/contacts.rs) · reconcile:
   [`store::contact_sync`](../../store/src/contact_sync.rs) · door: `POST /app/api/integrations/contacts/sync`

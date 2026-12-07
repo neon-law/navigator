@@ -1101,19 +1101,38 @@ async fn sync_one_contacts(state: &ApiState, project: &store::projects::Project)
     {
         Ok(report) => ProjectOutcome::with_detail(
             project.code.clone(),
-            "synced",
+            if report.created + report.updated + report.removed == 0 {
+                "present"
+            } else {
+                "synced"
+            },
             format!(
                 "{} members: {} created, {} updated, {} removed",
                 report.members, report.created, report.updated, report.removed
             ),
         ),
-        Err(store::contact_sync::ContactSyncError::Contacts(_)) => {
-            ProjectOutcome::plain(project.code.clone(), "provider_unavailable")
+        Err(store::contact_sync::ContactSyncError::Contacts(error)) => {
+            let detail = match error {
+                cloud::ContactsError::Authentication => format!(
+                    "{error}. Check the Workspace mailbox, the service account's Token Creator grant, and domain-wide delegation for {}",
+                    cloud::contacts::CONTACTS_SCOPE,
+                ),
+                cloud::ContactsError::Api { status: 401 | 403, .. } => format!(
+                    "{error}. Check that the People API is enabled and the Workspace grant includes {}",
+                    cloud::contacts::CONTACTS_SCOPE,
+                ),
+                _ => error.to_string(),
+            };
+            ProjectOutcome::with_detail(project.code.clone(), "provider_unavailable", detail)
         }
         Err(store::contact_sync::ContactSyncError::NotVerified) => {
             ProjectOutcome::plain(project.code.clone(), "verification_failed")
         }
-        Err(_) => ProjectOutcome::plain(project.code.clone(), "address_not_recorded"),
+        Err(_) => ProjectOutcome::with_detail(
+            project.code.clone(),
+            "provider_unavailable",
+            "could not reconcile the member's book from Navigator records".to_string(),
+        ),
     }
 }
 

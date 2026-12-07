@@ -8,6 +8,7 @@
 //! touched ([`cloud::contacts::MANAGED_KEY`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -15,10 +16,10 @@ use cloud::contacts::{ContactBooks, ContactPhone, ContactsError, ManagedContact}
 
 use crate::application_store::ApplicationStore;
 use crate::persons::{Person, Role};
-use crate::postgres::{participation, projects as pg_projects, PostgresDb};
+use crate::postgres::{participation, PostgresDb};
 
 /// What one sync changed, in counts only: names and numbers stay inside it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ContactSyncReport {
     pub members: usize,
     pub created: usize,
@@ -41,6 +42,8 @@ pub enum ContactSyncError {
     Contacts(#[from] ContactsError),
     #[error("provider did not retain the requested contact changes")]
     NotVerified,
+    #[error("contact book reconciliation timed out")]
+    TimedOut,
     #[error("database: {0}")]
     Db(String),
 }
@@ -80,32 +83,70 @@ async fn sync_project_members_postgres(
     project_id: Uuid,
     books: &dyn ContactBooks,
 ) -> Result<ContactSyncReport, ContactSyncError> {
-    let rows = participation::contacts_for_projects_on(pg, &[project_id])
-        .await
-        .map_err(db)?;
+    let candidates = member_candidates(pg, Some(project_id)).await?;
     let mut report = ContactSyncReport::default();
-    for (person_id, name, email, role) in rows {
-        if role == Role::Client.as_str() || email.trim().is_empty() {
-            continue;
-        }
-        let member = person_from_projection(person_id, name, email, &role);
-        report += sync_member_postgres(pg, &member, books).await?;
+    for member in candidates {
+        report += sync_member_by_id(pg, member, books).await?;
     }
     Ok(report)
 }
 
-/// Make `member`'s Navigator contacts exactly the other people on their open
-/// matters.
-///
-/// # Errors
-/// A store or provider failure.
-pub async fn sync_member(
-    _application_store: &ApplicationStore,
-    member: &Person,
+/// IDs of current Firm-side members with Project participation. Closed Projects
+/// remain candidates so the final closed matter can be removed from a book.
+pub async fn member_candidates(
+    pg: &PostgresDb,
+    project_id: Option<Uuid>,
+) -> Result<Vec<Uuid>, ContactSyncError> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT p.id FROM person p
+         JOIN person_project_role r ON r.person_id = p.id
+         WHERE p.role IN ('clerk', 'lawyer', 'admin', 'owner')
+           AND r.participation IN ('clerk', 'lawyer', 'admin', 'owner')
+           AND btrim(p.email) <> ''
+           AND ($1::uuid IS NULL OR r.project_id = $1)
+         ORDER BY p.id",
+    )
+    .bind(project_id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(db)
+}
+
+/// Reconcile one member against current Navigator records. Both manual setup
+/// and DBOS use the same PostgreSQL write lock before reading desired state.
+pub async fn sync_member_by_id(
+    pg: &PostgresDb,
+    member_id: Uuid,
     books: &dyn ContactBooks,
 ) -> Result<ContactSyncReport, ContactSyncError> {
-    let pg = crate::persons::postgres_authority().await.map_err(db)?;
-    sync_member_postgres(&pg, member, books).await
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut lane = pg.pool().begin().await.map_err(db)?;
+        sqlx::query("SET LOCAL lock_timeout = '5s'")
+            .execute(&mut *lane)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext('member_contacts'), hashtext($1::text))",
+        )
+        .bind(member_id)
+        .execute(&mut *lane)
+        .await
+        .map_err(db)?;
+
+        let Some(member) = crate::postgres::people::by_id(pg, member_id)
+            .await
+            .map_err(db)?
+            .filter(|person| person.role != Role::Client && !person.email.trim().is_empty())
+        else {
+            return Ok(ContactSyncReport::default());
+        };
+        let wanted = wanted_contacts_postgres(pg, member.id).await?;
+        let report = reconcile(&member, wanted, books).await?;
+        lane.commit().await.map_err(db)?;
+        Ok(report)
+    })
+    .await
+    .map_err(|_| ContactSyncError::TimedOut)?
 }
 
 fn map_contacts(error: ContactsError) -> ContactSyncError {
@@ -137,15 +178,6 @@ fn person_from_projection(id: Uuid, name: String, email: String, role: &str) -> 
         inserted_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }
-}
-
-async fn sync_member_postgres(
-    pg: &PostgresDb,
-    member: &Person,
-    books: &dyn ContactBooks,
-) -> Result<ContactSyncReport, ContactSyncError> {
-    let wanted = wanted_contacts_postgres(pg, member.id).await?;
-    reconcile(member, wanted, books).await
 }
 
 async fn reconcile(
@@ -191,23 +223,18 @@ async fn wanted_contacts_postgres(
     pg: &PostgresDb,
     member_id: Uuid,
 ) -> Result<BTreeMap<String, ManagedContact>, ContactSyncError> {
-    let mut projects = BTreeSet::new();
-    for row in participation::for_person_projects_on(pg, member_id)
+    let projects = sqlx::query_scalar(
+        "SELECT p.id FROM project p JOIN person_project_role r ON r.project_id = p.id
+         WHERE r.person_id = $1 AND p.status = 'open'
+           AND r.participation IN ('clerk', 'lawyer', 'admin', 'owner')",
+    )
+    .bind(member_id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(db)?;
+    let people = participation::contacts_for_projects_on(pg, &projects)
         .await
-        .map_err(db)?
-    {
-        if pg_projects::find_by_id_on(pg, row.project_id)
-            .await
-            .map_err(db)?
-            .is_some_and(|project| project.status == "open")
-        {
-            projects.insert(row.project_id);
-        }
-    }
-    let people =
-        participation::contacts_for_projects_on(pg, &projects.iter().copied().collect::<Vec<_>>())
-            .await
-            .map_err(db)?;
+        .map_err(db)?;
     let mut wanted = BTreeMap::new();
     for (person_id, name, email, role) in people {
         if person_id == member_id {

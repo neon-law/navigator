@@ -38,6 +38,8 @@ pub const REQUIRED_SERVICES: &[&str] = &[
     "identitytoolkit.googleapis.com",
     "speech.googleapis.com",
     "drive.googleapis.com",
+    "calendar-json.googleapis.com",
+    "people.googleapis.com",
     "admin.googleapis.com",
     "aiplatform.googleapis.com",
     // `navigator mail` calls Gmail with an OAuth client the Firm creates in
@@ -225,6 +227,8 @@ mod tests {
             "cloudtrace.googleapis.com",
             "identitytoolkit.googleapis.com",
             "drive.googleapis.com",
+            "calendar-json.googleapis.com",
+            "people.googleapis.com",
             "admin.googleapis.com",
             "aiplatform.googleapis.com",
             "gmail.googleapis.com",
@@ -238,7 +242,7 @@ mod tests {
                 "deployment setup must enable {service}"
             );
         }
-        assert_eq!(REQUIRED_SERVICES.len(), 24);
+        assert_eq!(REQUIRED_SERVICES.len(), 26);
     }
 
     #[tokio::test]
