@@ -121,7 +121,8 @@ async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
     for (suffix, body) in [
         (
             "",
-            json!({"envelopeId":envelope,"status":"voided","envelopeDocuments":documents}),
+            json!({"envelopeId":envelope,"status":"voided","voidedDateTime":"2026-01-02T04:05:06Z",
+            "voidedReason":"Withdrawn by sender","envelopeDocuments":documents}),
         ),
         (
             "/recipients",
@@ -134,7 +135,7 @@ async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
             .and(path(format!("{base}{suffix}")))
             .and(header("authorization", "Bearer local-test"))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .expect(if suffix.is_empty() { 2 } else { 3 })
+            .expect(if suffix.is_empty() { 3 } else { 4 })
             .mount(&http)
             .await;
     }
@@ -148,6 +149,10 @@ async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
         assert_eq!(body["envelopeDocuments"], documents);
         assert_eq!(body["signers"][0]["routingOrder"], "1");
     }
+    let voided = json(fx.get(&route, Some(Role::Lawyer), Some(fx.lawyer)).await).await;
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["voidedDateTime"], "2026-01-02T04:05:06Z");
+    assert_eq!(voided["voidedReason"], "Withdrawn by sender");
     sqlx::query(
         "UPDATE person_project_role SET is_client_dri=false WHERE project_id=$1 AND person_id=$2",
     )
@@ -165,7 +170,110 @@ async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
     let writes: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM signature)+(SELECT count(*) FROM project_envelope)+(SELECT count(*) FROM asset)+(SELECT count(*) FROM notation)")
         .fetch_one(pool).await.unwrap();
     assert_eq!(writes, 0);
-    assert_eq!(http.received_requests().await.unwrap().len(), 12);
+    assert_eq!(http.received_requests().await.unwrap().len(), 16);
+}
+
+/// The recorded-envelope refresh reports a declined then voided envelope with
+/// the provider's own times and reasons, and stores the same evidence on the
+/// Project — a withdrawn document must never read as one still out for
+/// signature.
+#[tokio::test]
+async fn the_refresh_reports_and_stores_a_declined_then_voided_envelope_with_times_and_reasons() {
+    let http = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let envelope = Uuid::now_v7();
+    let provider = DocuSignSignatureProvider::new(
+        http.uri(),
+        account.to_string(),
+        "local-test",
+        "firm@example.com",
+        "Test Firm",
+    );
+    let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
+        return;
+    };
+    let pool = fx.pg.pool();
+    let firm = Uuid::now_v7();
+    fx.participate().await;
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Test Firm','test-firm','active')",
+    )
+    .bind(firm)
+    .execute(pool)
+    .await
+    .unwrap();
+    fx.assign_project_firm(firm).await;
+    assert!(store::project_envelopes::record_packet_draft(
+        &fx.pg, firm, account, fx.project, envelope, false
+    )
+    .await
+    .unwrap());
+
+    let base = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
+    let declined = json!({"envelopeId":envelope,"status":"declined","declinedDateTime":"2026-01-02T03:04:05Z"});
+    let voided = json!({"envelopeId":envelope,"status":"voided","voidedDateTime":"2026-01-02T04:05:06Z","voidedReason":"Withdrawn by sender"});
+    Mock::given(method("GET"))
+        .and(path(base.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(declined))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&http)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(base.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(voided))
+        .mount(&http)
+        .await;
+    for (suffix, body) in [
+        (
+            "/recipients",
+            json!({"signers":[{"name":"Test Signer","email":"client@example.com","status":"declined",
+            "declinedDateTime":"2026-01-02T03:04:05Z","declinedReason":"Refused the terms","routingOrder":"1"}]}),
+        ),
+        ("/custom_fields", json!({"textCustomFields":[]})),
+        ("/documents", json!({"envelopeDocuments":[]})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{base}{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&http)
+            .await;
+    }
+
+    let refresh = || async {
+        let response = fx
+            .post(
+                &format!("/app/api/projects/{}/envelopes/refresh", fx.project),
+                fx.lawyer,
+                json!({}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json(response).await
+    };
+
+    let body = refresh().await;
+    let entry = &body["envelopes"][0]["envelope"];
+    assert_eq!(entry["status"], "declined");
+    assert_eq!(entry["declinedDateTime"], "2026-01-02T03:04:05Z");
+    assert_eq!(entry["signers"][0]["declinedDateTime"], "2026-01-02T03:04:05Z");
+    assert_eq!(entry["signers"][0]["declinedReason"], "Refused the terms");
+    let stored = serde_json::to_value(&store::project_envelopes::for_project(&fx.pg, fx.project).await.unwrap()[0])
+        .unwrap();
+    assert_eq!(stored["status"], "declined");
+    assert_eq!(stored["declinedDateTime"], "2026-01-02T03:04:05Z");
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let body = refresh().await;
+    let entry = &body["envelopes"][0]["envelope"];
+    assert_eq!(entry["status"], "voided");
+    assert_eq!(entry["voidedDateTime"], "2026-01-02T04:05:06Z");
+    assert_eq!(entry["voidedReason"], "Withdrawn by sender");
+    let stored = serde_json::to_value(&store::project_envelopes::for_project(&fx.pg, fx.project).await.unwrap()[0])
+        .unwrap();
+    assert_eq!(stored["status"], "voided");
+    assert_eq!(stored["voidedDateTime"], "2026-01-02T04:05:06Z");
+    assert_eq!(stored["voidedReason"], "Withdrawn by sender");
 }
 
 /// LAW-501: a Firm lawyer reads an envelope no Project records — one sent

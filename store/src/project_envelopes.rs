@@ -21,6 +21,12 @@ pub struct ExternalEnvelope {
     #[serde(default)]
     pub status_changed_date_time: Option<chrono::DateTime<chrono::FixedOffset>>,
     #[serde(default)]
+    pub voided_date_time: Option<chrono::DateTime<chrono::FixedOffset>>,
+    #[serde(default)]
+    pub voided_reason: Option<String>,
+    #[serde(default)]
+    pub declined_date_time: Option<chrono::DateTime<chrono::FixedOffset>>,
+    #[serde(default)]
     pub envelope_documents: Vec<EnvelopeDocument>,
     #[serde(default)]
     pub signers: Vec<ExternalSigner>,
@@ -40,6 +46,10 @@ pub struct ExternalSigner {
     pub signed_date_time: Option<chrono::DateTime<chrono::FixedOffset>>,
     #[serde(default)]
     pub routing_order: Option<String>,
+    #[serde(default)]
+    pub declined_date_time: Option<chrono::DateTime<chrono::FixedOffset>>,
+    #[serde(default)]
+    pub declined_reason: Option<String>,
 }
 
 /// A later provider read supersedes an earlier read, including overlapping callbacks.
