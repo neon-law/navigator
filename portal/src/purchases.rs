@@ -348,7 +348,13 @@ pub fn routes(state: &AppState, copy: Option<PurchaseCopy>) -> Router {
 }
 
 async fn inject_public_context(mut req: Request, next: Next) -> Response {
-    let utility = crate::dioxus_app::public_utility_links(req.extensions().get::<SessionData>());
+    let brand = req
+        .extensions()
+        .get::<views::brand::BrandKey>()
+        .copied()
+        .unwrap_or_default();
+    let utility =
+        crate::dioxus_app::public_utility_links(req.extensions().get::<SessionData>(), brand);
     req.extensions_mut()
         .insert(webapp::public_chrome::firm_public_chrome(utility));
     next.run(req).await

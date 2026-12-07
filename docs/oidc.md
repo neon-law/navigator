@@ -20,21 +20,22 @@ This document is the canonical narrative for the system. The Rust modules link b
 
 ## Login sequence
 
-### Per-host sign-in on one registered callback
+### One sign-in page, per-host sessions
 
-Every identity provider knows one callback, the origin of `OAUTH_REDIRECT_URI`. Each brand host still keeps its own
-sign-in page, session, and `/app`, so a person signed in on `iep.neonlaw.com` has a session there and nowhere else. No
+Every identity provider knows one callback, the origin of `OAUTH_REDIRECT_URI`. The sign-in page is presented there
+alone — `www.guiebshook.com` in production, serving clients of every brand, including Neon Law. Each brand host still
+keeps its own session and `/app`, so a person signed in on `iep.neonlaw.com` has a session there and nowhere else. No
 provider needs one redirect URI per host.
 
-`/auth/login` on a live brand host renders that brand's own sign-in page, so a Vesta client never sees a Neon Law page.
-With one provider and no password door, it answers 303 to its own `/auth/login/oidc` instead. Password sign-in completes
-on the brand host. Only the provider leg crosses to the callback origin, and only in redirects:
+`/auth/login` and `/auth/login/{provider}` on a live brand host render no form: both are answered 303 to the same path
+and query on the sign-in origin, carrying the host the visitor came from. Password sign-in completes there too. Only
+redirects cross between the hosts:
 
-1. `/auth/login/{provider}` on a live brand host sets a host-only `navigator_handoff_nonce` cookie and answers 303 to
-   the same path and query on the callback origin, adding `return_host` and `handoff_nonce`.
-2. The callback origin keeps both in a signed `navigator_return_host` cookie, only when `return_host` is a live brand
+1. `/auth/login` or `/auth/login/{provider}` on a live brand host sets a host-only `navigator_handoff_nonce` cookie
+   and answers 303 to the same path and query on the sign-in origin, adding `return_host` and `handoff_nonce`.
+2. The sign-in origin keeps both in a signed `navigator_return_host` cookie, only when `return_host` is a live brand
    host on its default port or a loopback brand listener in development. Any other host is ignored.
-3. After the provider verifies the person, the callback origin redirects to `https://<return_host>/auth/handoff` with a
+3. After the sign-in verifies the person, the sign-in origin redirects to `https://<return_host>/auth/handoff` with a
    signed payload that expires in 60 seconds and is bound to that host and nonce.
 4. The brand host checks the signature, the expiry, its own `Host:`, and its nonce cookie, then clears the cookie. It
    re-reads the role and admission from the Person row and sets its own `navigator_session`.
@@ -42,7 +43,7 @@ on the brand host. Only the provider leg crosses to the callback origin, and onl
 A captured handoff URL fails in any other browser, because the nonce lives in an `HttpOnly` cookie on the brand host.
 The handoff answers with `Referrer-Policy: no-referrer`.
 
-`/app` on a host that is neither the callback origin nor a live brand host still answers 303 to the callback origin. A
+`/app` on a host that is neither the sign-in origin nor a live brand host still answers 303 to the sign-in origin. A
 303 starts a new GET; it does not replay a submitted request body across hosts. The `/app/health` and `/app/readyz`
 probes remain exempt.
 
