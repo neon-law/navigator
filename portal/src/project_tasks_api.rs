@@ -101,28 +101,62 @@ pub(crate) async fn prepared_store(
     postgres(operation, project_id, task_id).await
 }
 
-/// Split a task body into its fields and its optional `reminder_minutes` (minutes before, at most five, up to four
-/// weeks; an empty list removes them), checked before anything is written (Waleed, 2026-12-05).
-fn with_reminders<T: serde::de::DeserializeOwned>(
-    mut body: serde_json::Value,
-) -> Result<(T, Option<Vec<i64>>), ApiError> {
-    let invalid = |reason: String| ApiError::DeadlineInvalid(reason);
-    let reminders = match body
-        .as_object_mut()
-        .and_then(|o| o.remove("reminder_minutes"))
-    {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => {
-            let list: Vec<i64> = serde_json::from_value(value)
-                .map_err(|_| invalid("reminder_minutes is a list of whole minutes".into()))?;
-            Some(
-                store::reminders::clean(&list)
-                    .map_err(|reason| invalid(format!("reminder_minutes: {reason}")))?,
-            )
-        }
-    };
-    let input = serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
-    Ok((input, reminders))
+/// A new task as the API takes it: the task's fields and its optional `reminder_minutes` (minutes before, at most
+/// five, up to four weeks; an empty list removes them), checked before anything is written (Waleed, 2026-12-05).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateTaskRequest {
+    title: String,
+    body: Option<String>,
+    assignee_id: Option<Uuid>,
+    due_on: Option<chrono::NaiveDate>,
+    reminder_minutes: Option<Vec<i64>>,
+}
+
+impl CreateTaskRequest {
+    fn split(self) -> Result<(tasks::NewProjectTask, Option<Vec<i64>>), ApiError> {
+        let reminders = checked_reminders(self.reminder_minutes)?;
+        let input = tasks::NewProjectTask {
+            title: self.title,
+            body: self.body,
+            assignee_id: self.assignee_id,
+            due_on: self.due_on,
+        };
+        Ok((input, reminders))
+    }
+}
+
+/// A task edit as the API takes it; `reminder_minutes` as on [`CreateTaskRequest`], where omitted or `null` leaves
+/// the reminders as they are.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateTaskRequest {
+    title: Option<String>,
+    body: Option<String>,
+    due_on: Option<chrono::NaiveDate>,
+    reminder_minutes: Option<Vec<i64>>,
+}
+
+impl UpdateTaskRequest {
+    fn split(self) -> Result<(tasks::TaskUpdate, Option<Vec<i64>>), ApiError> {
+        let reminders = checked_reminders(self.reminder_minutes)?;
+        let input = tasks::TaskUpdate {
+            title: self.title,
+            body: self.body,
+            due_on: self.due_on,
+        };
+        Ok((input, reminders))
+    }
+}
+
+/// A reminder list the API was given, cleaned and checked before anything is written.
+fn checked_reminders(minutes: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, ApiError> {
+    minutes
+        .map(|list| {
+            store::reminders::clean(&list)
+                .map_err(|reason| ApiError::DeadlineInvalid(format!("reminder_minutes: {reason}")))
+        })
+        .transpose()
 }
 
 /// Save the task's reminders and answer the row with them.
@@ -167,9 +201,9 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path(project_id): Path<Uuid>,
-    Json(body): Json<serde_json::Value>,
+    Json(request): Json<CreateTaskRequest>,
 ) -> Result<Response, ApiError> {
-    let (input, reminders): (tasks::NewProjectTask, _) = with_reminders(body)?;
+    let (input, reminders) = request.split()?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(&state.application_store, "create", project_id, None).await {
@@ -209,9 +243,9 @@ pub(crate) async fn update(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path((project_id, task_id)): Path<(Uuid, Uuid)>,
-    Json(body): Json<serde_json::Value>,
+    Json(request): Json<UpdateTaskRequest>,
 ) -> Result<Response, ApiError> {
-    let (input, reminders): (tasks::TaskUpdate, _) = with_reminders(body)?;
+    let (input, reminders) = request.split()?;
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     let pg = match prepared_store(
@@ -362,4 +396,60 @@ pub(crate) async fn transition(
             Err(e) => error(&e, "transition", project_id, Some(task_id)),
         },
     )
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    fn parse<T: serde::de::DeserializeOwned>(
+        body: serde_json::Value,
+    ) -> Result<T, serde_json::Error> {
+        serde_json::from_value(body)
+    }
+
+    #[test]
+    fn a_new_task_carries_its_reminders_cleaned_beside_its_fields() {
+        let request: CreateTaskRequest = parse(
+            serde_json::json!({"title": "File the answer", "reminder_minutes": [60, 1440, 60]}),
+        )
+        .unwrap();
+        let (input, reminders) = request.split().unwrap();
+        assert_eq!(input.title, "File the answer");
+        assert_eq!(
+            reminders,
+            Some(store::reminders::clean(&[60, 1440]).unwrap())
+        );
+    }
+
+    #[test]
+    fn an_edit_without_reminders_leaves_them_alone_and_null_means_the_same() {
+        for body in [
+            serde_json::json!({"title": "Renamed"}),
+            serde_json::json!({"reminder_minutes": null}),
+        ] {
+            let (_, reminders) = parse::<UpdateTaskRequest>(body).unwrap().split().unwrap();
+            assert_eq!(reminders, None);
+        }
+        let (_, cleared) = parse::<UpdateTaskRequest>(serde_json::json!({"reminder_minutes": []}))
+            .unwrap()
+            .split()
+            .unwrap();
+        assert_eq!(cleared, Some(Vec::new()));
+    }
+
+    #[test]
+    fn reminders_out_of_reach_and_unknown_fields_are_refused() {
+        let far: CreateTaskRequest =
+            parse(serde_json::json!({"title": "t", "reminder_minutes": [i64::MAX]})).unwrap();
+        assert!(far.split().is_err());
+        assert!(
+            parse::<CreateTaskRequest>(serde_json::json!({"title": "t", "state": "done"})).is_err()
+        );
+        assert!(parse::<UpdateTaskRequest>(serde_json::json!({"assignee_id": null})).is_err());
+        assert!(parse::<CreateTaskRequest>(
+            serde_json::json!({"title": "t", "reminder_minutes": ["soon"]})
+        )
+        .is_err());
+    }
 }
