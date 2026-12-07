@@ -28,13 +28,13 @@
 
 pub mod accordion;
 pub mod action_list;
+pub mod affiliation_ribbon;
 pub mod app_navbar;
 pub mod aster;
 pub mod avatar;
 pub mod badge;
 pub mod bill_mark;
 pub mod breadcrumb;
-pub mod callout;
 pub mod card;
 pub mod catalog_hero;
 pub mod citation_highlight;
@@ -66,6 +66,7 @@ pub mod pricing;
 pub mod progress;
 pub mod public_shell;
 pub mod question_stage;
+pub mod reduced_fees_callout;
 pub mod resource_mark;
 pub mod row_actions;
 pub mod sample_matters_banner;
