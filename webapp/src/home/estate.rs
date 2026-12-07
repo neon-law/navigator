@@ -356,4 +356,25 @@ mod tests {
         assert!(html.contains("loading=\"lazy\""));
         assert!(html.contains("aria-label=\"Memorials and places of remembrance\""));
     }
+
+    /// The Vesta home never renders the shared page flow's furniture: its
+    /// theme and structure are its own, and the flow is opt-in per catalog
+    /// rather than a default.
+    #[test]
+    fn estate_home_renders_no_flow_furniture() {
+        fn app() -> Element {
+            rsx! {
+                EstateHome {
+                    content: HomeContent::default(),
+                    estate: EstateContent::default(),
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("nav-affiliation-ribbon"), "{html}");
+        assert!(!html.contains("nav-reduced-fees-callout"), "{html}");
+        assert!(!html.contains("gs-hero"), "{html}");
+    }
 }

@@ -856,3 +856,107 @@ fn Contact(phone: String, consent: String, lead: LeadCaptureContext) -> Element 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal catalog: every field the home renderer reads, with one
+    /// slide, one practice, and one attorney so the composed bands have
+    /// something to render.
+    fn test_site() -> Website {
+        serde_yaml::from_str::<Website>(
+            r#"
+home:
+  description: Synthetic description
+  slides:
+    - video: /public/video/synthetic.mp4
+      eyebrow: Synthetic eyebrow
+      heading: ["Synthetic", "heading"]
+  about: Synthetic about
+  practice_intro: Synthetic practice intro
+story:
+  description: Synthetic story
+  intro: Synthetic intro
+  boroughs: []
+  names: []
+practice:
+  - path: /practice/synthetic
+    title: Synthetic practice
+    description: Synthetic description
+    summary: Synthetic summary
+    photo: /public/photo/synthetic.jpg
+    alt: Synthetic alt
+    lead: Synthetic lead
+    body: Synthetic body
+attorneys:
+  - path: /attorneys/synthetic
+    title: Synthetic attorney
+    description: Synthetic description
+    role: Synthetic role
+    email: synthetic@example.com
+    portrait: /public/portrait/synthetic.jpg
+    body: Synthetic body
+    facts: []
+legal: []
+contact_booking_label: Book a consultation
+testimonials_heading: Client testimonials
+gs_flow:
+  callout_title: Reduced fees
+  callout_body: Flat fees, reduced for the work a matter actually needs.
+  process_heading: How we work
+  process_steps:
+    - ["Write to us", "We listen."]
+  fees_heading: Fees
+  fees_body: Flat fees, reduced where the work allows.
+  social_heading: Follow along
+  testimonials_heading: Client testimonials
+  practice_order: ["/practice/synthetic"]
+  practice_accent: ["/practice/synthetic"]
+  hero_eyebrow: Synthetic eyebrow
+  hero_heading: Synthetic heading
+"#,
+        )
+        .expect("invariant: the synthetic catalog parses")
+    }
+
+    /// The composed home renders the flow's eight sections, in the flow's
+    /// order: each marker's first occurrence follows the previous marker's.
+    #[test]
+    fn home_renders_the_flow_sections_in_order() {
+        let site = Arc::new(test_site());
+        let chrome = crate::public_chrome::firm_public_chrome(vec![]);
+        let mut dom = VirtualDom::new_with_props(Home, HomeProps { site, chrome });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        let mut position = 0;
+        for marker in crate::page_flow::FLOW_MARKERS {
+            let found = html.find(marker).unwrap_or_else(|| {
+                panic!("the home never rendered the {marker} section: {html}")
+            });
+            assert!(
+                found > position,
+                "the {marker} section renders out of order: {html}"
+            );
+            position = found;
+        }
+    }
+
+    /// A catalog without a `gs_flow` block renders the home's own bands and
+    /// none of the flow's furniture — the opt-in stays opt-in.
+    #[test]
+    fn home_without_flow_copy_renders_no_flow_furniture() {
+        let mut site = test_site();
+        site.gs_flow = None;
+        let site = Arc::new(site);
+        let chrome = crate::public_chrome::firm_public_chrome(vec![]);
+        let mut dom = VirtualDom::new_with_props(Home, HomeProps { site, chrome });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(!html.contains("nav-affiliation-ribbon"), "{html}");
+        assert!(!html.contains("nav-reduced-fees-callout"), "{html}");
+        assert!(!html.contains("gs-hero"), "{html}");
+    }
+}

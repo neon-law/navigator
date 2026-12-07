@@ -119,4 +119,29 @@ mod tests {
             "{html}"
         );
     }
+
+    /// The Daybridge home never renders the shared page flow's furniture:
+    /// its theme and structure are its own, and the flow is opt-in per
+    /// catalog rather than a default.
+    #[test]
+    fn daybridge_home_renders_no_flow_furniture() {
+        fn app() -> Element {
+            rsx! {
+                DaybridgeHome {
+                    content: HomeContent {
+                        heading: "A way through divorce.".into(),
+                        ..HomeContent::default()
+                    },
+                    daybridge: DaybridgeContent::default(),
+                    testimonials: vec![],
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("nav-affiliation-ribbon"), "{html}");
+        assert!(!html.contains("nav-reduced-fees-callout"), "{html}");
+        assert!(!html.contains("gs-hero"), "{html}");
+    }
 }

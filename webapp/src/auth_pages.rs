@@ -661,8 +661,8 @@ fn footer(chrome: &PublicChrome) -> Element {
 mod tests {
     use super::{
         confirm_email, invalid_link, login, password_reset_new, password_reset_request,
-        portal_login, LoginNotice, PortalWelcome, SignInProvider, APPLE_SIGN_IN, CONTACT_US,
-        GOOGLE_SIGN_IN, MICROSOFT_SIGN_IN,
+        portal_login, LoginNotice, PortalFlow, PortalWelcome, SignInProvider, APPLE_SIGN_IN,
+        CONTACT_US, GOOGLE_SIGN_IN, MICROSOFT_SIGN_IN,
     };
 
     fn provider(slug: &str, label: &str) -> SignInProvider {
@@ -736,6 +736,80 @@ mod tests {
         );
         assert!(!html.contains(" Portal for "), "no matter named: {html}");
         assert!(html.contains(CONTACT_US), "{html}");
+    }
+
+    /// A deployment that ships the shared page flow renders the portal
+    /// sign-in as the flow's hero band, with the flow's sections in the
+    /// flow's order around it.
+    #[test]
+    fn portal_login_with_flow_renders_the_flow_sections_in_order() {
+        let html = portal_login(
+            "/app/projects/sample-estate/portal/",
+            "CSRF",
+            &[provider("oidc", GOOGLE_SIGN_IN)],
+            false,
+            None,
+            None,
+            PortalWelcome {
+                project_name: Some("Estate of Bigfoot".into()),
+            },
+            Some(PortalFlow {
+                copy: crate::page_flow::GsFlowCopy {
+                    callout_title: "Reduced fees".into(),
+                    callout_body: "Flat fees, reduced for the work a matter actually needs.".into(),
+                    process_heading: "How we work".into(),
+                    process_steps: vec![("Write to us".into(), "We listen.".into())],
+                    fees_heading: "Fees".into(),
+                    fees_body: "Flat fees, reduced where the work allows.".into(),
+                    social_heading: "Follow along".into(),
+                    testimonials_heading: "Client testimonials".into(),
+                    ..crate::page_flow::GsFlowCopy::default()
+                },
+                testimonials: vec![crate::components::TestimonialCard {
+                    quote: "Synthetic testimonial".into(),
+                    attribution: "Synthetic attribution".into(),
+                    detail: None,
+                    profile_image_url: None,
+                    product_label: None,
+                }],
+            }),
+        )
+        .0;
+        let mut position = 0;
+        for marker in crate::page_flow::FLOW_MARKERS {
+            let found = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("the portal sign-in never rendered the {marker} section: {html}"));
+            assert!(
+                found > position,
+                "the {marker} section renders out of order: {html}"
+            );
+            position = found;
+        }
+        assert!(html.contains("Synthetic testimonial"), "{html}");
+        assert!(html.contains("Estate of Bigfoot"), "{html}");
+    }
+
+    /// A deployment without flow copy keeps the standalone sign-in card —
+    /// no ribbon, no callout, no flow bands.
+    #[test]
+    fn portal_login_without_flow_renders_no_flow_furniture() {
+        let html = portal_login(
+            "/app/projects/sample-estate/portal/",
+            "CSRF",
+            &[provider("oidc", GOOGLE_SIGN_IN)],
+            false,
+            None,
+            None,
+            PortalWelcome {
+                project_name: Some("Estate of Bigfoot".into()),
+            },
+            None,
+        )
+        .0;
+        assert!(!html.contains("nav-affiliation-ribbon"), "{html}");
+        assert!(!html.contains("nav-reduced-fees-callout"), "{html}");
+        assert!(!html.contains("gs-hero"), "{html}");
     }
 
     #[tokio::test]
