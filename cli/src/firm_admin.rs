@@ -1,4 +1,4 @@
-//! `navigator site firm list|rename|theme|add-member|delete` and `navigator site brand
+//! `navigator site firm list|rename|theme|add-member|remove-member|delete` and `navigator site brand
 //! move|detach|delete`: administer Firms and the Brands they wear on a
 //! deployment.
 //!
@@ -63,6 +63,10 @@ pub enum Action<'a> {
         slug: &'a str,
         email: &'a str,
     },
+    RemoveMember {
+        slug: &'a str,
+        email: &'a str,
+    },
     MoveBrand {
         key: &'a str,
         to: &'a str,
@@ -114,6 +118,18 @@ impl Site {
             firm.slug,
             granted["membership"].as_str().unwrap_or("member")
         ))
+    }
+
+    async fn remove_member(&self, slug: &str, email: &str) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        self.send(
+            reqwest::Method::DELETE,
+            &format!("/app/api/firms/{}/members", firm.id),
+            &serde_json::json!({ "email": email }),
+            "remove Firm member",
+        )
+        .await?;
+        Ok(format!("{}: {email} removed", firm.slug))
     }
 
     async fn calendar_owner(&self, slug: &str, owner: Option<&str>) -> Result<String> {
@@ -296,6 +312,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
             Ok(format!("{}: deleted {:?}", firm.slug, firm.name))
         }
         Action::AddMember { slug, email } => site.add_member(slug, email).await,
+        Action::RemoveMember { slug, email } => site.remove_member(slug, email).await,
         Action::MoveBrand { key, to } => {
             let target = site.firm(to).await?;
             let body = serde_json::json!({ "firm_id": target.id });
@@ -575,6 +592,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remove_member_deletes_the_email_from_the_visible_firm() {
+        let server = directory().await;
+        Mock::given(method("DELETE"))
+            .and(path(format!("/app/api/firms/{TARGET}/members")))
+            .and(body_json(json!({ "email": "member@example.test" })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let removed = Action::RemoveMember {
+            slug: "example-survivor",
+            email: "member@example.test",
+        };
+        assert_eq!(
+            run_at(&server.uri(), "t", removed).await.unwrap(),
+            "example-survivor: member@example.test removed"
+        );
+    }
+
+    #[tokio::test]
     async fn the_servers_refusal_is_reported_and_an_unknown_slug_writes_nothing() {
         let server = directory().await;
         Mock::given(method("DELETE"))
@@ -726,6 +763,19 @@ pub enum SiteFirmCmd {
     /// their role names. Owner, or an Admin of the Firm for a Person already
     /// in its directory; only the Owner grants an Admin membership.
     AddMember {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// The Person's email address, primary or alias.
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Remove a Person's membership at this Firm. Their Person record,
+    /// Project participation, and conflicts history are unchanged. Owner, or
+    /// an Admin of the Firm; removing an Admin takes the Firm's Admin DRI,
+    /// and the Admin DRI itself is refused until the designation moves.
+    RemoveMember {
         /// The Firm's slug, as `navigator site firm list` prints it.
         slug: String,
         /// The Person's email address, primary or alias.
@@ -890,14 +940,12 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             .await
         }
         SiteFirmCmd::AddMember { slug, email, host } => {
-            run(
-                host.host.as_deref(),
-                Action::AddMember {
-                    slug: &slug,
-                    email: &email,
-                },
-            )
-            .await
+            let (slug, email) = (slug.as_str(), email.as_str());
+            run(host.host.as_deref(), Action::AddMember { slug, email }).await
+        }
+        SiteFirmCmd::RemoveMember { slug, email, host } => {
+            let (slug, email) = (slug.as_str(), email.as_str());
+            run(host.host.as_deref(), Action::RemoveMember { slug, email }).await
         }
         SiteFirmCmd::Delete { slug, host } => {
             run(host.host.as_deref(), Action::Delete { slug: &slug }).await

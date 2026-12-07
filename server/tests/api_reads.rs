@@ -643,6 +643,72 @@ async fn legal_plan_configuration_requires_firm_management() {
 }
 
 #[tokio::test]
+async fn a_firm_admin_removes_a_lawyer_and_no_one_else_can() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let pg = PostgresDb::application().await.unwrap();
+        let firm: Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+            .bind(fx.project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO person_firm_role(firm_id,person_id,membership,is_dri) \
+             SELECT $1,id,'lawyer',false FROM person WHERE email='lawyer@example.com'",
+        )
+        .bind(firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let path = format!("/app/api/firms/{firm}/members");
+        let remove = |auth: &str| {
+            fx.app.clone().oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(&path)
+                    .header("authorization", auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"email":"lawyer@example.com"}"#))
+                    .unwrap(),
+            )
+        };
+        let outside_admin = bearer_common::bearer_new_person(
+            &fx.application_store,
+            "member-outsider@example.test",
+            Role::Admin,
+            None,
+        )
+        .await;
+        assert_eq!(
+            remove(&outside_admin).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_ne!(
+            remove(&fx.outsider).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            remove(&fx.unassigned_admin).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let still: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM person_firm_role r JOIN person p ON p.id=r.person_id \
+             WHERE r.firm_id=$1 AND p.email='lawyer@example.com')",
+        )
+        .bind(firm)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert!(!still);
+        assert_eq!(
+            remove(&fx.unassigned_owner).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn project_member_rate_is_bound_to_the_verified_benefit() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;

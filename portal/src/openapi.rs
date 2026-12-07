@@ -1490,6 +1490,22 @@ fn canonical_document(base: &str) -> Value {
               "404": { "description": "Firm or Person unavailable to this caller" },
               "409": { "description": "The Person already belongs to the Firm, or is a client" }
             }
+          },
+          "delete": {
+            "operationId": "removeFirmMember",
+            "summary": "Remove a Person's Firm membership",
+            "description": "Removes the membership of the Person who answers to `email`. Owner, or an Admin whose membership admits `manage_membership` on the Firm. Removing an Admin takes the Firm's Admin DRI, and the Admin DRI itself is refused: transfer the designation first. Project participation is unchanged.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["email"], "properties": { "email": { "type": "string" } } } } } },
+            "responses": {
+              "204": { "description": "The Person no longer belongs to the Firm" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
+              "404": { "description": "Firm, Person, or membership unavailable to this caller, or an Admin the caller may not remove" },
+              "409": { "description": "The Person is the Firm's Admin DRI" }
+            }
           }
         },
         "/app/api/firms/{id}/brands/{key}": {
