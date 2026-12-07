@@ -54,6 +54,14 @@ pub(crate) fn public_pages() -> impl Iterator<Item = (&'static str, Page)> {
         )
 }
 
+/// The catalog's shared page-flow copy, for the deployment's `Site`: the
+/// Neon deployment serves guiebshook.com and the client portals, so its
+/// portal-framed sign-in renders the flow. A catalog without the block
+/// leaves the sign-in as the standalone card.
+pub(crate) fn gs_flow() -> Option<webapp::page_flow::GsFlowCopy> {
+    WEBSITE.gs_flow.clone()
+}
+
 pub(crate) fn new_routes(branding: &'static Branding, state: &AppState) -> Router {
     public_pages()
         .fold(Router::new(), |router, (path, page)| {

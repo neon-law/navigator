@@ -49,5 +49,6 @@ pub fn brand() -> Site {
         public_routes: public_routes(),
         public_paths: &["/"],
         public_dioxus: Box::new(|_| Vec::new()),
+        page_flow: None,
     }
 }

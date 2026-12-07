@@ -72,7 +72,7 @@ struct Namesake {
     paragraphs: Vec<String>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, Clone)]
 pub struct PracticeCopy {
     pub path: String,
     title: String,
@@ -191,6 +191,7 @@ pub fn WebsitePage(
     consent: String,
     lead: LeadCaptureContext,
     utility: Vec<ChromeNavLink>,
+    chrome: crate::public_chrome::PublicChrome,
 ) -> Element {
     let (title, description) = site.heading(page);
     let title = if title.is_empty() {
@@ -394,7 +395,7 @@ fn video(class: &str, clip: &str) -> Element {
 }
 
 #[component]
-fn Home(site: Arc<Website>) -> Element {
+fn Home(site: Arc<Website>, chrome: crate::public_chrome::PublicChrome) -> Element {
     // The shared flow is opt-in per catalog: without a `gs_flow` block the
     // home renders its own bands in their original order and the flow's
     // furniture never appears.
@@ -414,6 +415,7 @@ fn Home(site: Arc<Website>) -> Element {
     rsx! {
         crate::page_flow::PageFlow {
             key: "{flow.callout_title}",
+            chrome: chrome.clone(),
             copy: crate::page_flow::PageFlowCopy {
                 callout_title: flow.callout_title.clone(),
                 callout_body: flow.callout_body.clone(),
@@ -424,7 +426,7 @@ fn Home(site: Arc<Website>) -> Element {
                 fees_heading: flow.fees_heading.clone(),
                 fees_body: flow.fees_body.clone(),
                 social_heading: flow.social_heading.clone(),
-                social: site.chrome_social.clone(),
+                social: chrome.social.clone(),
             },
             testimonials: rsx! { FirmTestimonials {} },
             hero: rsx! { Hero { site: site.clone() } },

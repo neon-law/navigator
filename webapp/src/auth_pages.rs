@@ -63,6 +63,19 @@ pub struct PortalWelcome {
 /// sign-in. Named so the covering test asserts the string the page renders.
 pub const CONTACT_US: &str = "Contact us";
 
+/// The shared page flow's payload on a portal-framed sign-in: the brand's
+/// flow copy and its published testimonials, fetched by the portal before
+/// the page renders. `None` — every deployment that ships no flow copy —
+/// renders the standalone card.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct PortalFlow {
+    /// The brand's `website.gs_flow` catalog block.
+    pub copy: crate::page_flow::GsFlowCopy,
+    /// The brand's published testimonials, already mapped into the shared
+    /// card model.
+    pub testimonials: Vec<crate::components::TestimonialCard>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Page {
     SignupAge {
@@ -89,6 +102,9 @@ enum Page {
         /// Present when the visitor is bound for a Project portal: the page
         /// then frames the sign-in as that portal's front door.
         portal: Option<PortalWelcome>,
+        /// Present when the deployment ships the shared page flow: the
+        /// sign-in card renders as the flow's hero band.
+        flow: Option<PortalFlow>,
     },
     ResetRequest {
         csrf: String,
@@ -123,6 +139,7 @@ pub fn login(
         error,
         notice,
         None,
+        None,
     )
 }
 
@@ -137,6 +154,7 @@ pub fn portal_login(
     error: Option<&str>,
     notice: Option<LoginNotice>,
     portal: PortalWelcome,
+    flow: Option<PortalFlow>,
 ) -> Html<String> {
     login_page(
         return_to,
@@ -146,6 +164,7 @@ pub fn portal_login(
         error,
         notice,
         Some(portal),
+        flow,
     )
 }
 
@@ -157,6 +176,7 @@ fn login_page(
     error: Option<&str>,
     notice: Option<LoginNotice>,
     portal: Option<PortalWelcome>,
+    flow: Option<PortalFlow>,
 ) -> Html<String> {
     render(
         if portal.is_some() {
@@ -172,6 +192,7 @@ fn login_page(
             error: error.map(str::to_string),
             notice,
             portal,
+            flow,
         },
     )
 }
@@ -317,59 +338,178 @@ fn AuthPage(props: AuthPageProps) -> Element {
     let footer = footer(&props.chrome);
     rsx! { PublicShell { header, footer,
         section { class: "auth-page",
+            match props.page.clone() {
+                Page::Login { return_to, csrf, providers, password_enabled, error, notice, portal, flow } => match flow {
+                    // The brand ships page-flow copy: the sign-in card is the
+                    // flow's hero band, and the flow's other sections frame it.
+                    Some(flow) => rsx! { PortalFlowPage {
+                        chrome: props.chrome.clone(),
+                        firm_name: props.firm_name.clone(),
+                        flow,
+                        return_to, csrf, providers, password_enabled, error, notice, portal,
+                    } },
+                    None => rsx! { div { class: "nav-card auth-card",
+                        SignInCardBody {
+                            firm_name: props.firm_name.clone(),
+                            return_to, csrf, providers, password_enabled, error, notice, portal,
+                            with_contact_line: true,
+                        }
+                    } },
+                },
+                _ => rsx! { AuthFormPage { page: props.page.clone(), chrome: props.chrome.clone(), firm_name: props.firm_name.clone() } },
+            }
+        }
+    } }
+}
+
+/// The portal-framed sign-in composed inside the shared page flow: the
+/// flow's ribbon, callout, testimonials, process, fees, and social sections
+/// around the sign-in card as the hero band.
+#[component]
+fn PortalFlowPage(
+    chrome: PublicChrome,
+    firm_name: String,
+    flow: PortalFlow,
+    return_to: String,
+    csrf: String,
+    providers: Vec<SignInProvider>,
+    password_enabled: bool,
+    error: Option<String>,
+    notice: Option<LoginNotice>,
+    portal: Option<PortalWelcome>,
+) -> Element {
+    let copy = &flow.copy;
+    let callout_links = vec![
+        crate::components::CalloutLink {
+            label: "Daybridge Divorce".to_string(),
+            href: format!("https://{}", views::brand::BrandKey::Daybridge.canonical_host()),
+        },
+        crate::components::CalloutLink {
+            label: "Vesta Estate Planning".to_string(),
+            href: format!("https://{}", views::brand::BrandKey::Vesta.canonical_host()),
+        },
+    ];
+    rsx! {
+        crate::page_flow::PageFlow {
+            key: "{copy.callout_title}",
+            chrome: chrome.clone(),
+            copy: crate::page_flow::PageFlowCopy {
+                callout_title: copy.callout_title.clone(),
+                callout_body: copy.callout_body.clone(),
+                callout_links,
+                testimonials_heading: copy.testimonials_heading.clone(),
+                process_heading: copy.process_heading.clone(),
+                process_steps: copy.process_steps.clone(),
+                fees_heading: copy.fees_heading.clone(),
+                fees_body: copy.fees_body.clone(),
+                social_heading: copy.social_heading.clone(),
+                social: chrome.social.clone(),
+            },
+            testimonials: rsx! { crate::components::TestimonialCards { cards: flow.testimonials.clone() } },
+            hero: rsx! {
+                div { class: "wrap",
+                    p { class: "eyebrow", "{copy.hero_eyebrow}" }
+                    h2 { class: "split", "{copy.hero_heading}" }
+                    div { class: "nav-card auth-card",
+                        SignInCardBody {
+                            firm_name,
+                            return_to, csrf, providers, password_enabled, error, notice, portal,
+                            with_contact_line: false,
+                        }
+                    }
+                }
+            },
+            practice: rsx! {},
+            attorneys: rsx! {},
+            closing: rsx! {
+                div { class: "wrap",
+                    p { "Not expecting this? " a { class: "nav-btn nav-btn--secondary", href: "/contact", "{CONTACT_US}" } }
+                }
+            },
+        }
+    }
+}
+
+/// The sign-in card's body: the portal lede, notices, credential doors, and
+/// provider buttons. Shared by the standalone card and the flow's hero band.
+#[component]
+fn SignInCardBody(
+    firm_name: String,
+    return_to: String,
+    csrf: String,
+    providers: Vec<SignInProvider>,
+    password_enabled: bool,
+    error: Option<String>,
+    notice: Option<LoginNotice>,
+    portal: Option<PortalWelcome>,
+    with_contact_line: bool,
+) -> Element {
+    rsx! {
+        if let Some(portal) = portal.as_ref() {
+            h1 { "Portal" }
+            // The firm and the matter, before any provider is
+            // named: the visitor should know whose door this is.
+            if let Some(project_name) = portal.project_name.as_deref() {
+                p { class: "auth-portal-lede",
+                    "This is the " strong { "{firm_name}" } " Portal for "
+                    strong { "{project_name}" } "."
+                }
+            } else {
+                p { class: "auth-portal-lede",
+                    "This is the " strong { "{firm_name}" } " Portal."
+                }
+            }
+            p { "Access is by invitation. Sign in with the email address your {firm_name} contact invited." }
+        } else {
+            h1 { "Sign in" }
+        }
+        if let Some(notice) = notice { p { class: "{notice.class()}", "{notice.message()}" } }
+        if let Some(error) = error { p { class: "nav-alert nav-alert--danger", "{error}" } }
+        if password_enabled {
+            form { class: "auth-form", method: "post", action: "/auth/password", "aria-label": "Sign in with email",
+                input { r#type: "hidden", name: "return_to", value: "{return_to}" }
+                input { r#type: "hidden", name: "csrf_token", value: "{csrf}" }
+                {email_field().render()}
+                {Field::password("Password", "password")
+                    .required()
+                    .autocomplete("current-password")
+                    .label_link("Forgot your password?", "/auth/password/reset")
+                    .render()}
+                button { r#type: "submit", class: "nav-btn nav-btn--primary auth-form__submit", "Sign in" }
+            }
+            if !providers.is_empty() {
+                div { class: "auth-divider", role: "separator", span { "or" } }
+            }
+        }
+        if !providers.is_empty() {
+            div { class: "auth-providers",
+                for provider in providers.iter() {
+                    a { class: "nav-btn nav-btn--secondary nav-btn--oauth", href: "{provider.href}",
+                        {provider_icon(&provider.label)}
+                        span { "{provider.label}" }
+                    }
+                }
+            }
+        }
+        if with_contact_line && portal.is_some() {
+            p { "Not expecting this? " a { class: "nav-btn nav-btn--secondary", href: "/contact", "{CONTACT_US}" } }
+        }
+    }
+}
+
+/// The non-login auth pages — signup, reset, confirm — rendered in the
+/// standalone card as before. AuthPage handles the Login arm itself, so it
+/// never reaches here.
+#[component]
+fn AuthFormPage(page: Page, chrome: PublicChrome, firm_name: String) -> Element {
+    let header = header(&chrome);
+    let footer = footer(&chrome);
+    let _ = &firm_name;
+    rsx! { PublicShell { header, footer,
+        section { class: "auth-page",
             div { class: "nav-card auth-card",
-                match props.page {
-                    Page::Login { return_to, csrf, providers, password_enabled, error, notice, portal } => rsx! {
-                        if let Some(portal) = portal.as_ref() {
-                            h1 { "Portal" }
-                            // The firm and the matter, before any provider is
-                            // named: the visitor should know whose door this is.
-                            if let Some(project_name) = portal.project_name.as_deref() {
-                                p { class: "auth-portal-lede",
-                                    "This is the " strong { "{props.firm_name}" } " Portal for "
-                                    strong { "{project_name}" } "."
-                                }
-                            } else {
-                                p { class: "auth-portal-lede",
-                                    "This is the " strong { "{props.firm_name}" } " Portal."
-                                }
-                            }
-                            p { "Access is by invitation. Sign in with the email address your {props.firm_name} contact invited." }
-                        } else {
-                            h1 { "Sign in" }
-                        }
-                        if let Some(notice) = notice { p { class: "{notice.class()}", "{notice.message()}" } }
-                        if let Some(error) = error { p { class: "nav-alert nav-alert--danger", "{error}" } }
-                        if password_enabled {
-                            form { class: "auth-form", method: "post", action: "/auth/password", "aria-label": "Sign in with email",
-                                input { r#type: "hidden", name: "return_to", value: "{return_to}" }
-                                input { r#type: "hidden", name: "csrf_token", value: "{csrf}" }
-                                {email_field().render()}
-                                {Field::password("Password", "password")
-                                    .required()
-                                    .autocomplete("current-password")
-                                    .label_link("Forgot your password?", "/auth/password/reset")
-                                    .render()}
-                                button { r#type: "submit", class: "nav-btn nav-btn--primary auth-form__submit", "Sign in" }
-                            }
-                            if !providers.is_empty() {
-                                div { class: "auth-divider", role: "separator", span { "or" } }
-                            }
-                        }
-                        if !providers.is_empty() {
-                            div { class: "auth-providers",
-                                for provider in providers.iter() {
-                                    a { class: "nav-btn nav-btn--secondary nav-btn--oauth", href: "{provider.href}",
-                                        {provider_icon(&provider.label)}
-                                        span { "{provider.label}" }
-                                    }
-                                }
-                            }
-                        }
-                        if portal.is_some() {
-                            p { "Not expecting this? " a { class: "nav-btn nav-btn--secondary", href: "/contact", "{CONTACT_US}" } }
-                        }
-                    },
+                match page {
+                    Page::Login { .. } => rsx! {},
                     Page::SignupAge { csrf, blocked } => rsx! {
                         h1 { {crate::public_chrome::marketing_copy("signup.title")} }
                         if blocked {
