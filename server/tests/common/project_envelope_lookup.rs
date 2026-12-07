@@ -68,6 +68,7 @@ impl SignatureProvider for FixtureConnection {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one fixture walks the delivered, voided, and participant outcomes
 async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
     let http = MockServer::start().await;
     let account = Uuid::now_v7();
@@ -178,6 +179,7 @@ async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
 /// Project — a withdrawn document must never read as one still out for
 /// signature.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // the declined and voided refreshes share one fixture
 async fn the_refresh_reports_and_stores_a_declined_then_voided_envelope_with_times_and_reasons() {
     let http = MockServer::start().await;
     let account = Uuid::now_v7();
