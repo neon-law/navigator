@@ -783,6 +783,7 @@ pub static VESTA_BRANDING: Branding = Branding {
         social_image: "/public/brand/vesta.png",
         nav: &[
             NavLink::leaf("Estates", "/services"),
+            NavLink::leaf("Pricing", "/services#prices"),
             NavLink::leaf("Reduced fees", "/ppp"),
         ],
         is_law_firm: true,
@@ -891,6 +892,7 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         logo_href: "/public/brand/daybridge/logo.svg",
         social_image: "/public/brand/daybridge/logo.png",
         nav: &[
+            NavLink::leaf("Pricing", "/services#prices"),
             NavLink::leaf("Reduced fees", "/ppp"),
             NavLink::leaf("Testimonials", "/testimonials"),
         ],

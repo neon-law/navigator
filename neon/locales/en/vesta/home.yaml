@@ -10,6 +10,11 @@ lead: >-
   Together, we put your wishes for property, care, and the people you love
   into an estate plan that reaches beyond your lifetime.
 contact_label: Contact us to learn more
+pricing:
+  service_ids: [plan]
+  starting_at_label: From
+  link_label: See full estate planning pricing
+  note: The basic plan covers one person. Add-ons and trusts are priced separately.
 estate:
   process_link: Explore your estate plan
   plan_label: Your estate plan

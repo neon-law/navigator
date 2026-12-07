@@ -151,6 +151,8 @@ pub struct HomeContent {
     pub lead: String,
     pub contact_href: String,
     pub contact_label: String,
+    #[serde(default)]
+    pub pricing: Option<HomePricing>,
     /// The request brand's voice line, copied from the chrome at render so
     /// each hero dials the number of the brand that served it.
     #[serde(default)]
@@ -193,6 +195,45 @@ pub struct HomeContent {
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct HomePricing {
+    pub period: String,
+    pub offers: Vec<HomePrice>,
+    pub link_label: String,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct HomePrice {
+    pub title: String,
+    pub price: String,
+    pub cadence: Option<String>,
+}
+
+#[component]
+fn HomePricingSummary(pricing: HomePricing) -> Element {
+    rsx! {
+        div { class: "home-pricing",
+            h2 { class: "home-pricing__title", "{pricing.period}" }
+            dl {
+                for offer in &pricing.offers {
+                    div {
+                        dt { "{offer.title}" }
+                        dd {
+                            strong { "{offer.price}" }
+                            if let Some(cadence) = &offer.cadence {
+                                " {cadence}"
+                            }
+                        }
+                    }
+                }
+            }
+            p { "{pricing.note}" }
+            a { href: "/services#prices", "{pricing.link_label}" }
+        }
+    }
 }
 
 impl HomeContent {
@@ -1176,6 +1217,7 @@ mod tests {
                         lead: "Our clients are law firms.".to_string(),
                         contact_href: "mailto:contact@neonlaw.com".to_string(),
                         contact_label: "Contact us".to_string(),
+                        pricing: None,
                         phone: String::new(),
                         lead_heading: String::new(),
                         lead_intro: String::new(),

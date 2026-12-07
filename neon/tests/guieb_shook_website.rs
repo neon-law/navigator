@@ -1,12 +1,14 @@
 //! The public redesign uses the same mounted router as the deployed brand.
 use axum::{body::Body, http::Request};
+use store::application_store::ApplicationStore;
 use tower::ServiceExt;
 
 async fn public_app() -> axum::Router {
-    let state = portal::test_support::app_state(
-        store::application_store::ApplicationStore::uninitialized(),
-    )
-    .await;
+    public_app_with_store(ApplicationStore::uninitialized()).await
+}
+
+async fn public_app_with_store(store: ApplicationStore) -> axum::Router {
+    let state = portal::test_support::app_state(store).await;
     let dioxus = neon::public_dioxus_routers(&state);
     portal::bootstrap(
         state,
@@ -158,4 +160,91 @@ async fn probate_stays_with_guieb_shook_and_vesta_hands_off() {
     );
     let neon = get("www.neonlaw.com", "/probate").await.unwrap();
     assert_eq!(neon.status(), 404);
+}
+
+#[tokio::test]
+async fn practice_homepages_link_to_their_published_fee_schedules() {
+    store::test_support::with_postgres(async {
+        let db = store::postgres::PostgresDb::application().await.unwrap();
+        let app = public_app_with_store(ApplicationStore::from(db.clone()))
+            .await
+            .layer(axum::Extension(db));
+        assert_published_fee_schedules(app).await;
+    })
+    .await;
+}
+
+async fn assert_published_fee_schedules(app: axum::Router) {
+    for (brand, hero, label, headline_prices, schedule_prices) in [
+        (
+            views::brand::BrandKey::Daybridge,
+            "daybridge-title",
+            "See full divorce pricing",
+            &["$500", "$10,000"][..],
+            ["$500", "$10,000"],
+        ),
+        (
+            views::brand::BrandKey::Vesta,
+            "vesta-title",
+            "See full estate planning pricing",
+            &["From $1,111"][..],
+            ["$1,111", "$300"],
+        ),
+    ] {
+        let get = |path| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("host", brand.canonical_host())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let response = get("/").await.unwrap();
+        assert_eq!(response.status(), 200, "{brand:?}");
+        let bytes = axum::body::to_bytes(response.into_body(), 500_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        let (nav, _) = html
+            .split_once("site-header__links")
+            .and_then(|(_, rest)| rest.split_once("</ul>"))
+            .unwrap_or_else(|| panic!("{brand:?}: missing site navigation"));
+        let hero = html
+            .split_once(&format!(r#"aria-labelledby="{hero}""#))
+            .and_then(|(_, rest)| rest.split_once("</section>"))
+            .map(|(hero, _)| hero)
+            .expect("home hero");
+        assert!(hero.contains("2027 prices"), "{brand:?}: {hero}");
+        for price in headline_prices {
+            assert!(
+                hero.contains(price),
+                "{brand:?}: missing headline price {price}"
+            );
+        }
+        for (section, label) in [(nav, "Pricing"), (hero, label)] {
+            let link = section
+                .split_once(r#"href="/services#prices""#)
+                .and_then(|(_, rest)| rest.split_once("</a>"))
+                .map(|(link, _)| link)
+                .expect("fee schedule link");
+            assert!(link.contains(label), "{brand:?}: {link}");
+        }
+
+        let response = get("/services").await.unwrap();
+        assert_eq!(response.status(), 200, "{brand:?}");
+        let bytes = axum::body::to_bytes(response.into_body(), 500_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        let fees = html
+            .split_once(r#"id="prices""#)
+            .and_then(|(_, rest)| rest.split_once("</section>"))
+            .map(|(fees, _)| fees)
+            .expect("fee schedule anchor");
+        for price in schedule_prices {
+            assert!(fees.contains(price), "{brand:?}: missing {price}");
+        }
+    }
 }
