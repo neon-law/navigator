@@ -309,7 +309,7 @@ fn pill(row: &Row) -> Element {
 fn entry_row(row: &Row) -> Element {
     let initials = crate::redesign::initials(&row.attorney);
     rsx! {
-        a { class: "erow", href: "/app/projects/{row.matter_code}/finances",
+        a { class: "erow", href: "/app/projects/{row.matter_code}/billing",
             title: if row.editable { "Edit this entry" } else { "" },
             "data-edit-id": if row.editable { row.id.to_string() } else { String::new() },
             "data-edit-day": "{row.day}",

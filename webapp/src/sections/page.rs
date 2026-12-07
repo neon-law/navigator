@@ -221,7 +221,7 @@ impl MatterTab {
             Self::Tasks => "tasks",
             Self::Communications => "communications",
             Self::Documents => "documents",
-            Self::Billing => "finances",
+            Self::Billing => "billing",
             Self::Participants => "participants",
             Self::Contacts => "contacts",
             Self::Testimonial => "testimonial",
@@ -229,7 +229,7 @@ impl MatterTab {
             Self::Docket => "court-docket",
             Self::Notes => "matter-notes",
             Self::Calendar => "matter-calendar",
-            Self::Fields => "matter-fields",
+            Self::Fields => "answers",
             Self::TimeExpenses => "time-expenses",
             Self::Transactions => "invoice-transactions",
         }
@@ -291,7 +291,9 @@ impl MatterTab {
         segments.next()?;
         let tab = match segments.next() {
             None => Self::Overview,
-            Some("billing") => Self::Billing,
+            // Addresses from before tabs were named for what they show (2026-12-07); the routes redirect them.
+            Some("finances") => Self::Billing,
+            Some("matter-fields") => Self::Fields,
             Some(segment) => Self::ROUTED
                 .into_iter()
                 .find(|tab| tab.segment() == segment)?,
@@ -1532,7 +1534,7 @@ mod tests {
                 "/app/projects/m/timeline",
                 "/app/projects/m/engagement",
                 "/app/projects/m/onboarding",
-                "/app/projects/m/finances",
+                "/app/projects/m/billing",
                 "/app/projects/m/communications",
                 "/app/projects/m/documents",
                 "/app/projects/m/participants",
@@ -1541,7 +1543,7 @@ mod tests {
                 "/app/projects/m/court-docket",
                 "/app/projects/m/matter-notes",
                 "/app/projects/m/matter-calendar",
-                "/app/projects/m/matter-fields",
+                "/app/projects/m/answers",
                 "/app/projects/m/time-expenses",
                 "/app/projects/m/invoice-transactions",
             ];
@@ -1561,7 +1563,7 @@ mod tests {
                     "/app/projects/m",
                     "/app/projects/m/timeline",
                     "/app/projects/m/documents",
-                    "/app/projects/m/finances",
+                    "/app/projects/m/billing",
                     "/app/projects/m/testimonial"
                 ]
             );
@@ -1571,7 +1573,7 @@ mod tests {
                     "/app/projects/m",
                     "/app/projects/m/timeline",
                     "/app/projects/m/documents",
-                    "/app/projects/m/finances"
+                    "/app/projects/m/billing"
                 ]
             );
         }
@@ -1588,7 +1590,7 @@ mod tests {
         fn a_page_shadowed_by_a_built_in_route_is_left_out_of_the_strip() {
             use super::super::matter_tabs;
             let mut pages = pages();
-            pages[1].slug = "finances".into();
+            pages[1].slug = "billing".into();
             let hrefs: Vec<String> = matter_tabs("m", &pages, store::access::MatterViewer::Lawyer)
                 .into_iter()
                 .map(|tab| tab.href)
@@ -1596,7 +1598,7 @@ mod tests {
             assert_eq!(
                 hrefs
                     .iter()
-                    .filter(|href| href.as_str() == "/app/projects/m/finances")
+                    .filter(|href| href.as_str() == "/app/projects/m/billing")
                     .count(),
                 1,
                 "only the built-in Billing tab: {hrefs:?}"

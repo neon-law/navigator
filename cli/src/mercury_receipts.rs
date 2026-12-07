@@ -15,6 +15,7 @@ const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
 const PAGE_SIZE: usize = 100;
 
 #[derive(clap::Subcommand)]
+#[allow(clippy::large_enum_variant)] // Parsed once per process; boxing buys nothing.
 pub enum Command {
     /// Review Mercury card charges with missing required receipt evidence.
     Receipts {

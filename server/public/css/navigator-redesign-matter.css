@@ -118,3 +118,6 @@
 .portal-detail section.card .facts { padding: 0; }
 .portal-detail section.card > p:first-of-type.nav-muted { margin-top: -6px; font-size: 12.5px; }
 .portal-detail .two .portal-agreements { border: 0; border-radius: 0; margin: 0 -16px -16px; }
+/* A receipt in Costs waiting for its expense: what it is on the left, "Record expense" on the right. */
+.matter-pending-receipts .pending-receipt {display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 6px 0; }
+.matter-pending-receipts .pending-receipt + .pending-receipt {border-top: 1px solid var(--rule); }

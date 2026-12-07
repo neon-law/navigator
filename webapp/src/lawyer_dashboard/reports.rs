@@ -269,7 +269,7 @@ async fn load(
         };
         let row = FinRow {
             label: project.name.clone(),
-            href: Some(format!("/app/projects/{}/finances", project.code)),
+            href: Some(format!("/app/projects/{}/billing", project.code)),
             billable_minutes: f.billable_minutes,
             other_minutes: f.other_minutes,
             worked: f.worked_cents,
@@ -739,7 +739,7 @@ mod tests {
     fn the_figures_are_financial() {
         let row = FinRow {
             label: "Cruller v. Prine".into(),
-            href: Some("/app/projects/sample-litigation/finances".into()),
+            href: Some("/app/projects/sample-litigation/billing".into()),
             billable_minutes: 180,
             worked: 60_000,
             billed: 30_000,
@@ -770,7 +770,7 @@ mod tests {
             &measures.matters,
             &measures.firm,
         ));
-        assert!(html.contains(r#"href="/app/projects/sample-litigation/finances""#));
+        assert!(html.contains(r#"href="/app/projects/sample-litigation/billing""#));
         assert!(html.contains("r num bad"), "{html}");
         assert!(!html.contains("Deadlines"));
     }

@@ -410,8 +410,8 @@ mod tests {
     #[test]
     fn an_expense_returns_to_its_matter_or_to_expenses() {
         assert_eq!(
-            expense_return(Some("/app/projects/sample-litigation/finances")),
-            "/app/projects/sample-litigation/finances"
+            expense_return(Some("/app/projects/sample-litigation/billing")),
+            "/app/projects/sample-litigation/billing"
         );
         assert_eq!(
             expense_return(Some("https://evil.example/")),

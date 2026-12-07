@@ -2,6 +2,19 @@
 // Every form is a plain POST, so time still saves without this script; it adds the drawers and shortcuts.
 (() => {
   "use strict";
+  // A form that ends something for the lawyer (deleting an expense) asks once; its own words are the question.
+  // A button with a busy label (sending an invoice to Stripe) shows it and takes no second click while it works.
+  document.addEventListener("submit", (event) => {
+    const form = event.target instanceof HTMLFormElement ? event.target : undefined;
+    const ask = form?.dataset.confirm;
+    if (ask && !window.confirm(ask)) event.preventDefault();
+    if (event.defaultPrevented || !form) return;
+    const button = form.querySelector("button[data-busy-label]");
+    if (!button) return;
+    button.textContent = button.dataset.busyLabel;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  });
   const app = document.querySelector(".billing-app");
   if (!app) return;
   const $ = (sel, root = document) => root.querySelector(sel);

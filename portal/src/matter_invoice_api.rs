@@ -3,8 +3,8 @@
 //! it uncollectible with a reason, record a payment, and record money
 //! collected outside Stripe.
 //!
-//! A draft collects into the matter's trust account (ENG-1343) unless the
-//! matter's responsible lawyer approves the Firm's Operating account for it
+//! A draft collects into the matter's trust account (ENG-1343) unless a
+//! firm lawyer on the matter approves the Firm's Operating account for it
 //! with a reason; an advance (a retainer or deposit) always collects into
 //! trust. The destination is frozen with the draft and every later step uses
 //! it. Nothing reaches the client until `send`.
@@ -176,10 +176,9 @@ pub(crate) enum Terms {
     Net30,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Account {
-    #[default]
     Trust,
     Operating,
 }
@@ -208,8 +207,10 @@ pub(crate) struct DraftInput {
     /// A retainer or deposit: unearned money, which collects into trust.
     #[serde(default)]
     advance: bool,
+    /// Where the payment lands. Unset, an invoice of earned work collects into Operating and an advance
+    /// into trust.
     #[serde(default)]
-    account: Account,
+    account: Option<Account>,
     #[serde(default)]
     operating_reason: Option<String>,
 }
@@ -365,8 +366,8 @@ pub(crate) async fn create(
     Path(project): Path<Uuid>,
     Json(input): Json<DraftInput>,
 ) -> Result<Response, ApiError> {
-    let (actor, responsible) = authorize(&state, &session, project).await?;
-    let result = draft(&state, kms.as_ref(), project, actor, responsible, &input).await;
+    let (actor, _) = authorize(&state, &session, project).await?;
+    let result = draft(&state, kms.as_ref(), project, actor, &input).await;
     Ok(reply(result, true, "create_invoice", project))
 }
 
@@ -390,7 +391,6 @@ fn destination(
     existing: Option<&MatterInvoice>,
     input: &DraftInput,
     route: Option<store::firm_secrets::TrustRoute>,
-    responsible: bool,
 ) -> Result<
     (
         Option<store::firm_secrets::TrustRoute>,
@@ -398,11 +398,23 @@ fn destination(
     ),
     InvoiceError,
 > {
-    let operating = existing.map_or(input.account == Account::Operating, |invoice| {
+    // Billed work is earned when invoiced, so it belongs to the firm: Operating unless it is an advance.
+    let account = input.account.unwrap_or(if input.advance {
+        Account::Trust
+    } else {
+        Account::Operating
+    });
+    let operating = existing.map_or(account == Account::Operating, |invoice| {
         invoice.destination.as_deref() == Some("operating")
     });
     let request = operating.then(|| OperatingRequest {
-        reason: input.operating_reason.clone().unwrap_or_default(),
+        reason: input
+            .operating_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or(invoice_destinations::EARNED_WORK)
+            .to_owned(),
     });
     let route = match (existing, operating) {
         (Some(_), true) => None,
@@ -412,9 +424,7 @@ fn destination(
                 "an Operating reason goes with --account operating",
             ))
         }
-        (None, _) => {
-            invoice_destinations::choose(route, request.as_ref(), responsible, input.advance)?
-        }
+        (None, _) => invoice_destinations::choose(route, request.as_ref(), input.advance)?,
     };
     Ok((route, request))
 }
@@ -509,7 +519,6 @@ async fn draft(
     kms: &dyn cloud::RuntimeKms,
     project_id: Uuid,
     actor: Uuid,
-    responsible: bool,
     input: &DraftInput,
 ) -> Result<Draft, InvoiceError> {
     let (mut line_items, mut total) = compose(input)?;
@@ -528,7 +537,7 @@ async fn draft(
         .await
         .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
     let existing = matter_invoices::by_request(project_id, input.request_id).await?;
-    let (route, request) = destination(existing.as_ref(), input, route, responsible)?;
+    let (route, request) = destination(existing.as_ref(), input, route)?;
     let kind = route.as_ref().map_or(
         store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
         store::firm_secrets::TrustRoute::credential_kind,
@@ -682,19 +691,40 @@ pub(crate) async fn send_invoice(
 ) -> Result<MatterInvoice, InvoiceError> {
     let (invoice, stripe_id) = stripe_invoice(project, id).await?;
     let replacement = matter_invoices::require_replacement_review(id).await?;
-    if invoice.status != Status::Draft {
+    // A draft sends. So does a Navigator-composed invoice that Stripe finalized but the client was never sent: an
+    // earlier attempt that stopped between the two steps, or one finalized in Stripe. Retrying is safe.
+    let unfinished =
+        invoice.status == Status::Sent && !invoice.client_visible && invoice.destination.is_some();
+    if invoice.status != Status::Draft && !unfinished {
         return Ok(invoice);
     }
     matter_invoices::require_current_credit(project, id).await?;
     let mut key = None;
     let stripe = client_for(store, kms, &mut key, project, &invoice).await?;
-    let sent = stripe
-        .finalize_and_send(
-            invoice.id,
-            &stripe_id,
-            replacement.then_some(invoice.amount_cents),
-        )
-        .await?;
+    let current = stripe
+        .invoice_if_exists(&stripe_id)
+        .await?
+        .ok_or(InvoiceError::Invalid(
+            "Stripe no longer has this draft; refresh it from Stripe",
+        ))?;
+    let sent =
+        match current.status.as_str() {
+            "draft" => {
+                stripe
+                    .finalize_and_send(
+                        invoice.id,
+                        &stripe_id,
+                        replacement.then_some(invoice.amount_cents),
+                    )
+                    .await?
+            }
+            "open" if current.total == invoice.amount_cents => {
+                stripe.send_finalized(invoice.id, &stripe_id).await?
+            }
+            _ => return Err(InvoiceError::Invalid(
+                "Stripe shows this invoice as already settled or closed; refresh it from Stripe",
+            )),
+        };
     Ok(matter_invoices::confirm_stripe_send(project, id, sent.total != 0).await?)
 }
 
@@ -751,6 +781,21 @@ pub(crate) async fn close(
                 "voiding or marking an invoice uncollectible needs a reason",
             ));
         }
+        // Navigator may be behind Stripe (finalized or sent there): read Stripe before refusing.
+        let invoice = if invoice.source == Source::Stripe && invoice.status == Status::Draft {
+            crate::stripe_invoice_webhook::refresh(
+                &state.application_store,
+                kms.as_ref(),
+                &invoice,
+            )
+            .await
+            .map_err(|_| InvoiceError::Invalid("the invoice could not be read from Stripe"))?;
+            matter_invoices::find(project, id)
+                .await?
+                .ok_or(MatterInvoiceError::NotFound)?
+        } else {
+            invoice
+        };
         if invoice.source == Source::Stripe && invoice.status != status {
             if invoice.status != Status::Sent {
                 return Err(InvoiceError::Invalid(
@@ -775,6 +820,56 @@ pub(crate) async fn close(
     }
     .await;
     Ok(reply(result, false, "close_invoice", project))
+}
+
+/// `POST .../invoices/{invoice}/delete-draft` — delete a Stripe draft that was never sent.
+pub(crate) async fn delete_draft(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let (actor, _) = authorize(&state, &session, project).await?;
+    let result =
+        delete_stripe_draft(&state.application_store, kms.as_ref(), project, id, actor).await;
+    Ok(reply(result, false, "delete_invoice_draft", project))
+}
+
+/// Delete a never-sent Stripe draft (Waleed, 2026-12-07): in Stripe first, then the matter invoice is voided with
+/// the reason and its time and expenses return to unbilled. A draft Stripe already deleted closes the same way; one
+/// Stripe has finalized is refused, to be voided instead.
+pub(crate) async fn delete_stripe_draft(
+    store: &store::application_store::ApplicationStore,
+    kms: &dyn cloud::RuntimeKms,
+    project: Uuid,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<MatterInvoice, InvoiceError> {
+    let (invoice, stripe_id) = stripe_invoice(project, id).await?;
+    if invoice.status == Status::Void {
+        return Ok(invoice);
+    }
+    if invoice.status != Status::Draft {
+        return Err(InvoiceError::Invalid(
+            "only a draft that was never sent can be deleted; void a sent invoice instead",
+        ));
+    }
+    let mut key = None;
+    let stripe = client_for(store, kms, &mut key, project, &invoice).await?;
+    match stripe.invoice_if_exists(&stripe_id).await? {
+        None => {}
+        Some(current) if current.status == "draft" => stripe.delete_draft(&stripe_id).await?,
+        Some(_) => return Err(InvoiceError::Invalid(
+            "Stripe has already finalized this invoice; refresh it from Stripe and void it instead",
+        )),
+    }
+    Ok(matter_invoices::release_deleted_draft(
+        project,
+        id,
+        Some(actor),
+        "Draft deleted before it was sent",
+    )
+    .await?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1198,45 +1293,56 @@ mod tests {
 
     #[test]
     fn destination_keeps_a_frozen_account_and_refuses_a_mismatched_reason() {
-        let trust = base_input(serde_json::json!({}));
+        let trust = base_input(serde_json::json!({"account": "trust"}));
         let operating = base_input(serde_json::json!({
             "account": "operating",
             "operating_reason": "Earned fees for finished work"
         }));
-        let with_reason = base_input(serde_json::json!({"operating_reason": "not operating"}));
-        assert!(destination(None, &with_reason, Some(route()), true).is_err());
-        let (chosen, request) = destination(None, &trust, Some(route()), false).unwrap();
+        let with_reason = base_input(
+            serde_json::json!({"account": "trust", "operating_reason": "not operating"}),
+        );
+        assert!(destination(None, &with_reason, Some(route())).is_err());
+        // Invoiced work is earned: unset, it collects into Operating even when a trust route exists.
+        let (chosen, request) =
+            destination(None, &base_input(serde_json::json!({})), Some(route())).unwrap();
+        assert!(chosen.is_none());
+        assert_eq!(request.unwrap().reason, invoice_destinations::EARNED_WORK);
+        // An advance is unearned, so unset it collects into trust.
+        let (chosen, request) = destination(
+            None,
+            &base_input(serde_json::json!({"advance": true})),
+            Some(route()),
+        )
+        .unwrap();
         assert!(chosen.is_some());
         assert!(request.is_none());
-        assert!(destination(None, &trust, None, true).is_err());
-        let (chosen, request) = destination(None, &operating, None, true).unwrap();
+        let (chosen, request) = destination(None, &trust, Some(route())).unwrap();
+        assert!(chosen.is_some());
+        assert!(request.is_none());
+        assert!(destination(None, &trust, None).is_err());
+        // Any firm lawyer on the matter may approve Operating; the approval records who.
+        let (chosen, request) = destination(None, &operating, None).unwrap();
         assert!(chosen.is_none());
         assert!(request.is_some());
-        assert!(matches!(
-            destination(None, &operating, None, false),
-            Err(InvoiceError::Destination(
-                DestinationError::NotResponsibleLawyer
-            ))
-        ));
         let advance = base_input(serde_json::json!({
             "account": "operating",
             "advance": true,
             "operating_reason": "Retainer"
         }));
         assert!(matches!(
-            destination(None, &advance, Some(route()), true),
+            destination(None, &advance, Some(route())),
             Err(InvoiceError::Destination(DestinationError::NotEligible))
         ));
         let existing = sample_invoice("operating");
-        let (chosen, _) = destination(Some(&existing), &operating, Some(route()), false).unwrap();
+        let (chosen, _) = destination(Some(&existing), &operating, Some(route())).unwrap();
         assert!(chosen.is_none());
         let existing = sample_invoice("trust");
-        assert!(destination(Some(&existing), &trust, Some(route()), false)
+        assert!(destination(Some(&existing), &trust, Some(route()))
             .unwrap()
             .0
             .is_some());
         assert!(matches!(
-            destination(Some(&existing), &trust, None, true),
+            destination(Some(&existing), &trust, None),
             Err(InvoiceError::Destination(
                 DestinationError::TrustRouteMissing
             ))
@@ -1983,7 +2089,6 @@ mod tests {
                 app.runtime_kms.as_ref(),
                 project,
                 lawyer_id,
-                true,
                 &base_input(serde_json::json!({"lines": []})),
             )
             .await

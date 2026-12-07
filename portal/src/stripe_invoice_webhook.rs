@@ -41,6 +41,7 @@ fn matching_invoice<'a>(
         | "invoice.payment_failed"
         | "invoice.payment_succeeded"
         | "invoice.voided"
+        | "invoice.deleted"
         | "invoice.marked_uncollectible" => Some(id),
         _ => None,
     };
@@ -169,6 +170,9 @@ pub(crate) async fn webhook(
     }
 }
 
+/// The reason a draft deleted in Stripe is closed with.
+pub(crate) const DELETED_IN_STRIPE: &str = "Draft deleted in Stripe; never sent";
+
 pub(crate) async fn refresh(
     store: &store::application_store::ApplicationStore,
     kms: &dyn cloud::RuntimeKms,
@@ -182,13 +186,19 @@ pub(crate) async fn refresh(
     let stripe =
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
-    let snapshot = match stripe.invoice_snapshot(id).await {
-        // Stripe deletes only drafts; the work goes back to unbilled.
-        Err(billing::BillingError::Missing) if invoice.status == Status::Draft => {
-            matter_invoices::void_deleted_stripe_draft(invoice).await?;
+    let Some(snapshot) = stripe.invoice_if_exists(id).await? else {
+        // Stripe deletes only drafts: a draft deleted there is closed here and its work is billable again.
+        if invoice.status == Status::Draft {
+            matter_invoices::release_deleted_draft(
+                invoice.project_id,
+                invoice.id,
+                None,
+                DELETED_IN_STRIPE,
+            )
+            .await?;
             return Ok(());
         }
-        snapshot => snapshot?,
+        anyhow::bail!("Stripe no longer has invoice {id}");
     };
     // Look up delivery on the frozen account for both notification and recovery.
     let delivery = match &invoice.stripe_account_id {
@@ -235,11 +245,8 @@ pub(crate) async fn apply_snapshot(
     let publish = confirmed_sent && can_publish(invoice, snapshot);
     let status = match snapshot.status.as_str() {
         "draft" => return Ok(()),
-        "open"
-            if invoice.status == Status::Draft && snapshot.amount_paid == 0 && !confirmed_sent =>
-        {
-            return Ok(());
-        }
+        // Finalized in Stripe is sent from the client's side: it is payable at its link and Stripe may have
+        // emailed it. The client's portal shows it only once delivery is confirmed (`publish`).
         "open" => Status::Sent,
         "paid" => Status::Paid,
         "void" => Status::Void,
@@ -295,10 +302,10 @@ pub(crate) async fn apply_snapshot(
     Ok(())
 }
 
-pub(crate) struct NightlySource(pub AppState);
+pub(crate) struct ReconcileSource(pub AppState);
 
 #[async_trait::async_trait]
-impl workflows::dbos_engine::invoice_reconciliation::Source for NightlySource {
+impl workflows::dbos_engine::invoice_reconciliation::Source for ReconcileSource {
     async fn invoices(
         &self,
     ) -> Result<
@@ -408,6 +415,7 @@ mod tests {
             "invoice.finalized",
             "invoice.paid",
             "invoice.voided",
+            "invoice.deleted",
             "invoice.marked_uncollectible",
             "invoice.payment_failed",
             "invoice.payment_succeeded",
@@ -752,7 +760,8 @@ mod tests {
 
             for (external_id, provider, confirmed, paid, expect) in [
                 ("in_draft", "draft", false, 0, Status::Draft),
-                ("in_openhold", "open", false, 0, Status::Draft),
+                // Open in Stripe is sent, whatever the delivery evidence; publishing waits on confirmed delivery.
+                ("in_openhold", "open", false, 0, Status::Sent),
                 ("in_opensent", "open", true, 0, Status::Sent),
                 ("in_void", "void", false, 0, Status::Void),
                 (
@@ -825,7 +834,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(stored.status, Status::Draft);
+            assert_eq!(stored.status, Status::Sent);
             assert!(!stored.visible_to_client());
 
             // Apply a newer payment snapshot first, then replay older send evidence.
@@ -1098,7 +1107,7 @@ mod tests {
             );
 
             use workflows::dbos_engine::invoice_reconciliation::Source as InvoiceSource;
-            let source = NightlySource(state);
+            let source = ReconcileSource(state);
             let queued = InvoiceSource::invoices(&source).await.unwrap();
             assert!(queued.contains(&(project.id, invoice.id)));
             assert!(!InvoiceSource::refresh(&source, project.id, uuid::Uuid::now_v7()).await);

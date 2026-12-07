@@ -176,7 +176,7 @@ pub(crate) const FIXED_TABS: [&str; 9] = [
     "matter-timeline",
     "deadlines",
     "tasks",
-    "finances",
+    "billing",
     "communications",
     "documents",
     "contacts",
@@ -253,7 +253,7 @@ pub(crate) fn matter_strip(
 /// under Communications.
 fn covering_key(key: &str) -> &str {
     match key {
-        "time-expenses" | "invoice-transactions" | "billing" => "finances",
+        "time-expenses" | "invoice-transactions" => "billing",
         "matter-notes" | "inbox" => "communications",
         other => other,
     }
@@ -1351,7 +1351,7 @@ mod tests {
             |_| 0,
         ));
         assert!(
-            html.contains(r#"class="on" href="/app/projects/m/finances""#),
+            html.contains(r#"class="on" href="/app/projects/m/billing""#),
             "{html}"
         );
         let html = dioxus_ssr::render_element(tab_strip(

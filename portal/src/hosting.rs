@@ -1023,11 +1023,11 @@ async fn dbos_schedules(
                 base_url: rt.state.canonical_host.host().map(str::to_owned),
             }) as Arc<dyn dbos_engine::project_calendar::Source>
         }),
-        stripe_invoice_reconciliation: (lookup(dbos_engine::invoice_reconciliation::ENABLED_ENV)
-            .as_deref()
-            == Some("true"))
+        stripe_invoice_reconciliation: dbos_engine::invoice_reconciliation::enabled(
+            lookup(dbos_engine::invoice_reconciliation::ENABLED_ENV).as_deref(),
+        )
         .then(|| {
-            Arc::new(crate::stripe_invoice_webhook::NightlySource(
+            Arc::new(crate::stripe_invoice_webhook::ReconcileSource(
                 rt.state.clone(),
             )) as Arc<dyn dbos_engine::invoice_reconciliation::Source>
         }),

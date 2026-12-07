@@ -1188,7 +1188,8 @@ async fn pending_drafts_carry_replacements_credits_and_the_firm_rollup() {
 }
 
 #[tokio::test]
-async fn a_draft_deleted_in_stripe_is_voided_and_releases_its_work() {
+#[allow(clippy::large_futures, clippy::too_many_lines)]
+async fn a_deleted_draft_returns_its_work_to_unbilled_and_a_sent_invoice_keeps_it() {
     use crate::postgres::fixtures::{connect, fresh_schema};
     let Some((options, database)) = fresh_schema().await else {
         return;
@@ -1196,98 +1197,180 @@ async fn a_draft_deleted_in_stripe_is_voided_and_releases_its_work() {
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
-    let draft = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency,created_by)
-         VALUES ($1,$2,'stripe','in_SyntheticDeleted','Synthetic draft','draft',2700,'USD',$3)",
-    )
-    .bind(draft)
-    .bind(project)
-    .bind(matter.lawyer)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    let mut tx = pg.pool().begin().await.unwrap();
-    sqlx::query(
-        "SELECT set_config('navigator.time_entry_actor', $1, true),
-                set_config('navigator.time_entry_event_kind', 'created', true),
-                set_config('navigator.project_cost_actor', $1, true),
-                set_config('navigator.project_cost_event_kind', 'created', true)",
-    )
-    .bind(matter.lawyer.to_string())
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    let entry: Uuid = sqlx::query_scalar(
-        "INSERT INTO time_entry (id,project_id,attorney_id,performed_on,minutes,description,billable,
-          rate_cents_per_hour,source,billing_status,matter_invoice_id,inserted_at,updated_at)
-         VALUES (gen_random_uuid(),$1,$2,current_date,30,'Synthetic work',true,30000,'manual',
-                 'invoiced',$3,now(),now()) RETURNING id",
-    )
-    .bind(project)
-    .bind(matter.lawyer)
-    .bind(draft)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let receipt: Uuid = sqlx::query_scalar(
-        "INSERT INTO asset (storage_key,content_type,byte_size,sha256_hex,project_id,kind)
-         VALUES ($1,'application/pdf',100,repeat('a',64),$2,'receipt') RETURNING id",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(project)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let cost: Uuid = sqlx::query_scalar(
-        "INSERT INTO project_costs (id,project_id,occurred_on,payee,description,amount_cents,currency,
-          amount_status,billing_status,matter_invoice_id,receipt_document_id,source_reference,
-          idempotency_payload,idempotency_key,inserted_at,updated_at)
-         VALUES (gen_random_uuid(),$1,current_date,'Synthetic vendor','Synthetic fee',1200,'USD',
-                 'confirmed','invoiced',$2,$3,$4,'{}'::jsonb,'synthetic-fee',now(),now()) RETURNING id",
-    )
-    .bind(project)
-    .bind(draft)
-    .bind(receipt)
-    .bind(format!("mercury::{}", Uuid::new_v4()))
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    crate::postgres::accounting::with_test_db(pg.clone(), async move {
-        let invoice = find(project, draft).await.unwrap().unwrap();
-        for _ in 0..2 {
-            void_deleted_stripe_draft(&invoice).await.unwrap();
-        }
-        let voided = find(project, draft).await.unwrap().unwrap();
-        assert_eq!(voided.status, Status::Void);
-        assert_eq!(
-            voided.status_reason.as_deref(),
-            Some("Deleted in Stripe before it was sent")
-        );
-        for (table, read) in [
-            ("time_entry", "SELECT billing_status, matter_invoice_id FROM time_entry WHERE id=$1"),
-            ("project_costs", "SELECT billing_status, matter_invoice_id FROM project_costs WHERE id=$1"),
-        ] {
-            let id = if table == "time_entry" { entry } else { cost };
-            let (status, linked): (String, Option<Uuid>) = sqlx::query_as(read)
+    let invoice = |status: &'static str, external: &'static str| {
+        let pg = pg.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, status, amount_cents,
+                   currency, created_by)
+                 VALUES ($1, $2, 'stripe', $3, 'Synthetic draft', $4, 2700, 'USD', $5)",
+            )
             .bind(id)
+            .bind(project)
+            .bind(external)
+            .bind(status)
+            .bind(matter.lawyer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let draft = invoice("draft", "in_SyntheticDraft").await;
+    let sent = invoice("sent", "in_SyntheticSent").await;
+    // One hour of time and one expense drafted onto each invoice.
+    let mut work = Vec::new();
+    for on in [draft, sent] {
+        let entry = Uuid::new_v4();
+        let mut created = pg.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('navigator.time_entry_actor',$1,true),
+                    set_config('navigator.time_entry_event_kind','created',true)",
+        )
+        .bind(matter.lawyer.to_string())
+        .execute(&mut *created)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO time_entry (id,project_id,attorney_id,performed_on,minutes,description,billable,
+               rate_cents_per_hour,source,billing_status,matter_invoice_id,inserted_at,updated_at)
+             VALUES ($1,$2,$3,current_date,60,'Drafted work',true,1500,'manual','invoiced',$4,now(),now())",
+        )
+        .bind(entry)
+        .bind(project)
+        .bind(matter.lawyer)
+        .bind(on)
+        .execute(&mut *created)
+        .await
+        .unwrap();
+        created.commit().await.unwrap();
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('navigator.project_cost_actor',$1,true),
+                    set_config('navigator.project_cost_event_kind','created',true)",
+        )
+        .bind(matter.lawyer.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let receipt: Uuid = sqlx::query_scalar(
+            "INSERT INTO asset (storage_key,content_type,byte_size,sha256_hex,project_id,kind)
+             VALUES ($1,'application/pdf',100,repeat('a',64),$2,'receipt') RETURNING id",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let cost: Uuid = sqlx::query_scalar(
+            "INSERT INTO project_costs (id,project_id,occurred_on,payee,description,amount_cents,currency,
+               amount_status,billing_status,matter_invoice_id,receipt_document_id,source_reference,
+               idempotency_payload,idempotency_key,inserted_at,updated_at)
+             VALUES (gen_random_uuid(),$1,current_date,'Synthetic vendor','Copies',1200,'USD','confirmed','invoiced',
+                     $2,$3,$4,'{}'::jsonb,$4,now(),now()) RETURNING id",
+        )
+        .bind(project)
+        .bind(on)
+        .bind(receipt)
+        .bind(format!("receipt::{receipt}"))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        work.push((entry, cost));
+    }
+    let status = |entry: Uuid, cost: Uuid| {
+        let pg = pg.clone();
+        async move {
+            let time: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT billing_status, matter_invoice_id FROM time_entry WHERE id=$1",
+            )
+            .bind(entry)
             .fetch_one(pg.pool())
             .await
             .unwrap();
-            assert_eq!((status.as_str(), linked), ("unbilled", None), "{table}");
+            let expense: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT billing_status, matter_invoice_id FROM project_costs WHERE id=$1",
+            )
+            .bind(cost)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            (time, expense)
         }
-        let audited: i64 = sqlx::query_scalar(
-            "SELECT (SELECT count(*) FROM time_entry_events WHERE time_entry_id=$1 AND event_kind='unreserved')
-                  + (SELECT count(*) FROM project_cost_events WHERE project_cost_id=$2 AND event_kind='unreserved')",
-        )
-        .bind(entry)
-        .bind(cost)
-        .fetch_one(pg.pool())
-        .await
-        .unwrap();
-        assert_eq!(audited, 2, "one release each, attributed and never repeated");
+    };
+    let lawyer = matter.lawyer;
+    let after = crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        // A sent invoice is never deleted, and its work stays invoiced.
+        assert!(matches!(
+            release_deleted_draft(project, sent, Some(lawyer), "Never sent").await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            release_deleted_draft(project, draft, Some(lawyer), " ").await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        // With no lawyer named (deleted in Stripe), the drafting lawyer is recorded.
+        let closed =
+            release_deleted_draft(project, draft, None, "Draft deleted in Stripe; never sent")
+                .await
+                .unwrap();
+        // Closing it again changes nothing.
+        let again = release_deleted_draft(project, draft, Some(lawyer), "Again")
+            .await
+            .unwrap();
+        (closed, again)
     })
     .await;
+    let (closed, again) = after;
+    assert_eq!(closed.status, Status::Void);
+    assert_eq!(
+        closed.status_reason.as_deref(),
+        Some("Draft deleted in Stripe; never sent")
+    );
+    assert!(!closed.client_visible);
+    assert_eq!(again.status_reason, closed.status_reason);
+    let (draft_work, sent_work) = (work[0], work[1]);
+    assert_eq!(
+        status(draft_work.0, draft_work.1).await,
+        (
+            ("unbilled".to_string(), None),
+            ("unbilled".to_string(), None)
+        )
+    );
+    assert_eq!(
+        status(sent_work.0, sent_work.1).await,
+        (
+            ("invoiced".to_string(), Some(sent)),
+            ("invoiced".to_string(), Some(sent))
+        )
+    );
+    let released: (Uuid, Uuid) = sqlx::query_as(
+        "SELECT t.actor_person_id, c.actor_person_id FROM time_entry_events t, project_cost_events c
+         WHERE t.time_entry_id=$1 AND t.event_kind='released' AND c.project_cost_id=$2 AND c.event_kind='released'",
+    )
+    .bind(draft_work.0)
+    .bind(draft_work.1)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(released, (lawyer, lawyer));
+    // Only a release moves invoiced work back, and it changes nothing else.
+    let mut tx = pg.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT set_config('navigator.time_entry_actor',$1,true),
+                set_config('navigator.time_entry_event_kind','released',true)",
+    )
+    .bind(lawyer.to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert!(sqlx::query(
+        "UPDATE time_entry SET billing_status='unbilled', matter_invoice_id=NULL, minutes=5 WHERE id=$1"
+    )
+    .bind(sent_work.0)
+    .execute(&mut *tx)
+    .await
+    .is_err());
 }

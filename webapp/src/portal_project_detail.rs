@@ -129,7 +129,7 @@ pub(crate) async fn invoice_views(
                     if let Some(number) = (lookup.0)(invoice).await {
                         view.pdf = InvoicePdfView::Ready {
                             number,
-                            href: format!("/app/projects/{code}/finances/invoices/{id}/pdf"),
+                            href: format!("/app/projects/{code}/billing/invoices/{id}/pdf"),
                         };
                     }
                 }
@@ -1538,7 +1538,7 @@ mod render_tests {
 
     #[test]
     fn client_invoice_pdfs_link_only_when_available_and_precede_cost_receipts() {
-        let href = "/app/projects/synthetic/finances/invoices/issued/pdf";
+        let href = "/app/projects/synthetic/billing/invoices/issued/pdf";
         let html = render_page(ProjectDetailView {
             selected_tab: MatterTab::Billing,
             invoices: vec![

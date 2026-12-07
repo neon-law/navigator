@@ -1445,12 +1445,12 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
         "the Multiple drawer totals 1h 15m as 1.3 h: {seen}"
     );
     c.goto(&format!(
-        "{}/app/projects/sample-litigation/finances",
+        "{}/app/projects/sample-litigation/billing",
         base_url()
     ))
     .await
     .unwrap();
-    wait_url_ends(&c, "/app/projects/sample-litigation/finances").await;
+    wait_url_ends(&c, "/app/projects/sample-litigation/billing").await;
     assert!(c
         .find(Locator::Css("#shell .sidebar nav a[href='/app/portal']"))
         .await
@@ -1677,7 +1677,7 @@ async fn the_finances_tab_opens_and_preserves_existing_billing_links() {
     };
     login_as_lawyer(&c).await;
     let url = format!(
-        "{}/app/projects/{}/finances",
+        "{}/app/projects/{}/billing",
         base_url(),
         store::seed::SAMPLE_LITIGATION_CODE
     );
@@ -1806,7 +1806,7 @@ async fn client_finances_downloads_only_its_shared_issued_invoice_pdf() {
     attach(foreign.clone()).await;
 
     login_as_client(&browser).await;
-    let finances = |code: &str| format!("/app/projects/{code}/finances");
+    let finances = |code: &str| format!("/app/projects/{code}/billing");
     let download = |code: &str, invoice: &MatterInvoice| {
         format!("{}/invoices/{}/pdf", finances(code), invoice.id)
     };

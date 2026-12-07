@@ -1266,7 +1266,7 @@ async fn check_two_brand_portal() {
         scraper::Selector::parse(r#"[role="region"][aria-label="Profitability by matter"]"#)
             .unwrap();
     let matter_links = scraper::Selector::parse("tbody a[href]").unwrap();
-    let finances_path = format!("/app/projects/{}/finances", sibling.code);
+    let finances_path = format!("/app/projects/{}/billing", sibling.code);
     for (firm, has_billing_activity) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)]
     {
         let response = request(

@@ -100,6 +100,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "matter-notes",
     "matter-calendar",
     "matter-fields",
+    "answers",
     "time-expenses",
     "invoice-transactions",
     "view-as-client",

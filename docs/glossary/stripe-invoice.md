@@ -31,5 +31,6 @@ with `navigator site firm secret set --kind webhook`. A draft deleted in Stripe 
 Navigator, and its Time Entries and Project Costs return to unbilled. A lawyer can also use **Refresh from Stripe** in
 Finances to recover a missed delivery.
 
-Enable the nightly missed-event check with `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=true`. It checks
-provider-bound open invoices and recently updated invoices.
+An hourly missed-event check reads every provider-bound open invoice and every recently updated one from Stripe, as
+Refresh from Stripe does, so a payment, a send or a draft deleted in Stripe shows within the hour. It runs unless
+`NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=false`.

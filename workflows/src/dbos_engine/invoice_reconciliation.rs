@@ -1,8 +1,9 @@
-//! Nightly recovery for missed Stripe invoice events.
+//! Hourly recovery for missed Stripe invoice events: a payment, a send or a deleted draft that reached Stripe but
+//! not Navigator shows within the hour (Waleed, 2026-12-07: a paid invoice stayed "sent" until refreshed by hand).
 
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use dbos::{CancellationToken, WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -65,7 +66,13 @@ pub fn register(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<InvoiceRec
 }
 
 fn workflow_id(now: DateTime<Utc>) -> String {
-    format!("{WORKFLOW}-{}", now.date_naive())
+    format!("{WORKFLOW}-{}", now.format("%Y-%m-%dT%H"))
+}
+
+/// Whether the hourly check runs: on unless the flag says `false`.
+#[must_use]
+pub fn enabled(flag: Option<&str>) -> bool {
+    flag.is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"))
 }
 
 pub async fn schedule(workflow: InvoiceReconciliation, stop: CancellationToken) {
@@ -84,9 +91,9 @@ pub async fn schedule(workflow: InvoiceReconciliation, stop: CancellationToken) 
         let wait = match started {
             Ok(_) => now
                 .date_naive()
-                .succ_opt()
-                .and_then(|day| day.and_hms_opt(0, 0, 0))
-                .and_then(|midnight| (midnight.and_utc() - now).to_std().ok())
+                .and_hms_opt(now.hour(), 0, 0)
+                .map(|hour| hour.and_utc() + chrono::TimeDelta::hours(1))
+                .and_then(|next| (next - now).to_std().ok())
                 .unwrap_or(Duration::from_hours(1)),
             Err(error) => {
                 tracing::warn!(%error, "Stripe invoice reconciliation could not start");
@@ -106,16 +113,20 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn restarts_share_a_daily_workflow_id() {
+    fn restarts_share_an_hourly_workflow_id() {
         let first = Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap();
         assert_eq!(
             workflow_id(first),
-            workflow_id(first + chrono::TimeDelta::hours(23))
+            workflow_id(first + chrono::TimeDelta::minutes(59))
         );
         assert_ne!(
             workflow_id(first),
-            workflow_id(first + chrono::TimeDelta::days(1))
+            workflow_id(first + chrono::TimeDelta::hours(1))
         );
+        assert!(enabled(None));
+        assert!(enabled(Some("true")));
+        assert!(!enabled(Some("false")));
+        assert!(!enabled(Some(" FALSE ")));
         assert_eq!(
             ReconcileError.to_string(),
             "could not load invoices for Stripe reconciliation"

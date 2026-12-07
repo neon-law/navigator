@@ -199,6 +199,9 @@ pub(crate) struct ReceiptInput {
     payee: Option<String>,
     #[serde(default)]
     category: Option<model::documents::ExpenseCategory>,
+    /// What the charge was for, as read off the receipt; the expense's description.
+    #[serde(default)]
+    description: Option<String>,
 }
 
 impl ReceiptInput {
@@ -212,6 +215,7 @@ impl ReceiptInput {
                     currency: self.currency.clone().unwrap_or_else(|| "USD".into()),
                     payee: payee.to_owned(),
                     category,
+                    description: self.description.clone(),
                     journal_entry_id: None,
                     transaction_id: None,
                 }))
@@ -246,6 +250,7 @@ async fn mercury_candidates(
 }
 
 /// `POST /app/api/projects/{id}/costs/from-receipt`.
+#[allow(clippy::too_many_lines)] // One request: validate, resolve the receipt, record, answer.
 pub(crate) async fn create_from_receipt(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
@@ -323,16 +328,51 @@ pub(crate) async fn create_from_receipt(
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
-    let result = Box::pin(costs::post_receipt_cost(
-        &pg,
-        project_id,
-        actor_id,
-        input.receipt_document_id,
-        input.occurred_on,
-        receipt,
-        source.as_deref(),
-    ))
-    .await;
+    // Without a bank transaction, the receipt is the source: the same confirmed expense "Record expense" posts in
+    // the portal (Waleed, 2026-12-07: the CLI and the button reach the same result).
+    let result = if source.is_some() {
+        Box::pin(costs::post_receipt_cost(
+            &pg,
+            project_id,
+            actor_id,
+            input.receipt_document_id,
+            input.occurred_on,
+            receipt,
+            source.as_deref(),
+        ))
+        .await
+    } else {
+        let expense = costs::FiledReceiptExpense {
+            receipt_document_id: input.receipt_document_id,
+            occurred_on: input.occurred_on,
+            payee: &receipt.payee,
+            category: receipt.category,
+            description: receipt
+                .description
+                .as_deref()
+                .unwrap_or(receipt.category.label()),
+            amount_cents: receipt.amount_cents,
+        };
+        let prior = costs::list_for_project(&pg, project_id)
+            .await
+            .ok()
+            .and_then(|rows| {
+                rows.into_iter()
+                    .find(|row| row.receipt_document_id == input.receipt_document_id)
+            });
+        Box::pin(costs::record_from_filed_receipt(
+            &state.application_store,
+            &pg,
+            project_id,
+            actor_id,
+            &expense,
+        ))
+        .await
+        .map(|row| {
+            let created = prior.as_ref().is_none_or(|prior| prior.id != row.id);
+            (row, created)
+        })
+    };
     Ok(match result {
         Ok((row, true)) => (StatusCode::CREATED, Json(row)).into_response(),
         Ok((row, false)) => Json(row).into_response(),
@@ -374,12 +414,8 @@ fn reviewed_source(
             "The selected Mercury transaction does not match this receipt",
         ));
     }
-    if !candidates.is_empty() {
-        return Err(receipt_refused(
-            StatusCode::CONFLICT,
-            "Review Mercury candidates without --confirm, then pass --transaction-id",
-        ));
-    }
+    // No transaction chosen: a declared source still wins; otherwise the receipt itself is the source. Mercury
+    // candidates are offered in the review, never required (lawyers keep full control).
     Ok(declared)
 }
 
@@ -487,4 +523,92 @@ pub(crate) async fn resolve(
             Err(e) => error(&e, "resolve", project_id, Some(cost_id)),
         },
     )
+}
+
+/// `POST /app/api/projects/{id}/costs/{cost_id}/delete`: delete an unbilled or resolved expense, freeing its receipt.
+/// What was read off a receipt waiting for its expense: saved on it, shown on its row, and filled into "Record
+/// expense".
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReceiptDescription {
+    amount_cents: i64,
+    /// Three-letter currency; USD when absent.
+    #[serde(default)]
+    currency: Option<String>,
+    payee: String,
+    category: model::documents::ExpenseCategory,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// `POST /app/api/projects/{id}/receipts/{document_id}/details` — save what a receipt says without recording its
+/// expense. A document in Costs becomes a receipt.
+pub(crate) async fn describe_receipt(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, document_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ReceiptDescription>,
+) -> Result<Response, ApiError> {
+    ensure_project_access(&state, session.person_id, session.role, project_id, true).await?;
+    let pg = match postgres("describe_receipt", project_id, None).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    let details = model::documents::ReceiptMetadata {
+        amount_cents: input.amount_cents,
+        currency: input.currency.unwrap_or_else(|| "USD".into()),
+        payee: input.payee,
+        category: input.category,
+        description: input
+            .description
+            .map(|description| description.trim().to_owned())
+            .filter(|description| !description.is_empty()),
+        journal_entry_id: None,
+        transaction_id: None,
+    };
+    Ok(
+        match costs::describe_receipt(
+            &state.application_store,
+            &pg,
+            project_id,
+            document_id,
+            details,
+        )
+        .await
+        {
+            Ok(receipt) => Json(serde_json::json!({ "receipt": receipt })).into_response(),
+            Err(costs::ProjectCostError::Invalid(reason)) => {
+                receipt_refused(StatusCode::UNPROCESSABLE_ENTITY, reason)
+            }
+            Err(costs::ProjectCostError::ReceiptTaken) => receipt_refused(
+                StatusCode::CONFLICT,
+                "an expense already names this receipt; edit or delete that expense instead",
+            ),
+            Err(e) => error(&e, "describe_receipt", project_id, None),
+        },
+    )
+}
+
+pub(crate) async fn delete(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, cost_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    let pg = match postgres("delete", project_id, Some(cost_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    let before = match costs::find_by_id(&pg, cost_id).await {
+        Ok(row) => row,
+        Err(e) => return Ok(error(&e, "delete", project_id, Some(cost_id))),
+    };
+    if before.project_id != project_id {
+        return Err(ApiError::NotFound);
+    }
+    ensure_project_access(&state, session.person_id, session.role, project_id, true).await?;
+    Ok(match costs::delete(&pg, cost_id, actor_id).await {
+        Ok(row) => Json(row).into_response(),
+        Err(e) => error(&e, "delete", project_id, Some(cost_id)),
+    })
 }

@@ -28,6 +28,8 @@ struct ExpenseGroup {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExpenseLine {
     id: Uuid,
+    #[serde(default)]
+    cents: i128,
     date: String,
     description: String,
     amount: String,
@@ -46,7 +48,7 @@ pub fn UnbilledExpenses(view: FirmExpenses) -> Element {
             } else {
                 for matter in &view.matters {
                     article { key: "{matter.code}",
-                        h3 { a { class: "nav-link", href: "/app/projects/{matter.code}/finances", "{matter.name}" } }
+                        h3 { a { class: "nav-link", href: "/app/projects/{matter.code}/billing", "{matter.name}" } }
                         div { class: "nav-table-wrap",
                             table { class: "nav-table", aria_label: "Unbilled expenses for {matter.name}",
                                 thead { tr {
@@ -81,6 +83,15 @@ pub fn UnbilledExpenses(view: FirmExpenses) -> Element {
                                         }
                                     }
                                 }
+                                tbody {
+                                    for (currency, total) in matter_totals(&matter.groups) {
+                                        tr { key: "total-{currency}",
+                                            th { scope: "row", colspan: "3", b { "Unbilled total" } }
+                                            td { b { "{total}" } }
+                                            td {}
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -88,6 +99,22 @@ pub fn UnbilledExpenses(view: FirmExpenses) -> Element {
             }
         }
     }
+}
+
+/// A matter's unbilled total per currency, summed from its category groups' line amounts.
+fn matter_totals(groups: &[ExpenseGroup]) -> Vec<(String, String)> {
+    let mut totals = std::collections::BTreeMap::<String, i128>::new();
+    for group in groups {
+        *totals.entry(group.currency.clone()).or_default() +=
+            group.costs.iter().map(|cost| cost.cents).sum::<i128>();
+    }
+    totals
+        .into_iter()
+        .map(|(currency, cents)| {
+            let total = format_expense(cents, &currency);
+            (currency, total)
+        })
+        .collect()
 }
 
 pub(crate) fn format_expense(cents: i128, currency: &str) -> String {
@@ -168,6 +195,7 @@ fn group_expenses(rows: Vec<store::project_costs::ExpenseReviewRow>) -> Vec<Expe
         *sum += i128::from(row.amount_cents);
         costs.push(ExpenseLine {
             id: row.id,
+            cents: i128::from(row.amount_cents),
             date: row.occurred_on.to_string(),
             description: row.description,
             amount,
@@ -237,7 +265,7 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(UnbilledExpenses, UnbilledExpensesProps { view });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("/app/projects/synthetic-expenses/finances"));
+        assert!(html.contains("/app/projects/synthetic-expenses/billing"));
         assert!(html.contains(&format!(
             "/app/projects/synthetic-expenses/documents/{receipt}"
         )));
