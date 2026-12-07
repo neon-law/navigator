@@ -12463,6 +12463,16 @@ fn workflow_drive_error(e: crate::retainer_walk::WorkflowDriveError) -> Response
             })),
         )
             .into_response(),
+        // LAW-657: an onboarding the client never signs. Actionable: fix the
+        // Draft, publish it, and open a new notation.
+        e @ E::ClientSignerMissing(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "client_signer_missing",
+                "message": e.to_string(),
+            })),
+        )
+            .into_response(),
         E::UnresolvedSigner { role } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({

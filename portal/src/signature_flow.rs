@@ -259,6 +259,13 @@ async fn record_signature_draft(
             .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
     let raw_template_body =
         store::templates::body(ctx.application_store, ctx.storage, &template_row).await?;
+    // An onboarding the client never signs is refused before anything else
+    // about the document is checked (LAW-657).
+    crate::retainer_walk::require_client_signature(
+        template_row.kind.as_deref(),
+        &template_row.code,
+        &raw_template_body,
+    )?;
     let clauses = store::notation_clauses::for_notation(ctx.application_store, notation_id)
         .await
         .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
@@ -312,6 +319,8 @@ async fn record_signature_draft(
         ),
     );
 
+    let onboarding = template_row.kind.as_deref() == Some("onboarding");
+    require_client_field(onboarding, &signature_fields)?;
     let set = signer_set(&template_row.code, &raw_template_body)?;
     let firm = resolve_firm_recipient(
         ctx.application_store,
@@ -326,7 +335,6 @@ async fn record_signature_draft(
         ),
     )
     .await?;
-    let onboarding = template_row.kind.as_deref() == Some("onboarding");
     if let Some(id) = existing {
         return Ok((id, firm, onboarding));
     }
@@ -365,6 +373,21 @@ async fn record_signature_draft(
     };
     persist_signature_request_id(ctx.application_store, notation_id, &id.0).await?;
     Ok((id, firm, onboarding))
+}
+
+/// An onboarding whose rendered document places no field for the client —
+/// its anchor sat in a branch the answers did not take — would go out for
+/// the Firm alone (LAW-657).
+fn require_client_field(
+    onboarding: bool,
+    fields: &[crate::signature::SignatureField],
+) -> Result<(), WorkflowDriveError> {
+    if onboarding && !fields.iter().any(|field| field.recipient_role == "client") {
+        return Err(WorkflowDriveError::ClientSignerMissing(
+            "renders no client signature field".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn firm_routing_order(set: &rules::SignerSet, no_fields: bool, firm_field: bool) -> Option<u32> {
@@ -697,6 +720,21 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn an_onboarding_without_a_rendered_client_field_is_refused() {
+        let field = |role: &str| crate::signature::SignatureField {
+            recipient_role: role.into(),
+            kind: crate::signature::SignatureFieldKind::Signature,
+            anchor: format!("nlsig-{role}-signature-1"),
+        };
+        assert!(matches!(
+            require_client_field(true, &[field("firm")]),
+            Err(WorkflowDriveError::ClientSignerMissing(_))
+        ));
+        assert!(require_client_field(true, &[field("firm"), field("client")]).is_ok());
+        assert!(require_client_field(false, &[field("firm")]).is_ok());
+    }
 
     /// A bound Person carrying a distinct name/email, so a fixture can tell
     /// the answered value apart from the Person-row fallback.

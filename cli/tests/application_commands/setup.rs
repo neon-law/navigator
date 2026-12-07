@@ -886,7 +886,12 @@ async fn a_packet_renders_a_letter_part_on_the_brand_letterhead() {
     let ran = navigator_in(
         dir.path(),
         &[
-            "project", "envelope", "packet", "packet.yaml", "--out", "packet.pdf",
+            "project",
+            "envelope",
+            "packet",
+            "packet.yaml",
+            "--out",
+            "packet.pdf",
         ],
         &[(DOOR, uri.as_str())],
     )
@@ -894,18 +899,23 @@ async fn a_packet_renders_a_letter_part_on_the_brand_letterhead() {
 
     let stdout = ran.succeeded();
     assert!(stdout.contains("client"), "{stdout}");
-    assert!(ran.stderr.contains("source=runtime brand=vesta"), "{}", ran.stderr);
-    let placements: Value = serde_json::from_slice(
-        &std::fs::read(dir.path().join("packet.placements.json")).unwrap(),
-    )
-    .unwrap();
+    assert!(
+        ran.stderr.contains("source=runtime brand=vesta"),
+        "{}",
+        ran.stderr
+    );
+    let placements: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("packet.placements.json")).unwrap())
+            .unwrap();
     assert_eq!(placements["placements"][0]["role"], "client");
     assert_eq!(placements["placements"][0]["field"], "signature");
-    let text = pdf_extract::extract_text_from_mem(
-        &std::fs::read(dir.path().join("packet.pdf")).unwrap(),
-    )
-    .unwrap();
-    assert!(text.to_uppercase().contains("SAMPLE ESTATE PLANNING"), "{text}");
+    let text =
+        pdf_extract::extract_text_from_mem(&std::fs::read(dir.path().join("packet.pdf")).unwrap())
+            .unwrap();
+    assert!(
+        text.to_uppercase().contains("SAMPLE ESTATE PLANNING"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

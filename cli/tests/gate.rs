@@ -449,6 +449,28 @@ fn gate_default_rule_set_flags_missing_frontmatter() {
         .stdout(str::contains("N102"));
 }
 
+/// LAW-657: an onboarding Draft that ends at its render, with no client
+/// signature block, would send an envelope only the Firm signs.
+#[test]
+fn gate_refuses_an_onboarding_draft_the_client_never_signs() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "drafts/onboarding__letter.md",
+        "---\nkind: onboarding\ntitle: Engagement\nrespondent_type: person\nconfidential: true\n\
+         questionnaire:\n  BEGIN:\n    _: END\n  END: {}\nworkflow:\n  BEGIN:\n    \
+         intake_submitted: lawyer_review\n  lawyer_review:\n    approved: \
+         generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: END\n  \
+         END: {}\n---\n\nWe accept the engagement.\n\nBy: {{firm.signature}}\n",
+    );
+    gate(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(str::contains("N136"))
+        .stdout(str::contains("{{client.signature}}"));
+}
+
 #[test]
 fn gate_no_longer_flags_a_body_only_letter_with_a_plain_signature_line_for_n104() {
     // LAW-84: a manual signature line shows the document gets signed, not

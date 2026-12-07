@@ -286,6 +286,7 @@ diagnostic-only.
 | `N132` | Error | Pins inputs; an onboarding has `engagement_arbitration`; a reserved heading must reference it. | No |
 | `N133` | Warning | A Project pleading must declare `docket:` so the caption can name the case it serves. | No |
 | `N134` | Warning | An agreement selects `letter` or `client_letter`. Use `contract` or omit `output:`. | No |
+| `N136` | Error | An onboarding Draft draws `{{client.signature}}` and declares a `sent_for_signature` state. | No |
 
 ### E-family — events
 

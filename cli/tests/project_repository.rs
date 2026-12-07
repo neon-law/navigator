@@ -173,14 +173,20 @@ fn placeholder_template() -> String {
         "  BEGIN:\n",
         "    intake_submitted: lawyer_review\n",
         "  lawyer_review:\n",
-        "    approved: END\n",
+        "    approved: generate_pdf__engagement_pdf\n",
         "    rejected: END\n",
+        "  generate_pdf__engagement_pdf:\n",
+        "    pdf_persisted: sent_for_signature__pending\n",
+        "  sent_for_signature__pending:\n",
+        "    signature_received: END\n",
         "  END: {}\n",
         "---\n",
         "\n",
         "{{> arbitration}}\n",
         "\n",
         "Replace this placeholder with the notation this Project actually uses.\n",
+        "\n",
+        "By: {{client.signature}}\n",
     ]
     .concat()
 }
