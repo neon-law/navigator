@@ -1308,7 +1308,8 @@ async fn login(
             notice.as_ref().map(NoticeText::as_login_notice),
             Some(webapp::auth_pages::PortalWelcome { project_name }),
             StatusCode::OK,
-        );
+        )
+        .await;
     }
 
     // A chooser is only meaningful when there is something to choose: a
@@ -1325,7 +1326,8 @@ async fn login(
             notice.as_ref().map(NoticeText::as_login_notice),
             None,
             StatusCode::OK,
-        );
+        )
+        .await;
     }
     // A brand host never starts a provider itself: the provider returns only
     // to the callback origin, which would arrive without this host's
