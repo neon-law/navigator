@@ -57,10 +57,12 @@ Project release review.
 ## Save the disposition report
 
 Before ending or pausing a run, write one CSV in the Firm's private administrative Project checkout at
-`notes/inbox-triage-YYYY-MM-DD.csv`. Use the run's local date and choose the next numeric suffix when a separate report
-already exists for that date. Confirm the checkout is the Firm's administrative Project and use `git check-ignore` to
-verify the path is ignored before writing. Keep the report in that checkout. If the private destination is unavailable,
-record that limitation in the private session and preserve the run's disposition there.
+`notes/inbox-triage-YYYY-MM-DD.csv` with `navigator mail disposition-report --dir <checkout>/notes`, passing the rows as
+a JSON array on stdin in the column order below. The command chooses the run's local date and the next numeric suffix
+when a separate report already exists for that date, and it refuses any directory outside a Project checkout, because
+the report holds client names and addresses. Confirm the checkout is the Firm's administrative Project and use `git
+check-ignore` to verify the path is ignored before writing. Keep the report in that checkout. If the private destination
+is unavailable, record that limitation in the private session and preserve the run's disposition there.
 
 Use the same per-message records for both the report and the private summary. Key rows by provider, mailbox and message
 ID so a retry replaces its unfinished outcome. Include every message encountered, including refusals, deliberate skips,

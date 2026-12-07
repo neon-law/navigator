@@ -45,6 +45,7 @@ rules.workspace = true
 # newest published image tag. All three are semver questions, so all three ask
 # the semver crate rather than a grammar written here.
 semver.workspace = true
+csv.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true

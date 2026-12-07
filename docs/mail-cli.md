@@ -4,14 +4,14 @@ Application work belongs in `navigator`; `hudson` operates deployments and local
 is `navigator site mail file`. Mail drafting reads the signed-in attorney's signature through the authenticated site
 API. Signed-packet checks share PDF helpers and need no database credentials.
 
-`navigator mail setup|login|search|read|draft|file|parse|save|attachments` uses the Firm's Mail Provider. Existing Firms
-use Gmail by default. Search and read use Gmail's read endpoints; draft creates or updates an unsent Gmail draft. The
-CLI has no message-send, reply-send, or forward operation. Filing records each message as a Project-scoped
-Communication. Gmail `file` files non-draft messages and their attachments as internal documents; `read` prints their
-names and marks them as not downloaded. `parse` files one message the same way — a Gmail web-URL message, a local .eml,
-or a local file through the document-upload lane — and `save` writes a message's .eml copy under the checkout's
-git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and exporting use
-Gmail reads; draft commands save unsent drafts.
+`navigator mail setup|login|search|read|draft|file|parse|save|attachments|disposition-report` uses the Firm's Mail
+Provider. Existing Firms use Gmail by default. Search and read use Gmail's read endpoints; draft creates or updates an
+unsent Gmail draft. The CLI has no message-send, reply-send, or forward operation. Filing records each message as a
+Project-scoped Communication. Gmail `file` files non-draft messages and their attachments as internal documents; `read`
+prints their names and marks them as not downloaded. `parse` files one message the same way — a Gmail web-URL message, a
+local .eml, or a local file through the document-upload lane — and `save` writes a message's .eml copy under the
+checkout's git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and
+exporting use Gmail reads; draft commands save unsent drafts.
 
 From a Project checkout, run `navigator mail route` for the Project's live Firm Mail Provider, the signed-in Person's
 enrolled mailbox, and the draft interface. Outside a checkout, pass `--project <code> --host <host>`. The live route
