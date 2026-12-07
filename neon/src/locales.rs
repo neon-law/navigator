@@ -1386,14 +1386,34 @@ pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
 }
 
 /// Resolve the private invitation's audience and price after parsing the catalog.
-pub(crate) fn private_estate_plan(audience: &str, fee: u32) -> PageContent {
+pub(crate) fn private_estate_plan() -> PageContent {
+    let branding = &views::brand::VESTA_BRANDING;
+    marketing_page(
+        load(
+            include_str!("../locales/en/vesta/private-estate-plan.yaml"),
+            branding,
+        ),
+        None,
+        branding,
+    )
+}
+
+/// The Apple invitation. Its fee is deployment configuration; without one the
+/// page promises the fee in writing instead of naming a number.
+pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
     let branding = &views::brand::VESTA_BRANDING;
     let mut copy: MarketingPageCopy = load(
-        include_str!("../locales/en/vesta/private-estate-plan.yaml"),
+        include_str!("../locales/en/vesta/apple-estate-plan.yaml"),
         branding,
     );
-    audience.clone_into(&mut copy.title);
-    copy.hero_lead = format!("${fee} {}", copy.hero_lead);
+    let fee = fee_dollars.map_or_else(
+        || "a flat fee we confirm in writing".to_string(),
+        |fee| format!("${fee} plus any applicable filing fees"),
+    );
+    copy.hero_lead = format!(
+        "If you work at Apple now or worked there before, a basic estate plan for one person costs {fee}. {}",
+        copy.hero_lead
+    );
     marketing_page(copy, None, branding)
 }
 

@@ -1389,20 +1389,21 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
 
 fn vesta_private_plan_routes(
     state: &AppState,
-    invitation: Option<&str>,
-    apple_invitation: Option<&str>,
+    password: Option<&str>,
+    apple_password: Option<&str>,
+    apple_fee_dollars: Option<u32>,
 ) -> Router {
     portal::lead_capture::private_estate_plan_router(
         state,
         views::brand::VESTA_PLAN_PATH,
-        invitation,
-        locales::private_estate_plan,
+        password,
+        locales::private_estate_plan(),
     )
     .merge(portal::lead_capture::private_estate_plan_router(
         state,
         views::brand::VESTA_APPLE_PLAN_PATH,
-        apple_invitation,
-        locales::private_estate_plan,
+        apple_password,
+        locales::apple_estate_plan(apple_fee_dollars),
     ))
 }
 
@@ -1524,12 +1525,16 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     ));
     routers.push(vesta_private_plan_routes(
         state,
-        std::env::var("NAVIGATOR_VESTA_PLAN_INVITATION")
+        std::env::var("NAVIGATOR_VESTA_PLAN_PASSWORD")
             .ok()
             .as_deref(),
-        std::env::var("NAVIGATOR_VESTA_APPLE_PLAN_INVITATION")
+        std::env::var("NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD")
             .ok()
             .as_deref(),
+        std::env::var("NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS")
+            .ok()
+            .and_then(|fee| fee.trim().parse().ok())
+            .filter(|fee| *fee > 0),
     ));
     let deployment_host = state.canonical_host.host();
     let home = resolve_firm_home_content(branding, deployment_host);
@@ -2875,10 +2880,12 @@ mod private_plan_tests {
 
     fn mount_invitations(
         state: &portal::AppState,
-        invitation: Option<&str>,
-        apple_invitation: Option<&str>,
+        password: Option<&str>,
+        apple_password: Option<&str>,
+        apple_fee_dollars: Option<u32>,
     ) -> axum::Router {
-        let router = super::vesta_private_plan_routes(state, invitation, apple_invitation);
+        let router =
+            super::vesta_private_plan_routes(state, password, apple_password, apple_fee_dollars);
         portal::bootstrap(
             state.clone(),
             std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
@@ -2908,12 +2915,7 @@ mod private_plan_tests {
         req.body(Body::empty()).unwrap()
     }
 
-    async fn assert_invitation_page(
-        page: axum::response::Response,
-        path: &str,
-        audience: &str,
-        price: &str,
-    ) {
+    async fn assert_invitation_page(page: axum::response::Response, path: &str, offer: &str) {
         assert_eq!(page.status(), StatusCode::OK);
         assert_eq!(page.headers()[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(page.headers()["x-robots-tag"], "noindex, nofollow");
@@ -2926,8 +2928,7 @@ mod private_plan_tests {
             path == VESTA_PLAN_PATH,
         );
         for expected in [
-            audience,
-            &format!("{price} plus any applicable filing fees"),
+            offer,
             "Start your estate plan",
             "name=\"_csrf\"",
             &format!("action=\"{path}\""),
@@ -2942,28 +2943,23 @@ mod private_plan_tests {
             store::application_store::ApplicationStore::uninitialized(),
         )
         .await;
-        let offer = r#"{"audience":"Example alumni","fee_dollars":450,"password":"fixture"}"#;
-        let apple =
-            r#"{"audience":"Example employees","fee_dollars":500,"password":"apple-fixture"}"#;
-        let app = mount_invitations(&state, Some(offer), Some(apple));
+        let app = mount_invitations(&state, Some("fixture"), Some("apple-fixture"), Some(500));
         let host = "www.vestaestateplanning.com";
         let standard_credential = Some("Basic dmVzdGE6Zml4dHVyZQ==");
         let apple_credential = Some("Basic dmVzdGE6YXBwbGUtZml4dHVyZQ==");
         let sitemap = crate::sitemap_for(&[], BrandKey::Vesta);
-        for (path, valid, other, audience, price) in [
+        for (path, valid, other, offer) in [
             (
                 VESTA_PLAN_PATH,
                 standard_credential,
                 apple_credential,
-                "Example alumni",
-                "$450",
+                "We put the flat fee in writing",
             ),
             (
                 VESTA_APPLE_PLAN_PATH,
                 apple_credential,
                 standard_credential,
-                "Example employees",
-                "$500",
+                "$500 plus any applicable filing fees",
             ),
         ] {
             assert!(!sitemap.contains(path));
@@ -3005,31 +3001,37 @@ mod private_plan_tests {
                 .oneshot(invitation_request(Method::GET, host, path, valid))
                 .await
                 .unwrap();
-            assert_invitation_page(page, path, audience, price).await;
+            assert_invitation_page(page, path, offer).await;
         }
-        let apple_disabled = mount_invitations(&state, Some(offer), None);
-        for method in [Method::GET, Method::POST] {
-            let disabled = apple_disabled
-                .clone()
-                .oneshot(invitation_request(
-                    method,
-                    host,
-                    VESTA_APPLE_PLAN_PATH,
-                    apple_credential,
-                ))
-                .await
-                .unwrap();
-            assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+        let unconfigured = mount_invitations(&state, None, None, None);
+        for (path, credential) in [
+            (VESTA_PLAN_PATH, standard_credential),
+            (VESTA_APPLE_PLAN_PATH, apple_credential),
+        ] {
+            for method in [Method::GET, Method::POST] {
+                let refused = unconfigured
+                    .clone()
+                    .oneshot(invitation_request(method, host, path, credential))
+                    .await
+                    .unwrap();
+                assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+                assert!(refused.headers().contains_key(header::WWW_AUTHENTICATE));
+            }
         }
-        let standard_disabled = mount_invitations(&state, None, Some(apple))
+        let unpriced = mount_invitations(&state, None, Some("apple-fixture"), None)
             .oneshot(invitation_request(
                 Method::GET,
                 host,
-                VESTA_PLAN_PATH,
-                standard_credential,
+                VESTA_APPLE_PLAN_PATH,
+                apple_credential,
             ))
             .await
             .unwrap();
-        assert_eq!(standard_disabled.status(), StatusCode::NOT_FOUND);
+        assert_invitation_page(
+            unpriced,
+            VESTA_APPLE_PLAN_PATH,
+            "a flat fee we confirm in writing",
+        )
+        .await;
     }
 }

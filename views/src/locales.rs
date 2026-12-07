@@ -758,6 +758,7 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "immigration-uscis-notices"
         | "home-marketing"
         | "private-estate-plan"
+        | "apple-estate-plan"
         | "mobile-app" => Some(LocalePageKind::Marketing),
         shared::SHARED_CATALOG_STEM => Some(LocalePageKind::Shared),
         services::SERVICES_CATALOG_STEM => Some(LocalePageKind::ServicesCatalog),
