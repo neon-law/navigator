@@ -92,6 +92,8 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         assert!(html.contains("What is a Matter?"));
         assert!(html.contains("A Matter is a legal engagement."));
         assert!(html.contains("Your Assistant Chats"));
+        // The workspace sidebar stays on screen beside the chat list.
+        assert!(html.contains(r#"aria-label="Application""#), "{html}");
         assert_retention(&pg, &owner, &href, &html).await;
 
         let response = send(&router, &sessions, &outsider, &href, None).await;
@@ -136,8 +138,12 @@ async fn invalid_forms_store_nothing_and_unconfigured_chat_answers_explicitly() 
                 Some(prompt_form(&owner, &invalid)),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            assert!(html(response)
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let flashed = location(&response).to_owned();
+            assert_eq!(flashed, format!("{href}?invalid=1"));
+            let page = send(&router, &sessions, &owner, &flashed, None).await;
+            assert_eq!(page.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html(page)
                 .await
                 .contains("Enter a message of 1–8,000 characters."));
         }
@@ -229,7 +235,9 @@ async fn router(provider: Arc<dyn AgentRouter>) -> (Router, SessionStore) {
         ..portal::test_support::app_state(ApplicationStore::uninitialized()).await
     };
     let sessions = state.sessions.clone();
-    (portal::router(state), sessions)
+    // The page renders on Dioxus's own task, which reaches the fixture pool through the request.
+    let pg = PostgresDb::application().await.unwrap();
+    (portal::router(state).layer(axum::Extension(pg)), sessions)
 }
 
 async fn person(pg: &PostgresDb, role: Role) -> Uuid {

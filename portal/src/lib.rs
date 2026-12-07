@@ -1441,6 +1441,21 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
         state.application_store.clone(),
     );
+    // Assistant Chat renders inside the app shell; its forms post to `assistant_chat::routes`.
+    let dioxus_assistant_chat = [
+        webapp::assistant_chat::PATH,
+        webapp::assistant_chat::CHAT_PATH,
+    ]
+    .map(|path| {
+        dioxus_app::csrf_page_router(
+            path,
+            webapp::assistant_chat::AssistantChat,
+            state.application_store.clone(),
+            state.sessions.clone(),
+            state.policy.clone(),
+            state.auth.clone(),
+        )
+    });
     let dioxus_personal_chart = dioxus_app::personal_chart_router(
         webapp::personal_chart::PERSONAL_CHART_PATH,
         state.sessions.clone(),
@@ -2629,6 +2644,13 @@ pub fn bootstrap_with_forgejo_oidc(
                     dioxus_app::private_page_response,
                 )),
         );
+    for chat in dioxus_assistant_chat {
+        router = router.merge(
+            session_boundary(chat, &boundary_sessions, &boundary_auth).route_layer(
+                axum::middleware::map_response(dioxus_app::private_page_response),
+            ),
+        );
+    }
     // Wrap the complete session boundary: private page refusals must not be cached.
     router = router.merge(
         session_boundary(dioxus_matter_page, &boundary_sessions, &boundary_auth).route_layer(
