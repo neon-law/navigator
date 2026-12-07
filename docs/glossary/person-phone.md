@@ -9,9 +9,9 @@ so every reader, including the [Member Contacts](member-contacts.md) sync, sees 
 country code is read as North American (ten digits, or eleven opening with the US country code); anything else without a
 `+` is refused rather than guessed at.
 
-`site import person` accepts a `phone:` primary-mobile shorthand and a `phones:` list of labeled numbers. For an
-existing Person, an import without `--overwrite` adds only numbers the Person does not already hold and preserves its
-saved numbers and primary designation. `--overwrite` also updates the label and primary flag of a matching number.
+`site import person` accepts a `phone:` primary-mobile shorthand and a `phones:` list with `number`, `label`, and
+`primary` on each entry. An import without `--overwrite` adds new numbers and preserves the Person's saved numbers and
+primary designation. `--overwrite` also updates the label and primary flag of a matching number.
 
 `navigator site person phone add --email <email> --phone <number> --label mobile` adds a number to an existing Person.
 Use `--dry-run` to preview the addition. The command reads the number back after saving it. To see all saved numbers in
