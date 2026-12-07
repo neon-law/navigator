@@ -779,7 +779,10 @@ pub fn with_positioned_fields(
         };
         doc.get_dictionary_mut(field_id)
             .map_err(|error| PdfError::Lopdf(error.to_string()))?
-            .set("Rect", Object::Array(field.rect.map(Object::Real).to_vec()));
+            .set(
+                "Rect",
+                Object::Array(field.rect.map(|v| Object::Real(f64::from(v))).to_vec()),
+            );
         append_widget_annotation(&mut doc, page, field_id)?;
         ids.push(Object::Reference(field_id));
     }
@@ -1553,13 +1556,22 @@ fn text_ops(rect: [f32; 4], value: &str) -> Result<Vec<Operation>, PdfError> {
         Operation::new("BT", vec![]),
         Operation::new(
             "Tf",
-            vec![Object::Name(b"NavFlatHelv".to_vec()), Object::Real(size)],
+            vec![
+                Object::Name(b"NavFlatHelv".to_vec()),
+                Object::Real(f64::from(size)),
+            ],
         ),
-        Operation::new("Td", vec![Object::Real(tx), Object::Real(ty)]),
+        Operation::new(
+            "Td",
+            vec![Object::Real(f64::from(tx)), Object::Real(f64::from(ty))],
+        ),
     ];
     for (index, line) in lines.into_iter().enumerate() {
         if index > 0 {
-            ops.push(Operation::new("Td", vec![0.into(), Object::Real(-leading)]));
+            ops.push(Operation::new(
+                "Td",
+                vec![0.into(), Object::Real(f64::from(-leading))],
+            ));
         }
         ops.push(Operation::new(
             "Tj",
@@ -1606,12 +1618,12 @@ fn stamp_ops(rect: [f32; 4], bbox: [f32; 4], matrix: [f32; 6], name: &[u8]) -> V
         Operation::new(
             "cm",
             vec![
-                Object::Real(sx),
+                Object::Real(f64::from(sx)),
                 Object::Real(0.0),
                 Object::Real(0.0),
-                Object::Real(sy),
-                Object::Real(rx0 - sx * tx0),
-                Object::Real(ry0 - sy * ty0),
+                Object::Real(f64::from(sy)),
+                Object::Real(f64::from(rx0 - sx * tx0)),
+                Object::Real(f64::from(ry0 - sy * ty0)),
             ],
         ),
         Operation::new("Do", vec![Object::Name(name.to_vec())]),
