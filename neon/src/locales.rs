@@ -1151,6 +1151,50 @@ fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromp
     }
 }
 
+fn home_pricing(
+    branding: &views::brand::Branding,
+    copy: views::locales::HomePricingCopy,
+) -> webapp::home::HomePricing {
+    let services: MarketingPageCopy = load_page(branding, "services");
+    let (period, items) = services
+        .bands
+        .into_iter()
+        .find_map(|band| match band {
+            BandCopy::Steps {
+                anchor,
+                overline,
+                items,
+                ..
+            } if anchor == "prices" => Some((overline, items)),
+            _ => None,
+        })
+        .expect("homepage prices require a published fee schedule");
+    let offers = copy
+        .service_ids
+        .iter()
+        .map(|id| {
+            let step = items
+                .iter()
+                .find(|step| step.id.as_ref() == Some(id))
+                .unwrap_or_else(|| panic!("homepage pricing refers to unknown service {id}"));
+            webapp::home::HomePrice {
+                title: step.title.clone(),
+                price: step.price.clone().expect("highlighted service has a price"),
+                cadence: step
+                    .cadence
+                    .clone()
+                    .expect("highlighted service has a billing unit"),
+            }
+        })
+        .collect();
+    webapp::home::HomePricing {
+        period,
+        offers,
+        link_label: copy.link_label,
+        note: copy.note,
+    }
+}
+
 /// The firm home page, with cross-brand links matched to this deployment.
 pub fn home_for_host(
     branding: &views::brand::Branding,
@@ -1171,6 +1215,7 @@ pub fn home_for_host(
             _ => branding.consultation_url.to_string(),
         },
         contact_label: copy.contact_label,
+        pricing: copy.pricing.map(|pricing| home_pricing(branding, pricing)),
         // Filled from the request's chrome at render.
         phone: String::new(),
         signup: (!matches!(branding.brand_key, BrandKey::Daybridge | BrandKey::Vesta))

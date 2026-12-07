@@ -12,6 +12,10 @@ lead_intro: >-
   Leave your email so we can reply about your divorce. A phone number is optional.
 practices_heading: ""
 practices: []
+pricing:
+  service_ids: [agree, contested]
+  link_label: See full divorce pricing
+  note: Additional stages, court fees, document production, and discovery expenses are separate.
 daybridge:
   testimonials_heading: What our clients say
   signup_label: Create your account

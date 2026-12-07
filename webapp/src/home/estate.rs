@@ -71,6 +71,9 @@ pub(super) fn EstateHome(
                 div {
                     h1 { id: "vesta-title", "{content.heading}" }
                     p { class: "vesta-lead", "{content.lead}" }
+                    if let Some(pricing) = content.pricing.clone() {
+                        super::HomePricingSummary { pricing }
+                    }
                     div { class: "vesta-actions",
                         a {
                             class: "nav-btn nav-btn--primary",

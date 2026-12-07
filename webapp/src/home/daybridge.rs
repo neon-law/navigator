@@ -32,6 +32,9 @@ pub(super) fn DaybridgeHome(
                 div {
                     h1 { id: "daybridge-title", "{content.heading}" }
                     p { class: "daybridge-lead", "{content.lead}" }
+                    if let Some(pricing) = content.pricing.clone() {
+                        super::HomePricingSummary { pricing }
+                    }
                     a {
                         class: "nav-btn nav-btn--primary daybridge-cta",
                         href: "{content.contact_href}",
