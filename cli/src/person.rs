@@ -335,7 +335,7 @@ mod tests {
         let server = MockServer::start().await;
         let session = (server.uri(), "test-token".to_string());
         let email = "contact@example.test";
-        let phone = format!("+1{}{}", 202, 5550101);
+        let phone = format!("+1{}{}", 202, 5_550_101);
         let held = json!({ "id": "synthetic", "email": email, "phones": [] });
         Mock::given(method("POST"))
             .and(path("/app/api/people/resolve"))
