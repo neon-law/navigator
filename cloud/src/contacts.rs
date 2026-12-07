@@ -538,7 +538,7 @@ mod tests {
 
     use super::{
         ContactBook, ContactPhone, ContactsError, GoogleContactBook, GoogleContactBooks,
-        ManagedContact, StoredContact, MANAGED_KEY, UPDATE_FIELDS,
+        ManagedContact, MANAGED_KEY, UPDATE_FIELDS,
     };
 
     #[derive(Debug)]
