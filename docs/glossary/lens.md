@@ -12,7 +12,8 @@ apart across separate documents.
 The lens is a fact about the reader, never about the URL. It comes from their [Participation](participation.md) on the
 matter, through the same `store::access::matter_viewer` answer the matter show page dispatches on: a client-side
 participant reads the client lens, a firm-side participant the lawyer lens, and a supervised clerk the clerk lens. A
-page that declares no face for the reader does not exist for them.
+page that declares no face for the reader does not exist for them. The one exception is the client preview: a firm-side
+participant may add `?as=client` or `?as=client-dri` to read the client lens, and nobody else may.
 
 A lens composes; it does not authorize. A page kind marks the sections that are the firm's working surface — a prebill
 review, a reviewer's status setter — and `D005` keeps those on the lawyer lens, but each section still loads only the

@@ -184,13 +184,14 @@ There is no separate Clerk route: the shared matter route selects this supervise
 participation. The Clerk's access is therefore the same matter-surface participation fact described below, not a second
 coordination-surface grant.
 
-On an assigned matter, a firm participant can use `View as Client` to open the Project as its client DRI. Submitting the
-control starts a read-only session. From another Brand, it opens a new tab on the Project's portal: the host that
-checked the form hands over a signed note that lasts one minute and names the reviewer, and the Project's host starts
-the session when the reviewer is already signed in there. A reviewer who is not signs in and submits the form there. The
-banner names the client DRI and offers a way back to the reviewer's session. The server checks the reviewer's
-participation, resolves the Project's client DRI, and applies that client's ordinary read permissions. The reviewer
-exits the preview to resume firm-side work.
+On an assigned matter, a firm-side participant (Lawyer or Lawyer DRI) can read the matter as its client or its client
+DRI. Each preview has its own address, the matter's address with `?as=client` or `?as=client-dri`, and opens in a new
+tab. There is no impersonation: the reader's session, host, and identity stay their own, and every write still answers
+to them. The preview renders the client's page through that lens's ordinary read permissions, in its own frame: the
+client's sidebar in Guieb & Shook's navy and ivory, and a banner saying the page is read-only and logged. The portal's
+`project visited` audit event records `preview=client`, `preview=client-dri`, or `preview=none` on every render, and
+counts a preview only when the reader's participation let it render. A Clerk or client asking for a preview keeps their
+own page.
 
 A lawyer already participating in the matter controls this directly, by adding or removing the Clerk's participation row
 through `POST` / `DELETE /app/api/projects/{id}/participants[/{role_id}]` — see [Participation](#participation) below.

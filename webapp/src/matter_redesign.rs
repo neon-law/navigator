@@ -133,7 +133,7 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                     }
                 }
                 div { class: "actions",
-                    crate::client_preview::ClientPreviewToggle { path: format!("/app/projects/{code}"), current: None }
+                    crate::client_preview::ClientPreviewToggle { path: format!("/app/projects/{code}") }
                     if !timer_here {
                         form { method: "post", action: "/app/projects/{code}/timer/start", style: "display:contents",
                             input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
@@ -1231,15 +1231,14 @@ mod tests {
         }
     }
 
-    /// The header offers the two client renderings in place, on this host.
+    /// The header offers the two client renderings, on this host.
     #[test]
-    fn the_header_toggles_the_client_preview_in_place() {
+    fn the_header_offers_both_client_previews() {
         let view = LawyerDetailView {
             code: "m".into(),
             ..Default::default()
         };
         let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m/tasks"));
-        assert!(!html.contains("/view-as-client"), "{html}");
         assert!(
             html.contains(r#"href="/app/projects/m?as=client""#),
             "{html}"

@@ -1012,8 +1012,8 @@ async fn check_two_brand_portal() {
     assert_eq!(url.host_str(), Some("www.deleteyourdata.com"));
     assert_eq!(url.path(), format!("/app/projects/{}", sibling.code));
     let invited_host = url.host_str().unwrap();
-    // The lawyer previews the client page in place, on whatever host they are
-    // on: no session changes hands and no other host is involved.
+    // The lawyer previews the client page at its own address, on whatever host
+    // they are on: no session changes hands and no other host is involved.
     let preview_path = format!("{}?as=client-dri", url.path());
     let source = request("www.neonlaw.com", url.path(), &lawyer)
         .await
@@ -1024,15 +1024,27 @@ async fn check_two_brand_portal() {
         source.contains(&format!(r#"href="{preview_path}""#)),
         "{source}"
     );
-    assert!(!source.contains("/view-as-client"));
-    let previewed = request("www.neonlaw.com", &preview_path, &lawyer)
-        .await
-        .unwrap();
+    let audit = AuditCapture::default();
+    let previewed = {
+        let _guard = tracing::subscriber::set_default(audit.subscriber());
+        request("www.neonlaw.com", &preview_path, &lawyer)
+            .await
+            .unwrap()
+    };
     assert_eq!(previewed.status(), StatusCode::OK);
     assert!(!previewed.headers().contains_key("set-cookie"));
+    let logged = audit.text();
+    assert!(
+        logged.contains("project visited") && logged.contains(r#"preview="client-dri""#),
+        "{logged}"
+    );
     let detail = response_text(previewed).await;
     assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
-    assert!(detail.contains("brand-delete-your-data-tokens.css"));
+    // The preview wears Guieb & Shook and the client's sidebar, not the
+    // matter's Brand or the lawyer's workbench.
+    assert!(detail.contains("brand-guieb-shook-tokens.css"));
+    assert!(!detail.contains("brand-delete-your-data-tokens.css"));
+    assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
     assert!(!detail.contains("internal-review.pdf") && !detail.contains("forge.example"));
     // Only a firm-side participant may ask: a clerk keeps the clerk page and a
     // stranger still finds no matter.
@@ -2929,4 +2941,41 @@ async fn closing_a_workspace_matter_settles_its_credit() {
         assert_eq!((trust.deposited_cents, trust.unearned_cents()), (1_200, 0));
     })
     .await;
+}
+
+/// The `audit` events a request emits, captured as formatted text.
+#[derive(Clone, Default)]
+struct AuditCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl AuditCapture {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        tracing_subscriber::fmt()
+            .with_writer(self.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for AuditCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for AuditCapture {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
 }
