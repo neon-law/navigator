@@ -724,13 +724,24 @@ async fn landed(
     let main = format!("refs/heads/{base}");
     // The merge landed on the primary. Each other destination follows it by a
     // fast-forward that is read back; one that is ahead or diverged is
-    // preserved, and the run reports both SHAs rather than overwriting it.
+    // preserved, and the run reports both SHAs rather than overwriting it. A
+    // mirror that cannot be reached, that refuses the push, or that has no
+    // main only warns: the release is already delivered, and a mirror outage
+    // must not fail the landing.
+    let mut warnings: Vec<Value> = Vec::new();
     for url in targets
         .destinations
         .iter()
         .filter(|url| **url != targets.primary)
     {
-        let existing = remote_ref(dir, url, &main).await?;
+        let existing = match remote_ref(dir, url, &main).await {
+            Ok(existing) => existing,
+            Err(error) => {
+                let warning = format!("unreachable: {error:#}");
+                warn_mirror(progress, &mut warnings, url, &warning)?;
+                continue;
+            }
+        };
         let already_verified = progress.receipt.mirrors.get(url).is_some_and(|result| {
             result["after"].as_str() == Some(merge.as_str())
                 && existing.as_deref() == Some(merge.as_str())
@@ -738,17 +749,36 @@ async fn landed(
         if already_verified {
             continue;
         }
-        let parity = mirror::fast_forward_at(dir, &targets.primary, url, &main, Some(&merge))?;
+        let parity = match mirror::fast_forward_at(dir, &targets.primary, url, &main, Some(&merge))
+        {
+            Ok(parity) => parity,
+            Err(error) => {
+                let warning = format!("rejected: {error:#}");
+                warn_mirror(progress, &mut warnings, url, &warning)?;
+                continue;
+            }
+        };
         progress
             .receipt
             .mirrors
             .insert(url.clone(), serde_json::to_value(&parity)?);
         progress.save()?;
         if let Some(why) = parity.explanation() {
+            if parity.relation.is_none() {
+                let warning = format!("no main: {why}");
+                warn_mirror(progress, &mut warnings, url, &warning)?;
+                continue;
+            }
             anyhow::bail!("main parity unconfirmed for {merge}: {why}");
         }
     }
     for url in &targets.destinations {
+        if warnings
+            .iter()
+            .any(|warning| warning["mirror"].as_str() == Some(url.as_str()))
+        {
+            continue;
+        }
         ensure!(
             remote_ref(dir, url, &main).await?.as_deref() == Some(&merge),
             "main parity unconfirmed for {merge}"
@@ -757,8 +787,24 @@ async fn landed(
     progress.receipt.verified = true;
     progress.save()?;
     Ok(
-        json!({"merge":merge,"deployment":deployment,"main":merge,"mirror":progress.receipt.mirrors}),
+        json!({"merge":merge,"deployment":deployment,"main":merge,"mirror":progress.receipt.mirrors,"warnings":warnings}),
     )
+}
+
+/// Record a non-fatal mirror outcome in the receipt and the run's warnings.
+fn warn_mirror(
+    progress: &mut Progress,
+    warnings: &mut Vec<Value>,
+    url: &str,
+    warning: &str,
+) -> Result<()> {
+    progress.receipt.mirrors.insert(
+        url.to_owned(),
+        json!({"action": "warning", "warning": warning}),
+    );
+    warnings.push(json!({"mirror": url, "warning": warning}));
+    progress.save()?;
+    Ok(())
 }
 
 async fn deployment(
@@ -1259,21 +1305,99 @@ mod tests {
                 .to_string()
                 .contains("did not succeed")
         );
+        // A mirror with no main warns; the delivered release still verifies.
+        let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
+        assert_eq!(delivery["main"], merge);
+        assert_eq!(delivery["warnings"][0]["mirror"], mirror.to_str().unwrap());
         assert!(
-            landed(&dir, &targets, &forge, &review, "main", &mut progress)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("parity")
+            delivery["warnings"][0]["warning"]
+                .as_str()
+                .is_some_and(|warning| warning.contains("no main")),
+            "{delivery}"
+        );
+        assert_eq!(
+            progress.receipt.deployments[0].conclusion.as_deref(),
+            Some("failure")
         );
         git_text(&dir, &["push", mirror.to_str().unwrap(), "main"])?;
         let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
         assert_eq!(delivery["main"], merge);
         assert_eq!(delivery["deployment"]["commit"], merge);
-        assert_eq!(
-            progress.receipt.deployments[0].conclusion.as_deref(),
-            Some("failure")
-        );
+        assert!(delivery["warnings"].as_array().is_some_and(Vec::is_empty));
+        Ok(())
+    }
+
+    /// ENG-1418: a mirror that cannot be reached or that refuses the
+    /// fast-forward leaves the delivered release verified with a visible
+    /// warning; it never fails the landing.
+    #[tokio::test]
+    async fn an_unreachable_or_refusing_mirror_warns_and_does_not_fail_the_landing() -> Result<()> {
+        for refusing in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let dir = temp.path().join("sample");
+            let origin = temp.path().join("origin.git");
+            let mirror_repo = temp.path().join("mirror.git");
+            let head = signed_topic(temp.path(), &dir, &origin, &mirror_repo)?;
+            let (origin_url, mirror_url) =
+                (origin.to_str().unwrap(), mirror_repo.to_str().unwrap());
+            git_text(&dir, &["push", mirror_url, "main"])?;
+            let base = git_text(&dir, &["rev-parse", "main"])?;
+            if refusing {
+                // Branch protection in miniature: the mirror refuses pushes.
+                std::fs::write(
+                    mirror_repo.join("hooks/pre-receive"),
+                    "#!/bin/sh\necho 'protected' >&2\nexit 1\n",
+                )?;
+                std::fs::set_permissions(
+                    mirror_repo.join("hooks/pre-receive"),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )?;
+            }
+            let mirror_before = git_text(&mirror_repo, &["rev-parse", "refs/heads/main"])?;
+            // The review merges on the primary: origin's main moves to the release.
+            git_text(&dir, &["push", origin_url, "release/2.0.0:main"])?;
+            let mirror = if refusing {
+                mirror_url.to_owned()
+            } else {
+                // An unreachable mirror: a path that holds no repository.
+                temp.path().join("absent.git").to_str().unwrap().to_owned()
+            };
+            let targets = Targets {
+                primary: origin_url.into(),
+                reference: origin_url.into(),
+                destinations: vec![origin_url.into(), mirror.clone()],
+            };
+            let review = ReviewRef {
+                number: 1,
+                head_sha: head.clone(),
+                url: "https://example.test/pull/1".into(),
+            };
+            let server = MockServer::start().await;
+            let forge = merged_forge(&server, &head, &head).await;
+            let delivery = landed(
+                &dir,
+                &targets,
+                &forge,
+                &review,
+                "main",
+                &mut Progress::default(),
+            )
+            .await?;
+            assert_eq!(delivery["main"], head);
+            assert_eq!(delivery["mirror"][&mirror]["action"], "warning");
+            let warning = delivery["warnings"][0]["warning"].as_str().unwrap();
+            if refusing {
+                assert!(warning.contains("rejected"), "{warning}");
+                assert_eq!(
+                    git_text(&mirror_repo, &["rev-parse", "refs/heads/main"])?,
+                    mirror_before,
+                    "a refusing mirror is never overwritten"
+                );
+            } else {
+                assert!(warning.contains("unreachable"), "{warning}");
+            }
+            assert_ne!(base, head);
+        }
         Ok(())
     }
 

@@ -391,6 +391,7 @@ async fn bump(
     let mut paused = false;
     let mut verified = 0;
     let mut drafts = BTreeMap::new();
+    let mut warnings = BTreeMap::new();
     for (code, dir) in &fleet.projects {
         if attention.contains_key(code) {
             continue;
@@ -404,7 +405,18 @@ async fn bump(
             }
         };
         match row["status"].as_str() {
-            Some("already_current" | "review") if row.get("error").is_none() => verified += 1,
+            Some("already_current" | "review") if row.get("error").is_none() => {
+                verified += 1;
+                // A delivered release can still leave a mirror behind; the
+                // warning is the run's record that the mirror needs a hand.
+                if let Some(delivery_warnings) = row
+                    .pointer("/delivery/warnings")
+                    .and_then(|warnings| warnings.as_array())
+                    .filter(|warnings| !warnings.is_empty())
+                {
+                    warnings.insert(code.clone(), json!(delivery_warnings));
+                }
+            }
             Some("draft") => {
                 drafts.insert(code, row);
             }
@@ -416,7 +428,7 @@ async fn bump(
     }
     println!(
         "{}",
-        json!({"release":tag,"verified":verified,"drafts":drafts,"attention":attention})
+        json!({"release":tag,"verified":verified,"drafts":drafts,"warnings":warnings,"attention":attention})
     );
     Ok(attention.is_empty())
 }
