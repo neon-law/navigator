@@ -341,16 +341,7 @@ async fn bump(
             now,
         )
     } else {
-        fleet
-            .forgejo_sessions
-            .iter()
-            .map(|(host, codes)| {
-                (
-                    host.as_str(),
-                    json!({"status":"not_checked","projects":codes.len()}),
-                )
-            })
-            .collect()
+        not_checked_sessions(&fleet.forgejo_sessions)
     };
     let ready = sites_ready && forgejo.values().all(|row| row.get("login").is_none());
     if dry_run || !ready {
@@ -391,6 +382,7 @@ async fn bump(
     let mut paused = false;
     let mut verified = 0;
     let mut drafts = BTreeMap::new();
+    let mut warnings = BTreeMap::new();
     for (code, dir) in &fleet.projects {
         if attention.contains_key(code) {
             continue;
@@ -404,7 +396,10 @@ async fn bump(
             }
         };
         match row["status"].as_str() {
-            Some("already_current" | "review") if row.get("error").is_none() => verified += 1,
+            Some("already_current" | "review") if row.get("error").is_none() => {
+                verified += 1;
+                collect_mirror_warnings(code, &row, &mut warnings);
+            }
             Some("draft") => {
                 drafts.insert(code, row);
             }
@@ -416,9 +411,35 @@ async fn bump(
     }
     println!(
         "{}",
-        json!({"release":tag,"verified":verified,"drafts":drafts,"attention":attention})
+        json!({"release":tag,"verified":verified,"drafts":drafts,"warnings":warnings,"attention":attention})
     );
     Ok(attention.is_empty())
+}
+
+/// Forge hosts whose Git sessions were not checked this run, because a dry
+/// run or an unready Navigator site makes the check pointless.
+fn not_checked_sessions(hosts: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<&str, Value> {
+    hosts
+        .iter()
+        .map(|(host, codes)| {
+            (
+                host.as_str(),
+                json!({"status":"not_checked","projects":codes.len()}),
+            )
+        })
+        .collect()
+}
+
+/// A delivered release can still leave a mirror behind; the warning is the
+/// run's record that the mirror needs a hand.
+fn collect_mirror_warnings(code: &str, row: &Value, warnings: &mut BTreeMap<String, Value>) {
+    if let Some(delivery_warnings) = row
+        .pointer("/delivery/warnings")
+        .and_then(Value::as_array)
+        .filter(|delivery_warnings| !delivery_warnings.is_empty())
+    {
+        warnings.insert(code.to_owned(), json!(delivery_warnings));
+    }
 }
 
 async fn verify_staging_delivery(
