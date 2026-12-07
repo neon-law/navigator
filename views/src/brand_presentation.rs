@@ -27,6 +27,9 @@ pub struct PaletteScheme {
     pub link: &'static str,
     pub link_hover: &'static str,
     pub surface_subtle: &'static str,
+    /// A second brand colour for emphasis — G&S gold. `None` keeps the
+    /// ten single-accent palettes emitting nothing extra.
+    pub accent: Option<&'static str>,
     pub bg: Option<&'static str>,
     pub surface: Option<&'static str>,
     pub surface_raised: Option<&'static str>,
@@ -158,6 +161,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#000000",
             link_hover: "#3F3F3F",
             surface_subtle: "#ECECEC",
+            accent: None,
             bg: Some("#ECECEC"),
             surface: Some("#FFFFFF"),
             surface_raised: Some("#FFFFFF"),
@@ -174,6 +178,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#FFFFFF",
             link_hover: "#D4D4D4",
             surface_subtle: "#1A1A1A",
+            accent: None,
             bg: Some("#000000"),
             surface: Some("#0D0D0D"),
             surface_raised: Some("#1A1A1A"),
@@ -194,6 +199,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#007c91",
             link_hover: "#005a69",
             surface_subtle: "#e3f7fa",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -210,6 +216,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#4dd4e6",
             link_hover: "#86e4ee",
             surface_subtle: "#082c33",
+            accent: None,
             bg: Some("#0d1117"),
             surface: Some("#161b22"),
             surface_raised: Some("#1c2128"),
@@ -230,6 +237,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#b91c1c",
             link_hover: "#7f1d1d",
             surface_subtle: "#fdecec",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -246,6 +254,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#ffa3a3",
             link_hover: "#ffb8b8",
             surface_subtle: "#2a0f0f",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -266,6 +275,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#1f3a5f",
             link_hover: "#112239",
             surface_subtle: "#f4f1e8",
+            accent: Some("#8a6512"),
             bg: Some("#f7f3e8"),
             surface: Some("#f7f3e8"),
             surface_raised: Some("#fffcf5"),
@@ -282,6 +292,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#a9c4e8",
             link_hover: "#c3d6ef",
             surface_subtle: "#16263b",
+            accent: Some("#e6c069"),
             bg: Some("#101e30"),
             surface: Some("#16283f"),
             surface_raised: Some("#1d334d"),
@@ -309,6 +320,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#8A5A2B",
             link_hover: "#63411f",
             surface_subtle: "#f9f3ee",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -325,6 +337,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#cb925a",
             link_hover: "#d2a171",
             surface_subtle: "#302112",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -347,6 +360,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#1F4E79",
             link_hover: "#153450",
             surface_subtle: "#edf4fa",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -363,6 +377,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#68a3d8",
             link_hover: "#80b2de",
             surface_subtle: "#102232",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -385,6 +400,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#1F6F4A",
             link_hover: "#14472f",
             surface_subtle: "#eef9f4",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -401,6 +417,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#32b377",
             link_hover: "#3bc887",
             surface_subtle: "#113122",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -422,6 +439,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#2F4550",
             link_hover: "#1a262c",
             surface_subtle: "#eef4f6",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -438,6 +456,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#7ea2b4",
             link_hover: "#92b0bf",
             surface_subtle: "#16252d",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -461,6 +480,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#255C67",
             link_hover: "#173a41",
             surface_subtle: "#FFF1D6",
+            accent: None,
             bg: Some("#FFFAF0"),
             surface: Some("#FFFAF0"),
             surface_raised: Some("#FFF1D6"),
@@ -477,6 +497,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#255C67",
             link_hover: "#173a41",
             surface_subtle: "#FFF1D6",
+            accent: None,
             bg: Some("#FFFAF0"),
             surface: Some("#FFFAF0"),
             surface_raised: Some("#FFF1D6"),
@@ -500,6 +521,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#5B21B6",
             link_hover: "#3B1178",
             surface_subtle: "#f4f0fb",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -516,6 +538,7 @@ pub const PALETTE: &[Palette] = &[
             link: "#C4B5FD",
             link_hover: "#E0D3FE",
             surface_subtle: "#26183d",
+            accent: None,
             bg: None,
             surface: None,
             surface_raised: None,
@@ -536,6 +559,26 @@ pub fn typeface_by_id(id: &str) -> Option<&'static Typeface> {
 #[must_use]
 pub fn palette_by_id(id: &str) -> Option<&'static Palette> {
     PALETTE.iter().find(|palette| palette.id == id)
+}
+
+/// The complete presentation manifest a compiled brand key resolves: the
+/// `<title>` words plus the catalog ids its token sheet is generated from.
+///
+/// Distinct from [`crate::brand_bundle::BrandManifest`], which is a
+/// deployment operator's white-label bundle replacing the Neon default —
+/// this one is the compiled contract a [`BrandKey`] carries, so a brand's
+/// head, palette, and typeface resolve from one lookup and cannot disagree
+/// with the catalogs they name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrandManifest {
+    /// The `<title>` template. `{site_name}` interpolates from the brand's
+    /// `SiteBrand` at render; the value mirrors
+    /// `neon/locales/en/<key>/home.yaml`, which the page builder loads.
+    pub head_title: &'static str,
+    /// The [`PALETTE`] id this brand resolves.
+    pub palette: &'static str,
+    /// The [`TYPEFACES`] id this brand resolves.
+    pub typeface: &'static str,
 }
 
 impl BrandKey {
@@ -622,6 +665,21 @@ impl BrandKey {
                 palette_by_id("iep-defenders").expect("iep-defenders is catalogued")
             }
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
+        }
+    }
+
+    /// The complete manifest this compiled key resolves, when it carries
+    /// one. `None` for a key wired through the bundle or the page builder
+    /// alone.
+    #[must_use]
+    pub fn manifest(self) -> Option<BrandManifest> {
+        match self {
+            Self::GuiebShook => Some(BrandManifest {
+                head_title: "{site_name} | Home",
+                palette: "guieb-shook",
+                typeface: "eb-garamond",
+            }),
+            _ => None,
         }
     }
 }
@@ -818,6 +876,11 @@ fn emit_scheme(
     push_token(css, "--nav-color-link", scheme.link);
     push_token(css, "--nav-color-link-hover", scheme.link_hover);
     push_token(css, "--nav-color-surface-subtle", scheme.surface_subtle);
+    // An accent is opt-in: a palette without one emits no token, so shared
+    // components never see a colour the brand did not choose.
+    if let Some(value) = scheme.accent {
+        push_token(css, "--nav-color-accent", value);
+    }
     if let Some(value) = scheme.bg {
         push_token(css, "--nav-color-bg", value);
     }
@@ -1043,6 +1106,98 @@ mod tests {
             assert!(contrast(scheme.text.unwrap(), scheme.bg.unwrap()) >= 4.5);
             assert!(contrast(scheme.text_muted.unwrap(), scheme.bg.unwrap()) >= 4.5);
         }
+    }
+
+    /// The G&S gold resolves through the semantic layer in both schemes: a
+    /// `--nav-color-accent` token per block, never a literal in shared code.
+    #[test]
+    fn the_guieb_shook_gold_accent_resolves_in_both_schemes() {
+        let key = BrandKey::GuiebShook;
+        let palette = key.default_palette();
+        assert_eq!(palette.light.accent, Some("#8a6512"));
+        assert_eq!(palette.dark.accent, Some("#e6c069"));
+
+        let css = tokens_stylesheet(key.default_typeface(), None, palette);
+        assert!(css.contains("--nav-color-accent: #8a6512"), "{css}");
+        assert!(css.contains("--nav-color-accent: #e6c069"), "{css}");
+
+        // A palette without an accent emits no token at all, so a shared
+        // component can never read a colour the brand did not choose.
+        let plain = tokens_stylesheet(
+            BrandKey::Vesta.default_typeface(),
+            None,
+            BrandKey::Vesta.default_palette(),
+        );
+        assert!(!plain.contains("--nav-color-accent"), "{plain}");
+    }
+
+    /// Every catalogued accent is read as text on the palette's own
+    /// surfaces — bg, surface, raised — in both schemes, at the same AA
+    /// body floor the primaries are held to.
+    #[test]
+    fn every_catalogued_accent_clears_aa_on_its_own_surfaces() {
+        for palette in PALETTE {
+            for (scheme_name, scheme, dark) in [
+                ("light", &palette.light, false),
+                ("dark", &palette.dark, true),
+            ] {
+                let Some(accent) = scheme.accent else {
+                    continue;
+                };
+                let rgb = parse_hex(accent).unwrap_or_else(|| panic!("not a hex: {accent}"));
+                for (surface_name, surface) in [
+                    ("bg", scheme_bg(scheme, dark)),
+                    (
+                        "surface",
+                        scheme
+                            .surface
+                            .and_then(parse_hex)
+                            .unwrap_or_else(|| scheme_bg(scheme, dark)),
+                    ),
+                    (
+                        "surface_raised",
+                        scheme
+                            .surface_raised
+                            .and_then(parse_hex)
+                            .unwrap_or_else(|| scheme_bg(scheme, dark)),
+                    ),
+                ] {
+                    let ratio = contrast_ratio(rgb, surface);
+                    assert!(
+                        ratio >= AA_BODY,
+                        "{} {scheme_name}: accent {accent} on {surface_name} is {ratio:.2}:1",
+                        palette.id,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The G&S manifest resolves complete and agrees with the catalogs it
+    /// names: the ids it carries are the ones the key's own defaults use.
+    #[test]
+    fn the_guieb_shook_manifest_resolves_complete() {
+        let manifest = BrandKey::GuiebShook
+            .manifest()
+            .expect("Guieb & Shook carries a manifest");
+        assert_eq!(manifest.head_title, "{site_name} | Home");
+        assert_eq!(manifest.palette, BrandKey::GuiebShook.default_palette().id);
+        assert_eq!(
+            manifest.typeface,
+            BrandKey::GuiebShook.default_typeface().id
+        );
+        assert!(
+            palette_by_id(manifest.palette).is_some(),
+            "manifest palette is catalogued"
+        );
+        assert!(
+            typeface_by_id(manifest.typeface).is_some(),
+            "manifest typeface is catalogued"
+        );
+        // Only the key carrying the manifest resolves one.
+        assert!(BrandKey::Neon.manifest().is_none());
+        assert!(BrandKey::Vesta.manifest().is_none());
+        assert!(BrandKey::Daybridge.manifest().is_none());
     }
 
     /// The list stays closed, and only GORP is licence-encumbered: Plus

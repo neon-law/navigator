@@ -29,10 +29,13 @@
 //! whether or not `CANONICAL_HOST` is configured, because the gate is about
 //! what this build may publish rather than about which host it prefers.
 //!
-//! When browser OAuth is configured, a brand host keeps its own `/app`,
-//! session, and branded `/auth/login` page; only its provider redirect
-//! (`/auth/login/{provider}`) detours through the callback origin and is
-//! handed back (see [`crate::host_handoff`]). Any other host's `/app` and
+//! When browser OAuth is configured, the sign-in page is presented on the
+//! sign-in origin alone — the deployment's OAuth callback origin, which in
+//! production is `www.guiebshook.com`, serving clients of every brand. Every
+//! other host forwards its sign-in entries to that origin and is handed a
+//! verified sign-in back (`crate::host_handoff`), so it can mint its own
+//! session: per-host sessions are unchanged, only where the form is shown
+//! moves. A brand host keeps its own `/app`; any other host's `/app` and
 //! sign-in entry points redirect to the callback origin before any
 //! authentication cookie is issued. That configured origin is also admitted so
 //! canonical-host enforcement cannot bounce it back to a different public host.
@@ -95,10 +98,13 @@ impl CanonicalHost {
         self
     }
 
-    /// Browser sessions belong to the configured callback origin. Resolve it
-    /// once when composing the router, independently of public brand hosts.
+    /// Present the sign-in page on the deployment's OAuth callback origin:
+    /// the one host where the login form renders, serving clients of every
+    /// brand. `None` stands the centralized sign-in down and every host
+    /// serves its own. Chainable so [`Self::from_env`] composes cleanly and a
+    /// test can build one directly from a literal callback.
     #[must_use]
-    pub(crate) fn with_sign_in_origin(mut self, callback: Option<&str>) -> Self {
+    pub fn with_sign_in_origin(mut self, callback: Option<&str>) -> Self {
         self.sign_in_origin = callback.and_then(|value| url::Url::parse(value).ok());
         self
     }
@@ -199,12 +205,15 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
     let path_and_query = uri
         .path_and_query()
         .map_or("/", axum::http::uri::PathAndQuery::as_str);
-    // A brand host keeps its own `/app`, its own session, and its own sign-in
-    // page: a client of Vesta signs in on Vesta's host under Vesta's name.
-    // Only the provider redirect detours through the callback origin, the one
-    // redirect URI every provider knows, and is handed back afterwards.
+    // The sign-in page is presented on the sign-in origin only — guiebshook.com
+    // in production, serving clients of every brand. A brand host keeps its
+    // own `/app` and its own session, but forwards its whole sign-in entry —
+    // the login page and the provider redirect alike — through the callback
+    // origin, the one redirect URI every provider knows, with the host it
+    // came from. The completed sign-in is handed back to that host, which
+    // mints its own session (`crate::host_handoff`).
     if cfg.is_handoff_host(host) {
-        return provider_entry
+        return login_entry
             .then(|| crate::host_handoff::brand_host_login_redirect(origin, host, path_and_query));
     }
     // Any other host signs in on the callback origin itself.
@@ -372,6 +381,7 @@ fn strip_port(host_header: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{local_brand_ports_from_lookup, strip_port, CanonicalHost};
+    use axum::http::{header, StatusCode};
     use views::brand::BrandKey;
 
     // --- The apex redirect ------------------------------------------------
@@ -522,5 +532,137 @@ mod tests {
             .with_local_ports([(20_630, BrandKey::DeleteYourData)].into_iter().collect());
         assert_eq!(cfg.local_ports().collect::<Vec<_>>(), vec![20_630]);
         assert!(CanonicalHost::new(None).local_ports().next().is_none());
+    }
+
+    // --- The centralized sign-in -------------------------------------------
+
+    /// The deployment's sign-in origin as production configures it: the one
+    /// host where the login form is presented, serving every brand.
+    fn sign_in_cfg() -> CanonicalHost {
+        CanonicalHost::new(None)
+            .with_sign_in_origin(Some("https://www.guiebshook.com/auth/callback"))
+    }
+
+    fn detour(
+        cfg: &CanonicalHost,
+        host: &str,
+        path_and_query: &str,
+    ) -> Option<(StatusCode, String)> {
+        let uri = path_and_query.parse::<axum::http::Uri>().unwrap();
+        super::sign_in_detour(cfg, host, &uri).map(|response| {
+            let status = response.status();
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .map(|value| value.to_str().unwrap().to_owned())
+                .unwrap_or_default();
+            (status, location)
+        })
+    }
+
+    /// The sign-in page is presented on the sign-in origin alone. Every other
+    /// brand host forwards `/auth/login` there through the handoff — a 303
+    /// carrying the host it came from and its nonce cookie — and the completed
+    /// sign-in is handed back to that host.
+    #[test]
+    fn the_sign_in_form_is_presented_only_on_the_sign_in_origin() {
+        let cfg = sign_in_cfg();
+        for key in BrandKey::ALL {
+            for host in key.hosts() {
+                if cfg.is_sign_in_host(host) {
+                    continue;
+                }
+                let (status, location) = detour(&cfg, host, "/auth/login").unwrap_or_else(|| {
+                    panic!(
+                        "{} served a local sign-in page; it must forward to the origin",
+                        key.as_str()
+                    )
+                });
+                assert_eq!(status, StatusCode::SEE_OTHER, "{}", key.as_str());
+                assert!(
+                    location.starts_with("https://www.guiebshook.com/auth/login?"),
+                    "{} landed on {location}",
+                    key.as_str()
+                );
+                assert!(
+                    location.contains(&format!("return_host={host}")),
+                    "{}'s sign-in must return to its own host: {location}",
+                    key.as_str()
+                );
+                assert!(
+                    location.contains("handoff_nonce="),
+                    "{}'s sign-in must carry a handoff nonce: {location}",
+                    key.as_str()
+                );
+            }
+        }
+    }
+
+    /// The sign-in origin itself serves its `/auth/login` — no detour, so the
+    /// login form renders there and nowhere else.
+    #[test]
+    fn the_sign_in_origin_serves_its_own_login_page() {
+        let cfg = sign_in_cfg();
+        for key in BrandKey::ALL {
+            for host in key.hosts() {
+                if cfg.is_sign_in_host(host) {
+                    assert!(
+                        detour(&cfg, host, "/auth/login").is_none(),
+                        "{host} must serve the sign-in page itself"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A brand host keeps its own `/app` and its own session: the centralized
+    /// sign-in moves where the form is presented, never who holds the session.
+    #[test]
+    fn a_brand_host_keeps_its_app_behind_its_own_session() {
+        let cfg = sign_in_cfg();
+        for key in BrandKey::ALL {
+            for host in key.hosts() {
+                for path in ["/app", "/app/projects", "/app/projects/acme/portal"] {
+                    assert!(
+                        detour(&cfg, host, path).is_none(),
+                        "{host}{path} must be served on the brand host's own session"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An unknown host (neither a brand host nor the sign-in origin) is
+    /// redirected to the origin without a return host — nobody is waiting to
+    /// hand its sign-in back.
+    #[test]
+    fn an_unknown_host_is_redirected_to_the_sign_in_origin_without_a_return_host() {
+        let cfg = sign_in_cfg();
+        let (status, location) = detour(&cfg, "example.test", "/auth/login").unwrap();
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location, "https://www.guiebshook.com/auth/login");
+
+        // ...and so is its `/app`, before any cookie is issued.
+        let (status, location) = detour(&cfg, "example.test", "/app/projects").unwrap();
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location, "https://www.guiebshook.com/app/projects");
+    }
+
+    /// Without a configured sign-in origin (no browser OAuth), the detour
+    /// stands down entirely and every host serves itself.
+    #[test]
+    fn no_sign_in_origin_detours_nothing() {
+        let cfg = CanonicalHost::new(None);
+        for (host, path) in [
+            ("www.daybridgedivorce.com", "/auth/login"),
+            ("www.daybridgedivorce.com", "/app/projects"),
+            ("www.guiebshook.com", "/auth/login"),
+            ("example.test", "/auth/login"),
+        ] {
+            assert!(
+                detour(&cfg, host, path).is_none(),
+                "{host}{path} must be served when no sign-in origin is configured"
+            );
+        }
     }
 }

@@ -1105,23 +1105,38 @@ async fn inject_csrf_token(mut req: Request, next: Next) -> Response {
 /// Sign out; for an anonymous visitor, Sign in. Pure, so the role→links mapping
 /// is unit-tested directly.
 ///
-/// Sign in is offered on every property, not just the firm's own host: every
-/// property signs into the one Navigator portal, so a visitor who lands on a
-/// white-label tenant still needs a door in.
+/// The sign-in page is presented on the Guieb & Shook host only — it signs in
+/// clients of every brand — so every other brand's property links out to it
+/// (`sign_in_href`). `brand` is the request's resolved [`BrandKey`]; the host
+/// middleware always resolves one, so there is no unresolved case.
 pub(crate) fn public_utility_links(
     session: Option<&crate::session::SessionData>,
+    brand: views::brand::BrandKey,
 ) -> Vec<webapp::public_chrome::ChromeNavLink> {
     let link = |label: &str, href: &str| webapp::public_chrome::ChromeNavLink {
         label: label.to_string(),
         href: href.to_string(),
     };
     if session.is_none() {
-        return vec![link("Sign in", "/auth/login")];
+        return vec![link("Sign in", &sign_in_href(brand))];
     }
     vec![
         link("Projects", "/app/projects"),
         link("Sign out", "/auth/logout"),
     ]
+}
+
+/// The sign-in affordance's destination on the brand `brand` serves: the local
+/// page on the Guieb & Shook host, the absolute centralized sign-in URL
+/// everywhere else.
+fn sign_in_href(brand: views::brand::BrandKey) -> String {
+    match brand {
+        views::brand::BrandKey::GuiebShook => "/auth/login".to_owned(),
+        _ => format!(
+            "https://{}/auth/login",
+            views::brand::BrandKey::GuiebShook.canonical_host()
+        ),
+    }
 }
 
 /// Stamp `lang` onto the opening `<html>` tag of an SSR document, making that
@@ -1256,7 +1271,13 @@ fn stamp_document_title(html: &str, path: &str, firm_name: &str) -> String {
 /// carried. Anonymous requests resolve to the Sign-in link, so the marketing
 /// pages stay anonymous.
 async fn inject_public_utility(mut req: Request, next: Next) -> Response {
-    let utility = public_utility_links(req.extensions().get::<crate::session::SessionData>());
+    let brand = req
+        .extensions()
+        .get::<views::brand::BrandKey>()
+        .copied()
+        .unwrap_or_default();
+    let utility =
+        public_utility_links(req.extensions().get::<crate::session::SessionData>(), brand);
     // Resolve the full public chrome here, on the request task, where the brand
     // `tokio::task_local` (`scope_branding`) is live: a Dioxus server-fn runs on
     // a task that does not inherit it, so `firm_public_chrome_from_context`
@@ -6096,9 +6117,29 @@ mod tests {
             links.into_iter().map(|link| link.href).collect::<Vec<_>>()
         };
 
-        // Anonymous: Sign in, on every property — a white-label tenant signs
-        // into the same portal the firm does.
-        assert_eq!(hrefs(public_utility_links(None)), ["/auth/login"]);
+        // Anonymous: Sign in — the local page on the Guieb & Shook host, the
+        // absolute centralized sign-in URL on every other brand.
+        assert_eq!(
+            hrefs(public_utility_links(
+                None,
+                views::brand::BrandKey::GuiebShook
+            )),
+            ["/auth/login"]
+        );
+        for key in [
+            views::brand::BrandKey::Neon,
+            views::brand::BrandKey::Daybridge,
+            views::brand::BrandKey::Vesta,
+            views::brand::BrandKey::DeleteYourData,
+            views::brand::BrandKey::SameDayLegal,
+        ] {
+            assert_eq!(
+                hrefs(public_utility_links(None, key)),
+                ["https://www.guiebshook.com/auth/login"],
+                "{} links out to the centralized sign-in",
+                key.as_str()
+            );
+        }
 
         // Role-specific work stays behind route authorization.
         let session = |role| SessionData::fresh("viewer", role);
@@ -6110,20 +6151,26 @@ mod tests {
             Role::Owner,
         ] {
             assert_eq!(
-                hrefs(public_utility_links(Some(&session(role)))),
+                hrefs(public_utility_links(
+                    Some(&session(role)),
+                    views::brand::BrandKey::GuiebShook
+                )),
                 ["/app/projects", "/auth/logout"],
                 "{role:?} gets the one matter surface"
             );
         }
 
         // The visible labels match the reduced header.
-        let anon = public_utility_links(None);
+        let anon = public_utility_links(None, views::brand::BrandKey::Daybridge);
         assert_eq!(anon[0].label, "Sign in");
         assert_eq!(
-            public_utility_links(Some(&session(Role::Client)))
-                .into_iter()
-                .map(|link| link.label)
-                .collect::<Vec<_>>(),
+            public_utility_links(
+                Some(&session(Role::Client)),
+                views::brand::BrandKey::Daybridge
+            )
+            .into_iter()
+            .map(|link| link.label)
+            .collect::<Vec<_>>(),
             ["Projects", "Sign out"]
         );
     }
