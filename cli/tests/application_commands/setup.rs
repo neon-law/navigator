@@ -854,6 +854,60 @@ async fn notation_preview_fills_the_firm_name_with_or_without_a_deployment() {
     }
 }
 
+/// Frontmatter after `output:` for a letter the client signs.
+const SIGNED_TAIL: &str = "respondent_type: person\nconfidential: true\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\nworkflow:\n  BEGIN:\n    intake_submitted: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__letter_pdf\n    rejected: END\n  generate_pdf__letter_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n  END: {}\n---\n";
+
+/// LAW-658: the packet verb is async, and a letter part reads its Brand's
+/// letterhead door; the read must not start a second runtime inside it.
+#[tokio::test]
+async fn a_packet_renders_a_letter_part_on_the_brand_letterhead() {
+    let dir = letter_in_project();
+    std::fs::write(
+        dir.path().join("engagement.md"),
+        format!(
+            "---\nkind: letter\ntitle: Engagement\noutput: letter\n{SIGNED_TAIL}\n\
+             # Engagement\n\nWe accept the engagement.\n\n{{{{client.signature}}}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("packet.yaml"),
+        "signers:\n  - role: client\n    name: Sample Client\n    email: client@example.com\n\
+         parts:\n  - file: engagement.md\n",
+    )
+    .unwrap();
+    let server = letterhead_door(&json!({
+        "brand_key": "vesta", "wordmark": "Sample Estate Planning", "mark": "wordmark",
+        "firm_legal_name": "Sample Estate Planning PC",
+    }))
+    .await;
+    let uri = server.uri();
+
+    let ran = navigator_in(
+        dir.path(),
+        &[
+            "project", "envelope", "packet", "packet.yaml", "--out", "packet.pdf",
+        ],
+        &[(DOOR, uri.as_str())],
+    )
+    .await;
+
+    let stdout = ran.succeeded();
+    assert!(stdout.contains("client"), "{stdout}");
+    assert!(ran.stderr.contains("source=runtime brand=vesta"), "{}", ran.stderr);
+    let placements: Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("packet.placements.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(placements["placements"][0]["role"], "client");
+    assert_eq!(placements["placements"][0]["field"], "signature");
+    let text = pdf_extract::extract_text_from_mem(
+        &std::fs::read(dir.path().join("packet.pdf")).unwrap(),
+    )
+    .unwrap();
+    assert!(text.to_uppercase().contains("SAMPLE ESTATE PLANNING"), "{text}");
+}
+
 #[tokio::test]
 async fn a_letter_draws_the_uploaded_mark_or_says_why_it_could_not() {
     let row = json!({

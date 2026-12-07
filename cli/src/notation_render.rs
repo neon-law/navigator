@@ -682,14 +682,25 @@ fn attempt_runtime_letterhead(
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
     let budget = std::time::Duration::from_secs(3);
-    // The timeout's timer is built under the runtime, not as a `block_on`
-    // argument — `tokio::time::timeout` constructs its `Sleep` eagerly, and
-    // eager construction needs the time driver it is about to run under.
-    let attempted = tokio::runtime::Runtime::new()
-        .expect("tokio runtime")
-        .block_on(async move {
-            tokio::time::timeout(budget, runtime_letterhead(key, software_host, ci)).await
-        });
+    // The read runs on its own thread and runtime: a render reached from an
+    // async command (`project envelope packet`) is already on a runtime
+    // thread, where a nested `block_on` panics (LAW-658). The timeout's
+    // timer is built under the new runtime, not as a `block_on` argument —
+    // `tokio::time::timeout` constructs its `Sleep` eagerly, and eager
+    // construction needs the time driver it is about to run under.
+    let attempted = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Runtime::new()
+                    .expect("tokio runtime")
+                    .block_on(async move {
+                        tokio::time::timeout(budget, runtime_letterhead(key, software_host, ci))
+                            .await
+                    })
+            })
+            .join()
+            .expect("letterhead read thread")
+    });
     match attempted {
         Ok(Ok(rendered)) => Ok(rendered),
         Ok(Err(reason)) => letterhead_failure(key, &reason, ci),
