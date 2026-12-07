@@ -29,7 +29,7 @@ namespace:
 | `navigator-forgejo-runner` Deployment | `k8s/forgejo/runner` | KIND only; no deployment overlay has it |
 
 The server and the runner are pinned by digest: Forgejo 17.0.2 (`data.forgejo.org/forgejo/forgejo@sha256:39362ab9…`) and
-Forgejo Runner 13.2.0 (`data.forgejo.org/forgejo/runner@sha256:ca3d5eea…`). The PostgreSQL Jobs use the server's own
+Forgejo Runner 13.3.0 (`data.forgejo.org/forgejo/runner@sha256:99467ac7…`). The PostgreSQL Jobs use the server's own
 image digest; `cli/tests/staging_manifests.rs` fails when they drift.
 
 The `navigator-forgejo-database` Job is the only Forgejo workload that signs in as the bootstrap superuser. It converges
@@ -104,7 +104,7 @@ uses. The rules are in [OIDC](oidc.md#forgejo).
    Green then merges with no further action: `main` is one Forgejo-signed squash commit on the previous head, titled and
    bodied from the pull request; `green-proof` is deleted; and `publish` succeeds on the merge commit. Red's gate fails;
    an immediate merge and the repository owner's forced merge each answer 405, and it stays open. A site administrator's
-   forced merge is not refused: Forgejo 15.0.9 lets an instance administrator skip branch protection whatever
+   forced merge is not refused: Forgejo 17.0.2 lets an instance administrator skip branch protection whatever
    `apply_to_admins` says. `ops forgejo auto-merge` refuses the draft until its `WIP:` prefix is removed. Its gate has
    already passed by then, so the command merges it immediately as the same signed squash commit. Signed direct pushes
    by the account and by a site administrator are refused as pushes to a protected branch, and force-push and deletion

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::cluster::Kube;
 
 const DEADLINE_SECS: u64 = 1800;
-const RUNNER_IMAGE: &str = "data.forgejo.org/forgejo/runner@sha256:ca3d5eea46004789a175d1369eec6829d3ea9bfbe2011a06625b4bdaa55f7552";
+const RUNNER_IMAGE: &str = "data.forgejo.org/forgejo/runner@sha256:99467ac759767c1e47088d766dc452d70a64cd737b077e9a374cf97927c2f015";
 
 pub(in crate::devx) fn repository_scope(scope: &str) -> Result<()> {
     let components: Vec<_> = scope.split('/').collect();
