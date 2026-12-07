@@ -1,17 +1,12 @@
 .assistant-chat {
     display: grid;
     grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
-    max-width: 72rem;
-    min-height: 75vh;
-    margin: auto;
-    padding: clamp(1rem, 3vw, 2rem);
+    min-height: calc(100vh - 8rem);
     gap: 1.25rem;
 }
-.assistant-chat__heading {
-    grid-column: 1 / -1;
-}
-.assistant-chat__heading h1 {
-    margin: .5rem 0 0;
+.assistant-chat__sidebar h1 {
+    margin: 0 0 1rem;
+    font-size: 1.25rem;
 }
 .assistant-chat__sidebar {
     border-inline-end: 1px solid var(--nav-color-border);

@@ -1,18 +1,18 @@
 //! Interactive entry points for a Person's own Assistant Chats.
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::extract::{Extension, Form, Path, State};
-use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::post;
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use store::assistant_chat::{self, AssistantChat};
+use store::assistant_chat;
 use store::assistant_turns::{AssistantTurnError, NewTurn, TurnKind};
 use store::postgres::PostgresDb;
 use uuid::Uuid;
-use webapp::assistant_chat::{self as page, ChatLabel, ChatTurn, ChatView, PATH};
+use webapp::assistant_chat::PATH;
 
 use crate::agent_router::{
     run_tool_loop, AgentRouter, NullRouter, RouterError, TokenUsage, ToolLoopError, Turn,
@@ -31,8 +31,7 @@ pub(crate) fn routes(state: &AppState) -> Router {
     crate::gated(
         state,
         Router::new()
-            .route(PATH, get(index).post(create))
-            .route("/app/chat/{id}", get(show))
+            .route(PATH, post(create))
             .route("/app/chat/{id}/turns", post(prompt))
             .route_layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
@@ -98,33 +97,6 @@ fn chat_id(raw: &str) -> Result<Uuid, ChatError> {
     Uuid::parse_str(raw).map_err(|_| ChatError::NotFound)
 }
 
-async fn index(Extension(session): Extension<SessionData>) -> Result<Response, ChatError> {
-    let person = owner(&session)?;
-    render(
-        &PostgresDb::application().await?,
-        &session,
-        person,
-        None,
-        false,
-    )
-    .await
-}
-
-async fn show(
-    Extension(session): Extension<SessionData>,
-    Path(id): Path<String>,
-) -> Result<Response, ChatError> {
-    let person = owner(&session)?;
-    render(
-        &PostgresDb::application().await?,
-        &session,
-        person,
-        Some(chat_id(&id)?),
-        false,
-    )
-    .await
-}
-
 async fn create(Extension(session): Extension<SessionData>) -> Result<Redirect, ChatError> {
     let person = owner(&session)?;
     let chat = assistant_chat::create(&PostgresDb::application().await?, person)
@@ -149,7 +121,8 @@ async fn prompt(
     let pg = PostgresDb::application().await?;
     let text = form.prompt.trim();
     if text.is_empty() || text.chars().count() > MAX_PROMPT {
-        return render(&pg, &session, person, Some(id), true).await;
+        // The page answers `422` with the message's error when it sees the flash.
+        return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
     }
 
     let submitted = assistant_chat::start_exchange(
@@ -268,88 +241,6 @@ fn turn(
         tool_name,
         input_tokens: usage.input.and_then(|count| i64::try_from(count).ok()),
         output_tokens: usage.output.and_then(|count| i64::try_from(count).ok()),
-    }
-}
-
-async fn render(
-    pg: &PostgresDb,
-    session: &SessionData,
-    person: Uuid,
-    selected: Option<Uuid>,
-    invalid_prompt: bool,
-) -> Result<Response, ChatError> {
-    let chats = assistant_chat::list_for(pg, person)
-        .await
-        .map_err(AssistantTurnError::from)?;
-    let active = if let Some(id) = selected {
-        let chat = assistant_chat::get_for(pg, person, id)
-            .await
-            .map_err(AssistantTurnError::from)?
-            .ok_or(ChatError::NotFound)?;
-        Some(label(&chat))
-    } else {
-        None
-    };
-    let turns = if let Some(id) = selected {
-        assistant_chat::turns(pg, person, id)
-            .await?
-            .ok_or(ChatError::NotFound)?
-            .into_iter()
-            .filter_map(|entry| match entry.kind {
-                TurnKind::Prompt => Some(ChatTurn::Prompt(entry.content)),
-                TurnKind::Reply => Some(ChatTurn::Reply(entry.content)),
-                _ => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let brand = crate::site_brand::current();
-    let view = ChatView {
-        tokens_href: brand.tokens_href,
-        chats: chats.iter().map(label).collect(),
-        active,
-        turns,
-        csrf: session.csrf_token.clone(),
-        invalid_prompt,
-        disclaimer: copy("assistant_chat.disclaimer"),
-        retention: copy("assistant_chat.retention"),
-    };
-    let status = if invalid_prompt {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else {
-        StatusCode::OK
-    };
-    Ok((
-        status,
-        [(header::CACHE_CONTROL, "private, no-store")],
-        Html(page::page_html(&view)),
-    )
-        .into_response())
-}
-
-fn copy(key: &str) -> String {
-    static CATALOG: OnceLock<views::locales::shared::SharedCatalog> = OnceLock::new();
-    CATALOG
-        .get_or_init(|| {
-            views::locales::shared::SharedCatalog::parse(include_str!(
-                "../../neon/locales/en/shared.yaml"
-            ))
-            .expect("the bundled shared copy passes the locale gate")
-        })
-        .entries
-        .get(key)
-        .expect("Assistant Chat copy is required in the locale catalog")
-        .clone()
-}
-
-fn label(chat: &AssistantChat) -> ChatLabel {
-    ChatLabel {
-        href: chat_url(chat.id),
-        expires_at: chat.expires_at.to_rfc3339(),
-        deletion_label: copy("assistant_chat.deletes_on")
-            .replace("{date}", &chat.expires_at.format("%B %-d, %Y").to_string()),
-        title: chat.title.clone().unwrap_or_else(|| "New chat".to_owned()),
     }
 }
 
