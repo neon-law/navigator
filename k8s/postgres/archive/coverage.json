@@ -416,6 +416,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "calendar_watch_channels",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "cap_table_holding",
         "kind": "table",
         "accessible": true
@@ -1185,6 +1192,41 @@
         "action": "export",
         "schema": "public",
         "name": "matter_workspace_usage",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "person_sign_in",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_deadline_events",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_deadline_reminders",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_task_calendar_opt_out",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_task_reminders",
         "kind": "table",
         "accessible": true
       },

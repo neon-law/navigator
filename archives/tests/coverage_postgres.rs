@@ -12,7 +12,7 @@ mod native_ownership;
 #[path = "coverage_postgres/restore.rs"]
 mod restore;
 
-const NAV_SCHEMA: &str = "CREATE TABLE public.probe (id bigint PRIMARY KEY, status text); CREATE TABLE public.empty (id bigint); CREATE VIEW public.derived AS SELECT * FROM public.probe";
+const NAV_SCHEMA: &str = "CREATE TABLE public.probe (id bigint PRIMARY KEY, status text, reminders bigint[]); CREATE TABLE public.empty (id bigint); CREATE VIEW public.derived AS SELECT * FROM public.probe";
 const FORGE_SCHEMA: &str = "CREATE SCHEMA forge; CREATE TABLE forge.repository (id bigint PRIMARY KEY, name text, private boolean, payload bytea, metadata jsonb)";
 const GRAPH_SCHEMA: &str = "CREATE EXTENSION age; LOAD 'age'; SET search_path = ag_catalog, public; SELECT create_graph('coverage_graph'); SELECT create_vlabel('coverage_graph', 'Probe'); SELECT create_elabel('coverage_graph', 'Link')";
 
@@ -268,7 +268,7 @@ async fn postgres_paired_sources_fail_closed_and_rehydrate_from_iceberg() {
     for pool in [&forgejo, &target_forge] {
         sqlx::raw_sql(FORGE_SCHEMA).execute(pool).await.unwrap();
     }
-    sqlx::raw_sql("INSERT INTO public.probe VALUES (1, 'SUCCESS'), (2, NULL)")
+    sqlx::raw_sql("INSERT INTO public.probe VALUES (1, 'SUCCESS', '[0:2]={15,NULL,9007199254740993}'), (2, NULL, NULL)")
         .execute(&navigator)
         .await
         .unwrap();
@@ -443,6 +443,12 @@ async fn postgres_paired_sources_fail_closed_and_rehydrate_from_iceberg() {
             .unwrap();
         assert_eq!(source, restored);
     }
+    let reminders: String =
+        sqlx::query_scalar("SELECT reminders::text FROM public.probe WHERE id = 1")
+            .fetch_one(&target_nav)
+            .await
+            .unwrap();
+    assert_eq!(reminders, "[0:2]={15,NULL,9007199254740993}");
 
     for relation in ["dbos.workflow_status", "dbos.operation_outputs"] {
         let statement = format!("SELECT md5(string_agg(row_to_json(t)::text, ',' ORDER BY workflow_uuid)) FROM {relation} t");

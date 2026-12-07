@@ -273,6 +273,12 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "plan_first_contact",
     "project_pinned_tabs",
     "project_stars",
+    "calendar_watch_channels",
+    "person_sign_in",
+    "project_deadline_events",
+    "project_deadline_reminders",
+    "project_task_calendar_opt_out",
+    "project_task_reminders",
 ];
 
 /// Rows read per cursor fetch and written per Parquet row group.
@@ -656,7 +662,8 @@ impl Kind {
                 Self::Text
             }
             // Geometry text preserves coordinates, dimensions, and SRID. Time text preserves 24:00:00.
-            "geometry" | "time" => Self::Text,
+            // PostgreSQL array literals preserve order, bounds and nulls for logical recovery.
+            "geometry" | "time" | "_int8" => Self::Text,
             "json" | "jsonb" => Self::Json,
             "numeric" => Self::Numeric,
             "bool" => Self::Bool,
