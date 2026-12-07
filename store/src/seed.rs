@@ -1824,7 +1824,7 @@ async fn seed_canonical_into(
     // (ENG-496), and every row it creates must already carry that Firm's id
     // (ENG-659).
     seed_practice(application_store).await?;
-    seed_firm_memberships(application_store).await?;
+    seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
     seed_questions(application_store, r).await?;
     seed_person_entity_roles(application_store, r).await?;
     seed_credentials(application_store, r).await?;
@@ -1848,7 +1848,7 @@ async fn seed_sample_portfolio_into(
     )
     .await?;
     seed_role_matrix_sample(application_store, storage, r, sample_stage).await?;
-    seed_firm_memberships(application_store).await?;
+    seed_firm_memberships(application_store, SeedMembers::Everyone).await?;
     seed_git_repositories(application_store, r).await?;
     seed_letters(application_store, r).await?;
     seed_answers(application_store, r).await?;
@@ -1856,7 +1856,7 @@ async fn seed_sample_portfolio_into(
     seed_project_firm_ownership(application_store).await?;
     seed_fixture_intake_access(application_store).await?;
     let lex = ensure_lex_firm(application_store).await?;
-    seed_member_roles(application_store, lex.id).await?;
+    seed_member_roles(application_store, lex.id, SeedMembers::Everyone).await?;
     seed_sample_invoices(application_store).await?;
     Ok(())
 }
@@ -3552,24 +3552,54 @@ async fn seed_portal_theme(
     }
 }
 
-/// Grant `person_firm_role` to every Admin, Lawyer, and Clerk against the
-/// seeded practice. Owner stays the system-wide tier and gets no row.
-async fn seed_firm_memberships(application_store: &ApplicationStore) -> anyhow::Result<()> {
+/// Whom a membership seed reaches.
+#[derive(Clone, Copy)]
+enum SeedMembers {
+    /// Only the people `User.yaml` seeds. Every boot runs the canonical seed,
+    /// production included, so it must never add a Person the app created or
+    /// return one an Admin removed from the Firm.
+    Seeded,
+    /// Every Admin, Lawyer, and Clerk: the `dev`-only sample fixture.
+    Everyone,
+}
+
+/// Grant `person_firm_role` against the seeded practice to `members`. Owner
+/// stays the system-wide tier and gets no row.
+async fn seed_firm_memberships(
+    application_store: &ApplicationStore,
+    members: SeedMembers,
+) -> anyhow::Result<()> {
     let entity = crate::entities::find_by_name(application_store, FIRM_ENTITY_NAME)
         .await?
         .ok_or_else(|| anyhow::anyhow!("canonical seed is missing {FIRM_ENTITY_NAME}"))?;
     let Some(firm) = crate::firms::find_by_entity_id(application_store, entity.id).await? else {
         return Ok(());
     };
-    seed_member_roles(application_store, firm.id).await
+    seed_member_roles(application_store, firm.id, members).await
 }
 
-/// Grant `person_firm_role` on `firm_id` to every Admin, Lawyer, and Clerk.
+/// Grant `person_firm_role` on `firm_id` to each Admin, Lawyer, and Clerk among `members`.
 async fn seed_member_roles(
     application_store: &ApplicationStore,
     firm_id: Uuid,
+    members: SeedMembers,
 ) -> anyhow::Result<()> {
+    let seeded: Option<Vec<String>> = match members {
+        SeedMembers::Seeded => Some(
+            parse::<UserRec>(canonical::USER, "User.yaml")?
+                .into_iter()
+                .map(|rec| rec.person.email.to_lowercase())
+                .collect(),
+        ),
+        SeedMembers::Everyone => None,
+    };
     for person in crate::persons::list_directory_including_former(application_store).await? {
+        if seeded
+            .as_ref()
+            .is_some_and(|emails| !emails.contains(&person.email.to_lowercase()))
+        {
+            continue;
+        }
         let Some(membership) = crate::firms::FirmMembership::for_role(person.role) else {
             continue;
         };
@@ -7715,6 +7745,38 @@ records:
             assert!(qs.iter().any(|q| q.code == "custom_single_choice"));
             assert!(qs.iter().any(|q| q.code == "custom_datetime"));
             assert_eq!(report.questions_inserted, expected);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_reboot_seed_never_makes_an_app_created_person_a_firm_member() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let storage = fs_storage().await;
+            seed_canonical(&application_store, &storage)
+                .await
+                .expect("seed");
+            let mut outsiders = Vec::new();
+            for (name, email, role) in [
+                ("Other Firm Lawyer", "lawyer@other-firm.test", Role::Lawyer),
+                ("Other Firm Clerk", "clerk@other-firm.test", Role::Clerk),
+            ] {
+                let person =
+                    persons::create(&application_store, &NewPerson::with_role(name, email, role))
+                        .await
+                        .unwrap();
+                outsiders.push(person.id);
+            }
+            seed_canonical(&application_store, &storage)
+                .await
+                .expect("reseed");
+            for person_id in outsiders {
+                let memberships = crate::firms::memberships_for_person(&application_store, person_id)
+                    .await
+                    .unwrap();
+                assert!(memberships.is_empty(), "{memberships:?}");
+            }
         })
         .await;
     }
