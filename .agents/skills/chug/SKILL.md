@@ -1,15 +1,16 @@
 ---
 name: chug
 description: >-
-  Triage the Linear portfolio and implement 15 ready issues with one subagent per issue, up to three concurrently. Use
-  for /chug or an explicit request for this batch issue workflow.
+  Triage the Linear portfolio and automatically select 1-5 ready issues to implement, one subagent per issue, up to
+  three concurrently. Use for /chug or an explicit request for this batch issue workflow.
 ---
 
 # Chug
 
-Run [triage-projects](../triage-projects/SKILL.md), then go straight to implementation. Default to 15 completed issues
-and at most three concurrent issue subagents; honor counts the user supplies. Invocation authorizes delegating these
-issue implementations. Keep the parent available to coordinate and report progress.
+Run [triage-projects](../triage-projects/SKILL.md), then go straight to implementation. Default to automatically
+selecting 1-5 ready issues from triage — as many as the evidence-backed ready queue supports, capped at five — and at
+most three concurrent issue subagents; honor counts the user supplies. Invocation authorizes delegating these issue
+implementations. Keep the parent available to coordinate and report progress.
 
 1. Refresh `origin/main`, inspect both LAW and Engineering portfolios, and reconcile candidates against shipped code,
    merged PRs, open PR paths, and active worktrees. Follow triage-projects' ranking and evidence requirements. Propose
