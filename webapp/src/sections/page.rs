@@ -1236,10 +1236,10 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
     rsx! {
         document::Title { "{view.matter_name} | {view.title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        if !view.tokens_href.is_empty() {
+        if !view.tokens_href.is_empty() && view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::redesign::AppShell { active: "Projects", path: "{current}",
+        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(),
         div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
@@ -1247,9 +1247,6 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             class: "nav-theme portal-detail",
             "data-lens": view.lens.as_str(),
             header { class: "page-header",
-                if view.preview.is_some() {
-                    crate::client_preview::ClientPreviewToggle { path: current.clone(), current: view.preview }
-                }
                 MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(),
                     current: view.preview.map_or_else(|| current.clone(), |preview| preview.href(&current)) }
             }

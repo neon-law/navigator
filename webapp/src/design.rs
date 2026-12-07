@@ -1441,12 +1441,11 @@ fn ClientPreviewShowcase() -> Element {
             id: "client-preview",
             h2 { "Client preview" }
             p {
-                "A lawyer on a matter switches between the workbench and the two client \
-                 renderings in place. Nobody's session changes; the page only picks a lens."
+                "A lawyer on a matter opens either client rendering in its own tab. Nobody's \
+                 session changes; the page only picks a lens, and the visit is logged."
             }
             crate::client_preview::ClientPreviewToggle {
                 path: "/app/projects/sample-transactional".to_string(),
-                current: Some(crate::client_preview::ClientPreview::ClientDri),
             }
         }
     }

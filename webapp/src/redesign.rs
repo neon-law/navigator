@@ -127,7 +127,7 @@ const LOGO: &str = r##"<svg viewBox="0 0 32 32" role="img" aria-label="Navigator
 
 /// The prototype's icon and label for each Navigator destination. `None` keeps a destination out of the
 /// sidebar (Profile and Sign out live in the person menu).
-fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
+pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
     Some(match label {
         "Home" => ("home", "Home"),
         "Calendar" => ("cal", "Calendar"),

@@ -1294,14 +1294,13 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
     rsx! {
         document::Title { "{view.brand_name} | {view.name}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects/{view.code}",
+        if view.preview.is_none() {
+            document::Stylesheet { href: "{view.tokens_href}" }
+        }
+        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code),
         div { id: "portal-project", class: "nav-theme portal-detail",
             nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
             {portal_head(&view)}
-            if view.preview.is_some() {
-                crate::client_preview::ClientPreviewToggle { path: view.selected_tab.href(&view.code), current: view.preview }
-            }
             {crate::sections::page::tab_strip(&view.page_tabs, &view.preview.map_or_else(|| view.selected_tab.href(&view.code), |preview| preview.href(&view.selected_tab.href(&view.code))))}
             if view.selected_tab == MatterTab::Billing {
                 crate::sections::InvoiceSection { rows: view.invoices.clone() }

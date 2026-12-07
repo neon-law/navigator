@@ -577,3 +577,40 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
   .week.one-day, .week.one-day .hours { grid-template-columns: 40px minmax(0, 1fr); }
   .week.one-day .col .ev { font-size: 12px; }
 }
+
+/* The client preview (webapp::client_preview::PreviewShell): the client's sidebar in Guieb & Shook's navy and ivory,
+   from the brand's own tokens, whatever the matter's Brand. */
+.shell.client-preview {
+  --canvas: var(--nav-color-bg, #f7f3e8); --surface: var(--nav-color-surface-raised, #fffcf5);
+  --surface-2: var(--nav-color-surface-subtle, #f4f1e8); --ink: var(--nav-color-text, #1b2e48);
+  --ink-2: var(--nav-color-text-muted, #506079); --ink-3: var(--nav-color-text-muted, #506079);
+  --rule: var(--nav-color-border, #c7c9c4); --accent: var(--nav-color-primary, #1f3a5f);
+  --accent-2: var(--nav-color-primary-hover, #182e4c); --accent-ink: var(--nav-color-primary, #1f3a5f);
+  --accent-soft: var(--nav-color-surface-subtle, #f4f1e8);
+  background: var(--canvas); color: var(--ink);
+}
+.client-preview .sidebar { background: var(--accent); color: var(--nav-color-on-primary, #f7f3e8); border-right: 0; }
+.client-preview .logo b { font-size: 17px; letter-spacing: 0; }
+.client-preview .preview-as {
+  display: flex; flex-direction: column; gap: 2px; margin: 0 8px 14px; padding: 10px 12px; border-radius: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+.client-preview .preview-as .label { color: inherit; opacity: .8; }
+.client-preview .preview-as b { font-size: 14px; }
+.client-preview .preview-as a, .client-preview .preview-exit { text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; }
+.client-preview .nav a, .client-preview .nav .inert {
+  display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 8px; color: inherit; font-size: 13.5px;
+}
+.client-preview .nav a svg, .client-preview .nav .inert svg { width: 18px; height: 18px; flex: none; color: inherit; }
+.client-preview .nav a.active { background: var(--canvas); color: var(--accent); font-weight: 600; }
+.client-preview .nav a.active svg { color: var(--accent); }
+.client-preview .nav .inert { opacity: .72; cursor: default; }
+.client-preview .preview-exit { display: block; padding: 8px 10px; color: inherit; }
+.client-preview .preview-banner {
+  margin: 0; padding: 10px 24px; background: var(--surface-2); border-bottom: 1px solid var(--rule);
+  color: var(--ink); font-size: 13px; font-weight: 500;
+}
+@media (max-width: 860px) {
+  .shell.client-preview { grid-template-columns: minmax(0, 1fr); }
+  .client-preview .sidebar { position: static; height: auto; transform: none; width: auto; }
+}

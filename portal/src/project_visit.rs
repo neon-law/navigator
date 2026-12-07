@@ -1,4 +1,5 @@
-//! Access telemetry for successful Project page renders.
+//! Access telemetry for successful Project page renders, including each
+//! client preview a firm-side participant opens.
 
 use axum::extract::Request;
 use axum::{
@@ -10,7 +11,8 @@ use axum::{
 
 use crate::session::SessionData;
 
-/// Log one successful, authorized render of a Project page.
+/// Log one successful, authorized render of a Project page, with the client
+/// preview it rendered (`client`, `client-dri`) or `none`.
 ///
 /// The middleware is attached only to GET page routes, but it also checks the
 /// matched route and response status so redirects, refusals, API calls, and
@@ -35,6 +37,10 @@ pub(crate) async fn log_project_visit(
         .filter(|route| is_project_page_route(route))
         .and_then(|_| project_code_from_path(request.uri().path()))
         .map(str::to_owned);
+    let requested = request
+        .uri()
+        .query()
+        .and_then(webapp::client_preview::ClientPreview::parse);
 
     let response = next.run(request).await;
     if response.status() != StatusCode::OK {
@@ -52,6 +58,20 @@ pub(crate) async fn log_project_visit(
         return response;
     };
 
+    let preview = match requested {
+        // The same rule the page applied: only a firm-side participant's
+        // request renders a preview, so only theirs is logged as one.
+        Some(_) => store::access::matter_viewer(
+            &application_store,
+            Some(person_id),
+            session.role,
+            project.id,
+        )
+        .await
+        .ok()
+        .and_then(|viewer| webapp::client_preview::preview_for(viewer, requested)),
+        None => None,
+    };
     tracing::info!(
         target: "audit",
         audit = true,
@@ -59,6 +79,7 @@ pub(crate) async fn log_project_visit(
         project_id = %project.id,
         route = %route,
         role = session.role.as_str(),
+        preview = preview.map_or("none", webapp::client_preview::ClientPreview::slug),
         "project visited"
     );
     response

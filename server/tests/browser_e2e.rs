@@ -1323,18 +1323,29 @@ async fn project_show_opens_and_exits_the_client_preview() {
         let links = browser.find_all(Locator::Css(&css)).await.unwrap();
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
-    // The matter's page head toggles the client page in place, and back.
-    let preview = ".matter-head nav.client-preview-toggle a[href='/app/projects/sample-litigation?as=client']";
-    scroll_and_js_click(&browser, preview).await;
+    // The matter's page head links the client page, which opens in its own
+    // tab; follow its address here, then leave the preview.
+    let preview = ".matter-head nav.client-preview-toggle a[href='/app/projects/sample-litigation?as=client'][target='_blank']";
+    browser
+        .find(Locator::Css(preview))
+        .await
+        .expect("the head links the client preview");
+    browser
+        .goto(&format!(
+            "{}/app/projects/sample-litigation?as=client",
+            base_url()
+        ))
+        .await
+        .unwrap();
     browser
         .wait()
         .at_most(Duration::from_secs(20))
-        .for_element(Locator::Css("#portal-project nav.client-preview-toggle"))
+        .for_element(Locator::Css(".client-preview #portal-project"))
         .await
-        .expect("the client page renders with the toggle");
+        .expect("the client page renders in the preview shell");
     click_and_reach(
         &browser,
-        "#portal-project nav.client-preview-toggle a[href='/app/projects/sample-litigation']",
+        ".client-preview a.preview-exit[href='/app/projects/sample-litigation']",
         "/app/projects/sample-litigation",
         Duration::from_secs(20),
     )
