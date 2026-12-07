@@ -266,6 +266,12 @@ pub static WEB_REQUIREMENTS: &[Requirement] = &[
     // `webapp::lead_sources` reads an absent key as "not connected", so the
     // key is its own trigger and a row without it declines the section.
     required!(integration "PLAUSIBLE_STATS_API_KEY" if "PLAUSIBLE_STATS_API_KEY"),
+    // The Vesta invitations read an absent password as "refuse every login"
+    // and an absent Apple fee as "promise it in writing", so each key is its
+    // own trigger.
+    required!(integration "NAVIGATOR_VESTA_PLAN_PASSWORD" if "NAVIGATOR_VESTA_PLAN_PASSWORD"),
+    required!(integration "NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD" if "NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD"),
+    required!(integration "NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS" if "NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS"),
     // Twilio SMS intake: the number rides inline env, and once a deployment
     // names one, `portal::twilio_sms` refuses to boot without the token that
     // authenticates each text.
