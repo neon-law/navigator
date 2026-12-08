@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   # CodeQL builds nothing (`build-mode: none`), so it runs in parallel with
-  # `ci` on a standard hosted runner, which is free for this public
+  # `rust` on a standard hosted runner, which is free for this public
   # repository. The required `CodeQL` check is posted by the code-scanning App
   # from this upload, not by this job's own check run.
   codeql:
@@ -53,13 +53,21 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      # The suites run only when a PR changes what a browser renders: pages,
+      # components, styles, copy, or this gate's own harness.
+      # Otherwise every step below is skipped and the job passes in seconds.
+      # API handlers, policy, store accessors and seeds, schema, dependencies
+      # and infra stay with the Rust suite here; release integration runs these same
+      # browser suites against the built image before anything ships.
       - name: check browser scope
         id: scope
         if: github.event.pull_request.draft == false
         run: |
           run=true
           if changed="$(git diff --no-renames --name-only HEAD^1 HEAD)" && [ -n "$changed" ]; then
-            if ! grep -qE '^(neon/|portal/|views/|webapp/|server/|features/|store/(src/|seeds/|postgres/)|k8s/|images/postgres/|deploy/src/devx/|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$|\.config/nextest\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<< "$changed"; then
+            rendered="$(grep -E '^(neon/|portal/|views/|webapp/|server/(public|sites|content|src)/|server/tests/((browser_e2e|accessibility_e2e|notation_preview_layout)\.rs$|common/)|deploy/src/devx/(browser_e2e|e2e|quickstart)\.rs$|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$)' <<< "$changed" \
+              | grep -vE '^portal/(policy/|src/(api|openapi)\.rs$|src/[a-z_]+_api\.rs$)' || true)"
+            if [ -z "$rendered" ]; then
               run=false
             fi
           fi
@@ -90,10 +98,8 @@ jobs:
             target/nextest/ci/junit.xml
             /tmp/navigator-native-browser/*.log
 
-  ci:
-    name: ci
-    needs: browser-gate
-    if: ${{ !cancelled() }}
+  rust:
+    name: cargo test (workspace)
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 180
     env:
@@ -102,14 +108,6 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
     steps:
-      - name: require the browser gate result
-        env:
-          BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
-        run: |
-          if [ "$BROWSER_GATE_RESULT" != success ]; then
-            echo "::error::Browser gate ended with $BROWSER_GATE_RESULT"
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -549,3 +547,27 @@ jobs:
       - name: report free disk after the test build
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
+
+  # The one required check. The ruleset and auto-merge match it by the name
+  # `ci`, so the Rust suite and the browser gate run in parallel and this job
+  # reports both. `!cancelled()` lets it run, and fail, when either one fails.
+  ci:
+    name: ci
+    needs: [browser-gate, rust]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: require the browser gate and Rust suite results
+        env:
+          BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+        run: |
+          status=0
+          for job in "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
+            if [ "${job#*=}" != success ]; then
+              echo "::error::${job%%=*} ended with ${job#*=}"
+              status=1
+            fi
+          done
+          exit "$status"

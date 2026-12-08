@@ -176,7 +176,7 @@ fn ci_yml_runs_no_windows_check() {
 #[test]
 fn rust_scope_detects_a_match_before_a_large_diff() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&ci_workflow()).unwrap();
-    let script = workflow["jobs"]["ci"]["steps"]
+    let script = workflow["jobs"]["rust"]["steps"]
         .as_sequence()
         .unwrap()
         .iter()
