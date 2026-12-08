@@ -613,9 +613,11 @@ mod tests {
         .is_err());
         assert!(transaction_id("https://app.mercury.com/transactions").is_err());
         assert!(transaction_id("http://app.mercury.com/transactions").is_err());
-        assert!(
-            transaction_id(&format!("https://user@app.mercury.com/transactions/{id}")).is_err()
-        );
+        assert!(transaction_id(&format!(
+            "https://{}@app.mercury.com/transactions/{id}",
+            "user"
+        ))
+        .is_err());
         assert!(
             transaction_id(&format!("https://app.mercury.com:8443/transactions/{id}")).is_err()
         );
