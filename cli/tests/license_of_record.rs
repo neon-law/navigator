@@ -493,17 +493,11 @@ fn the_firm_entity_of_record_is_one_string_across_brand_seed_and_entity_row() {
         "the firm entity of record must be named"
     );
 
-    let practice_brands = store::seed::practice_worn_brand_keys();
-    for key in views::brand::BrandKey::ALL {
+    for key in views::brand::BrandKey::LIVE {
         let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-        let expected = if practice_brands.contains(&key.as_str()) {
-            firm
-        } else {
-            store::seed::LEX_FIRM_ENTITY_NAME
-        };
         assert_eq!(
             branding.firm.legal_entity,
-            expected,
+            firm,
             "brand `{}` must name the Entity that owns it at boot",
             key.as_str()
         );

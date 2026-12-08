@@ -193,7 +193,7 @@ fn plan(path: &str) -> AuditPlan {
     // firm_routes covers these paths' 301 contracts. Chrome follows an
     // absolute Location onto another host, which is outside this origin's
     // HTML surface.
-    if matches!(path, "/personal" | "/same-day-legal" | "/nautilus") {
+    if path == "/personal" {
         return AuditPlan::Skip("an external practice redirect, not an HTML page");
     }
     // The certificate request itself is a `POST` handler; the page a reader
@@ -818,7 +818,7 @@ fn every_declared_public_path_is_classified() {
 fn a_retired_external_redirect_is_not_treated_as_an_html_page() {
     let routes = audit_urls(neon::PUBLIC_PATHS);
     assert!(routes.contains(&"/".to_string()));
-    for path in ["/personal", "/same-day-legal", "/nautilus"] {
+    for path in ["/personal"] {
         assert_eq!(
             plan(path),
             AuditPlan::Skip("an external practice redirect, not an HTML page"),
@@ -1271,7 +1271,6 @@ async fn the_error_pages_pass_axe_wcag_a_and_aa() {
 /// The public surface's interactive affordance on the Neon host: the blog
 /// collage's lightbox dialog.
 ///
-/// Same Day Legal's enrollment CTA is on its own host; Neon 301s there.
 /// The directory publishes on Guieb & Shook, so this Neon audit skips it.
 #[tokio::test]
 async fn public_navigation_images_and_collage_dialog_are_accessible() {

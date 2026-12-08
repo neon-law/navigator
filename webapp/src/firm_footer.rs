@@ -276,8 +276,8 @@ mod tests {
     /// a seeded Firm names a brand differently than its own pages do.
     #[cfg(feature = "server")]
     #[test]
-    fn every_compiled_brand_seeds_its_published_wordmark() {
-        for key in views::brand::BrandKey::ALL {
+    fn every_live_brand_seeds_its_published_wordmark() {
+        for key in views::brand::BrandKey::LIVE {
             let published = key
                 .resolve_branding(&views::brand::DEFAULT_BRANDING)
                 .firm
@@ -297,19 +297,8 @@ mod tests {
     /// the check that the copy names the domain the registry serves.
     #[cfg(feature = "server")]
     #[test]
-    fn every_compiled_brand_seeds_its_registry_website_url() {
-        // Lex Tecnica's brands seed the firm's own sites instead, which is
-        // what approves its people's `lextecnica.com` addresses.
-        assert_eq!(
-            store::seed::compiled_brand_website_url("lex-tecnica"),
-            Some("https://www.lextecnica.com")
-        );
-        for key in views::brand::BrandKey::ALL.iter().filter(|key| {
-            !matches!(
-                key,
-                views::brand::BrandKey::LexTecnica | views::brand::BrandKey::IepDefenders
-            )
-        }) {
+    fn every_live_brand_seeds_its_registry_website_url() {
+        for key in views::brand::BrandKey::LIVE {
             assert_eq!(
                 store::seed::compiled_brand_website_url(key.as_str()),
                 Some(format!("https://{}", key.canonical_host()).as_str()),

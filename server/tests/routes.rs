@@ -73,38 +73,47 @@ async fn body_string(resp: axum::http::Response<Body>) -> String {
 // To retire the quarantine: reproduce the 500, identify the `String`, fix that,
 // and delete this attribute — do not delete the test.
 
-/// A family can send its intake before the site asks it to register or book.
 #[tokio::test]
-async fn iep_intake_collects_answers_before_offering_signup() {
+async fn former_firm_sites_and_redirects_are_not_published() {
     ensure_repo_root();
     let state = AppState {
-        canonical_host: CanonicalHost::new(None),
+        canonical_host: CanonicalHost::new(Some("www.neonlaw.com".to_string())),
         ..portal::test_support::app_state(
             store::application_store::ApplicationStore::uninitialized(),
         )
         .await
     };
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-    let contact = get_on_host(&app, "/contact", "iep.neonlaw.com").await;
-    assert_eq!(contact.status(), StatusCode::OK);
-    let html = body_string(contact).await;
-    for field in [
-        "district",
-        "relationship",
-        "concern",
-        "next_date",
-        "email",
-        "_csrf",
-    ] {
-        assert!(html.contains(&format!(r#"name="{field}""#)), "{field}");
+
+    for key in views::brand::BrandKey::LEX_TECNICA_FAMILY {
+        let name = key
+            .resolve_branding(&views::brand::DEFAULT_BRANDING)
+            .firm
+            .site_name;
+        for host in key.hosts() {
+            for path in [
+                "/",
+                "/contact",
+                "/auth/signup",
+                "/app",
+                "/sitemap.xml",
+                "/llms.txt",
+            ] {
+                let response = get_on_host(&app, path, host).await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}{path}");
+                assert!(
+                    !response.headers().contains_key(header::LOCATION),
+                    "{host}{path}"
+                );
+                assert!(!body_string(response).await.contains(name), "{host}{path}");
+            }
+        }
     }
-    assert!(html.contains(r#"action="/leads""#));
-    assert!(!html.contains("or15n4yy7"));
-    let next = get_on_host(&app, "/contact/sent", "iep.neonlaw.com").await;
-    assert_eq!(next.status(), StatusCode::OK);
-    let html = body_string(next).await;
-    assert!(html.contains(r#"href="/auth/signup""#));
-    assert!(html.contains("calendar.notion.com/meet/nick-shook/or15n4yy7"));
+    for path in ["/same-day-legal", "/nautilus"] {
+        let response = get_on_host(&app, path, "www.neonlaw.com").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{path}");
+    }
 }
 
 /// Issue `GET path` against `app` with the given `Host:` header.

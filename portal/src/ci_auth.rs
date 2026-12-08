@@ -644,23 +644,24 @@ mod tests {
             super::github_mint_origin(&canonical, &headers).ok()
         };
         assert_eq!(
-            hosts("STAGING.neonlaw.com", "staging-iep.neonlaw.com"),
+            hosts("STAGING.neonlaw.com", "staging.vestaestateplanning.com"),
             Some((
-                "https://staging-iep.neonlaw.com".into(),
-                Some(BrandKey::IepDefenders)
+                "https://staging.vestaestateplanning.com".into(),
+                Some(BrandKey::Vesta)
             ))
         );
         assert_eq!(
-            hosts("www.neonlaw.com", "iep.neonlaw.com"),
+            hosts("www.neonlaw.com", "www.vestaestateplanning.com"),
             Some((
-                "https://iep.neonlaw.com".into(),
-                Some(BrandKey::IepDefenders)
+                "https://www.vestaestateplanning.com".into(),
+                Some(BrandKey::Vesta)
             ))
         );
         for host in [
-            "iep.neonlaw.com",
+            "www.vestaestateplanning.com",
+            "staging-iep.neonlaw.com",
             "unknown.example",
-            "staging-iep.neonlaw.com:8443",
+            "staging.vestaestateplanning.com:8443",
         ] {
             assert_eq!(hosts("staging.neonlaw.com", host), None, "{host}");
         }
@@ -1218,8 +1219,8 @@ mod tests {
         use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
         let db = store::application_store::ApplicationStore::uninitialized();
-        store::test_support::seed_firm_with_new_brand(&db, "iep-defenders").await;
-        project_at(&db, "https://github.com/example/acme", "iep-defenders").await;
+        store::test_support::seed_firm_with_new_brand(&db, "vesta").await;
+        project_at(&db, "https://github.com/example/acme", "vesta").await;
         let mut state = ci_state(db, "example/acme", "unused");
         let keys = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1231,13 +1232,13 @@ mod tests {
             .await;
         let issuer = "https://token.actions.test";
         state.github_oidc = GitHubOidc::jwks(issuer, keys.uri());
-        let iep = "staging-iep.neonlaw.com";
+        let vesta = "staging.vestaestateplanning.com";
         let canonical = "staging.neonlaw.com";
         for path in ["/auth/ci/document-token", "/auth/ci/seed-token"] {
             for (host, audience, expected) in [
-                (iep, canonical, StatusCode::UNAUTHORIZED),
+                (vesta, canonical, StatusCode::UNAUTHORIZED),
                 (canonical, canonical, StatusCode::FORBIDDEN),
-                (iep, iep, StatusCode::OK),
+                (vesta, vesta, StatusCode::OK),
             ] {
                 let token = sign_rs256_claims(
                     TEST_OIDC_KID,
@@ -1252,7 +1253,7 @@ mod tests {
                 if expected == StatusCode::FORBIDDEN {
                     let message = body["message"].as_str().unwrap_or_default();
                     assert!(
-                        message.contains("uses Brand `iep-defenders`, not `neon`"),
+                        message.contains("uses Brand `vesta`, not `neon`"),
                         "{message}"
                     );
                 }

@@ -125,19 +125,8 @@ pub const JURISDICTION_SEED_YAML: &str = canonical::JURISDICTION;
 /// as the footer's legal entity, without reading `store/seeds/` from disk.
 pub const ENTITY_SEED_YAML: &str = canonical::ENTITY;
 
-/// The second firm Entity the canonical seed ships. `Lex Tecnica, Ltd.`
-/// anchors the Lex Tecnica Firm, which wears Lex Tecnica, IEP Defenders, and
-/// Same Day Legal.
-/// Its row joins [`FIRM_ENTITY_NAME`]'s anchor-key discipline, so the
-/// delete guard protects it identically.
-pub const LEX_FIRM_ENTITY_NAME: &str = "Lex Tecnica, Ltd.";
-/// The firm row's wordmark, distinct from the legal entity it wears.
-pub const LEX_FIRM_NAME: &str = "Lex Tecnica";
-
-/// Every firm-anchor Entity the canonical seed ships, in seed order.
-/// `seed_entities` and `is_firm_anchor` read this list, so a second firm
-/// is a one-line extension rather than a second hand-rolled guard.
-pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME, LEX_FIRM_ENTITY_NAME];
+/// The firm-anchor Entity shipped by the canonical seed.
+pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 
 /// The seeded practice's first Admin DRI (ENG-499). `User.yaml` carries the
 /// canonical `role: admin` assignment for this email; [`seed_practice`]
@@ -1855,8 +1844,6 @@ async fn seed_sample_portfolio_into(
     seed_person_project_roles(application_store, r).await?;
     seed_project_firm_ownership(application_store).await?;
     seed_fixture_intake_access(application_store).await?;
-    let lex = ensure_lex_firm(application_store).await?;
-    seed_member_roles(application_store, lex.id, SeedMembers::Everyone).await?;
     seed_sample_invoices(application_store).await?;
     Ok(())
 }
@@ -3134,15 +3121,6 @@ async fn seed_firm_ein(application_store: &ApplicationStore) -> anyhow::Result<(
     Ok(())
 }
 
-/// Which canonical Firm a compiled brand is seeded onto.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SeedFirm {
-    /// [`FIRM_ENTITY_NAME`]'s practice: Neon Law and the firm's own site.
-    Practice,
-    /// [`LEX_FIRM_ENTITY_NAME`]'s Firm: Lex Tecnica and its practices.
-    Lex,
-}
-
 /// One compiled house brand, as `store` has to hold it.
 ///
 /// `store` cannot depend on `views`, so each row copies four compiled
@@ -3150,13 +3128,10 @@ enum SeedFirm {
 /// wordmark (`SiteBrand::site_name`), the typeface id
 /// (`BrandKey::default_typeface`), and the primary hex for a light directory canvas
 /// (usually `BrandKey::default_palette().light.primary`). `webapp::firm_footer`'s
-/// `every_compiled_brand_seeds_its_published_wordmark` holds the wordmark
-/// against `SiteBrand::site_name`. `webapp/tests/brand_seed_presentation.rs`
-/// holds the typeface id and primary hex against the compiled presentation.
+/// `every_live_brand_seeds_its_published_wordmark` holds the wordmark
+/// against `SiteBrand::site_name`. The typeface id and primary hex follow the compiled presentation.
 struct CompiledBrand {
     key: &'static str,
-    /// The seeded Firm that wears this brand on a fresh database.
-    firm: SeedFirm,
     name: &'static str,
     typeface: &'static str,
     primary_hex: &'static str,
@@ -3166,28 +3141,11 @@ struct CompiledBrand {
     website_url: &'static str,
 }
 
-/// Every compiled house brand this deployment migrates into a system-wide
-/// `brand` row, in [`crate::firms::CLOSED_BRAND_KEYS`] order.
-///
-/// THE TWO LISTS ARE ONE FACT. `seed_practice` attaches every
-/// `CLOSED_BRAND_KEYS` entry to the firm, and `attach_brand` validates each
-/// one against the `brand` rows THIS table writes — so a key in that list
-/// with no row here fails the boot seed outright, and the pod crash-loops on
-/// `unknown brand key <key>` before it ever serves a request. That is how
-/// the five practice brands shipped: `CLOSED_BRAND_KEYS` grew and this table
-/// did not. `compiled_brands_cover_every_closed_brand_key` holds them
-/// together now.
-///
-/// Each row names the Firm that wears it. A boot returns a compiled brand
-/// to that Firm, including one an Owner moved.
-/// The `iep-defenders` and `lex-tecnica` website URLs are
-/// the firm's own public sites rather than the `neonlaw.com` hosts they are
-/// served on: the URL is what approves an email domain for account
-/// admission ([`crate::brand_domains`]), separate from host routing.
+/// The Firm's seeded Brands, in [`crate::firms::CLOSED_BRAND_KEYS`] order.
+/// Each row must exist before `seed_practice` attaches its Brand Key.
 const COMPILED_BRANDS: &[CompiledBrand] = &[
     CompiledBrand {
         key: "neon",
-        firm: SeedFirm::Practice,
         website_url: "https://www.neonlaw.com",
         name: "Neon Law",
         typeface: "gorp-serif",
@@ -3195,7 +3153,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "delete-your-data",
-        firm: SeedFirm::Practice,
         website_url: "https://www.deleteyourdata.com",
         name: "DeleteYourData.com",
         typeface: "plus-jakarta-sans",
@@ -3203,7 +3160,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "delete-your-debt",
-        firm: SeedFirm::Practice,
         website_url: "https://www.deleteyourdebt.com",
         name: "DeleteYourDebt.com",
         typeface: "public-sans",
@@ -3211,7 +3167,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "vesta",
-        firm: SeedFirm::Practice,
         website_url: "https://www.vestaestateplanning.com",
         name: "Vesta Estate Planning",
         typeface: "eb-garamond",
@@ -3219,7 +3174,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "abhaya",
-        firm: SeedFirm::Practice,
         website_url: "https://www.abhayaimmigration.com",
         name: "Abhaya Immigration",
         typeface: "mukta",
@@ -3227,7 +3181,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "daybridge",
-        firm: SeedFirm::Practice,
         website_url: "https://www.daybridgedivorce.com",
         name: "Daybridge Divorce",
         typeface: "source-serif-4",
@@ -3235,35 +3188,10 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
     },
     CompiledBrand {
         key: "guieb-shook",
-        firm: SeedFirm::Practice,
         website_url: "https://www.guiebshook.com",
         name: "Guieb & Shook",
         typeface: "eb-garamond",
         primary_hex: "#1f3a5f",
-    },
-    CompiledBrand {
-        key: "iep-defenders",
-        firm: SeedFirm::Lex,
-        website_url: "https://www.iepdefenders.com",
-        name: "IEP Defenders",
-        typeface: "source-sans-3",
-        primary_hex: "#5B21B6",
-    },
-    CompiledBrand {
-        key: "lex-tecnica",
-        firm: SeedFirm::Lex,
-        website_url: "https://www.lextecnica.com",
-        name: "Lex Tecnica",
-        typeface: "tinos",
-        primary_hex: "#000000",
-    },
-    CompiledBrand {
-        key: "same-day-legal",
-        firm: SeedFirm::Lex,
-        website_url: "https://sameday.neonlaw.com",
-        name: "Same Day Legal",
-        typeface: "nunito-sans",
-        primary_hex: "#000000",
     },
 ];
 
@@ -3316,9 +3244,8 @@ pub fn compiled_brand_name(key: &str) -> Option<&'static str> {
 async fn seed_brands(
     application_store: &ApplicationStore,
     firm: &crate::firms::Firm,
-    owner: SeedFirm,
 ) -> anyhow::Result<()> {
-    for brand in COMPILED_BRANDS.iter().filter(|brand| brand.firm == owner) {
+    for brand in COMPILED_BRANDS {
         crate::brands::seed_upsert(
             application_store,
             &crate::brands::NewBrand {
@@ -3376,72 +3303,7 @@ async fn ensure_practice_firm(
     }
 }
 
-/// Find or create the deployment's second firm: the `Lex Tecnica, Ltd.`
-/// entity's Firm, wearing Lex Tecnica and its practice brands. Idempotent on
-/// the same terms as [`ensure_practice_firm`] — an existing Firm on this
-/// Entity is left exactly as it is. Its Admin DRI is the same primary
-/// admin: the canonical seed ships exactly one person of record, and
-/// both firms' administration starts there.
-async fn ensure_lex_firm(
-    application_store: &ApplicationStore,
-) -> anyhow::Result<crate::firms::Firm> {
-    let entity = crate::entities::find_by_name(application_store, LEX_FIRM_ENTITY_NAME)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("canonical seed is missing {LEX_FIRM_ENTITY_NAME}"))?;
-    let admin_dri = crate::persons::find_by_email_ci(application_store, PRIMARY_ADMIN_EMAIL)
-        .await?
-        .ok_or_else(|| {
-            anyhow::anyhow!("canonical seed is missing the primary admin {PRIMARY_ADMIN_EMAIL}")
-        })?
-        .id;
-    match crate::firms::find_by_entity_id(application_store, entity.id).await? {
-        Some(firm) => Ok(firm),
-        None => match crate::firms::create(
-            application_store,
-            &crate::firms::NewFirm {
-                name: LEX_FIRM_NAME.to_string(),
-                status: "active".to_string(),
-                entity_id: entity.id,
-                admin_dri_person_id: admin_dri,
-            },
-        )
-        .await
-        {
-            Ok(firm) => Ok(firm),
-            Err(crate::firms::FirmError::DuplicateEntity) => {
-                crate::firms::find_by_entity_id(application_store, entity.id)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("firm for {LEX_FIRM_ENTITY_NAME} exists but did not read")
-                    })
-            }
-            Err(error) => Err(error.into()),
-        },
-    }
-}
-
-/// The compiled brand keys `owner` wears on a fresh database, in registry
-/// order. `seed_practice` attaches exactly this set to each firm.
-fn seeded_brand_keys(owner: SeedFirm) -> impl Iterator<Item = &'static str> {
-    COMPILED_BRANDS
-        .iter()
-        .filter(move |brand| brand.firm == owner)
-        .map(|brand| brand.key)
-}
-
-/// The compiled brand keys the canonical practice firm wears: every closed
-/// key except the ones the Lex firm owns. The seed tests assert against it
-/// rather than re-deriving the two-firm split.
-#[must_use]
-pub fn practice_worn_brand_keys() -> Vec<&'static str> {
-    seeded_brand_keys(SeedFirm::Practice).collect()
-}
-
-/// The one practice this deployment already is, wearing every registered
-/// house-brand key the Lex firm does not own. Resolves or creates the Firm
-/// first (ENG-659: every compiled brand must be created *as* that Firm's
-/// own row, so the Firm has to exist before [`seed_brands`] runs), then
-/// attaches each key through `firm_brand`.
+/// Seed the canonical Firm, its Brands, and its portal theme.
 async fn seed_practice(application_store: &ApplicationStore) -> anyhow::Result<()> {
     let firm = ensure_practice_firm(application_store).await?;
     if firm.name == "Shook Law PLLC" {
@@ -3457,60 +3319,39 @@ async fn seed_practice(application_store: &ApplicationStore) -> anyhow::Result<(
         )
         .await?;
     }
-    seed_brands(application_store, &firm, SeedFirm::Practice).await?;
-    for key in seeded_brand_keys(SeedFirm::Practice) {
+    seed_brands(application_store, &firm).await?;
+    for key in crate::firms::CLOSED_BRAND_KEYS.iter().copied() {
         match crate::firms::ensure_brand(application_store, firm.id, key).await {
             Ok(()) | Err(crate::firms::FirmError::DuplicateBrand) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    // The whole point of brand mobility is that the same key could wear
-    // either firm at runtime, so the seed proves both shapes exist.
-    let lex = ensure_lex_firm(application_store).await?;
-    seed_brands(application_store, &lex, SeedFirm::Lex).await?;
-    for key in seeded_brand_keys(SeedFirm::Lex) {
-        match crate::firms::ensure_brand(application_store, lex.id, key).await {
-            Ok(()) | Err(crate::firms::FirmError::DuplicateBrand) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    align_canonical_brand_seats(application_store, firm.id, lex.id).await?;
-    // Theme each Firm once its compiled brands sit on it.
+    align_canonical_brand_seats(application_store, firm.id).await?;
     seed_portal_theme(application_store, &firm, PRACTICE_PORTAL_THEME).await?;
-    seed_portal_theme(application_store, &lex, LEX_PORTAL_THEME).await?;
     Ok(())
 }
 
-/// Return a compiled brand to the firm [`COMPILED_BRANDS`] names. PostgreSQL
-/// tenancy does this inside `seed_brand`; this pass covers the SurrealDB
-/// seat and a Postgres seat the brand upsert left in place.
+/// Return each compiled Brand to the canonical Firm on boot.
 async fn align_canonical_brand_seats(
     application_store: &ApplicationStore,
-    practice_id: Uuid,
-    lex_id: Uuid,
+    firm_id: Uuid,
 ) -> anyhow::Result<()> {
-    for brand in COMPILED_BRANDS {
-        let target = match brand.firm {
-            SeedFirm::Practice => practice_id,
-            SeedFirm::Lex => lex_id,
-        };
-        let Some(current) =
-            crate::firms::firm_id_for_brand_key(application_store, brand.key).await?
+    for &key in crate::firms::CLOSED_BRAND_KEYS {
+        let Some(current) = crate::firms::firm_id_for_brand_key(application_store, key).await?
         else {
             continue;
         };
-        if current == target {
+        if current == firm_id {
             continue;
         }
         crate::firms::move_brand(
             application_store,
             crate::persons::Role::Owner,
             None,
-            brand.key,
-            target,
+            key,
+            firm_id,
         )
-        .await
-        .map_err(anyhow::Error::from)?;
+        .await?;
     }
     Ok(())
 }
@@ -3518,10 +3359,6 @@ async fn align_canonical_brand_seats(
 /// The canonical practice's Portal Theme Brand: Guieb & Shook's look on
 /// every host the practice wears, Neon Law's included.
 pub const PRACTICE_PORTAL_THEME: &str = "guieb-shook";
-
-/// The Lex firm's Portal Theme Brand: Lex Tecnica's look across its
-/// practice brands' hosts.
-pub const LEX_PORTAL_THEME: &str = "lex-tecnica";
 
 /// Give a seeded Firm its Portal Theme Brand when it has none. A theme an
 /// Admin already chose stays, and a deployment where the Firm no longer owns
@@ -7532,7 +7369,7 @@ records:
         .await;
     }
 
-    /// No entity beyond the two firm anchors seeds in either layer. A
+    /// No entity beyond the firm anchor seeds in either layer. A
     /// further corporation, a trust, or a personal entity has no verified public
     /// source in this repository, so it is supplied to a deployment privately.
     #[tokio::test]
@@ -7571,12 +7408,6 @@ records:
                     .and_then(serde_json::Value::as_str),
                 Some("81-3099614")
             );
-            let other =
-                crate::entities::find_by_name(&application_store, super::LEX_FIRM_ENTITY_NAME)
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(other.metadata, None);
         })
         .await;
     }
@@ -8334,102 +8165,6 @@ records:
     }
 
     #[tokio::test]
-    async fn seeds_two_firms_with_iep_defenders_at_lex() {
-        crate::test_support::with_postgres(async {
-            // A real fresh boot: no Brand row exists until the seed writes it.
-            let application_store = crate::application_store::ApplicationStore::uninitialized();
-            seed_canonical(&application_store, &fs_storage().await)
-                .await
-                .expect("seed");
-
-            // Two firm-anchor entities, each delete-guarded by its own
-            // anchor key.
-            for name in super::FIRM_ENTITY_NAMES {
-                let entity = crate::entities::find_by_name(&application_store, name)
-                    .await
-                    .unwrap()
-                    .unwrap_or_else(|| panic!("canonical seed is missing entity {name}"));
-                assert_eq!(
-                    entity.firm_anchor_key.as_deref(),
-                    Some(name.trim().to_lowercase()).as_deref(),
-                    "{name} must carry its own anchor key"
-                );
-            }
-
-            // Two firm rows, one per firm-anchor entity.
-            let firms = crate::firms::all(&application_store).await.unwrap();
-            assert_eq!(firms.len(), 2, "the seed ships exactly two firms");
-            let neon_entity =
-                crate::entities::find_by_name(&application_store, super::FIRM_ENTITY_NAME)
-                    .await
-                    .unwrap()
-                    .expect("practice entity");
-            let lex_entity =
-                crate::entities::find_by_name(&application_store, super::LEX_FIRM_ENTITY_NAME)
-                    .await
-                    .unwrap()
-                    .expect("lex entity");
-            let neon = crate::firms::find_by_entity_id(&application_store, neon_entity.id)
-                .await
-                .unwrap()
-                .expect("practice firm");
-            let lex = crate::firms::find_by_entity_id(&application_store, lex_entity.id)
-                .await
-                .unwrap()
-                .expect("lex firm");
-            assert_ne!(neon.id, lex.id);
-
-            let neon_keys = crate::firms::brand_keys_for_firm(&application_store, neon.id)
-                .await
-                .unwrap();
-            assert_eq!(neon_keys, super::practice_worn_brand_keys());
-            let lex_keys = crate::firms::brand_keys_for_firm(&application_store, lex.id)
-                .await
-                .unwrap();
-            assert_eq!(
-                lex_keys,
-                ["iep-defenders", "lex-tecnica", "same-day-legal",]
-            );
-
-            // The Lex key resolves to the Lex firm and to nothing else.
-            assert_eq!(
-                crate::firms::firm_id_for_brand_key(&application_store, "iep-defenders")
-                    .await
-                    .unwrap(),
-                Some(lex.id)
-            );
-            let iep = crate::brands::find_by_key(&application_store, "iep-defenders")
-                .await
-                .unwrap()
-                .expect("iep-defenders brand");
-            assert_eq!(iep.firm_id, Some(lex.id));
-            assert_eq!(iep.name, "IEP Defenders");
-            assert_eq!(iep.typeface.as_deref(), Some("source-sans-3"));
-            assert_eq!(iep.primary_color.as_deref(), Some("#5B21B6"));
-            assert_eq!(
-                iep.website_url.as_deref(),
-                Some("https://www.iepdefenders.com")
-            );
-
-            // A second pass changes nothing: the two firms and their brand
-            // associations are already exactly as seeded.
-            let second = seed_canonical(&application_store, &fs_storage().await)
-                .await
-                .expect("reseed");
-            assert_eq!(second.entities_inserted, 0);
-            let firms_after = crate::firms::all(&application_store).await.unwrap();
-            assert_eq!(firms_after.len(), 2);
-            assert_eq!(
-                crate::firms::firm_id_for_brand_key(&application_store, "iep-defenders")
-                    .await
-                    .unwrap(),
-                Some(lex.id)
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn seed_is_idempotent_when_a_seeded_email_has_different_casing() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
@@ -8642,7 +8377,7 @@ records:
         assert!(require_firm_domain("aries@mail.example.org", Role::Admin).is_err());
     }
     #[tokio::test]
-    async fn full_canonical_reseeds_return_brands_to_their_canonical_firms() {
+    async fn full_canonical_reseeds_return_brands_to_the_canonical_firm() {
         crate::test_support::with_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
             let storage: std::sync::Arc<dyn cloud::StorageService> =
@@ -8652,26 +8387,13 @@ records:
                 .await
                 .unwrap()
                 .unwrap();
-            let lex = crate::firms::firm_id_for_brand_key(&db, "iep-defenders")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_ne!(neon, lex);
-            crate::firms::move_brand(&db, crate::persons::Role::Owner, None, "neon", lex)
-                .await
-                .unwrap();
-            crate::firms::move_brand(
-                &db,
-                crate::persons::Role::Owner,
-                None,
-                "iep-defenders",
-                neon,
-            )
-            .await
-            .unwrap();
-            crate::firms::move_brand(&db, crate::persons::Role::Owner, None, "daybridge", lex)
-                .await
-                .unwrap();
+            let (other_firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "synthetic-practice").await;
+            for key in ["neon", "daybridge"] {
+                crate::firms::move_brand(&db, crate::persons::Role::Owner, None, key, other_firm)
+                    .await
+                    .unwrap();
+            }
             let legacy = crate::firms::update(
                 &db,
                 crate::persons::Role::Owner,
@@ -8693,12 +8415,6 @@ records:
                     .await
                     .unwrap(),
                 Some(neon)
-            );
-            assert_eq!(
-                crate::firms::firm_id_for_brand_key(&db, "iep-defenders")
-                    .await
-                    .unwrap(),
-                Some(lex)
             );
             assert_eq!(
                 crate::brands::find_by_key(&db, "daybridge")

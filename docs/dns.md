@@ -71,13 +71,6 @@ GKE `ManagedCertificate`: the name does not resolve to the load balancer, and a 
 `Provisioning` until every listed name validates. The `neonlaw.org` zone has its own host-dispatched redirect service so
 deep links survive the domain migration.
 
-Lex Tecnica's three subdomain brands, Lex Tecnica, IEP Defenders, and Same Day Legal, are served on `neonlaw.com`
-subdomains rather than domains of their own: `lex-tecnica`, `iep`, and `sameday` in production, `staging-lex-tecnica`,
-`staging-iep`, and `staging-sameday` on staging. They have no apex to redirect. Their records sit in the `neonlaw.com`
-zone, and their `ManagedCertificate` entries render from the registry's release inventory
-(`views::brand::release_brand_hosts()`) like every other brand host. Bring each one online with `hudson ops host setup`
-(below).
-
 `DNS_ACCT` is the DNSimple account that holds the zone. Read it from `dnsimple accounts list` — a user token can span
 several accounts, and a command run against the wrong one fails with `Zone not found` rather than a permission error,
 which reads like a typo in the domain. Confirm it before a run with that command, or with the API directly:
@@ -333,11 +326,10 @@ dnsimple records create "$ZONE" -a "$ACCT" --type MX --name parse --content mx.s
 
 Every Brand's naked domain needs this Domain Authentication, because Navigator sends each email as `support@` the naked
 domain of the host the request came in on (`views::brand::sender_email_for_host`): a password reset asked for on
-`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `lex-tecnica.neonlaw.com` sends
-from `support@neonlaw.com`. A staging host sends from `staging@` the same naked domain, so
-`staging-lex-tecnica.neonlaw.com` sends from `staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` or
-`staging.` host under relaxed DMARC alignment. Mail with no Brand host behind it — a workflow, an unknown host — sends
-from `SENDGRID_FROM_EMAIL`.
+`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `www.neonlaw.com` sends from
+`support@neonlaw.com`. A staging host sends from `staging@` the same naked domain, so `staging.neonlaw.com` sends from
+`staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` or `staging.` host under relaxed DMARC alignment. Mail
+with no Brand host behind it — a workflow, an unknown host — sends from `SENDGRID_FROM_EMAIL`.
 
 Then, in SendGrid → **Inbound Parse**, register the host `parse.your-domain.example` and point it at Navigator's inbound
 webhook. The application side — the webhook route and the event pipeline — is

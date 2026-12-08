@@ -1051,8 +1051,8 @@ impl BrandKey {
         &[Self::LexTecnica, Self::IepDefenders, Self::SameDayLegal];
 
     /// The compiled keys whose hosts currently serve a public site. The
-    /// remaining registered keys are built and staged, but intentionally stay
-    /// out of the footer's link row until their launches are approved.
+    /// other registered keys are available for local previews. Their public
+    /// hosts return 404.
     pub const LIVE: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
@@ -1061,9 +1061,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Daybridge,
         Self::GuiebShook,
-        Self::LexTecnica,
-        Self::IepDefenders,
-        Self::SameDayLegal,
     ];
 
     /// Whether Guieb & Shook P.C. is the firm behind this key. Lex Tecnica's
@@ -3405,22 +3402,14 @@ mod tests {
 
     // --- The launch gate ---------------------------------------------------
 
-    /// IEP Defenders is live on its `neonlaw.com` subdomains, which have no
-    /// naked domain of their own, and it is a Lex Tecnica, Ltd. brand.
     #[test]
-    fn iep_defenders_is_live_on_neonlaw_subdomains() {
-        let key = BrandKey::parse("iep-defenders").expect("iep-defenders is registered");
-        assert!(key.is_live());
-        assert_eq!(key.hosts(), ["iep.neonlaw.com", "staging-iep.neonlaw.com"]);
-        for host in key.hosts() {
-            assert_eq!(super::admitted_brand_key(host), Some(key));
-            assert!(!super::held_out_host(host));
+    fn former_firm_hosts_are_held_out() {
+        for key in BrandKey::LEX_TECNICA_FAMILY {
+            for host in key.hosts() {
+                assert_eq!(super::admitted_brand_key(host), None);
+                assert!(super::held_out_host(host));
+            }
         }
-        assert_eq!(key.apex(), None);
-        let branding = BrandKey::IepDefenders.resolve_branding(&DEFAULT_BRANDING);
-        assert_eq!(branding.firm.legal_entity, "Lex Tecnica, Ltd.");
-        assert!(branding.firm.is_law_firm);
-        assert_eq!(branding.firm_family, BrandKey::LEX_TECNICA_FAMILY);
     }
 
     /// The gate admits the approved set and nothing else, in both
