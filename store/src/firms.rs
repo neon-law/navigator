@@ -37,7 +37,7 @@ use crate::persons::Role;
 /// The compiled house-brand keys `store::seed` migrates into `brand` rows
 /// on first boot (ENG-496). Matches the `ASSERT` on `firm_brand.brand_key`
 /// and `project.brand`. `store` does not depend on `views`, so this is the
-/// string form of `BrandKey::ALL`. [`attach_brand`] no longer validates
+/// string form of the seeded Brand keys. [`attach_brand`] no longer validates
 /// against this list directly: it reads the `brand` table
 /// ([`brand_key_exists`]), which this constant seeds, so a Firm may wear
 /// any key a `brand` row now names, runtime-created ones included.
@@ -49,9 +49,6 @@ pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "abhaya",
     "daybridge",
     "guieb-shook",
-    "iep-defenders",
-    "lex-tecnica",
-    "same-day-legal",
 ];
 
 /// Whether a `brand` row exists carrying this key — the live check

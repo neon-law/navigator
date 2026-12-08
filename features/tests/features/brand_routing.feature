@@ -46,8 +46,6 @@ Feature: Public routing on the firm's own host
       | staging.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
       | staging.deleteyourdebt.com      | DeleteYourDebt.com       | DeleteYourDebt.com \| Home        | A next step beyond debt.                |
       | staging.guiebshook.com       | Guieb & Shook            | Guieb & Shook \| Home                       | written engagement before work begins   |
-      | staging-lex-tecnica.neonlaw.com | Lex Tecnica              | Lex Tecnica \| Home                         | A law firm for entrepreneurs, by entrepreneurs. |
-      | staging-iep.neonlaw.com         | IEP Defenders            | IEP Defenders \| Home                       | Free special education lawyers defending your child |
 
   Scenario Outline: The firm's published anonymous surface serves at the root
     # Each is anonymous: a stranger deciding whether to hire a lawyer must not

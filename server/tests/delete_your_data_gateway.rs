@@ -56,6 +56,8 @@ async fn check_same_day_home() {
         store::application_store::ApplicationStore::uninitialized(),
     )
     .await;
+    state.canonical_host = portal::CanonicalHost::new(None)
+        .with_local_ports([(31001, views::brand::BrandKey::SameDayLegal)].into());
     state.oauth = Some(portal::OAuthConfig::new(
         "client",
         "secret",
@@ -74,7 +76,8 @@ async fn check_same_day_home() {
         },
     ));
     let app_path = views::brand::SAME_DAY_LEGAL_APP_PATH;
-    for host in ["sameday.neonlaw.com", "staging-sameday.neonlaw.com"] {
+    {
+        let host = "localhost:31001";
         let (status, home) = get_on_host(&app, "/", Some(host)).await;
         assert_eq!(status, StatusCode::OK, "{host}: {home}");
         for expected in [

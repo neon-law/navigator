@@ -2,8 +2,7 @@
 //! check ENG-808 requires.
 //!
 //! `cli::devx::ship` provisions a `ManagedCertificate` and an Ingress rule
-//! for every registered brand (see `views::brand::release_brand_hosts`), not
-//! every registered key — but a rendered manifest is a request, not proof.
+//! for each host in the release inventory (`views::brand::release_brand_hosts`).
 //! A `kubectl apply` can succeed while a certificate still sits in
 //! `Provisioning`, and a primary-host `200` (the old `ship::smoke_check`)
 //! says nothing about the other hosts or the apex redirects. This command is
@@ -242,7 +241,7 @@ pub(crate) fn check_host<R: CommandRunner>(
             key,
             name: host,
             verdict: Verdict::Ready,
-            detail: "404 (held out, as expected — not yet launched)".to_string(),
+            detail: "404 (held out, as expected)".to_string(),
         },
         Some(200) => HostReport {
             key,
@@ -581,15 +580,8 @@ mod tests {
     }
 
     #[test]
-    fn release_targets_covers_the_full_registry_not_only_live_brands() {
+    fn release_targets_matches_the_release_inventory() {
         let production = release_targets("navigator.example.invalid");
-        let served = views::brand::BrandKey::ALL.len();
-        assert_eq!(production.len(), served);
-        // The release inventory is `views::brand::release_brand_hosts`, the
-        // full registry, unfiltered by `is_live()` — not merely the live set
-        // with today's held-out brands mixed in. Comparing against that seam
-        // directly proves the point even when every registered brand happens
-        // to be live, rather than asserting on which ones currently aren't.
         let full_registry: Vec<(BrandKey, &str)> = views::brand::release_brand_hosts()
             .into_iter()
             .filter(|(_, host)| !views::brand::is_staging_host(host))
@@ -827,7 +819,7 @@ mod tests {
     #[test]
     fn run_with_checks_apexes_only_on_the_production_environment() {
         // Staging: one call per served release-inventory host, no apex calls.
-        let served = views::brand::BrandKey::ALL.len();
+        let served = release_targets("staging.navigator.example.invalid").len();
         let mut staging_runner = ScriptedRunner::new(
             (0..served)
                 .map(|_| ok_headers_and_body(200, r#"content="x" property="og:site_name""#))
@@ -871,7 +863,7 @@ mod tests {
         // world must report the same thing both times — no memoization, no
         // retry state leaking across runs.
         let script = || {
-            (0..views::brand::BrandKey::ALL.len())
+            (0..release_targets("staging.navigator.example.invalid").len())
                 .map(|_| ok_headers_and_body(200, r#"content="x" property="og:site_name""#))
                 .collect()
         };

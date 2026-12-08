@@ -157,11 +157,7 @@ async fn a_seed_without_sample_matters_has_no_disposable_projects_or_people() {
         let brands = store::firms::brand_keys_for_firm(&application_store, practice.id)
             .await
             .unwrap();
-        assert_eq!(
-            brands,
-            store::seed::practice_worn_brand_keys(),
-            "the practice firm wears every closed key the Lex firm does not"
-        );
+        assert_eq!(brands, store::firms::CLOSED_BRAND_KEYS);
     })
     .await;
 }
@@ -816,22 +812,7 @@ async fn a_first_boot_registers_every_brand_key_the_practice_wears() {
         let brands = store::firms::brand_keys_for_firm(&application_store, practice.id)
             .await
             .unwrap();
-        assert_eq!(
-            brands,
-            store::seed::practice_worn_brand_keys(),
-            "the practice firm wears every closed key the Lex firm does not"
-        );
-        let lex = firms
-            .iter()
-            .find(|firm| firm.name == store::seed::LEX_FIRM_NAME)
-            .expect("the Lex firm is seeded");
-        let lex_brands = store::firms::brand_keys_for_firm(&application_store, lex.id)
-            .await
-            .unwrap();
-        assert_eq!(
-            lex_brands,
-            ["iep-defenders", "lex-tecnica", "same-day-legal",]
-        );
+        assert_eq!(brands, store::firms::CLOSED_BRAND_KEYS);
     })
     .await;
 }
@@ -856,7 +837,7 @@ async fn the_dev_boot_seeds_the_practice_once() {
         let firms = store::firms::all(&application_store).await.unwrap();
         let mut names: Vec<_> = firms.iter().map(|firm| firm.name.as_str()).collect();
         names.sort_unstable();
-        assert_eq!(names, ["Guieb & Shook P.C.", "Lex Tecnica"]);
+        assert_eq!(names, ["Guieb & Shook P.C."]);
         let firm = firms
             .iter()
             .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
@@ -872,11 +853,7 @@ async fn the_dev_boot_seeds_the_practice_once() {
         let brands = store::firms::brand_keys_for_firm(&application_store, firm.id)
             .await
             .unwrap();
-        assert_eq!(
-            brands,
-            store::seed::practice_worn_brand_keys(),
-            "the practice firm wears every closed key the Lex firm does not"
-        );
+        assert_eq!(brands, store::firms::CLOSED_BRAND_KEYS);
 
         for project in projects::all(&application_store).await.unwrap() {
             assert_eq!(

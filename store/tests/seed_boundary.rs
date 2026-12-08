@@ -159,7 +159,7 @@ fn identity_seeds_hold_only_the_inventoried_public_firm_facts() {
     assert_eq!(text(&users[0], "role"), "admin");
 
     let entities = records("Entity.yaml");
-    assert_eq!(entities.len(), 2);
+    assert_eq!(entities.len(), 1);
     let mut entity_names: Vec<String> = entities.iter().map(|e| text(e, "name")).collect();
     entity_names.sort();
     let mut anchors = store::seed::FIRM_ENTITY_NAMES
@@ -191,7 +191,6 @@ fn identity_seeds_hold_only_the_inventoried_public_firm_facts() {
 
     for fact in [
         "Guieb & Shook P.C.",
-        "Lex Tecnica, Ltd.",
         "Nick Shook",
         "13400",
         "337252",

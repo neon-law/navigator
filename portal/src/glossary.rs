@@ -279,6 +279,24 @@ fn heading_text(rest: &[Event]) -> String {
 mod tests {
     use super::{content, is_off_site, rewrite_link, schema, strip_md_label};
 
+    #[test]
+    fn former_firm_brands_are_absent_from_the_public_glossary() {
+        for entry in &content().entries {
+            for part in [&entry.title, &entry.description, &entry.body_html] {
+                let part = part.to_ascii_lowercase();
+                for key in views::brand::BrandKey::LEX_TECNICA_FAMILY {
+                    let name = key
+                        .resolve_branding(&views::brand::DEFAULT_BRANDING)
+                        .firm
+                        .site_name
+                        .to_ascii_lowercase();
+                    assert!(!part.contains(&name), "{}", entry.slug);
+                    assert!(!part.contains(key.as_str()), "{}", entry.slug);
+                }
+            }
+        }
+    }
+
     fn at_release(kind: &str, path: &str) -> String {
         format!(
             "{}/{kind}/{}/{}",

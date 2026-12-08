@@ -167,8 +167,7 @@ without adopting competitor experience or outcome claims.
 
 [NRS 669.080(1)(c), (n)](https://www.leg.state.nv.us/NRS/NRS-669.html#NRS669Sec080) exempts performance of attorney
 duties and individual fiduciary service from that chapter. This supports the advertised legal-advice and
-individual-appointment paths; it does not establish that Lex Tecnica, Ltd. is a licensed trust company or qualified for
-every proposed trust. [NRS 162.310](https://www.leg.state.nv.us/NRS/NRS-162.html#NRS162Sec310) distinguishes a
+individual-appointment paths. [NRS 162.310](https://www.leg.state.nv.us/NRS/NRS-162.html#NRS162Sec310) distinguishes a
 fiduciary's attorney from duties to the principal arising solely from that representation. The engagement must identify
 the client.
 
@@ -260,22 +259,7 @@ by brand key; the address is resolved per deployment, and a card for a brand tha
 gift-card links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used throughout the page
 and footer. Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak crossing an internet
 grid is decorative; reduced-motion preferences disable animation. The Solana section carries the approved request-record
-and litigation copy. The page uses the same footer treatment as Neon and Vesta. The same subscription is sold as [Same
-Day Legal](glossary/same-day-legal.md), a brand of Lex Tecnica, Ltd. Its home leads with free account signup, followed
-by MCP setup and a first public Template lookup. Visitors can request a single attorney review or explore the
-subscription. The `/app` page carries the subscription and enrollment. Both pages use the `same_day_legal` skin, the Lex
-Tecnica brand kit in monochrome with Cormorant SC display type.
-
-An `app_preview` band on `/app` draws an iPhone in its body proportions, listing every check as an equal peer: data
-removal, privacy protection, credit monitoring, dark web monitoring, identity theft insurance, unclaimed property,
-estate planning, and basic form filings. Its `android_items` draw a Pixel beside it with a second screen, the paperwork
-view; screens are labelled illustrative. The page sells the subscription as cancel-anytime at $29/mo or $290/year, with
-LLC formation, the contract-template library, attorney review, and limited changes to a Vesta estate plan included. Its
-listing price and pricing cards resolve from DeleteYourData's home catalog. A second band offers the alternatives:
-Navigator, free, with no lawyer review, or ad hoc attorney review starting at $50. The store badges read "Coming soon"
-and link nowhere until the apps are published. Its CTA opens a three-step public contact intake before sign-in; the
-signed-in page exposes the configured enrollment booking link. Legal work begins under a written engagement with Lex
-Tecnica, Ltd. Neon's `/same-day-legal` and retired `/nautilus` paths answer a 301 to the Same Day Legal host.
+and litigation copy. The page uses the same footer treatment as Neon and Vesta.
 
 Neon’s home at `/` presents Navigator with the tagline **Exacting Agentic Lawyering**. It links to Notations, the **Do I
 need a lawyer?** guide, and Navigator for lawyers. The guide compares self-help with legal advice and representation.

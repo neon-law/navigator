@@ -1051,8 +1051,8 @@ impl BrandKey {
         &[Self::LexTecnica, Self::IepDefenders, Self::SameDayLegal];
 
     /// The compiled keys whose hosts currently serve a public site. The
-    /// remaining registered keys are built and staged, but intentionally stay
-    /// out of the footer's link row until their launches are approved.
+    /// other registered keys are available for local previews. Their public
+    /// hosts return 404.
     pub const LIVE: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
@@ -1061,9 +1061,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Daybridge,
         Self::GuiebShook,
-        Self::LexTecnica,
-        Self::IepDefenders,
-        Self::SameDayLegal,
     ];
 
     /// Whether Guieb & Shook P.C. is the firm behind this key. Lex Tecnica's
@@ -1518,21 +1515,14 @@ pub fn registered_brand_key(host: &str) -> Option<BrandKey> {
 // these, never re-deriving the filter. `the_launch_gate_admits_exactly_the_live_set`
 // and the cross-crate invariant tests hold each content surface to this list.
 //
-// The `ManagedCertificate` render and the Ingress render (`cli::devx::ship`)
-// are deliberately *not* on this list as of ENG-808. TLS is release
-// infrastructure, not a launch decision: [`release_brand_hosts`] below is the
-// seam they read instead, and it covers the full registry, live or not. A
-// held-out host therefore serves a valid, trusted certificate and then
-// [`held_out_host`]'s `404` — never a TLS handshake failure — which is the
-// whole point of separating "the certificate exists" from "the practice may
-// be advertised."
+// Certificate and ingress rendering use `release_brand_hosts`. That inventory
+// can include a host ahead of launch. Local previews for the separate Firm
+// do not depend on a Navigator-hosted certificate or ingress rule.
 
 /// Every (key, host) pair the launch gate admits, in registry order: the
 /// approved set crossed with the hosts each approved key serves.
 ///
-/// This is the list. The deploy render turns it into certificates and Ingress
-/// rules; the router admits exactly these hostnames; the invariant tests
-/// compare both against it.
+/// The request router, crawler, and cross-crate invariant tests share this list.
 #[must_use]
 pub fn live_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::LIVE
@@ -1553,23 +1543,14 @@ pub fn live_brand_apexes() -> Vec<(BrandKey, &'static str)> {
         .collect()
 }
 
-/// Every (key, host) pair the compiled registry names, across every key —
-/// live or held out. This is the **release inventory**: what a next release
-/// must provision a valid, isolated `ManagedCertificate` and Ingress rule
-/// for, per `cli::devx::ship`. It is [`BrandKey::ALL`] crossed with the hosts
-/// each key serves, the same shape as [`live_brand_hosts`] with the `is_live`
-/// filter removed — TLS coverage is deliberately wider than content
-/// admission (see the launch-gate note above [`live_brand_hosts`]).
-///
-/// A key added to [`BrandKey::ALL`] therefore reaches this list — and so a
-/// next release's certificate/Ingress render — with no second hostname list
-/// to keep in sync, the same property [`live_brand_hosts`] already gives the
-/// launch gate.
+/// Every production and staging host managed by a Navigator release. This
+/// inventory drives certificates, ingress rules, and readiness checks.
 #[must_use]
 pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
+        .filter(|key| !BrandKey::LEX_TECNICA_FAMILY.contains(key))
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
         .collect()
 }
@@ -3405,22 +3386,14 @@ mod tests {
 
     // --- The launch gate ---------------------------------------------------
 
-    /// IEP Defenders is live on its `neonlaw.com` subdomains, which have no
-    /// naked domain of their own, and it is a Lex Tecnica, Ltd. brand.
     #[test]
-    fn iep_defenders_is_live_on_neonlaw_subdomains() {
-        let key = BrandKey::parse("iep-defenders").expect("iep-defenders is registered");
-        assert!(key.is_live());
-        assert_eq!(key.hosts(), ["iep.neonlaw.com", "staging-iep.neonlaw.com"]);
-        for host in key.hosts() {
-            assert_eq!(super::admitted_brand_key(host), Some(key));
-            assert!(!super::held_out_host(host));
+    fn former_firm_hosts_are_held_out() {
+        for key in BrandKey::LEX_TECNICA_FAMILY {
+            for host in key.hosts() {
+                assert_eq!(super::admitted_brand_key(host), None);
+                assert!(super::held_out_host(host));
+            }
         }
-        assert_eq!(key.apex(), None);
-        let branding = BrandKey::IepDefenders.resolve_branding(&DEFAULT_BRANDING);
-        assert_eq!(branding.firm.legal_entity, "Lex Tecnica, Ltd.");
-        assert!(branding.firm.is_law_firm);
-        assert_eq!(branding.firm_family, BrandKey::LEX_TECNICA_FAMILY);
     }
 
     /// The gate admits the approved set and nothing else, in both
@@ -3508,26 +3481,14 @@ mod tests {
         );
     }
 
-    /// [`super::release_brand_hosts`] is the TLS/Ingress release inventory:
-    /// every registered key crossed with its hosts, unfiltered by
-    /// `is_live()`. It must include every live host of
-    /// [`super::live_brand_hosts`] — each still gets a certificate — while
-    /// also covering every held-out brand's hosts, which `live_brand_hosts`
-    /// deliberately omits.
     #[test]
-    fn release_brand_hosts_is_the_full_registry_crossed_with_its_hosts() {
+    fn release_brand_hosts_cover_live_hosts_and_exclude_the_separate_firm() {
         let released = super::release_brand_hosts();
-        let expected: Vec<(BrandKey, &str)> = BrandKey::ALL
-            .iter()
-            .copied()
-            .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
-            .collect();
-        assert_eq!(released, expected);
-        assert_eq!(
-            released.len(),
-            BrandKey::ALL.len() * 2,
-            "every released key serves exactly a production and a staging host"
-        );
+        for &key in BrandKey::LEX_TECNICA_FAMILY {
+            for host in key.hosts() {
+                assert!(!released.contains(&(key, *host)));
+            }
+        }
         for pair in super::live_brand_hosts() {
             assert!(
                 released.contains(&pair),

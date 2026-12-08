@@ -7,7 +7,7 @@
 //! Neon Law's chrome on its own hosts and a second house brand's on its own,
 //! from the one composed router this crate declares. Neon Law is the practice
 //! of Guieb & Shook P.C., and every page this crate serves is a house brand
-//! Guieb & Shook P.C. or Lex Tecnica, Ltd. operates.
+//! Guieb & Shook P.C. operates.
 //!
 //! This crate owns the public surface outright: its marketing copy, its page
 //! compositions, and its path table. `portal` owns the authenticated
@@ -73,10 +73,6 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // The Neon-hosted gateway to the DeleteYourData.com practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/delete-your-data",
-    // 301s to Same Day Legal's own host; `/nautilus` is the retired path.
-    // Same Neon-only shape as `/delete-your-debt` above.
-    "/same-day-legal",
-    "/nautilus",
     views::brand::SAME_DAY_LEGAL_APP_PATH,
     // The Neon-hosted gateway to the Abhaya Immigration practice. Same
     // Neon-only shape as `/delete-your-debt` above.

@@ -1,12 +1,12 @@
 //! `hudson ops host setup`: bring one registered brand host online.
 //!
-//! A host is registered in code first (`views::brand::BrandKey::hosts`). This
+//! A host enters the release inventory first (`views::brand::release_brand_hosts`). This
 //! command then does the rest for one deployment:
 //!
 //! 1. **DNS** — an `A` record for the host's label in its zone, pointed at the
 //!    deployment's gateway, through the configured DNS provider. Preview
 //!    unless `--apply`.
-//! 2. **Certificate** — every registered host is on the deployment's Firm
+//! 2. **Certificate** — every release-managed host is on the deployment's Firm
 //!    `ManagedCertificate` and Ingress, which `ops ship` renders from the same
 //!    registry. This checks the live TLS handshake and says when a ship or the
 //!    certificate's issuance is still outstanding.
@@ -19,7 +19,7 @@
 use std::net::ToSocketAddrs;
 
 use anyhow::{bail, Context, Result};
-use views::brand::{is_staging_host, registered_brand_key, BrandKey};
+use views::brand::{is_staging_host, release_brand_hosts, BrandKey};
 
 use super::brand_readiness::{self, CommandRunner, ProcessCommandRunner, Verdict};
 use super::dns;
@@ -35,23 +35,15 @@ pub(crate) struct HostPlan {
     pub label: String,
 }
 
-/// Resolve `host` against the compiled registry and the deployment's
-/// environment. Refuses an unregistered host, and a staging host on a
-/// production deployment (or the reverse).
+/// Resolve a release-managed host in the deployment's environment.
 pub(crate) fn plan(host: &str, deployment_public_host: &str) -> Result<HostPlan> {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    let Some(key) = registered_brand_key(&host) else {
-        bail!(
-            "{host} is not a registered brand host; add it to `views::brand::BrandKey::hosts` \
-             and ship that release first"
-        );
+    let Some((key, registered)) = release_brand_hosts()
+        .into_iter()
+        .find(|(_, candidate)| candidate.eq_ignore_ascii_case(&host))
+    else {
+        bail!("{host} is outside the Navigator release inventory");
     };
-    let registered = key
-        .hosts()
-        .iter()
-        .copied()
-        .find(|candidate| candidate.eq_ignore_ascii_case(&host))
-        .expect("registered_brand_key matched one of this key's hosts");
     if is_staging_host(registered) != is_staging_host(deployment_public_host) {
         bail!(
             "{registered} belongs to the {} environment, but this deployment serves \
@@ -403,14 +395,14 @@ mod tests {
     fn apply_writes_the_label_record_and_succeeds_once_tls_and_sign_in_are_ready() {
         let zone = FakeZone::default();
         let mut runner = Scripted::new(vec![
-            branded_home("IEP Defenders"),
-            detour("iep.neonlaw.com"),
+            branded_home("Vesta Estate Planning"),
+            detour("www.vestaestateplanning.com"),
         ]);
         run_with(
             &zone,
             &mut runner,
             &deployment("www.neonlaw.com"),
-            "iep.neonlaw.com",
+            "www.vestaestateplanning.com",
             Some("192.0.2.10".into()),
             true,
             5,
@@ -418,13 +410,13 @@ mod tests {
         .expect("a host whose TLS and sign-in both pass is ready");
         assert_eq!(
             *zone.writes.lock().unwrap(),
-            vec!["create:neonlaw.com:A:iep:192.0.2.10".to_owned()]
+            vec!["create:vestaestateplanning.com:A:www:192.0.2.10".to_owned()]
         );
         assert_eq!(
             runner.urls,
             vec![
-                "https://iep.neonlaw.com/".to_owned(),
-                "https://iep.neonlaw.com/auth/login/oidc".to_owned()
+                "https://www.vestaestateplanning.com/".to_owned(),
+                "https://www.vestaestateplanning.com/auth/login/oidc".to_owned()
             ]
         );
     }
@@ -438,13 +430,13 @@ mod tests {
                 stdout: String::new(),
                 stderr: "SSL: no alternative certificate subject name matches".into(),
             },
-            detour("staging-iep.neonlaw.com"),
+            detour("staging.vestaestateplanning.com"),
         ]);
         let err = run_with(
             &zone,
             &mut runner,
             &deployment("staging.neonlaw.com"),
-            "staging-iep.neonlaw.com",
+            "staging.vestaestateplanning.com",
             Some("192.0.2.20".into()),
             false,
             5,
@@ -452,7 +444,7 @@ mod tests {
         .unwrap_err();
         assert!(err
             .to_string()
-            .contains("staging-iep.neonlaw.com is not ready yet"));
+            .contains("staging.vestaestateplanning.com is not ready yet"));
         assert!(
             zone.writes.lock().unwrap().is_empty(),
             "a preview never writes to the zone"
@@ -465,21 +457,21 @@ mod tests {
             existing: vec![dns::ExistingRecord {
                 id: 9,
                 record_type: dns::RecordType::A,
-                name: "lex-tecnica".into(),
+                name: "www".into(),
                 content: "192.0.2.30".into(),
                 priority: None,
             }],
             ..FakeZone::default()
         };
         let mut runner = Scripted::new(vec![
-            branded_home("Lex Tecnica"),
-            answered("HTTP/2 303 \r\nlocation: https://lex-tecnica.neonlaw.com/app\r\n"),
+            branded_home("Guieb & Shook"),
+            answered("HTTP/2 303 \r\nlocation: https://www.guiebshook.com/app\r\n"),
         ]);
         let err = run_with(
             &zone,
             &mut runner,
             &deployment("www.neonlaw.com"),
-            "lex-tecnica.neonlaw.com",
+            "www.guiebshook.com",
             Some("192.0.2.30".into()),
             true,
             5,
@@ -506,7 +498,9 @@ mod tests {
             5,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("staging environment"));
+        assert!(err
+            .to_string()
+            .contains("outside the Navigator release inventory"));
         assert!(zone.writes.lock().unwrap().is_empty());
         assert!(runner.urls.is_empty());
     }
@@ -542,18 +536,6 @@ mod tests {
     }
 
     #[test]
-    fn a_neonlaw_subdomain_brand_gets_a_label_in_the_neonlaw_zone() {
-        let production = plan("iep.neonlaw.com", "www.neonlaw.com").unwrap();
-        assert_eq!(production.key, BrandKey::IepDefenders);
-        assert_eq!(production.zone, "neonlaw.com");
-        assert_eq!(production.label, "iep");
-        let staging = plan("staging-lex-tecnica.neonlaw.com", "staging.neonlaw.com").unwrap();
-        assert_eq!(staging.key, BrandKey::LexTecnica);
-        assert_eq!(staging.zone, "neonlaw.com");
-        assert_eq!(staging.label, "staging-lex-tecnica");
-    }
-
-    #[test]
     fn a_brand_on_its_own_domain_uses_that_zone() {
         let plan = plan("STAGING.guiebshook.com.", "staging.neonlaw.com").unwrap();
         assert_eq!(plan.key, BrandKey::GuiebShook);
@@ -564,10 +546,12 @@ mod tests {
     #[test]
     fn unregistered_and_cross_environment_hosts_are_refused() {
         let unknown = plan("other.neonlaw.com", "www.neonlaw.com").unwrap_err();
-        assert!(unknown.to_string().contains("not a registered brand host"));
-        let crossed = plan("staging-iep.neonlaw.com", "www.neonlaw.com").unwrap_err();
+        assert!(unknown
+            .to_string()
+            .contains("outside the Navigator release inventory"));
+        let crossed = plan("staging.vestaestateplanning.com", "www.neonlaw.com").unwrap_err();
         assert!(crossed.to_string().contains("staging environment"));
-        let reversed = plan("iep.neonlaw.com", "staging.neonlaw.com").unwrap_err();
+        let reversed = plan("www.vestaestateplanning.com", "staging.neonlaw.com").unwrap_err();
         assert!(reversed.to_string().contains("production environment"));
     }
 

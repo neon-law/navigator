@@ -1,4 +1,4 @@
-# The firms' public entities of record, the only Entities the canonical layer seeds.
+# The Firm's public Entity of record, the only Entity the canonical layer seeds.
 # Provenance: docs/public-contributor-safety.md → Public firm facts.
 lookup_fields:
   - name
@@ -9,11 +9,3 @@ records:
       name: Professional Corporation
       jurisdiction:
         name: California
-  # Lex Tecnica, Ltd. anchors the Lex Tecnica Firm, which wears Lex Tecnica,
-  # IEP Defenders, and Same Day Legal. The delete guard protects this Entity
-  # by `entities.firm_anchor_key`.
-  - name: Lex Tecnica, Ltd.
-    entity_type:
-      name: Limited Liability Company
-      jurisdiction:
-        name: Nevada

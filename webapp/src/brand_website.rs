@@ -52,22 +52,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
         www: "www.guiebshook.com",
         live: true,
     },
-    // Lex Tecnica's brands are served on `neonlaw.com` subdomains.
-    CompiledSite {
-        key: "lex-tecnica",
-        www: "lex-tecnica.neonlaw.com",
-        live: true,
-    },
-    CompiledSite {
-        key: "iep-defenders",
-        www: "iep.neonlaw.com",
-        live: true,
-    },
-    CompiledSite {
-        key: "same-day-legal",
-        www: "sameday.neonlaw.com",
-        live: true,
-    },
 ];
 
 /// One brand key as `/app` listings should print it.
@@ -178,9 +162,6 @@ mod tests {
                 "delete-your-debt",
                 "daybridge",
                 "guieb-shook",
-                "lex-tecnica",
-                "iep-defenders",
-                "same-day-legal",
             ],
             "the live listing set is the launched house brands"
         );
@@ -205,8 +186,8 @@ mod registry_parity {
     /// `www` host, or live flag drifts, the inventory lies.
     #[test]
     fn the_listing_table_matches_the_compiled_registry() {
-        assert_eq!(super::COMPILED_SITES.len(), BrandKey::ALL.len());
-        for key in BrandKey::ALL {
+        assert_eq!(super::COMPILED_SITES.len(), BrandKey::LIVE.len());
+        for key in BrandKey::LIVE {
             let site = BrandWebsite::from_key(key.as_str());
             assert_eq!(
                 site.production_host,

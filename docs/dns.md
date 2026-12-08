@@ -71,13 +71,6 @@ GKE `ManagedCertificate`: the name does not resolve to the load balancer, and a 
 `Provisioning` until every listed name validates. The `neonlaw.org` zone has its own host-dispatched redirect service so
 deep links survive the domain migration.
 
-Lex Tecnica's three subdomain brands, Lex Tecnica, IEP Defenders, and Same Day Legal, are served on `neonlaw.com`
-subdomains rather than domains of their own: `lex-tecnica`, `iep`, and `sameday` in production, `staging-lex-tecnica`,
-`staging-iep`, and `staging-sameday` on staging. They have no apex to redirect. Their records sit in the `neonlaw.com`
-zone, and their `ManagedCertificate` entries render from the registry's release inventory
-(`views::brand::release_brand_hosts()`) like every other brand host. Bring each one online with `hudson ops host setup`
-(below).
-
 `DNS_ACCT` is the DNSimple account that holds the zone. Read it from `dnsimple accounts list` — a user token can span
 several accounts, and a command run against the wrong one fails with `Zone not found` rather than a permission error,
 which reads like a typo in the domain. Confirm it before a run with that command, or with the API directly:
@@ -333,11 +326,10 @@ dnsimple records create "$ZONE" -a "$ACCT" --type MX --name parse --content mx.s
 
 Every Brand's naked domain needs this Domain Authentication, because Navigator sends each email as `support@` the naked
 domain of the host the request came in on (`views::brand::sender_email_for_host`): a password reset asked for on
-`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `lex-tecnica.neonlaw.com` sends
-from `support@neonlaw.com`. A staging host sends from `staging@` the same naked domain, so
-`staging-lex-tecnica.neonlaw.com` sends from `staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` or
-`staging.` host under relaxed DMARC alignment. Mail with no Brand host behind it — a workflow, an unknown host — sends
-from `SENDGRID_FROM_EMAIL`.
+`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `www.neonlaw.com` sends from
+`support@neonlaw.com`. A staging host sends from `staging@` the same naked domain, so `staging.neonlaw.com` sends from
+`staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` or `staging.` host under relaxed DMARC alignment. Mail
+with no Brand host behind it — a workflow, an unknown host — sends from `SENDGRID_FROM_EMAIL`.
 
 Then, in SendGrid → **Inbound Parse**, register the host `parse.your-domain.example` and point it at Navigator's inbound
 webhook. The application side — the webhook route and the event pipeline — is
@@ -376,20 +368,10 @@ Workspace as usual.
 
 ## Grounding TLS in the release inventory
 
-A next release must carry every registered house brand's certificate, not only the launched ones.
-`views::brand::release_brand_hosts()` is the compiled keys of `views::brand::BrandKey::ALL`, crossed with the hosts each
-one serves (`www.<domain>` and `staging.<domain>`) — the **release inventory** `cli::devx::ship` reads to render every
-brand's `ManagedCertificate` and Ingress rule, in both environments, whether or not that brand has launched.
-
-This is a deliberate split from `views::brand::BrandKey::LIVE`, the **launch gate** — the approved list that controls
-the request router's host admission, the crawler's `robots.txt`/sitemap base, the apex redirect, and the footer's "Our
-Family" row. Before ENG-808 the certificate/Ingress render read the launch gate too, so a held-out brand had no TLS at
-all until the very change that launched it. That coupled two decisions that do not belong together: a certificate is
-release infrastructure that should already be valid, trusted, and serving the right SAN well before a launch is
-approved. Now a held-out brand's host still serves a real, trusted certificate — it just answers `404`
-(`views::brand::held_out_host`) instead of the brand's page, never a TLS handshake failure. Each family keeps its own
-isolated `ManagedCertificate` regardless (ENG-768), so an unpointed or held-out name in `Provisioning` never holds
-another family's certificate hostage.
+`views::brand::release_brand_hosts()` defines the production and staging hostname inventory for certificates, Ingress
+rules, and readiness checks. Local preview hosts are outside this inventory. The separate `BrandKey::LIVE` list controls
+public route admission, crawler bases, redirects, and footer links. A release-managed host can have TLS ahead of launch
+and return an unbranded 404 until admitted.
 
 ### Changing shared certificate domains
 

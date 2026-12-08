@@ -306,8 +306,7 @@ async fn check_full_reset() {
 }
 
 /// The reset mail sends as `support@` (`staging@` on a staging host) the naked domain of the host the
-/// visitor asked from — `neonlaw.com` for Lex Tecnica's `neonlaw.com`
-/// subdomain, never its unauthenticated `lextecnica.com`.
+/// visitor asked from.
 #[tokio::test]
 async fn reset_mail_uses_the_requesting_brands_sender_theme_and_links() {
     with_postgres(check_branded_reset()).await;
@@ -320,10 +319,10 @@ async fn check_branded_reset() {
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     for (host, person, sender, brand) in [
         (
-            "staging-lex-tecnica.neonlaw.com",
+            "staging.neonlaw.com",
             "libra@example.com",
             "staging@neonlaw.com",
-            views::brand::BrandKey::LexTecnica,
+            views::brand::BrandKey::Neon,
         ),
         (
             "www.vestaestateplanning.com",

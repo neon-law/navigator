@@ -1514,12 +1514,6 @@ pub fn same_day_legal_app() -> PageContent {
     subscription_page(&views::brand::SAME_DAY_LEGAL_BRANDING, "mobile-app")
 }
 
-/// Same Day Legal's home in the deployment named by `deployment_host`, the
-/// target of Neon's `/same-day-legal` and retired `/nautilus` redirects.
-pub fn same_day_legal_href(deployment_host: Option<&str>) -> String {
-    views::brand::BrandKey::SameDayLegal.public_home_href_for(deployment_host)
-}
-
 /// Neon's home is the consumer Navigator page, from `home-marketing.yaml`.
 pub fn neon_home(branding: &views::brand::Branding, _deployment_host: Option<&str>) -> PageContent {
     marketing_page(load_page(branding, "home-marketing"), None, branding)
@@ -2524,20 +2518,6 @@ mod tests {
         for retired in ["Nautilus", "DeleteYourData", "From $20", "non-legal"] {
             assert!(!text.contains(retired), "{retired} survives");
         }
-    }
-
-    /// Neon's `/same-day-legal` and retired `/nautilus` redirect to Same Day
-    /// Legal's host in the rendering deployment.
-    #[test]
-    fn same_day_legal_href_follows_the_deployment() {
-        assert_eq!(
-            same_day_legal_href(Some("www.neonlaw.com")),
-            "https://sameday.neonlaw.com"
-        );
-        assert_eq!(
-            same_day_legal_href(Some("staging.neonlaw.com")),
-            "https://staging-sameday.neonlaw.com"
-        );
     }
 
     /// The home tells the consumer Navigator story: anyone can use it, then

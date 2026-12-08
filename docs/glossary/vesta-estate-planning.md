@@ -10,8 +10,8 @@ Law points to it from its own `/estate-planning` page.
 
 A Vesta estate plan is where the client and the firm write the triggers that an optional [Death Check](death-check.md)
 sets in motion: who to tell, which claims to file, such as a life insurance claim, and which accounts to close. The
-check runs only while the client also holds an active [Same Day Legal](same-day-legal.md) subscription. Vesta's home
-links to DeleteYourData.com, and DeleteYourData.com's home links back.
+check runs only while the client also holds an active DeleteYourData.com subscription. Vesta's home links to
+DeleteYourData.com, and DeleteYourData.com's home links back.
 
 Vesta accepts private estate-plan inquiries at `/private/estate-plan/start` and, for current and former Apple employees,
 at `/apple`. Both pages and their intake forms are always mounted and require HTTP Basic authentication with the

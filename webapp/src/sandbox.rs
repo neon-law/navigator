@@ -304,7 +304,7 @@ pub fn sandbox_body(view: &SandboxView) -> Element {
                                     p {
                                         "Your included $5.00 of model usage is used up. "
                                         "Anything further is priced à la carte — reply to "
-                                        "your Same Day Legal receipt to be quoted for the overage."
+                                        "your subscription receipt to be quoted for the overage."
                                     }
                                 }
                             },
@@ -314,16 +314,16 @@ pub fn sandbox_body(view: &SandboxView) -> Element {
                 }
                 None => rsx! {
                     section { class: "legal-sandbox-preview portal-detail__section",
-                        h2 { "The Legal Sandbox comes with Same Day Legal" }
+                        h2 { "The Legal Sandbox comes with DeleteYourData.com" }
                         p {
-                            "An active Same Day Legal subscription unlocks this "
+                            "An active DeleteYourData.com subscription unlocks this "
                             "workspace: your own private sessions with an AI "
                             "assistant on your legal questions and drafts, with "
                             "$5.00 of model usage included each month."
                         }
                         p {
-                            a { class: "nav-btn nav-btn--primary", href: "/same-day-legal",
-                                "See Same Day Legal" }
+                            a { class: "nav-btn nav-btn--primary", href: "https://www.deleteyourdata.com",
+                                "See DeleteYourData.com" }
                         }
                     }
                 },

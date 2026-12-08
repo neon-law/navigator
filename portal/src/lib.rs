@@ -2749,22 +2749,17 @@ pub fn bootstrap_with_forgejo_oidc(
     // last on the response):
     //
     //   request  → request-id → trace → security-headers → propagate-id
-    //            → trailing-slash → host → brand → cookies → renew → handler
+    //            → host → trailing-slash → brand → cookies → renew → handler
     //   response ← request-id ← trace ← security-headers ← propagate-id
-    //            ← trailing-slash ← host ← brand ← cookies ← renew ← handler
+    //            ← host ← trailing-slash ← brand ← cookies ← renew ← handler
     //
     // We want the request-id assigned BEFORE the trace span opens
     // (so the span carries the id) and the security headers applied
     // to every response (including 3xx redirects from the host
     // layer), so they sit on the outside of the cookie + host pair.
-    // `redirect_trailing_slash` sits just inside them and outside the
-    // host/cookie/session-renew work, since a redirect needs none of
-    // that — but it still wants the same request-id and security
-    // headers every other response gets.
-    // `scope_branding` sits just inside `host_layer`: the host layer is what
-    // resolves the request's `views::brand::BrandKey` and stashes it as a
-    // request extension, so branding can only be scoped correctly once that
-    // has already run.
+    // Host admission runs before path redirects so a held-out host's
+    // refusal never turns into the fallback redirect for `/app`.
+    // Branding uses the `views::brand::BrandKey` the host layer resolved.
     // Session renewal sits *inside* the cookie manager so the cookie it
     // re-issues is serialized into the response's `Set-Cookie` header.
     // `never_store_cookies` sits just outside the cookie manager so no `public`
@@ -2792,9 +2787,9 @@ pub fn bootstrap_with_forgejo_oidc(
             branding,
             scope_branding,
         ))
+        .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(host_layer)
         .layer(axum::middleware::from_fn(app_error_pages_in_inter))
-        .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(PropagateRequestIdLayer::new(X_REQUEST_ID))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
