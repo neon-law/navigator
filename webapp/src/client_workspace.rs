@@ -428,7 +428,7 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
         return Err(ServerFnError::new("not found"));
     };
-    let (logo, firm_name, _) =
+    let (logo, firm_name) =
         crate::portal_project_detail::project_brand_chrome(&db, &scope.brand).await;
     let logo = if scope.preview.is_some() {
         logo

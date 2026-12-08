@@ -4913,9 +4913,6 @@ async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
     ))
     .await
     .expect("application navigation renders");
-    c.find(Locator::Css("footer.app-footer"))
-        .await
-        .expect("firm footer renders");
     activate_inbox_link(&c, &format!("#inbox-thread a[href='{inbox}']")).await;
     c.wait()
         .at_most(Duration::from_secs(10))

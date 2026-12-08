@@ -1,15 +1,13 @@
-//! The `/app` footer: a single centered copyright line naming the Firm that
-//! wears the current brand, resolved per request rather than a process-wide
-//! constant (ENG-589).
+//! The Firm that wears the current brand, resolved per request rather than a
+//! process-wide constant (ENG-589).
 //!
-//! [`FirmFooterModel`] is also what `crate::public_chrome::apply_resolved_firm_footer`
+//! [`FirmFooterModel`] is what `crate::public_chrome::apply_resolved_firm_footer`
 //! reads to overlay the live Firm's legal entity and home onto the public
 //! chrome once a Firm exists.
 
-use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// The data the `/app` footer needs, resolved once per request from the Firm
+/// The public footer's Firm identity, resolved once per request from the Firm
 /// that wears the current brand — never a process-wide constant.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct FirmFooterModel {
@@ -27,46 +25,6 @@ pub struct FirmFooterModel {
     /// is also what a fresh deployment (no `firm` rows) renders.
     #[serde(default)]
     pub firm_home_href: String,
-}
-
-/// The `/app` footer: one centered copyright line naming the resolved Firm's
-/// legal entity.
-#[component]
-pub fn FirmFooter(model: FirmFooterModel) -> Element {
-    rsx! {
-        footer { class: "app-footer",
-            p { class: "app-footer__copyright", "© {model.copyright_year} {model.legal_entity}" }
-        }
-    }
-}
-
-/// The footer for the client's view of a Project. Unlike the
-/// application-wide [`FirmFooter`], this names the firm behind the Project's
-/// own brand: one signed-in person can have matters with different firms.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
-pub struct ClientPortalFooterModel {
-    pub legal_entity: String,
-    pub copyright_year: i32,
-}
-
-/// The matter page's one-line copyright notice: the firm's name alone.
-#[component]
-pub fn ClientPortalFooter(model: ClientPortalFooterModel) -> Element {
-    rsx! {
-        footer { class: "app-footer app-footer--client-portal",
-            p { class: "app-footer__copyright", "© {model.copyright_year} {model.legal_entity}" }
-        }
-    }
-}
-
-/// Render the footer to a standalone HTML string for injection into every
-/// `/app` HTML response. Server-only: `dioxus-ssr` is not in the wasm bundle.
-#[cfg(feature = "server")]
-#[must_use]
-pub fn render_firm_footer(model: FirmFooterModel) -> String {
-    let mut dom = VirtualDom::new_with_props(FirmFooter, FirmFooterProps { model });
-    dom.rebuild_in_place();
-    dioxus_ssr::render(&dom)
 }
 
 #[cfg(feature = "server")]
@@ -180,73 +138,6 @@ pub async fn resolve_firm_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ssr(app: fn() -> Element) -> String {
-        let mut dom = VirtualDom::new(app);
-        dom.rebuild_in_place();
-        dioxus_ssr::render(&dom)
-    }
-
-    fn model() -> FirmFooterModel {
-        FirmFooterModel {
-            legal_entity: "Guieb & Shook P.C.".to_string(),
-            compiled_identity_allowed: true,
-            copyright_year: 2026,
-            firm_home_href: "https://www.guiebshook.com".to_string(),
-        }
-    }
-
-    #[test]
-    fn the_footer_renders_a_centered_copyright_line() {
-        fn app() -> Element {
-            rsx! {
-                FirmFooter { model: model() }
-            }
-        }
-        let html = ssr(app);
-        assert!(html.contains("© 2026 Guieb &#38; Shook P.C."), "{html}");
-        assert!(html.contains("app-footer__copyright"), "{html}");
-        assert!(html.starts_with("<footer"), "{html}");
-    }
-
-    /// Every class the footer emits is styled by the theme it ships with.
-    /// Mirrors `sample_matters_banner`'s own guard: a renamed class with no
-    /// matching rule renders as unstyled text and nothing else catches it.
-    #[test]
-    fn every_class_the_footer_emits_is_styled_by_the_theme() {
-        fn app() -> Element {
-            rsx! {
-                FirmFooter { model: model() }
-            }
-        }
-
-        let theme =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/public/css/theme.css");
-        let css = std::fs::read_to_string(&theme)
-            .unwrap_or_else(|e| panic!("the theme stylesheet must be readable: {e}"));
-        let out = ssr(app);
-
-        let mut classes = Vec::new();
-        let mut rest = out.as_str();
-        while let Some(at) = rest.find("class=\"") {
-            rest = &rest[at + 7..];
-            let Some(end) = rest.find('"') else { break };
-            classes.extend(rest[..end].split_whitespace().map(str::to_string));
-            rest = &rest[end..];
-        }
-        assert!(!classes.is_empty(), "the footer emits classes: {out}");
-
-        for class in classes
-            .iter()
-            .filter(|class| class.starts_with("app-footer"))
-        {
-            assert!(
-                css.contains(&format!(".{class}")),
-                "`{class}` is emitted by the footer but has no rule in \
-                 server/public/css/theme.css"
-            );
-        }
-    }
 
     /// Public chrome reads the legal entity and firm home from the compiled fallback.
     #[cfg(feature = "server")]
