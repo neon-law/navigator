@@ -499,17 +499,6 @@ impl Executor {
         Self::launch_with_schedules(settings, notifier, None, None).await
     }
 
-    /// Launch the shared executor, optionally registering the GeneralNag
-    /// schedule. That schedule has its own opt-in flag so DBOS can run
-    /// alongside the existing Restate CronJob during rollout.
-    pub async fn launch_with_general_nag(
-        settings: &Settings,
-        notifier: Arc<dyn Notifier>,
-        general_nag: Option<general_nag::Context>,
-    ) -> dbos::Result<Self> {
-        Self::launch_with_schedules(settings, notifier, general_nag, None).await
-    }
-
     /// Launch the shared executor with the optional daily operations schedules.
     pub async fn launch_with_schedules(
         settings: &Settings,
@@ -809,68 +798,6 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) -> dbos::Result<()> {
     let executor = Executor::launch(settings, notifier).await?;
-    shutdown.await;
-    executor.shutdown().await;
-    Ok(())
-}
-
-/// Run an executor with the optional GeneralNag host context.
-///
-/// # Errors
-///
-/// Fails when registration or launch fails.
-pub async fn serve_with_general_nag(
-    settings: &Settings,
-    notifier: Arc<dyn Notifier>,
-    general_nag: Option<general_nag::Context>,
-    shutdown: impl Future<Output = ()>,
-) -> dbos::Result<()> {
-    let executor = Executor::launch_with_general_nag(settings, notifier, general_nag).await?;
-    shutdown.await;
-    executor.shutdown().await;
-    Ok(())
-}
-
-/// Run an executor with the optional daily operations schedules.
-pub async fn serve_with_schedules(
-    settings: &Settings,
-    notifier: Arc<dyn Notifier>,
-    general_nag: Option<general_nag::Context>,
-    dri_digest: Option<dri_digest::Context>,
-    shutdown: impl Future<Output = ()>,
-) -> dbos::Result<()> {
-    let executor =
-        Executor::launch_with_schedules(settings, notifier, general_nag, dri_digest).await?;
-    shutdown.await;
-    executor.shutdown().await;
-    Ok(())
-}
-
-/// Run the shared executor with the typed schedule bundle prepared by a host.
-pub async fn serve_with_hosting(
-    settings: &Settings,
-    notifier: Arc<dyn Notifier>,
-    schedules: Schedules,
-    shutdown: impl Future<Output = ()>,
-) -> dbos::Result<()> {
-    serve_with_hosting_and_external(settings, notifier, schedules, |_| Ok(Vec::new()), shutdown)
-        .await
-}
-
-/// Run the shared executor while registering workflows owned by a dependent
-/// service crate. External schedule loops share the executor's shutdown token.
-pub async fn serve_with_hosting_and_external<F>(
-    settings: &Settings,
-    notifier: Arc<dyn Notifier>,
-    schedules: Schedules,
-    register_external: F,
-    shutdown: impl Future<Output = ()>,
-) -> dbos::Result<()>
-where
-    F: FnOnce(&dbos::DBOS) -> dbos::Result<Vec<ScheduleStarter>>,
-{
-    let executor =
-        Executor::launch_hosting_with(settings, notifier, schedules, register_external).await?;
     shutdown.await;
     executor.shutdown().await;
     Ok(())
@@ -1253,6 +1180,43 @@ mod tests {
         let posted = super::post_once(&slack, "C1", "hello", chrono::Utc::now()).await;
         assert!(!posted);
         assert!(slack.posted_messages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_of_an_unregistered_schedule_admits_nothing() {
+        let manual = super::ManualSchedules::default();
+        for service in [
+            "BillingCanary",
+            "BillingDigest",
+            "NotationReset",
+            super::assistant_chat_purge::WORKFLOW,
+            "UnknownSchedule",
+        ] {
+            assert!(
+                !manual.start(service, "manual-1").await.unwrap(),
+                "{service}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_probe_reports_shutdown_and_an_unconfigured_system_database() {
+        let probe = super::ExecutorProbe {
+            stop: dbos::CancellationToken::new(),
+            system_database_url: std::sync::Arc::new(String::new()),
+        };
+        assert!(probe.is_running());
+        assert_eq!(probe.system_database_url(), None);
+        probe.stop.cancel();
+        assert!(!probe.is_running());
+        let configured = super::ExecutorProbe {
+            stop: dbos::CancellationToken::new(),
+            system_database_url: std::sync::Arc::new("postgres://db.example.test/dbos".into()),
+        };
+        assert_eq!(
+            configured.system_database_url(),
+            Some("postgres://db.example.test/dbos")
+        );
     }
 }
 

@@ -755,4 +755,108 @@ mod tests {
         assert!(matter.contains("href=\"/app/inbox\""));
         assert!(matter.contains("href=\"/app/team\""));
     }
+
+    /// The dashboard totals the signed-in lawyer's own time across their matters: today, this week, the period and
+    /// what is not yet invoiced, with their timer and the entries awaiting their review.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_dashboard_totals_the_lawyers_own_time() {
+        use crate::people::ViewerRole;
+        use crate::workspace_agenda::server_harness::serve;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        use store::time_entries::{NewTimeEntry, TimeEntrySource};
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "billing-dashboard").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Dashboard matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let today = chrono::Utc::now().date_naive();
+            for (minutes, billable) in [(90, true), (30, false)] {
+                store::time_entries::create(
+                    &pg,
+                    matter.id,
+                    lawyer,
+                    &NewTimeEntry {
+                        attorney_id: lawyer,
+                        performed_on: today,
+                        minutes,
+                        description: format!("Synthetic {minutes} minutes"),
+                        activity: None,
+                        billable,
+                        rate_cents_per_hour: 20_000,
+                        source: TimeEntrySource::Manual,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            store::timers::start_timer(&pg, lawyer, matter.id, None)
+                .await
+                .unwrap();
+
+            let view = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "flash=Saved",
+                db.clone(),
+                dashboard(),
+            )
+            .await
+            .unwrap();
+            assert!(!view.clerk);
+            assert_eq!(view.flash.as_deref(), Some("Saved"));
+            assert_eq!((view.today_minutes, view.today_count), (120, 2));
+            assert_eq!(view.week_minutes, 120);
+            assert_eq!(view.period_billable_minutes, 90);
+            assert_eq!(view.period_billable_cents, 30_000);
+            assert_eq!((view.unbilled_minutes, view.unbilled_cents), (120, 30_000));
+            assert_eq!(view.timer.as_deref(), Some(matter.code.as_str()));
+            assert_eq!(view.recent.len(), 2);
+            assert_eq!(view.projects.len(), 1);
+            assert_eq!(view.projects[0].minutes, 120);
+            assert!(view
+                .week
+                .iter()
+                .any(|(day, billable, other)| *day == today && *billable == 90 && *other == 30));
+            let html = dioxus_ssr::render_element(dashboard_body(&view));
+            assert!(
+                html.contains("Dashboard matter") && html.contains("Synthetic 90 minutes"),
+                "{html}"
+            );
+
+            let clerk = serve(ViewerRole::Clerk, Some(lawyer), "", db.clone(), dashboard())
+                .await
+                .unwrap();
+            assert!(clerk.clerk && clerk.projects.is_empty());
+            let too_long = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "start=2020-01-01&end=2026-01-01",
+                db.clone(),
+                dashboard(),
+            )
+            .await;
+            assert!(too_long.is_err());
+            let client = serve(
+                ViewerRole::Client,
+                Some(lawyer),
+                "",
+                db.clone(),
+                dashboard(),
+            )
+            .await;
+            assert!(client.is_err());
+        })
+        .await;
+    }
 }

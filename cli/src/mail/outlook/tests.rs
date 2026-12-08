@@ -511,3 +511,488 @@ async fn header_search_returns_only_addresses_from_matched_message_headers() {
     assert_eq!(headers["cc"], json!(["colleague@example.test"]));
     assert!(!headers.to_string().contains("unverified@example.test"));
 }
+
+fn action(args: &[&str]) -> MailAction {
+    #[derive(clap::Parser)]
+    struct Mail {
+        #[command(subcommand)]
+        action: MailAction,
+    }
+    <Mail as clap::Parser>::parse_from(std::iter::once("mail").chain(args.iter().copied())).action
+}
+
+/// Run a parsed `navigator mail` command against the mock Graph server.
+async fn dispatched(server: &MockServer, args: &[&str]) -> Result<()> {
+    let base = Url::parse(&format!("{}/v1.0", server.uri())).unwrap();
+    dispatch(
+        action(args),
+        binding(1, "owner@example.test"),
+        None,
+        move |binding| async move {
+            Ok(Client {
+                http: outlook_auth::http_client()?,
+                base,
+                access: "synthetic-access".into(),
+                binding,
+            })
+        },
+    )
+    .await
+}
+
+async fn serve(server: &MockServer, route: &str, body: serde_json::Value) {
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+fn received(id: &str, conversation: &str, at: &str) -> serde_json::Value {
+    let mut message = record(id);
+    message["conversationId"] = json!(conversation);
+    message["receivedDateTime"] = json!(at);
+    message
+}
+
+#[tokio::test]
+async fn inbox_preview_groups_received_conversations_oldest_first() {
+    let server = MockServer::start().await;
+    let mut draft = received("draft", "c-draft", "2026-12-01T00:00:00Z");
+    draft["isDraft"] = json!(true);
+    serve(
+        &server,
+        "/v1.0/me/mailFolders/inbox/messages",
+        json!({"value":[
+            received("b-late", "c-two", "2026-12-04T00:00:00Z"),
+            received("a-reply", "c-one", "2026-12-03T00:00:00Z"),
+            received("a-first", "c-one", "2026-12-02T00:00:00Z"),
+            draft,
+        ]}),
+    )
+    .await;
+    let client = client(&server);
+    let threads = client.inbox_preview(usize::MAX).await.unwrap();
+    let shape: Vec<(String, Vec<String>)> = threads
+        .iter()
+        .map(|thread| {
+            (
+                thread.id.clone(),
+                thread.messages.iter().map(|m| m.id.clone()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("a-first".into(), vec!["a-first".into(), "a-reply".into()]),
+            ("b-late".into(), vec!["b-late".into()]),
+        ]
+    );
+    assert_eq!(client.inbox_preview(1).await.unwrap().len(), 1);
+    dispatched(&server, &["inbox-preview", "--limit", "1"])
+        .await
+        .unwrap();
+
+    let undated = MockServer::start().await;
+    let mut message = record("undated");
+    message.as_object_mut().unwrap().remove("receivedDateTime");
+    serve(
+        &undated,
+        "/v1.0/me/mailFolders/inbox/messages",
+        json!({"value":[message]}),
+    )
+    .await;
+    assert!(self::client(&undated)
+        .inbox_preview(5)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("no timestamp"));
+}
+
+#[tokio::test]
+async fn search_headers_and_drafts_commands_read_the_mailbox() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .and(query_param("$search", "\"Example\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[
+            received("one", "shared", "2026-12-02T00:00:00Z"),
+            received("two", "shared", "2026-12-03T00:00:00Z"),
+            received("three", "other", "2026-12-04T00:00:00Z"),
+        ]})))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let mut draft = record("draft-one");
+    draft["isDraft"] = json!(true);
+    serve(
+        &server,
+        "/v1.0/me/mailFolders/drafts/messages",
+        json!({"value":[draft, record("sent-one")]}),
+    )
+    .await;
+    let client = client(&server);
+    let threads = client.search("Example", false).await.unwrap();
+    assert_eq!(
+        threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["one", "three"]
+    );
+    assert_eq!(threads[0].snippet.as_deref(), Some("Example"));
+    dispatched(&server, &["search", "Example"]).await.unwrap();
+    dispatched(&server, &["headers", "Example", "--all"])
+        .await
+        .unwrap();
+    dispatched(&server, &["drafts"]).await.unwrap();
+    assert!(client
+        .search_messages("bad\u{7}query", false)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("invalid Outlook search query"));
+    assert_eq!(
+        client.profile().await.unwrap().email_address,
+        "owner@example.test"
+    );
+}
+
+#[tokio::test]
+async fn read_prints_a_draft_alone_and_a_received_message_with_its_conversation() {
+    let server = MockServer::start().await;
+    let mut draft = record("draft-one");
+    draft["isDraft"] = json!(true);
+    draft["body"] = json!({"contentType":"text","content":"Unsent"});
+    serve(&server, "/v1.0/me/messages/draft-one", draft).await;
+    serve(
+        &server,
+        "/v1.0/me/messages/message-one",
+        record("message-one"),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .and(query_param(
+            "$filter",
+            "conversationId eq 'synthetic-conversation'",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"value":[record("message-one")]})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    dispatched(&server, &["read", "draft-one"]).await.unwrap();
+    dispatched(&server, &["read", "message-one"]).await.unwrap();
+    let thread = client(&server).thread("message-one").await.unwrap();
+    assert_eq!(thread.id, "message-one");
+    let headers = thread.messages[0]
+        .payload
+        .as_ref()
+        .unwrap()
+        .headers
+        .as_ref()
+        .unwrap();
+    assert!(headers
+        .iter()
+        .any(|h| h.name == "From" && h.value == "sender@example.test"));
+}
+
+#[tokio::test]
+async fn a_conversation_must_contain_only_its_own_messages_and_the_source() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[
+            received("other", "another-conversation", "2026-12-02T00:00:00Z")
+        ]})))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[
+            record("sibling")
+        ]})))
+        .mount(&server)
+        .await;
+    let seed = || serde_json::from_value::<Message>(record("message-one")).unwrap();
+    assert!(client
+        .conversation_from(seed())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("different conversation"));
+    assert!(client
+        .conversation_from(seed())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("did not return the source message"));
+    let mut orphan = record("orphan");
+    orphan["conversationId"] = json!("");
+    assert!(client
+        .conversation_from(serde_json::from_value(orphan).unwrap())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("no Outlook conversation reference"));
+}
+
+#[tokio::test]
+async fn graph_failures_and_empty_mime_are_reported() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/refused"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/garbled"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/empty/$value"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    assert!(client
+        .message("refused")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("refused the request (403"));
+    assert!(client
+        .message("garbled")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("invalid mailbox response"));
+    assert!(client
+        .raw_message_bytes("empty")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("empty Outlook MIME copy"));
+    let offline = Client {
+        base: Url::parse("http://127.0.0.1:1/v1.0").unwrap(),
+        ..self::client(&server)
+    };
+    assert!(offline
+        .message("anything")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("could not reach"));
+    let message: Message = serde_json::from_value(json!({
+        "id":"draft", "conversationId":"c", "isDraft":true, "hasAttachments":true,
+        "body":{"contentType":"text","content":"Body"}
+    }))
+    .unwrap();
+    assert!(prepared_message(&client, &message)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("drafts are not filed"));
+    let normalized = message.normalized();
+    assert_eq!(normalized.label_ids, ["DRAFT"]);
+    assert!(normalized.internal_date.is_none());
+    let payload = normalized.payload.unwrap();
+    assert_eq!(
+        payload.parts.unwrap()[0].filename.as_deref(),
+        Some("see original message for attachments")
+    );
+}
+
+#[tokio::test]
+async fn save_writes_the_mime_copy_once_and_disambiguates_a_different_message() {
+    let server = MockServer::start().await;
+    serve(
+        &server,
+        "/v1.0/me/messages/message-one",
+        record("message-one"),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one/$value"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(MIME))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    let changed = [MIME, b"Changed body\r\n"].concat();
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one/$value"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(changed.clone()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    for _ in 0..3 {
+        dispatched(&server, &["save", "message-one", "--dir", folder])
+            .await
+            .unwrap();
+    }
+    let mut saved: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    saved.sort();
+    assert_eq!(saved, [MIME.to_vec(), changed]);
+    assert!(dispatched(
+        &server,
+        &["save", "message-one", "--dir", folder, "--name", "../x.eml"]
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn attachments_writes_each_mime_attachment_to_the_folder() {
+    const WITH_FILE: &[u8] = b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: Files\r\nDate: Thu, 09 Oct 2025 00:03:00 +0100\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n--b\r\nContent-Type: text/plain; name=notes.txt\r\nContent-Disposition: attachment; filename=notes.txt\r\n\r\nsynthetic notes\r\n--b--\r\n";
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one/$value"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(WITH_FILE))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    dispatched(&server, &["attachments", "message-one", "--dir", folder])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join("notes.txt")).unwrap(),
+        b"synthetic notes"
+    );
+    let empty = tempfile::tempdir().unwrap();
+    dispatched(
+        &server,
+        &[
+            "attachments",
+            "message-one",
+            "--dir",
+            empty.path().to_str().unwrap(),
+            "--only",
+            "*.pdf",
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn unsupported_commands_and_options_are_refused_before_graph() {
+    let server = MockServer::start().await;
+    let body = tempfile::NamedTempFile::new().unwrap();
+    let body = body.path().to_str().unwrap();
+    for (args, expected) in [
+        (vec!["route"], "unavailable for the Firm's Outlook provider"),
+        (
+            vec!["draft", "--body-file", body, "--attach-notation", "n.md"],
+            "plain text and local file attachments",
+        ),
+        (
+            vec![
+                "draft",
+                "--body-file",
+                body,
+                "--thread",
+                "a",
+                "--draft-id",
+                "b",
+            ],
+            "use --thread to create a reply",
+        ),
+        (
+            vec!["parse", "message-one", "--mailbox", "x@example.test"],
+            "apply only to a local .eml",
+        ),
+    ] {
+        let error = dispatched(&server, &args).await.err().unwrap().to_string();
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_draft_command_creates_a_reply_with_the_unsigned_body() {
+    let graph = MockServer::start().await;
+    let source = record("source-message");
+    serve(&graph, "/v1.0/me/messages/source-message", source).await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/source-message/createReply"))
+        .and(wiremock::matchers::body_json(json!({
+            "message":{"body":{"contentType":"Text","content":"Synthetic reply"}}
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"reply-draft"})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let mut draft = record("reply-draft");
+    draft["isDraft"] = json!(true);
+    draft["toRecipients"] = json!([{"emailAddress":{"address":"sender@example.test"}}]);
+    draft["body"] = json!({"contentType":"text","content":"Synthetic reply\r\n\r\nQuoted"});
+    serve(&graph, "/v1.0/me/messages/reply-draft", draft).await;
+    let dir = tempfile::tempdir().unwrap();
+    let body = dir.path().join("reply.txt");
+    std::fs::write(&body, "Synthetic reply").unwrap();
+    dispatched(
+        &graph,
+        &[
+            "draft",
+            "--thread",
+            "source-message",
+            "--body-file",
+            body.to_str().unwrap(),
+            "--no-signature",
+        ],
+    )
+    .await
+    .unwrap();
+    graph.verify().await;
+}
+
+#[tokio::test]
+async fn a_reply_source_must_be_received_with_a_foreign_reply_address() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    let mut draft = record("draft-source");
+    draft["isDraft"] = json!(true);
+    serve(&server, "/v1.0/me/messages/draft-source", draft).await;
+    let mut own = record("own-source");
+    own["from"] = json!({"emailAddress":{"address":"Owner@Example.test"}});
+    serve(&server, "/v1.0/me/messages/own-source", own).await;
+    for (source, expected) in [
+        ("draft-source", "received Outlook message"),
+        ("own-source", "valid reply recipients"),
+    ] {
+        let error = client
+            .reply(source, "Body")
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(client
+        .reply("own-source", "  ")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("reply body is empty"));
+}

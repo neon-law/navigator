@@ -525,4 +525,234 @@ END:VCALENDAR
             "agenda_unverified"
         );
     }
+
+    fn time(raw: &str, timezone: Option<&str>) -> IcsTime {
+        IcsTime {
+            raw: raw.into(),
+            timezone: timezone.map(str::to_owned),
+        }
+    }
+
+    fn event(body: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\n{body}\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+    }
+
+    #[test]
+    fn alarm_durations_resolve_to_minutes_or_stay_unresolved() {
+        assert_eq!(alarm_minutes("-P1W"), Some(7 * 24 * 60));
+        assert_eq!(alarm_minutes("-P1DT2H30M"), Some(24 * 60 + 150));
+        assert_eq!(alarm_minutes("-PT15S"), None);
+        assert_eq!(alarm_minutes("PT15M"), None);
+        assert_eq!(alarm_minutes("-PT"), None);
+        assert_eq!(alarm_minutes("-PT15"), None);
+        let invitation = &read_ics(
+            event(
+                "UID:a@example.test\nBEGIN:VALARM\nTRIGGER;RELATED=END:-PT5M\nEND:VALARM\nSTATUS:CANCELLED\nORGANIZER;CN=Org:mailto:Org@Example.test\nATTENDEE:tel:+15550100",
+            )
+            .as_bytes(),
+        )
+        .unwrap()[0];
+        assert!(invitation.reminder_unresolved);
+        assert!(invitation.cancelled);
+        assert_eq!(
+            invitation.participants.iter().collect::<Vec<_>>(),
+            ["org@example.test"]
+        );
+    }
+
+    #[test]
+    fn calendar_times_resolve_utc_dates_and_named_zones() {
+        let utc = time("20261212T100000Z", None);
+        assert_eq!(utc.key(), "2026-12-12T10:00:00+00:00");
+        let day = time("20261212", None);
+        assert_eq!(day.key(), "2026-12-12");
+        assert!(day.instant().is_some());
+        assert!(day.matches(&json!({"date": "2026-12-12"})));
+        assert!(!day.matches(&json!({"dateTime": "2026-12-12T00:00:00Z"})));
+        let zoned = time("20261212T100000", Some("America/Los_Angeles"));
+        assert_eq!(zoned.key(), "2026-12-12T18:00:00+00:00");
+        assert!(zoned.matches(&json!({"dateTime": "2026-12-12T18:00:00Z"})));
+        let unknown = time("20261212T100000", Some("Mars/Olympus"));
+        assert_eq!(unknown.instant(), None);
+        assert_eq!(unknown.key(), "Mars/Olympus:20261212T100000");
+        assert!(!unknown.matches(&json!({"dateTime": "2026-12-12T18:00:00Z"})));
+        assert_eq!(time("20261212T100000", None).instant(), None);
+    }
+
+    #[test]
+    fn malformed_calendars_are_refused_with_the_reason() {
+        for (source, reason) in [
+            (" folded first\n".to_owned(), "unexpected first folded"),
+            (event("SUMMARY:no uid"), "VEVENT has no UID"),
+            (
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\n".to_owned(),
+                "unterminated VEVENT",
+            ),
+            ("END:VEVENT\n".to_owned(), "VEVENT ended before it started"),
+            (event("UID:x\nSEQUENCE:two"), "invalid invitation sequence"),
+        ] {
+            let error = read_ics(source.as_bytes()).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert!(read_ics(&[0xff, 0xfe]).is_err());
+        let folded = read_ics(event("UID:folded\n @example.test\nX-NOTE").as_bytes()).unwrap();
+        assert_eq!(folded[0].uid, "folded@example.test");
+    }
+
+    #[test]
+    fn revisions_with_the_same_sequence_but_different_content_are_ambiguous() {
+        let first =
+            read_ics(event("UID:u\nSEQUENCE:1\nDTSTART:20261212T100000Z").as_bytes()).unwrap();
+        let second =
+            read_ics(event("UID:u\nSEQUENCE:1\nDTSTART:20261212T110000Z").as_bytes()).unwrap();
+        let entries = latest([first, second].concat());
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].1);
+
+        let cancel = read_ics(
+            "BEGIN:VCALENDAR\nMETHOD:CANCEL\nBEGIN:VEVENT\nUID:u\nSEQUENCE:3\nEND:VEVENT\nEND:VCALENDAR\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        let earlier = read_ics(
+            event("UID:u\nSEQUENCE:1\nDTSTART:20261212T100000Z\nATTENDEE:mailto:a@example.test")
+                .as_bytes(),
+        )
+        .unwrap();
+        let entries = latest([cancel, earlier].concat());
+        let (invitation, ambiguous) = &entries[0];
+        assert!(!ambiguous && invitation.cancelled && invitation.sequence == 3);
+        assert!(invitation.start.is_some());
+        assert!(invitation.participants.contains("a@example.test"));
+    }
+
+    #[test]
+    fn classification_names_each_way_the_agenda_can_differ() {
+        let invitation = &read_ics(
+            event("UID:c\nSEQUENCE:2\nDTSTART:20261212T100000Z\nDTEND:20261212T110000Z\nBEGIN:VALARM\nTRIGGER:-PT30M\nEND:VALARM")
+                .as_bytes(),
+        )
+        .unwrap()[0];
+        let verified =
+            |events: Value| json!({"comparison": {"coverage": "verified", "events": events}});
+        let start = json!({"dateTime": "2026-12-12T10:00:00Z"});
+        let end = json!({"dateTime": "2026-12-12T11:00:00Z"});
+        let row = |extra: Value| {
+            let mut row = json!({"start": start, "end": end, "sequence": 2, "status": "confirmed",
+                "reminders": {"useDefault": false, "overrides": [{"minutes": 30}]}});
+            for (key, value) in extra.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            row
+        };
+        assert_eq!(
+            classify(
+                invitation,
+                &json!({"comparison": {"coverage": "participant_unverified"}})
+            ),
+            "participant_unverified"
+        );
+        assert_eq!(
+            classify(invitation, &json!({"comparison": {"coverage": "verified"}})),
+            "agenda_unverified"
+        );
+        assert_eq!(
+            classify(invitation, &verified(json!([row(json!({}))]))),
+            "matched"
+        );
+        assert_eq!(
+            classify(
+                invitation,
+                &verified(json!([row(json!({})), row(json!({}))]))
+            ),
+            "ambiguous_agenda_match"
+        );
+        for (extra, outcome) in [
+            (json!({"sequence": 1}), "agenda_differs"),
+            (json!({"status": "cancelled"}), "agenda_differs"),
+            (
+                json!({"end": {"dateTime": "2026-12-12T12:00:00Z"}}),
+                "agenda_differs",
+            ),
+            (
+                json!({"reminders": {"useDefault": true}}),
+                "reminder_unverified",
+            ),
+            (
+                json!({"reminders": {"useDefault": true, "defaultResolved": true}}),
+                "missing_reminder",
+            ),
+            (
+                json!({"reminders": {"useDefault": false, "overrides": [{"minutes": 10}]}}),
+                "reminder_differs",
+            ),
+        ] {
+            assert_eq!(
+                classify(invitation, &verified(json!([row(extra)]))),
+                outcome
+            );
+        }
+        let mut cancelled = invitation.clone();
+        cancelled.cancelled = true;
+        assert_eq!(
+            classify(
+                &cancelled,
+                &verified(json!([row(json!({"status": "cancelled"}))]))
+            ),
+            "cancellation_present"
+        );
+        assert_eq!(
+            classify(&cancelled, &verified(json!([row(json!({}))]))),
+            "cancellation_pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_checks_each_latest_invitation_against_the_signed_in_agenda() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitation-check"))
+            .and(body_partial_json(
+                json!({"project_code": "matter", "uid": "known"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"comparison": {
+                    "coverage": "verified",
+                    "events": [{"start": {"date": "2026-12-12"}, "status": "confirmed",
+                        "reminders": {"useDefault": false, "overrides": [{"minutes": 5}]}}]
+                }})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ics = dir.path().join("invite.ICS");
+        std::fs::write(&ics, event("UID:known\nDTSTART;VALUE=DATE:20261212")).unwrap();
+        let host = Some(server.uri());
+        assert_eq!(
+            run(host.as_deref(), "matter", vec![ics.clone()]).await,
+            ExitCode::SUCCESS
+        );
+        let untimed = dir.path().join("untimed.ics");
+        std::fs::write(&untimed, event("UID:untimed")).unwrap();
+        assert_eq!(
+            run(host.as_deref(), "matter", vec![ics, untimed]).await,
+            ExitCode::FAILURE
+        );
+        let empty = dir.path().join("empty.eml");
+        std::fs::write(
+            &empty,
+            "From: a@example.test\r\nSubject: none\r\n\r\nbody\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            run(host.as_deref(), "matter", vec![empty]).await,
+            ExitCode::FAILURE
+        );
+    }
 }

@@ -648,6 +648,267 @@ mod tests {
         .to_string();
         assert!(error.contains("no Firm with the slug"), "{error}");
     }
+
+    #[derive(clap::Parser)]
+    struct FirmCli {
+        #[command(subcommand)]
+        action: super::SiteFirmCmd,
+    }
+
+    #[derive(clap::Parser)]
+    struct BrandCli {
+        #[command(subcommand)]
+        action: super::SiteBrandCmd,
+    }
+
+    async fn firm(args: &[&str]) -> std::process::ExitCode {
+        use clap::Parser;
+        let cli = FirmCli::try_parse_from(std::iter::once("firm").chain(args.iter().copied()))
+            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        super::run_firm(cli.action).await
+    }
+
+    async fn brand(args: &[&str]) -> std::process::ExitCode {
+        use clap::Parser;
+        let cli = BrandCli::try_parse_from(std::iter::once("brand").chain(args.iter().copied()))
+            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        super::run_brand(cli.action).await
+    }
+
+    async fn write(server: &MockServer, verb: &str, route: String, status: u16) {
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One walk reaches every verb's door.
+    async fn every_firm_and_brand_verb_reaches_its_door_through_the_stored_login() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/mail-provider")))
+            .and(body_json(json!({ "provider": "gmail" })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/hearing-policy")))
+            .and(body_json(json!({
+                "remote_buffer_minutes": 15,
+                "in_person_buffer_minutes": 45,
+                "daily_cap": 3
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_string("saved"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/calendar-owner")))
+            .and(body_json(json!({ "owner": "" })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{SOURCE}/calendar-owner")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "owner": null })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/integrations/project-resources/quarantine"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{ "outcome": "no_references" }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/firm-libraries"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{SOURCE}/members")))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({ "membership": "lawyer" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        write(
+            &server,
+            "DELETE",
+            format!("/app/api/firms/{SOURCE}/members"),
+            204,
+        )
+        .await;
+        write(&server, "DELETE", format!("/app/api/firms/{TARGET}"), 204).await;
+        write(
+            &server,
+            "PUT",
+            "/app/api/brands/example-brand/firm".into(),
+            200,
+        )
+        .await;
+        write(
+            &server,
+            "DELETE",
+            format!("/app/api/firms/{SOURCE}/brands/example-brand"),
+            204,
+        )
+        .await;
+        write(
+            &server,
+            "DELETE",
+            "/app/api/brands/example-brand".into(),
+            204,
+        )
+        .await;
+
+        let slug = "example-duplicate";
+        let email = "member@example.test";
+        for args in [
+            &["mail-provider", slug, "gmail"][..],
+            &[
+                "hearing-policy",
+                slug,
+                "--remote-buffer-minutes",
+                "15",
+                "--in-person-buffer-minutes",
+                "45",
+                "--daily-cap",
+                "3",
+            ],
+            &["calendar-owner", slug, "--clear"],
+            &["quarantine-project-resource", "sample-litigation", "slack"],
+            &["list"],
+            &["library"],
+            &["rename", slug, "Example Renamed"],
+            &["theme", slug, "example-brand"],
+            &["theme", slug, "--clear"],
+            &["add-member", slug, "--email", email],
+            &["remove-member", slug, "--email", email],
+            &["delete", "example-survivor"],
+        ] {
+            assert_eq!(firm(args).await, ExitCode::SUCCESS, "{args:?}");
+        }
+        for args in [
+            &["move", "example-brand", "--to", "example-survivor"][..],
+            &["detach", "example-brand"],
+            &["delete", "example-brand"],
+        ] {
+            assert_eq!(brand(args).await, ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refusals_and_mismatched_mail_settings_exit_nonzero_without_writing() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let tenant = "0192f0a0-0000-7000-8000-0000000000aa";
+        // Outlook needs both ids and Gmail takes neither; nothing is sent.
+        assert_eq!(
+            firm(&["mail-provider", "example-duplicate", "outlook"]).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            firm(&[
+                "mail-provider",
+                "example-duplicate",
+                "gmail",
+                "--tenant-id",
+                tenant,
+                "--client-id",
+                tenant
+            ])
+            .await,
+            ExitCode::FAILURE
+        );
+        // A Brand no visible Firm wears cannot be detached.
+        assert_eq!(brand(&["detach", "unworn-brand"]).await, ExitCode::FAILURE);
+        // An unrecognized quarantine outcome is a failure, not a success.
+        Mock::given(method("POST"))
+            .and(path("/app/api/integrations/project-resources/quarantine"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "results": [] })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            firm(&["quarantine-project-resource", "sample-litigation", "notion"]).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method != wiremock::http::Method::GET)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn outlook_settings_carry_both_ids_and_a_refused_directory_fails() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": "forbidden", "message": "Not an administrator."
+            })))
+            .mount(&server)
+            .await;
+        let error = run_at(&server.uri(), "t", Action::List)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "list Firms failed: 403 Forbidden: Not an administrator."
+        );
+
+        let server = directory().await;
+        let tenant = uuid::Uuid::now_v7();
+        let client = uuid::Uuid::now_v7();
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/mail-provider")))
+            .and(body_json(json!({
+                "provider": "outlook", "tenant_id": tenant, "client_id": client
+            })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let saved = run_at(
+            &server.uri(),
+            "t",
+            Action::MailProvider {
+                slug: "example-duplicate",
+                settings: model::mail_provider::MailProvider::Outlook {
+                    tenant_id: tenant,
+                    client_id: client,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved, "Firm Mail Provider saved.");
+    }
 }
 
 use crate::{firm_forgejo, HostOpt};

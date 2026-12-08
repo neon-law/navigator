@@ -303,7 +303,7 @@ pub(crate) async fn create(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn filled() -> ExpenseFields {
@@ -418,5 +418,312 @@ mod tests {
             webapp::billing_expenses::PATH
         );
         assert_eq!(expense_return(None), webapp::billing_expenses::PATH);
+    }
+
+    /// The admin console's state over `db`, as `crate::test_support::app_state` builds it.
+    pub(crate) async fn admin_state(db: store::application_store::ApplicationStore) -> AdminState {
+        let crate::AppState {
+            application_store,
+            workflow_runtime,
+            signature_provider,
+            questionnaire_runtime,
+            storage,
+            assets_storage,
+            forms_registry,
+            email,
+            billing_provider,
+            contract_reviewer,
+            bootstrap_owner_email,
+            on_call_lawyer_email,
+            sessions,
+            attachment_scanner,
+            runtime_kms,
+            ..
+        } = crate::test_support::app_state(db).await;
+        AdminState {
+            application_store,
+            workflow_runtime,
+            signature_provider,
+            retainer_intake_questionnaire: workflows::retainer_intake_questionnaire(),
+            questionnaire_runtime,
+            storage,
+            assets_storage,
+            forms_registry,
+            email,
+            billing_provider,
+            contract_reviewer,
+            bootstrap_owner_email,
+            on_call_lawyer_email,
+            bootstrap_company: "Test Firm".to_string(),
+            sessions,
+            secure_cookies: false,
+            attachment_scanner,
+            runtime_kms,
+            twilio_registry: None,
+        }
+    }
+
+    /// The JSON API's state over `db`, as `crate::test_support::app_state` builds it.
+    pub(crate) async fn api_state(
+        db: store::application_store::ApplicationStore,
+    ) -> crate::api::ApiState {
+        let app = crate::test_support::app_state(db).await;
+        crate::api::ApiState {
+            jev: None,
+            application_store: app.application_store,
+            email: app.email,
+            bootstrap_owner_email: app.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: app.questionnaire_runtime,
+            storage: app.storage,
+            workflow_runtime: app.workflow_runtime,
+            assets_storage: app.assets_storage,
+            forms_registry: app.forms_registry,
+            signature_provider: app.signature_provider,
+            contract_reviewer: app.contract_reviewer,
+            integration_providers: app.integration_providers,
+            billing_provider: app.billing_provider,
+            canonical_base_url: None,
+        }
+    }
+
+    /// A seeded open matter and a lawyer session participating on it.
+    pub(crate) async fn lawyer_on_matter(
+        db: &store::application_store::ApplicationStore,
+        name: &str,
+        email: &str,
+    ) -> (store::projects::Project, SessionData) {
+        store::test_support::seed_compiled_brands_postgres(db).await;
+        let project = store::test_support::seed_project(db, name).await;
+        let lawyer = store::persons::create(
+            db,
+            &store::persons::NewPerson::with_role(
+                "Matter Lawyer",
+                email,
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: lawyer.id,
+                dri: store::participation::DriRequest::Designate(store::projects::DriSide::Lawyer),
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let mut session = SessionData::fresh("lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(lawyer.id);
+        (project, session)
+    }
+
+    /// The `Location` a redirect names.
+    pub(crate) fn location(response: &Response) -> String {
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .expect("a redirect names its Location")
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn multipart(fields: &[(&str, &str)], receipt: Option<&[u8]>) -> Multipart {
+        use axum::extract::FromRequest;
+        let boundary = "synthetic-boundary";
+        let mut body = Vec::new();
+        for (name, value) in fields {
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                    .as_bytes(),
+            );
+        }
+        if let Some(bytes) = receipt {
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"receipt\"; filename=\"receipt.pdf\"\r\nContent-Type: application/pdf\r\n\r\n").as_bytes(),
+            );
+            body.extend_from_slice(bytes);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        Multipart::from_request(request, &()).await.unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn the_drawer_saves_records_and_refuses_expenses_on_the_lawyers_matters() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, session) =
+                lawyer_on_matter(&db, "expense drawer", "expense-lawyer@example.com").await;
+            let state = admin_state(db.clone()).await;
+            let code = project.code.clone();
+            let billing = format!("/app/projects/{code}/billing");
+            let key = Uuid::now_v7().to_string();
+            let fields = |key: &str, project: &str, receipt_document: &str| {
+                vec![
+                    ("return_to".to_string(), billing.clone()),
+                    ("key".to_string(), key.to_string()),
+                    ("project".to_string(), project.to_string()),
+                    ("day".to_string(), "2026-12-01".to_string()),
+                    ("amount".to_string(), "$270.00".to_string()),
+                    ("payee".to_string(), "Clark County Clerk".to_string()),
+                    ("category".to_string(), "court_filing_fee".to_string()),
+                    ("description".to_string(), "Filing fee".to_string()),
+                    ("receipt_document".to_string(), receipt_document.to_string()),
+                    ("ignored".to_string(), "x".to_string()),
+                ]
+            };
+            let post = |session: Option<SessionData>,
+                        fields: Vec<(String, String)>,
+                        receipt: Option<&'static [u8]>| {
+                let state = state.clone();
+                async move {
+                    let borrowed: Vec<(&str, &str)> = fields
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    create(
+                        State(state),
+                        Cookies::default(),
+                        session.map(Extension),
+                        None,
+                        multipart(&borrowed, receipt).await,
+                    )
+                    .await
+                }
+            };
+            let pdf: &'static [u8] = b"%PDF-1.7\nsynthetic receipt\n%%EOF";
+
+            // Only a lawyer with a person record reaches the drawer.
+            let client = SessionData::fresh("client", store::persons::Role::Client);
+            assert_eq!(
+                post(Some(client), fields(&key, &code, ""), Some(pdf))
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                post(None, fields(&key, &code, ""), Some(pdf))
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            let anonymous = SessionData::fresh("lawyer", store::persons::Role::Lawyer);
+            assert_eq!(
+                post(Some(anonymous), fields(&key, &code, ""), Some(pdf))
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+
+            // A refused check returns to the page with its sentence.
+            let refused = post(Some(session.clone()), fields(&key, &code, ""), None).await;
+            assert_eq!(
+                location(&refused),
+                format!("{billing}?error=Attach%20the%20receipt.")
+            );
+
+            // Another lawyer's matter is not found.
+            assert_eq!(
+                post(
+                    Some(session.clone()),
+                    fields(&key, "not-my-matter", ""),
+                    Some(pdf)
+                )
+                .await
+                .status(),
+                StatusCode::NOT_FOUND
+            );
+
+            let saved = post(Some(session.clone()), fields(&key, &code, ""), Some(pdf)).await;
+            assert_eq!(
+                location(&saved),
+                format!("{billing}?flash=Saved%20the%20expense")
+            );
+            let pg = store::postgres::PostgresDb::from_env().await.unwrap();
+            let costs = store::project_costs::list_for_project(&pg, project.id)
+                .await
+                .unwrap();
+            assert_eq!(costs.len(), 1);
+            assert_eq!(costs[0].amount_cents, 27_000);
+            assert_eq!(costs[0].payee, "Clark County Clerk");
+
+            // The same receipt cannot back a second expense with other details.
+            let taken = costs[0].receipt_document_id.to_string();
+            let refused = post(
+                Some(session.clone()),
+                fields(&Uuid::now_v7().to_string(), &code, &taken),
+                None,
+            )
+            .await;
+            assert!(location(&refused).contains("error=That%20receipt%20already"));
+
+            // A receipt that is not on the matter is refused.
+            let missing = post(
+                Some(session.clone()),
+                fields(
+                    &Uuid::now_v7().to_string(),
+                    &code,
+                    &Uuid::now_v7().to_string(),
+                ),
+                None,
+            )
+            .await;
+            assert!(location(&missing).contains("error=The%20expense%20was%20not%20recorded"));
+
+            // A receipt already filed on the matter records the expense.
+            let filed = store::documents::ingest_bytes(
+                &db,
+                &state.storage,
+                &store::documents::IngestArgs {
+                    project_id: project.id,
+                    kind: "receipt",
+                    visibility: "internal",
+                    source: "upload",
+                    filename: "filed-receipt.pdf",
+                    content_type: "application/pdf",
+                    description: None,
+                    secondary_storage_key: None,
+                },
+                b"%PDF-1.7\nfiled receipt\n%%EOF",
+            )
+            .await
+            .unwrap();
+            let recorded = post(
+                Some(session.clone()),
+                fields(
+                    &Uuid::now_v7().to_string(),
+                    &code,
+                    &filed.asset_id.to_string(),
+                ),
+                None,
+            )
+            .await;
+            assert_eq!(
+                location(&recorded),
+                format!("{billing}?flash=Recorded%20the%20expense")
+            );
+            assert_eq!(
+                store::project_costs::list_for_project(&pg, project.id)
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
+        })
+        .await;
     }
 }

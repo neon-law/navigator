@@ -920,4 +920,230 @@ mod tests {
         assert!(!dir.join("LICENSE").exists());
         Ok(())
     }
+
+    /// Hold the shared credentials lock and store sessions for `hosts`, each
+    /// expiring `expires_in` seconds from now.
+    async fn sessions_for(hosts: &[&str], expires_in: i64) -> crate::projects::test_login::Login {
+        let login = crate::projects::test_login::signed_in("https://unused.example.test").await;
+        let mut stored = credentials::Credentials::default();
+        for host in hosts {
+            stored.set(
+                *host,
+                credentials::HostCredential {
+                    token: "synthetic".into(),
+                    person_email: None,
+                    role: None,
+                    expires_at: chrono::Utc::now().timestamp() + expires_in,
+                },
+            );
+        }
+        credentials::save(&credentials::default_credentials_path(), &stored).unwrap();
+        login
+    }
+
+    fn fleet(root: &Path) -> Result<()> {
+        checkout(root, "canary", "staging.example.test")?;
+        checkout(root, "matter", "firm.example.test")?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_reports_each_session_and_the_selected_projects() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fleet(&root)?;
+        let hosts = ["https://staging.example.test", "https://firm.example.test"];
+        let _login = sessions_for(&hosts, 7_200).await;
+        assert!(bump(Some(&root), "26.12.3", false, true, &[], None).await?);
+        assert_eq!(
+            run(Some(&root), "26.12.3", false, true, &[], None).await,
+            ExitCode::SUCCESS
+        );
+        // Outside a dry run, a Navigator other than the tag refuses to generate files.
+        let error = bump(Some(&root), "1.0.0", false, false, &[], None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Navigator 1.0.0"), "{error:#}");
+        assert_eq!(
+            run(Some(&root), "not-a-tag", false, true, &[], None).await,
+            ExitCode::FAILURE
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_expiring_session_holds_the_run_and_its_projects() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fleet(&root)?;
+        let _login = sessions_for(&["https://staging.example.test"], 7_200).await;
+        assert!(!bump(Some(&root), "26.12.3", false, true, &[], None).await?);
+        assert_eq!(
+            run(Some(&root), "26.12.3", false, true, &[], None).await,
+            ExitCode::FAILURE
+        );
+        let error = recheck_sessions(&root.join("matter"), &[]).unwrap_err();
+        assert!(error.to_string().contains("needs renewal"), "{error:#}");
+        recheck_sessions(
+            &root.join("canary"),
+            &["https://github.com/firm/canary.git".into()],
+        )?;
+        let ledger = Ledger::open(temp.path(), "26.12.3")?;
+        let row = release_project(
+            &root.join("matter"),
+            "26.12.3",
+            false,
+            &ledger,
+            &mut BTreeMap::new(),
+        )
+        .await?;
+        assert_eq!(row["status"], "held");
+        assert_eq!(
+            row["logins"][0],
+            "navigator site login --host https://firm.example.test"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn project_coordinates_refuse_a_mismatched_or_unsafe_manifest() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let dir = checkout(root, "matter", "firm.example.test")?;
+        let refusal = |code: &str| Coordinates::read(&dir, code).err().map(|e| e.to_string());
+        assert!(refusal("other")
+            .unwrap()
+            .contains("differs from project.name"));
+        for (manifest, reason) in [
+            (
+                "version: 26.11.25\nproject:\n  name: matter\n  host: https://firm.example.test/path\n",
+                "invalid Project host",
+            ),
+            (
+                "version: 26.11.25\nproject:\n  name: matter\n  host: firm.example.test\n  brand: nobody\n",
+                "unregistered Project brand",
+            ),
+        ] {
+            fs::write(dir.join(manifest::FILE), manifest)?;
+            let error = refusal("matter").unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
+        fs::write(
+            dir.join(manifest::FILE),
+            "version: 26.11.25\nproject: matter\n",
+        )?;
+        assert!(refusal("matter")
+            .unwrap()
+            .contains("project.host is missing"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_fleet_needs_exactly_one_staging_checkout() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let file = root.join("file");
+        fs::write(&file, "")?;
+        assert!(Fleet::read(&file, &[], None).is_err());
+        checkout(&root, "matter", "firm.example.test")?;
+        let error = Fleet::read(&root, &[], None).err().unwrap().to_string();
+        assert!(error.contains("--staging-project"), "{error}");
+        let error = Fleet::read(&root, &[], Some(&root.join("matter")))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("must target staging"), "{error}");
+        let outside = tempfile::tempdir()?;
+        let canary = checkout(outside.path(), "canary", "staging.example.test")?;
+        git_text(&canary, &["init", "-q"])?;
+        git_text(
+            &canary,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "ssh://git@forge.example.test/firm/canary.git",
+            ],
+        )?;
+        let fleet = Fleet::read(&root, &[], Some(&canary))?;
+        assert_eq!(fleet.projects.keys().collect::<Vec<_>>(), ["matter"]);
+        assert!(fleet.site_sessions["https://staging.example.test"].contains("canary"));
+        assert!(fleet.forgejo_sessions["https://forge.example.test"].contains("canary"));
+        checkout(&root, "second-canary", "staging.example.test")?;
+        checkout(&root, "canary", "staging.example.test")?;
+        assert!(Fleet::read(&root, &[], None).is_err());
+        let rows = not_checked_sessions(&fleet.forgejo_sessions);
+        assert_eq!(rows["https://forge.example.test"]["status"], "not_checked");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_nonempty_delivery_warning_list_is_recorded() {
+        let mut warnings = BTreeMap::new();
+        collect_mirror_warnings("a", &json!({"delivery": {"warnings": []}}), &mut warnings);
+        collect_mirror_warnings("b", &json!({"status": "review"}), &mut warnings);
+        collect_mirror_warnings(
+            "c",
+            &json!({"delivery": {"warnings": ["mirror behind"]}}),
+            &mut warnings,
+        );
+        assert_eq!(warnings.keys().collect::<Vec<_>>(), ["c"]);
+    }
+
+    /// A signing Project checkout of `canary` at its base commit.
+    fn signing_checkout(root: &Path) -> Result<PathBuf> {
+        let dir = checkout(root, "canary", "staging.example.test")?;
+        fs::write(dir.join("README.md"), "# Canary\n")?;
+        let key = root.join("key");
+        ensure!(std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap()])
+            .status()?
+            .success());
+        git_text(&dir, &["init", "-q", "-b", "main"])?;
+        for (name, value) in [
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key.to_str().unwrap()),
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_text(&dir, &["config", name, value])?;
+        }
+        git_text(&dir, &["add", "-A"])?;
+        git_text(&dir, &["commit", "-qm", "base"])?;
+        Ok(dir)
+    }
+
+    #[tokio::test]
+    async fn preparation_signs_a_pinned_snapshot_and_keeps_only_a_gated_one() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let dir = signing_checkout(&root)?;
+        let base = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let targets = Targets {
+            primary: "https://forge.example.test/firm/canary".into(),
+            reference: "https://forge.example.test/firm/canary".into(),
+            destinations: vec![],
+        };
+        // The release gate runs the Navigator binary, which a test harness is
+        // not, so the signed proposal is never recorded as prepared.
+        let error = prepare(&dir, &targets, &base, "26.12.3").await.unwrap_err();
+        assert!(format!("{error:#}").contains("release gate"), "{error:#}");
+        let saved = git(
+            &dir,
+            &["show-ref", "--verify", "--quiet", &prepared_ref("26.12.3")],
+        )?;
+        assert_eq!(saved.status.code(), Some(1));
+
+        // A proposal saved before an interruption is reused when it pins the tag.
+        git_text(&dir, &["update-ref", &prepared_ref("26.11.25"), &base])?;
+        assert_eq!(prepare(&dir, &targets, &base, "26.11.25").await?, base);
+        git_text(&dir, &["update-ref", &prepared_ref("26.12.4"), &base])?;
+        let error = prepare(&dir, &targets, &base, "26.12.4").await.unwrap_err();
+        assert!(
+            error.to_string().contains("pins another release"),
+            "{error:#}"
+        );
+        Ok(())
+    }
 }

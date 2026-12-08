@@ -187,7 +187,8 @@ pub(crate) async fn edit(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_add, AddContactForm};
+    use super::*;
+    use axum::http::StatusCode;
 
     fn form(name: &str, email: &str, reason: &str) -> AddContactForm {
         AddContactForm {
@@ -211,5 +212,131 @@ mod tests {
         ))
         .is_err());
         assert!(check_add(&form("Dana Doe", "dana@example.com", "court")).is_err());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn the_contacts_tab_adds_and_edits_only_people_on_the_lawyers_matter() {
+        store::test_support::with_postgres(async {
+            use crate::expense_forms::tests::{lawyer_on_matter, location};
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, session) =
+                lawyer_on_matter(&db, "contacts tab", "contacts-lawyer@example.com").await;
+            let code = project.code.clone();
+            let tab = format!("/app/projects/{code}/contacts");
+            let add_form = |phone: &str, reason: &str| {
+                Form(AddContactForm {
+                    name: " Dana Counsel ".into(),
+                    email: "dana-counsel@example.com".into(),
+                    phone: phone.into(),
+                    reason: reason.into(),
+                    prefers: "phone".into(),
+                })
+            };
+            let add_as = |session: Option<SessionData>, phone: &str, reason: &str| {
+                add(
+                    State(db.clone()),
+                    session.map(Extension),
+                    Path(code.clone()),
+                    add_form(phone, reason),
+                )
+            };
+
+            assert_eq!(
+                add_as(None, "", "opposing_counsel").await.status(),
+                StatusCode::NOT_FOUND
+            );
+            let outsider = {
+                let mut outsider = SessionData::fresh("outsider", store::persons::Role::Lawyer);
+                outsider.person_id = Some(Uuid::now_v7());
+                outsider
+            };
+            assert_eq!(
+                add_as(Some(outsider.clone()), "", "opposing_counsel")
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert!(location(&add_as(Some(session.clone()), "", "court").await)
+                .starts_with(&format!("{tab}?error=")));
+            assert!(location(
+                &add_as(Some(session.clone()), "not a phone", "opposing_counsel").await
+            )
+            .contains("error=That%20phone%20number"));
+            let added = add_as(Some(session.clone()), "(702) 555-0100", "opposing_counsel").await;
+            assert!(location(&added).starts_with(&format!("{tab}?flash=Dana%20Counsel%20added")));
+
+            let dana = store::persons::find_by_email_ci(&db, "dana-counsel@example.com")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(store::project_references::is_referenced(
+                &db,
+                project.id,
+                store::project_references::Party::person(dana.id)
+            )
+            .await
+            .unwrap());
+            let phones = store::person_phones::list_phones(&db, dana.id)
+                .await
+                .unwrap();
+            assert_eq!(phones.len(), 1);
+            assert!(phones[0].is_primary);
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            assert_eq!(
+                store::contact_preferences::for_people(&pg, &[dana.id])
+                    .await
+                    .unwrap()
+                    .get(&dana.id)
+                    .map(String::as_str),
+                Some("phone")
+            );
+
+            let edit_as = |session: Option<SessionData>, person: Uuid, phone: &str| {
+                edit(
+                    State(db.clone()),
+                    session.map(Extension),
+                    Path((code.clone(), person)),
+                    Form(EditContactForm {
+                        phone: phone.into(),
+                        prefers: "email".into(),
+                    }),
+                )
+            };
+            assert_eq!(
+                edit_as(None, dana.id, "").await.status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                edit_as(Some(session.clone()), Uuid::now_v7(), "")
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert!(
+                location(&edit_as(Some(session.clone()), dana.id, "12").await)
+                    .contains("error=That%20phone%20number")
+            );
+            let saved = edit_as(Some(session.clone()), dana.id, "702-555-0199").await;
+            assert_eq!(location(&saved), format!("{tab}?flash=Contact%20saved."));
+            let phones = store::person_phones::list_phones(&db, dana.id)
+                .await
+                .unwrap();
+            assert_eq!(phones.len(), 2);
+            assert_eq!(
+                phones.iter().filter(|phone| phone.is_primary).count(),
+                1,
+                "the edited number becomes the one primary"
+            );
+            assert_eq!(
+                store::contact_preferences::for_people(&pg, &[dana.id])
+                    .await
+                    .unwrap()
+                    .get(&dana.id)
+                    .map(String::as_str),
+                Some("email")
+            );
+        })
+        .await;
     }
 }

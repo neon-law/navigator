@@ -1673,3 +1673,228 @@ mod private_configuration_tests {
         assert!(!text.contains("Verified amount"));
     }
 }
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use crate::projects::test_login::signed_in;
+    use std::process::ExitCode;
+    use wiremock::matchers::{body_json, header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn the_firm_verbs_run_through_the_stored_login_and_render_their_tables() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let firm = Uuid::now_v7();
+        let collections = format!("/app/api/firms/{firm}/legal-plan-collections");
+        Mock::given(method("GET"))
+            .and(path(&collections))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"filing_review": {
+                    "ARAG": {"eligible_unsubmitted_count": 2, "eligible_unsubmitted_cents": 15000},
+                    "LegalEASE": {"eligible_unsubmitted_count": 0, "eligible_unsubmitted_cents": 0}
+                }})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{firm}/practice-economics")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "from": "2025-12-07", "through": "2026-12-06",
+                "activity": [], "revenue": [], "plan_work": [], "evidence": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let host = Some(server.uri());
+        let firm = firm.to_string();
+        for action in [
+            LegalPlansCmd::Collections {
+                totals_only: true,
+                filing_review: true,
+                counts_only: false,
+            },
+            LegalPlansCmd::Collections {
+                totals_only: false,
+                filing_review: false,
+                counts_only: false,
+            },
+            LegalPlansCmd::PracticeEconomics { json: false },
+        ] {
+            assert_eq!(
+                run(firm.clone(), host.clone(), action).await,
+                ExitCode::SUCCESS
+            );
+        }
+        let review = render_filing_review(
+            &json!({"filing_review": {
+                "ARAG": {"eligible_unsubmitted_count": 2, "eligible_unsubmitted_cents": 15000},
+                "LegalEASE": {"eligible_unsubmitted_count": 0, "eligible_unsubmitted_cents": 0}
+            }}),
+            false,
+        )
+        .unwrap();
+        assert!(review.contains("Verified amount"), "{review}");
+        assert!(review.contains("$150.00"), "{review}");
+        assert!(render_filing_review(&json!({}), false).is_err());
+    }
+
+    #[tokio::test]
+    async fn configure_validates_or_saves_and_claim_filing_targets_the_named_plan() {
+        let server = MockServer::start().await;
+        let firm = Uuid::now_v7();
+        let plan = Uuid::now_v7();
+        let route = format!("/app/api/firms/{firm}/legal-plans");
+        Mock::given(method("PUT"))
+            .and(path(format!("{route}/configuration")))
+            .and(query_param("dry_run", "true"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("{route}/configuration")))
+            .and(query_param("dry_run", "false"))
+            .respond_with(ResponseTemplate::new(422))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": plan, "name": "Example Plan"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("{route}/{plan}/claim-filing")))
+            .and(body_json(json!({
+                "file_with": "claims@example.test", "subject": null, "invoice_to": null,
+                "form_title": null, "proof": ["engagement_letter", "filed_document"],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"saved": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plan.yaml");
+        std::fs::write(&file, "name: Example Plan\nfiling_rules: []\n").unwrap();
+        let base = server.uri();
+        let firm = firm.to_string();
+        let validated = firm_command(
+            &base,
+            "token",
+            &firm,
+            LegalPlansCmd::Configure {
+                file: file.clone(),
+                dry_run: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(validated, json!({"configuration": "validated"}));
+        let refused = firm_command(
+            &base,
+            "token",
+            &firm,
+            LegalPlansCmd::Configure {
+                file,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("422"), "{refused}");
+        let filing = |plan: &str| LegalPlansCmd::ClaimFiling {
+            plan: plan.into(),
+            file_with: "claims@example.test".into(),
+            subject: None,
+            invoice_to: None,
+            form_title: None,
+            proof: vec![ClaimProof::EngagementLetter, ClaimProof::FiledDocument],
+        };
+        assert_eq!(
+            firm_command(&base, "token", &firm, filing(" example plan "))
+                .await
+                .unwrap(),
+            json!({"saved": true})
+        );
+        let missing = firm_command(&base, "token", &firm, filing("Other Plan"))
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("no plan named Other Plan"));
+    }
+
+    #[tokio::test]
+    async fn project_plan_verbs_read_patch_and_record_claims_through_the_login() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let project = Uuid::now_v7();
+        let claim_id = Uuid::now_v7();
+        let project_path = format!("/app/api/projects/{project}");
+        Mock::given(method("GET"))
+            .and(path(format!("{project_path}/legal-plan")))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"legal_plan": null})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("{project_path}/legal-plan")))
+            .and(body_json(json!({"plan_case_number": "SAMPLE-1"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"code": "sample"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{project_path}/legal-plan-claims")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"claims": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "{project_path}/legal-plan-claims/{claim_id}/review"
+            )))
+            .and(query_param("by_complaint", "false"))
+            .and(query_param("citation", "C-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        let project_id = project.to_string();
+        let (host, project_ref) = (Some(host.as_str()), Some(project_id.as_str()));
+        assert_eq!(show(host, project_ref).await, ExitCode::SUCCESS);
+        let fields = PlanFields {
+            case_number: Some("SAMPLE-1".into()),
+            ..PlanFields::default()
+        };
+        assert_eq!(set(host, project_ref, &fields).await, ExitCode::SUCCESS);
+        // An empty patch is refused before any request.
+        assert_eq!(
+            set(host, project_ref, &PlanFields::default()).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            claim(host, project_ref, ClaimCmd::Status).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            claim(
+                host,
+                project_ref,
+                ClaimCmd::Review {
+                    claim: claim_id,
+                    citation: Some("C-1".into()),
+                    by_complaint: false,
+                },
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
+}

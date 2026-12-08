@@ -1136,6 +1136,16 @@ mod artifact_tests {
                 .await
                 .unwrap();
             crate::ephemeris_iceberg::compare(&actual, &batch).unwrap();
+            for name in [
+                crate::ephemeris_duckdb::RECEIPT,
+                crate::ephemeris_duckdb::QUERY,
+                crate::ephemeris_duckdb::DATABASE,
+            ] {
+                std::fs::write(dir.join(name), b"synthetic").unwrap();
+            }
+            let observed = storage_observation(&dir, &files[1].1, true).unwrap();
+            assert_eq!(observed.files, 12, "the Iceberg layout adds five files");
+            assert!(observed.auxiliary_bytes > 0);
             let before = std::fs::read(dir.join(crate::ephemeris_iceberg::RECEIPT)).unwrap();
             assert!(publish_new(
                 &dir,

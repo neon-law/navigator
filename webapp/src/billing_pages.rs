@@ -1702,4 +1702,274 @@ mod tests {
         assert!(!html.contains("Both partners"));
         assert!(!html.contains("hourly_rate"));
     }
+
+    /// Every billing page reads the signed-in lawyer's own matters from the store: their time, rates, cycles,
+    /// invoices and payments, and nothing from a matter they are not on.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One seeded firm feeds all six pages."
+    )]
+    async fn each_page_reads_the_lawyers_own_matters() {
+        use crate::workspace_agenda::server_harness::serve;
+        use store::matter_invoices::{NewPayment, NewRecord, Source, Status};
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        use store::time_entries::{NewTimeEntry, TimeEntrySource};
+
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "billing-pages").await;
+            let hourly = seed_project_on_firm(&db, Some(firm), "Hourly matter").await;
+            let plan = seed_project_on_firm(&db, Some(firm), "Plan matter").await;
+            let elsewhere = seed_project_on_firm(&db, Some(firm), "Someone else's matter").await;
+            for p in [&hourly, &plan] {
+                store::projects::designate_dri(&db, p.id, lawyer, store::projects::DriSide::Lawyer)
+                    .await
+                    .unwrap();
+            }
+            let plan_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO legal_plan (firm_id,name,acceptance_sla_hours,turnaround_sla_days) \
+                 VALUES ($1,'Synthetic plan',24,7) RETURNING id",
+            )
+            .bind(firm)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE project SET legal_plan_id=$1, plan_case_number='SYNTHETIC' WHERE id=$2",
+            )
+            .bind(plan_id)
+            .bind(plan.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let today = chrono::Utc::now().date_naive();
+            for (project, rate, since) in [
+                (None, 30_000, today - chrono::Days::new(60)),
+                (Some(hourly.id), 35_000, today - chrono::Days::new(30)),
+                (None, 40_000, today + chrono::Days::new(30)),
+            ] {
+                store::attorney_rates::set_hourly_rate(
+                    &pg,
+                    store::attorney_rates::NewAttorneyRate {
+                        person_id: lawyer,
+                        project_id: project,
+                        hourly_rate_cents: rate,
+                        effective_on: since,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            for (project, minutes, billable) in
+                [(&hourly, 90, true), (&hourly, 30, false), (&plan, 60, true)]
+            {
+                store::time_entries::create(
+                    &pg,
+                    project.id,
+                    lawyer,
+                    &NewTimeEntry {
+                        attorney_id: lawyer,
+                        performed_on: today,
+                        minutes,
+                        description: format!("Synthetic {minutes} minutes"),
+                        activity: None,
+                        billable,
+                        rate_cents_per_hour: 30_000,
+                        source: TimeEntrySource::Manual,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            store::billing_cycles::set(
+                &pg,
+                hourly.id,
+                lawyer,
+                store::billing_cycles::Cycle {
+                    cadence: store::billing_cycles::Cadence::Biweekly,
+                    starts_on: today - chrono::Days::new(3),
+                },
+            )
+            .await
+            .unwrap();
+            store::timers::start_timer(&pg, lawyer, hourly.id, None)
+                .await
+                .unwrap();
+            let record = |reference: &str, status: Status, due: i64| NewRecord {
+                source: Source::Check,
+                external_id: format!("check-{reference}"),
+                amount_cents: 50_000,
+                currency: "USD".into(),
+                status,
+                reference: Some(reference.into()),
+                issued_on: Some(today - chrono::Days::new(40)),
+                due_on: Some(today + chrono::TimeDelta::days(due)),
+                payer: None,
+                memo: None,
+                client_visible: false,
+                receipt_document_id: None,
+            };
+            let overdue = store::matter_invoices::record(
+                hourly.id,
+                Some(lawyer),
+                &record("INV-1", Status::Sent, -10),
+            )
+            .await
+            .unwrap();
+            store::matter_invoices::record_payment(
+                hourly.id,
+                overdue.id,
+                Some(lawyer),
+                &NewPayment {
+                    amount_cents: 10_000,
+                    received_on: today,
+                    source: Source::Check,
+                    external_id: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                },
+            )
+            .await
+            .unwrap();
+            for (reference, status, due) in [
+                ("INV-2", Status::Sent, 10),
+                ("INV-3", Status::Paid, 10),
+                ("INV-4", Status::Void, 10),
+                ("INV-5", Status::Uncollectible, 10),
+                ("INV-6", Status::Draft, 10),
+            ] {
+                store::matter_invoices::record(
+                    hourly.id,
+                    Some(lawyer),
+                    &record(reference, status, due),
+                )
+                .await
+                .unwrap();
+            }
+            store::matter_invoices::record(elsewhere.id, None, &record("INV-X", Status::Sent, 10))
+                .await
+                .unwrap();
+            macro_rules! as_lawyer {
+                ($query:expr, $loader:expr) => {
+                    serve(ViewerRole::Admin, Some(lawyer), $query, db.clone(), $loader)
+                        .await
+                        .unwrap()
+                };
+            }
+
+            let matters = as_lawyer!("q=hourly", get_billing_matters());
+            assert_eq!(matters.rows.len(), 1);
+            assert_eq!(matters.rows[0].unbilled_minutes, 120);
+            assert_eq!(matters.common.timer.as_deref(), Some(hourly.code.as_str()));
+            let html = dioxus_ssr::render_element(matters_body(&matters));
+            assert!(
+                html.contains("Hourly matter") && html.contains("Hourly"),
+                "{html}"
+            );
+            let all = as_lawyer!("", get_billing_matters());
+            assert_eq!(all.rows.len(), 2, "the other matter stays off the page");
+            assert!(dioxus_ssr::render_element(matters_body(&all)).contains("Legal plan"));
+
+            let sent = as_lawyer!("tab=sent", get_billing_invoices());
+            let statuses: Vec<_> = sent
+                .sent
+                .iter()
+                .map(|i| (i.reference.as_str(), i.status.as_str()))
+                .collect();
+            for expected in [
+                ("INV-1", "overdue"),
+                ("INV-2", "sent"),
+                ("INV-3", "paid"),
+                ("INV-4", "void"),
+                ("INV-5", "uncollectible"),
+            ] {
+                assert!(statuses.contains(&expected), "{statuses:?}");
+            }
+            assert!(
+                !statuses.iter().any(|(r, _)| *r == "INV-X" || *r == "INV-6"),
+                "{statuses:?}"
+            );
+            assert_eq!(sent.collected_cents, 10_000);
+            assert_eq!(sent.plans.len(), 1);
+            assert_eq!(sent.plans[0].unbilled_minutes, 60);
+            let html = dioxus_ssr::render_element(invoices_body(&sent));
+            assert!(
+                html.contains("Overdue")
+                    && html.contains("Uncollectible")
+                    && html.contains("INV-1"),
+                "{html}"
+            );
+            let claims = as_lawyer!("tab=claims", get_billing_invoices());
+            assert!(dioxus_ssr::render_element(invoices_body(&claims)).contains("Open claims"));
+            let drafts = as_lawyer!("tab=bogus", get_billing_invoices());
+            assert_eq!(drafts.tab, "drafts");
+            assert!(
+                dioxus_ssr::render_element(invoices_body(&drafts)).contains("No drafts waiting")
+            );
+
+            for which in ["which=cur", "which=prev", "which=all"] {
+                let reports = as_lawyer!(which, get_billing_reports());
+                let html = dioxus_ssr::render_element(reports_body(&reports));
+                if which == "which=prev" {
+                    assert!(reports.matters.is_empty(), "nothing was logged last month");
+                    assert!(html.contains("No time in this period."), "{html}");
+                } else {
+                    let me = reports.keepers.iter().find(|k| k.id == lawyer).unwrap();
+                    assert_eq!((me.billable_minutes, me.other_minutes), (150, 30));
+                    assert_eq!(reports.matters.len(), 2);
+                    assert!(html.contains("Plan matter"), "{html}");
+                }
+            }
+
+            let settings = as_lawyer!("flash=Saved", get_billing_settings());
+            assert_eq!(settings.flash.as_deref(), Some("Saved"));
+            let cycle = settings.common.cycle(&hourly.code).unwrap();
+            assert!(cycle.own && cycle.cadence == "biweekly");
+            assert!(!settings.common.cycle(&plan.code).unwrap().own);
+            let html = dioxus_ssr::render_element(settings_body(&settings));
+            assert!(
+                html.contains("(default)") && html.contains("Every two weeks"),
+                "{html}"
+            );
+
+            let rates = as_lawyer!("error=Refused", get_billing_rates());
+            assert_eq!(rates.error.as_deref(), Some("Refused"));
+            let firm_rates = rates.firms.iter().find(|f| f.id == firm).unwrap();
+            let me = firm_rates.people.iter().find(|p| p.id == lawyer).unwrap();
+            assert_eq!(me.default_cents, Some(30_000));
+            assert!(me
+                .history
+                .iter()
+                .any(|l| l.scope == "Hourly matter" && l.current));
+            assert!(me.history.iter().any(|l| l.cents == 40_000 && !l.current));
+            let html = dioxus_ssr::render_element(rates_body(&rates));
+            assert!(
+                html.contains("upcoming") && html.contains("Hourly matter: $350 / hr"),
+                "{html}"
+            );
+
+            let expenses = as_lawyer!("show=all", get_billing_expenses());
+            assert_eq!(expenses.show, "all");
+            assert!(expenses.rows.is_empty());
+            assert!(dioxus_ssr::render_element(expenses_body(&expenses))
+                .contains("No expenses recorded yet."));
+
+            let clerk = serve(
+                ViewerRole::Client,
+                Some(lawyer),
+                "",
+                db.clone(),
+                get_billing_settings(),
+            )
+            .await;
+            assert!(clerk.is_err(), "billing is for the lawyer tier");
+        })
+        .await;
+    }
 }

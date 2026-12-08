@@ -2159,4 +2159,139 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_fleet_run_refuses_an_unusable_staging_project_before_any_review() -> Result<()> {
+        let _login = crate::projects::test_login::signed_in("https://staging.example.test").await;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let outside = tempfile::tempdir()?;
+        let staging = outside.path().join("canary");
+        std::fs::create_dir(&staging)?;
+        let refusal = |result: Result<bool>| result.unwrap_err().to_string();
+        assert!(
+            refusal(run(Some(&root), "bad", false, false, &staging, true).await)
+                .contains("release version")
+        );
+        assert!(
+            refusal(run(Some(&root), "2.0.0", false, false, &root, true).await)
+                .contains("separate staging Project")
+        );
+        assert!(
+            refusal(run(Some(&root), "2.0.0", false, false, &staging, true).await)
+                .contains("needs navigator.yaml")
+        );
+        std::fs::write(
+            staging.join("navigator.yaml"),
+            "project:\n  host: https://firm.example.test\n  name: canary\n",
+        )?;
+        assert!(
+            refusal(run(Some(&root), "2.0.0", false, false, &staging, true).await)
+                .contains("staging deployment")
+        );
+        std::fs::write(
+            staging.join("navigator.yaml"),
+            "project:\n  host: staging.example.test\n  name: canary\n",
+        )?;
+        assert!(run(Some(&root), "2.0.0", false, false, &staging, true).await?);
+        let file = root.join("file");
+        std::fs::write(&file, "")?;
+        assert!(
+            refusal(run(Some(&file), "2.0.0", false, false, &staging, true).await)
+                .contains("not a directory")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_staging_topic_probes_the_forgejo_audience() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        git_identity_free_repo(dir)?;
+        let commit = |manifest: &str| -> Result<String> {
+            std::fs::write(dir.join("navigator.yaml"), manifest)?;
+            git_text(dir, &["add", "navigator.yaml"])?;
+            git_text(dir, &["commit", "-qm", "manifest"])?;
+            git_text(dir, &["rev-parse", "HEAD"])
+        };
+        let production = commit("project:\n  host: https://firm.example.test\n  name: sample\n")?;
+        verify_forgejo_review_audience(dir, &production).await?;
+        let other = commit("project:\n  host: https://staging.example.test\n  name: other\n")?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            "project:\n  host: https://staging.example.test\n  name: sample\n",
+        )?;
+        let error = verify_forgejo_review_audience(dir, &other)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("changes the verified Project"),
+            "{error:#}"
+        );
+        std::fs::write(dir.join("navigator.yaml"), "project: sample\n")?;
+        verify_forgejo_review_audience(dir, &other).await?;
+        assert!(staging_host("https://staging.example.test"));
+        assert!(!staging_host("not a url"));
+        Ok(())
+    }
+
+    fn git_identity_free_repo(dir: &Path) -> Result<()> {
+        git_text(dir, &["init", "-q", "-b", "main"])?;
+        for (name, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_text(dir, &["config", name, value])?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_review_needs_an_origin_that_is_one_of_the_recorded_repositories() -> Result<()> {
+        let forgejo = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(json!([{ "id": id, "code": "matter" }])).await;
+        let primary = format!("{}/firm/matter.git", forgejo.uri());
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({
+                "code": "matter", "status": "open", "firm_id": null, "brand": "neon",
+                "repository_remotes": { "origin": primary, "github": null, "forgejo": null,
+                    "forgejo_status": "not_configured" },
+            }),
+        )
+        .await;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?.join("matter");
+        std::fs::create_dir(&dir)?;
+        git_identity_free_repo(&dir)?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: matter\n", site.uri()),
+        )?;
+        let ledger = Ledger::open(temp.path(), "2.0.0")?;
+        let review = |mode| review_checkout(&dir, "2.0.0", false, mode, &ledger);
+        let error = review(Mode::Prepared { land: false }).await.unwrap_err();
+        assert!(error.to_string().contains("origin"), "{error:#}");
+        git_text(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://other.example.test/x.git",
+            ],
+        )?;
+        let error = review(Mode::Prepared { land: false }).await.unwrap_err();
+        assert!(
+            error.to_string().contains("differs from the recorded"),
+            "{error:#}"
+        );
+        Ok(())
+    }
 }

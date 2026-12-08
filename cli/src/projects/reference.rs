@@ -270,7 +270,7 @@ fn reference_record(code: &str, reason: &str, party: &PartyArgs) -> Result<serde
         _ => {
             return Err(anyhow!(
                 "name exactly one party: --person-email or --entity-name"
-            ))
+            ));
         }
     }
     Ok(record)
@@ -358,7 +358,7 @@ fn adversity_body(party: &PartyArgs, subject: &str) -> Result<serde_json::Value>
         _ => {
             return Err(anyhow!(
                 "name exactly one party: --person-email or --entity-name"
-            ))
+            ));
         }
     }
     Ok(body)
@@ -366,7 +366,11 @@ fn adversity_body(party: &PartyArgs, subject: &str) -> Result<serde_json::Value>
 
 #[cfg(test)]
 mod tests {
-    use super::{adverse_reference, adversity_body, record_adversity, reference_record, PartyArgs};
+    use super::{
+        add_adversity, add_reference, adverse_reference, adversity_body, change, list,
+        record_adversity, reference_record, types, Change, PartyArgs, ReferenceSelection,
+    };
+    use std::process::ExitCode;
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -483,5 +487,180 @@ mod tests {
             ..party
         };
         assert!(adverse_reference("acme", &bare).unwrap().is_none());
+    }
+
+    fn person(email: &str, name: Option<&str>) -> PartyArgs {
+        PartyArgs {
+            person_email: Some(email.into()),
+            person_name: name.map(str::to_owned),
+            entity_name: None,
+            entity_type: None,
+            jurisdiction: None,
+        }
+    }
+
+    async fn matter(project: uuid::Uuid) -> (MockServer, crate::projects::test_login::Login) {
+        crate::projects::test_login::site(serde_json::json!([{ "id": project, "code": "acme" }]))
+            .await
+    }
+
+    #[test]
+    fn an_incomplete_party_names_the_missing_flag() {
+        let missing = |party: &PartyArgs| {
+            reference_record("acme", "adverse_party", party)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(missing(&person("a@example.test", None)).contains("--person-name"));
+        let mut untyped = entity();
+        untyped.entity_type = None;
+        assert!(missing(&untyped).contains("--entity-type"));
+        let mut unplaced = entity();
+        unplaced.jurisdiction = None;
+        assert!(missing(&unplaced).contains("--jurisdiction"));
+        let nobody = PartyArgs {
+            entity_name: None,
+            ..entity()
+        };
+        assert!(missing(&nobody).contains("exactly one party"));
+        assert!(adversity_body(&nobody, "client_dri").is_err());
+        assert_eq!(
+            adversity_body(&person("a@example.test", None), "client_dri").unwrap()["person_email"],
+            "a@example.test"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_and_change_address_the_resolved_project() {
+        let project = uuid::Uuid::new_v4();
+        let (server, _login) = matter(project).await;
+        let route = format!("/app/api/projects/{project}/references");
+        Mock::given(method("GET"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let person_id = uuid::Uuid::new_v4();
+        Mock::given(method("PATCH"))
+            .and(path(&route))
+            .and(body_partial_json(serde_json::json!({
+                "party": { "kind": "person", "id": person_id },
+                "reason": "adverse_party",
+                "change": { "operation": "retype", "new_reason": "counterparty_person" },
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": 1})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(&route))
+            .and(body_partial_json(serde_json::json!({
+                "party": { "kind": "entity" },
+                "change": { "operation": "remove" },
+            })))
+            .respond_with(
+                ResponseTemplate::new(409)
+                    .set_body_json(serde_json::json!({"message": "reference is in use"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        assert_eq!(list(Some(&uri), Some("acme")).await, ExitCode::SUCCESS);
+        assert_eq!(list(Some(&uri), Some("other")).await, ExitCode::FAILURE);
+        let selection = |person_id, entity_id| ReferenceSelection {
+            person_id,
+            entity_id,
+            reason: "adverse_party".into(),
+            project: Some("acme".into()),
+            host: crate::HostOpt {
+                host: Some(uri.clone()),
+            },
+        };
+        let retype = Change::Retype {
+            new_reason: "counterparty_person".into(),
+        };
+        assert_eq!(
+            change(selection(Some(person_id), None), retype).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            change(selection(None, Some(uuid::Uuid::new_v4())), Change::Remove).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            change(selection(None, None), Change::Remove).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn types_lists_the_catalog_for_a_known_jurisdiction_only() {
+        let (server, _login) = matter(uuid::Uuid::new_v4()).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/jurisdictions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{ "name": "Nevada" }])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/entity-types"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{ "name": "LLC" }])),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        assert_eq!(types(Some(&uri), " nevada ").await, ExitCode::SUCCESS);
+        assert_eq!(types(Some(&uri), "Atlantis").await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn add_reference_and_adversity_go_through_the_seed_and_edge_doors() {
+        let project = uuid::Uuid::new_v4();
+        let (server, _login) = matter(project).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/seed"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("created 1"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project}/relationships/adverse"
+            )))
+            .and(body_partial_json(
+                serde_json::json!({ "entity_name": "Widget Works LLC" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("exists"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        assert_eq!(
+            add_reference(Some(&uri), Some("acme"), "counterparty_entity", entity()).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            add_reference(Some(&uri), Some("acme"), "co_counsel", entity()).await,
+            ExitCode::FAILURE
+        );
+        let named_only = PartyArgs {
+            entity_type: None,
+            jurisdiction: None,
+            ..entity()
+        };
+        // The site answered 200, not 201 Created, so the edge is not confirmed.
+        assert_eq!(
+            add_adversity(Some(&uri), Some("acme"), named_only, "entity").await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            add_adversity(Some(&uri), Some("acme"), entity(), "nobody").await,
+            ExitCode::FAILURE
+        );
     }
 }

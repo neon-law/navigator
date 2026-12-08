@@ -325,8 +325,11 @@ fn print_result(result: Result<serde_json::Value>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::add_phone;
+    use super::{add_phone, run, PersonCmd, PhoneCmd};
+    use crate::projects::test_login::{answer, signed_in, site};
+    use crate::HostOpt;
     use serde_json::json;
+    use std::process::ExitCode;
     use wiremock::matchers::{body_json, body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -375,5 +378,241 @@ mod tests {
         assert_eq!(saved["outcome"], "saved");
         assert_eq!(saved["phone"]["e164"], phone);
         assert_eq!(saved["phone"]["is_primary"], true);
+    }
+
+    fn host(server: &MockServer) -> HostOpt {
+        HostOpt {
+            host: Some(server.uri()),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_contact_resolves_the_project_and_refuses_an_unknown_one() {
+        let project = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{ "id": project, "code": "matter" }])).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/people"))
+            .and(body_partial_json(
+                json!({ "email": "c@example.test", "project_id": project }),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p-1" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let create = |project: Option<&str>, firm: Option<&str>| PersonCmd::Create {
+            name: "Contact".into(),
+            email: "c@example.test".into(),
+            firm: firm.map(str::to_owned),
+            project: project.map(str::to_owned),
+            role: "client".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(create(Some("matter"), None)).await, ExitCode::SUCCESS);
+        assert_eq!(run(create(Some("other"), None)).await, ExitCode::FAILURE);
+        assert_eq!(
+            run(create(Some("matter"), Some("Firm"))).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn create_contact_without_a_project_refuses_a_response_without_an_id() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/people"))
+            .and(body_partial_json(json!({ "project_id": null })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let create = PersonCmd::Create {
+            name: "Contact".into(),
+            email: "c@example.test".into(),
+            firm: None,
+            project: None,
+            role: "client".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(create).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn show_and_add_email_report_the_server_refusal_message() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let person = uuid::Uuid::new_v4();
+        answer(
+            &server,
+            "POST",
+            "/app/api/people/resolve",
+            200,
+            json!({ "id": person, "email": "c@example.test" }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/people/{person}/emails"),
+            409,
+            json!({ "message": "address belongs to another Person" }),
+        )
+        .await;
+        let show = PersonCmd::Show {
+            email: "c@example.test".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(show).await, ExitCode::SUCCESS);
+        let add = PersonCmd::AddEmail {
+            person_id: person,
+            email: "c2@example.test".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(add).await, ExitCode::FAILURE);
+        let error = super::request_person(
+            &(server.uri(), "test-token".into()),
+            &format!("/app/api/people/{person}/emails"),
+            "c2@example.test",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "address belongs to another Person (HTTP 409 Conflict)"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_email_requires_the_server_to_echo_the_saved_address() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let person = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let missing = uuid::Uuid::new_v4();
+        answer(
+            &server,
+            "PATCH",
+            &format!("/app/api/people/{person}"),
+            200,
+            json!({ "id": person, "email": "New@Example.test" }),
+        )
+        .await;
+        answer(
+            &server,
+            "PATCH",
+            &format!("/app/api/people/{other}"),
+            200,
+            json!({ "id": other, "email": "stale@example.test" }),
+        )
+        .await;
+        answer(
+            &server,
+            "PATCH",
+            &format!("/app/api/people/{missing}"),
+            404,
+            json!({ "message": "no such Person" }),
+        )
+        .await;
+        let set = |person_id| PersonCmd::SetEmail {
+            person_id,
+            email: " new@example.test ".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(set(person)).await, ExitCode::SUCCESS);
+        assert_eq!(run(set(other)).await, ExitCode::FAILURE);
+        assert_eq!(run(set(missing)).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn phone_add_refuses_a_malformed_number_and_an_unconfirmed_save() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let email = "contact@example.test";
+        let phone = format!("+1{}{}", 202, 5_550_101);
+        answer(
+            &server,
+            "POST",
+            "/app/api/people/resolve",
+            200,
+            json!({ "id": "synthetic", "email": email, "phones": [] }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/seed",
+            200,
+            json!({ "unchanged": 1 }),
+        )
+        .await;
+        let add = |phone: &str, dry_run| PersonCmd::Phone {
+            action: PhoneCmd::Add {
+                email: email.into(),
+                phone: phone.into(),
+                label: "mobile".into(),
+                dry_run,
+                host: host(&server),
+            },
+        };
+        assert_eq!(run(add("not a number", true)).await, ExitCode::FAILURE);
+        assert_eq!(run(add(&phone, true)).await, ExitCode::SUCCESS);
+        let session = (server.uri(), "test-token".to_string());
+        let preview = add_phone(&session, email, &phone, "mobile", true)
+            .await
+            .unwrap();
+        assert_eq!(preview["outcome"], "unchanged");
+        let error = add_phone(&session, email, &phone, "mobile", false)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("did not confirm the saved Person Phone"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn firm_create_and_merge_dispatch_to_the_firm_and_merge_endpoints() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let firm = uuid::Uuid::new_v4();
+        answer(
+            &server,
+            "GET",
+            "/app/api/firms",
+            200,
+            json!([{ "id": firm, "name": "Firm" }]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{firm}/people")))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({ "id": uuid::Uuid::new_v4() })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/people/merge"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "emails": ["a"] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let create = PersonCmd::Create {
+            name: "Clerk".into(),
+            email: "clerk@example.test".into(),
+            firm: Some("Firm".into()),
+            project: None,
+            role: "clerk".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(create).await, ExitCode::SUCCESS);
+        let merge = PersonCmd::Merge {
+            keep: "a@example.test".into(),
+            drop: "b@example.test".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(merge).await, ExitCode::SUCCESS);
     }
 }

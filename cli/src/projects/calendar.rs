@@ -606,3 +606,279 @@ fn finish(command: &str, result: Result<Value>, fail_on_gap: bool) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Parser)]
+    struct Personal {
+        #[command(flatten)]
+        args: PersonalCalendarArgs,
+    }
+
+    #[derive(Parser)]
+    struct Project {
+        #[command(flatten)]
+        args: ProjectCalendarArgs,
+    }
+
+    async fn personal(args: &[&str]) -> ExitCode {
+        let args = std::iter::once("calendar").chain(args.iter().copied());
+        Personal::try_parse_from(args).unwrap().args.run().await
+    }
+
+    async fn project(server: &MockServer, args: &[&str]) -> ExitCode {
+        let uri = server.uri();
+        let args = ["calendar", "--host", &uri, "--project", "matter"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Project::try_parse_from(args).unwrap().args.run().await
+    }
+
+    async fn reply(server: &MockServer, route: &str, status: u16, body: Value) {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    #[test]
+    fn access_is_blocked_by_a_missing_or_unreadable_calendar() {
+        assert!(!access_blocked(
+            &json!({"attorneys": [{"calendars": [{"readable": true}]}]})
+        ));
+        assert!(access_blocked(
+            &json!({"attorneys": [{"missing": "scope"}]})
+        ));
+        assert!(access_blocked(
+            &json!({"attorneys": [{"calendars": [{"readable": false}]}]})
+        ));
+        assert!(access_blocked(
+            &json!({"project_calendar": {"readable": false}})
+        ));
+    }
+
+    #[test]
+    fn the_agenda_defaults_to_one_day_after_its_start() {
+        let start = DateTime::parse_from_rfc3339("2026-12-01T09:00:00-08:00").unwrap();
+        let (from, to) = Agenda {
+            start: Some(start),
+            end: None,
+        }
+        .window()
+        .unwrap();
+        assert_eq!((from, to - from), (start, TimeDelta::days(1)));
+    }
+
+    #[tokio::test]
+    async fn register_records_the_calendar_kind_the_flags_name() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let uri = server.uri();
+        for (flags, kind) in [
+            (vec![], "primary"),
+            (vec!["--freebusy"], "freebusy"),
+            (
+                vec!["--calendar", "hold@example.test", "--booking"],
+                "booking",
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/app/api/calendars/register"))
+                .and(body_partial_json(json!({"kind": kind})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"kind": kind})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let args: Vec<&str> = ["--host", uri.as_str(), "register"]
+                .into_iter()
+                .chain(flags)
+                .collect();
+            assert_eq!(personal(&args).await, ExitCode::SUCCESS);
+        }
+        assert_eq!(
+            personal(&["--host", &uri, "--date", "today", "access"]).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_events_fall_back_to_the_older_inspection_route() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let uri = server.uri();
+        reply(
+            &server,
+            "/app/api/calendars/events",
+            404,
+            json!({"error": "gone"}),
+        )
+        .await;
+        reply(
+            &server,
+            "/app/api/integrations/calendar/events",
+            200,
+            json!([{"summary": "Hearing"}]),
+        )
+        .await;
+        let window = [
+            "--start",
+            "2026-12-01T09:00:00Z",
+            "--end",
+            "2026-12-02T09:00:00Z",
+        ];
+        let mut args = vec!["--host", uri.as_str(), "events", "--project", "matter"];
+        args.extend(window);
+        assert_eq!(personal(&args).await, ExitCode::SUCCESS);
+        // Without a Project there is no older route to try.
+        let mut args = vec!["--host", uri.as_str(), "events"];
+        args.extend(window);
+        assert_eq!(personal(&args).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn an_events_reply_without_rows_or_access_status_is_refused() {
+        let server = MockServer::start().await;
+        reply(
+            &server,
+            "/app/api/calendars/events",
+            200,
+            json!({"unreadable": []}),
+        )
+        .await;
+        let start = DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z").unwrap();
+        let error = read_events(&server.uri(), "t", None, start, start, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("omitted events"), "{error:#}");
+        let error = search_window(None, None, start, start).await.unwrap_err();
+        assert!(error.to_string().contains("positive window"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn project_access_availability_and_ensure_report_their_outcome() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        reply(
+            &server,
+            "/app/api/calendars/access",
+            200,
+            json!({"project_calendar": {"readable": true}}),
+        )
+        .await;
+        reply(
+            &server,
+            "/app/api/calendars/freebusy",
+            200,
+            json!({"busy": [], "unreadable": []}),
+        )
+        .await;
+        reply(
+            &server,
+            "/app/api/calendars/check",
+            200,
+            json!({"clear": "yes"}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/integrations/calendar/ensure"))
+            .and(body_partial_json(json!({"dry_run": true})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"results": [{"outcome": "present"}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/integrations/calendar/ensure"))
+            .and(body_partial_json(json!({"dry_run": false})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"results": [{"outcome": "conflict"}]})),
+            )
+            .mount(&server)
+            .await;
+        let window = [
+            "--start",
+            "2026-12-01T09:00:00Z",
+            "--end",
+            "2026-12-02T09:00:00Z",
+        ];
+        assert_eq!(project(&server, &["access"]).await, ExitCode::SUCCESS);
+        let freebusy: Vec<&str> = std::iter::once("freebusy").chain(window).collect();
+        assert_eq!(project(&server, &freebusy).await, ExitCode::SUCCESS);
+        let check: Vec<&str> = std::iter::once("check").chain(window).collect();
+        assert_eq!(project(&server, &check).await, ExitCode::FAILURE);
+        assert_eq!(
+            project(&server, &["ensure", "--dry-run"]).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(project(&server, &["ensure"]).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn invitation_policy_and_event_guests_post_the_chosen_participants() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let person = uuid::Uuid::new_v4();
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitations"))
+            .and(body_string_contains("mode=shared"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"mode": "shared"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitations"))
+            .and(body_string_contains(format!("person_{person}=on")))
+            .and(body_string_contains("event=evt-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"guests": 1})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitations"))
+            .and(body_string_contains("mode=inherit"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error": "no"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            project(&server, &["invitations", "shared"]).await,
+            ExitCode::SUCCESS
+        );
+        let id = person.to_string();
+        assert_eq!(
+            project(&server, &["guests", "evt-1", "--participant", &id]).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            project(&server, &["guests", "evt-1", "--inherit"]).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_post_names_the_route_and_the_site_message() {
+        let server = MockServer::start().await;
+        reply(
+            &server,
+            "/app/api/calendars/register",
+            409,
+            json!({"message": "already registered"}),
+        )
+        .await;
+        let error = post(&server.uri(), "t", "/app/api/calendars/register", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{error}"),
+            "/app/api/calendars/register refused: 409 Conflict: already registered"
+        );
+    }
+}

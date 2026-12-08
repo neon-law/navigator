@@ -464,7 +464,9 @@ async fn update_checkout(
             let local = String::from_utf8(mirror.stdout)?;
             let urls = check_push_destinations(&root, &[url, local.trim()])?;
             if urls.lines().any(|push| push != url) {
-                eprintln!("The checkout still has a secondary push destination. Verify it before pushing.");
+                eprintln!(
+                    "The checkout still has a secondary push destination. Verify it before pushing."
+                );
             }
         }
     }
@@ -864,18 +866,52 @@ mod tests {
         Ok(())
     }
 
-    fn jj_available() -> bool {
-        std::process::Command::new("jj")
-            .arg("--version")
-            .output()
-            .is_ok()
+    /// Serializes the tests that put a stand-in `jj` first on the process-wide
+    /// `PATH` against the ones that need the real Jujutsu.
+    static PATH_JJ: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    /// The shared Jujutsu stand-in, extended with the rebase and bookmark
+    /// reads a sync performs, so these tests run where Jujutsu is absent.
+    fn jj_stand_in() -> (tempfile::TempDir, tempfile::TempDir) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let shared = crate::projects::test_login::jj_stand_in();
+        let next = shared.path().join("jj");
+        let bin = tempfile::tempdir().unwrap();
+        let jj = bin.path().join("jj");
+        std::fs::write(
+            &jj,
+            format!(
+                r#"#!/bin/sh
+set -eu
+while [ "${{1:-}}" = --ignore-working-copy ] || [ "${{1:-}}" = --config ]; do
+  [ "$1" = --config ] && shift
+  shift
+done
+case "$*" in
+  "rebase "*) exec git merge --quiet --ff-only origin/main ;;
+  "log "*"-r main@origin ~ ::parents(@) "*) exec git rev-list HEAD..origin/main ;;
+  "log "*"-r main@origin "*) exec git rev-parse origin/main ;;
+  "log "*"-r @ & empty() "*) exec git rev-parse HEAD ;;
+esac
+exec '{}' "$@"
+"#,
+                next.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&jj, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&inherited));
+        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+        (shared, bin)
     }
 
     #[tokio::test]
     async fn sync_fetches_from_origin_when_mirror_access_changes() -> Result<()> {
-        if !jj_available() {
-            return Ok(());
-        }
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
         let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
@@ -901,9 +937,8 @@ mod tests {
     #[tokio::test]
     async fn sync_clones_colocated_jj_configures_both_forges_and_preserves_dirty_work() -> Result<()>
     {
-        if !jj_available() {
-            return Ok(());
-        }
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
         let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
@@ -998,9 +1033,8 @@ mod tests {
 
     #[tokio::test]
     async fn sync_colocates_an_existing_git_checkout() -> Result<()> {
-        if !jj_available() {
-            return Ok(());
-        }
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
         let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
@@ -1365,7 +1399,8 @@ mod tests {
 
     #[tokio::test]
     async fn sync_clones_an_active_project_then_leaves_its_local_work_alone() -> Result<()> {
-        let _jj = crate::projects::test_login::jj_stand_in();
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
         let url = "https://forge.example.test/sample-firm/matter";
         let id = Uuid::new_v4();
         let inventory =
@@ -1736,9 +1771,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_cloned_manifest_for_another_host_or_project_is_not_published() -> Result<()> {
-        if !jj_available() {
-            return Ok(());
-        }
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let host_case = temp.path().join("host");
         let code_case = temp.path().join("code");
@@ -1775,6 +1809,155 @@ mod tests {
         assert!(error
             .to_string()
             .contains("cloned manifest names a different Project"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_jj_clone_fetches_both_forges_and_keeps_local_work() -> Result<()> {
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let origin_url = origin.to_str().unwrap();
+        let sync = |remotes| {
+            update_checkout(
+                &dir,
+                &project,
+                origin_url,
+                remotes,
+                "https://site.example.test",
+            )
+        };
+        sync(FetchRemotes::Verified(mirror.to_str().unwrap())).await?;
+        let checkout = dir.join("matter");
+        assert!(checkout.join(".jj").is_dir());
+        let pushes = ["remote", "get-url", "--push", "--all", "origin"];
+        assert_eq!(
+            command(&checkout, "git", &pushes)
+                .await?
+                .lines()
+                .collect::<Vec<_>>(),
+            [origin_url, mirror.to_str().unwrap()]
+        );
+        let first = checkout_commit(&checkout, "present(main@origin)").await?;
+        std::fs::write(checkout.join("local.txt"), "unfinished work")?;
+        std::fs::write(dir.join("seed/server.txt"), "first")?;
+        publish_checkout_change(&dir, &origin).await?;
+        sync(FetchRemotes::MirrorUnavailable).await?;
+        assert_ne!(
+            checkout_commit(&checkout, "present(main@origin)").await?,
+            first
+        );
+        assert!(!checkout.join("server.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("local.txt"))?,
+            "unfinished work"
+        );
+        // A checkout with a mirror push URL is not an origin-only checkout.
+        let error = sync(FetchRemotes::Origin).await.unwrap_err();
+        assert!(
+            error.to_string().contains("unexpected push destination"),
+            "{error:#}"
+        );
+        // A recorded Forgejo remote that differs from the live mirror is left alone.
+        command(
+            &checkout,
+            "git",
+            &["remote", "set-url", "forgejo", origin_url],
+        )
+        .await?;
+        let error = sync(FetchRemotes::Verified(mirror.to_str().unwrap()))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("configured Forgejo remote differs"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_jj_colocates_a_clean_git_checkout_and_fetches_origin_only() -> Result<()> {
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let (project, origin, _) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let origin_url = origin.to_str().unwrap();
+        command(&dir, "git", &["clone", "--quiet", origin_url, "matter"]).await?;
+        let checkout = dir.join("matter");
+        std::fs::write(checkout.join("untracked.txt"), "local")?;
+        let sync = || {
+            update_checkout(
+                &dir,
+                &project,
+                origin_url,
+                FetchRemotes::Origin,
+                "https://site.example.test",
+            )
+        };
+        let error = sync().await.unwrap_err();
+        assert!(error.to_string().contains("local work"), "{error:#}");
+        assert!(!checkout.join(".jj").exists());
+        std::fs::remove_file(checkout.join("untracked.txt"))?;
+        sync().await?;
+        assert!(checkout.join(".jj").is_dir());
+        assert_eq!(
+            checkout_commit(&checkout, "present(main@origin)").await?,
+            checkout_commit(&checkout, "parents(@)").await?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_release_checkout_refreshes_only_from_its_verified_source() -> Result<()> {
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let (_, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let source = origin.to_str().unwrap();
+        command(&dir, "git", &["clone", "--quiet", source, "matter"]).await?;
+        let checkout = dir.join("matter");
+        let error = refresh_release_checkout(&checkout, mirror.to_str().unwrap(), "main")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("differs"), "{error:#}");
+        std::fs::write(dir.join("seed/server.txt"), "first")?;
+        publish_checkout_change(&dir, &origin).await?;
+        refresh_release_checkout(&checkout, source, "main").await?;
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("server.txt"))?,
+            "first"
+        );
+        let error = refresh_release_checkout(&checkout, source, "release")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("default branch"), "{error:#}");
+        std::fs::write(checkout.join("server.txt"), "edited")?;
+        let error = refresh_release_checkout(&checkout, source, "main")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("preserved"), "{error:#}");
+        command(&checkout, "git", &["checkout", "--", "server.txt"]).await?;
+        std::fs::create_dir(checkout.join(".jj"))?;
+        std::fs::write(checkout.join(".jj/.gitignore"), "/*\n")?;
+        std::fs::write(checkout.join("notes.txt"), "local")?;
+        std::fs::write(dir.join("seed/server.txt"), "second")?;
+        publish_checkout_change(&dir, &origin).await?;
+        refresh_release_checkout(&checkout, source, "main").await?;
+        // The jj path fetches and keeps the checkout where it was.
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("server.txt"))?,
+            "first"
+        );
+        assert_eq!(
+            command(&checkout, "git", &["rev-parse", "origin/main"]).await?,
+            command(&dir.join("seed"), "git", &["rev-parse", "HEAD"]).await?
+        );
         Ok(())
     }
 }

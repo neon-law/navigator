@@ -521,12 +521,12 @@ jobs:
           live_driver_paths='(deploy/src/devx/(browser_e2e|chrome|e2e|seaweedfs|orchestrate|staging)|deploy/src/devx/forgejo/(cluster|oidc|smoke)|features/src/webdriver|deploy/src/scraper/browser)\.rs$'
           echo 'Coverage across all measured workspace files'
           cargo llvm-cov report --ignore-filename-regex "$live_driver_paths" || test_status=$?
-          # Preserve the 92.1% merge floor and its pre-cutover source scope. The
+          # Preserve the 93% merge floor and its pre-cutover source scope. The
           # tracked file list contains the surviving exclusions from that scope.
           # All tests feed both reports. New source paths enter the required report.
           prior_paths=$(sed '/^#/d; /^$/d; s/\./\\./g' .github/coverage-baseline-exclusions.txt | paste -sd '|' -)
-          echo 'Coverage for the required 92.1% source scope'
-          cargo llvm-cov report --summary-only --fail-under-lines 92.1 \
+          echo 'Coverage for the required 93% source scope'
+          cargo llvm-cov report --summary-only --fail-under-lines 93 \
               --ignore-filename-regex "$live_driver_paths|(^|/)($prior_paths)\$" || test_status=$?
           exit "$test_status"
       - name: stop covered PostgreSQL fixture

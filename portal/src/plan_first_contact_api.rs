@@ -225,4 +225,254 @@ mod tests {
             Some("synthetic-event")
         );
     }
+
+    /// A staged ARAG assignment and the member's direct first-contact email, for an Owner.
+    async fn seed_first_contact(
+        pg: &store::postgres::PostgresDb,
+    ) -> (Uuid, store::inbox::UnprocessedRow) {
+        let firm: Uuid = sqlx::query_scalar(
+            "INSERT INTO firm (name, slug, status) VALUES ('Saffron Firm', 'saffron-firm', 'active') RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let actor: Uuid = sqlx::query_scalar(
+            "INSERT INTO person (name, email, role)
+             VALUES ('Reviewer', 'saffron-reviewer@example.test', 'owner') RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let member: Uuid = sqlx::query_scalar(
+            "INSERT INTO person (name, email) VALUES ('Juniper Orbit', 'juniper@example.test') RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let entity: Uuid = sqlx::query_scalar(
+            "WITH jurisdiction AS (INSERT INTO jurisdiction (name) VALUES ('Synthetic State') RETURNING id),
+                  entity_type AS (INSERT INTO entity_type (name) VALUES ('Synthetic Type') RETURNING id)
+             INSERT INTO entity (name, entity_type_id, jurisdiction_id)
+             SELECT 'Juniper Orbit', entity_type.id, jurisdiction.id FROM entity_type, jurisdiction RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let conversation = Uuid::new_v4();
+        let message = Uuid::new_v4();
+        let inserted = Utc::now();
+        let subject = "Re: ARAG CaseAssist #4900000-002";
+        let body = "Hello, I would like to book a consultation.";
+        sqlx::query(
+            "INSERT INTO inbox_conversation
+             (id, firm_id, channel, external_address, subject, provider_account, person_id, inserted_at, updated_at)
+             VALUES ($1, $2, 'email', 'juniper@example.test', $4, 'saffron-reviewer@example.test', $3, now(), now())",
+        )
+        .bind(conversation)
+        .bind(firm)
+        .bind(member)
+        .bind(subject)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO message
+             (id, conversation_id, direction, body, provider_message_id, delivery_state, occurred_at, inserted_at, updated_at)
+             VALUES ($1, $2, 'inbound', $3, '<saffron@example.test>', 'received', $4, now(), now())",
+        )
+        .bind(message)
+        .bind(conversation)
+        .bind(body)
+        .bind(inserted.to_rfc3339())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO plan_intake
+             (id, firm_id, conversation_id, source_message_id, provider, member_name, member_email, member_person_id,
+              member_entity_id, plan_case_number, plan_matter_type, assigned_at, plan_portal_only, conflict_summary,
+              conflict_blocking, conflict_checked, status)
+             VALUES (gen_random_uuid(), $1, $2, $3, 'arag', 'Juniper Orbit', 'juniper@example.test', $4, $5,
+                     '4900000-002', 'will', now(), false, '[]', false, false, 'staged')",
+        )
+        .bind(firm)
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(member)
+        .bind(entity)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let row = store::inbox::UnprocessedRow {
+            id: message,
+            conversation_id: conversation,
+            firm_id: firm,
+            project_id: None,
+            channel: "email".into(),
+            provider_message_id: Some("<saffron@example.test>".into()),
+            external_address: "juniper@example.test".into(),
+            external_name: None,
+            subject: Some(subject.into()),
+            body: body.into(),
+            occurred_at: inserted.to_rfc3339(),
+            inserted_at: inserted,
+        };
+        (actor, row)
+    }
+
+    fn owner(person: Option<Uuid>) -> SessionData {
+        let mut session = SessionData::fresh("owner", store::persons::Role::Owner);
+        session.person_id = person;
+        session
+    }
+
+    async fn body(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_first_contact_drafts_once_records_the_receipt_and_waits_for_a_booking() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (actor, row) = seed_first_contact(&pg).await;
+            let session = owner(Some(actor));
+
+            // Automation and scoped sessions never draft.
+            let mut ci = session.clone();
+            ci.source = SessionSource::Ci;
+            assert!(prepare(&state, &ci, actor, &row).await.unwrap().is_none());
+            let request = |id: Uuid, attempt: Option<Uuid>, gmail: Option<&str>| {
+                Json(DraftRequest {
+                    id,
+                    attempt,
+                    gmail_draft_id: gmail.map(str::to_string),
+                })
+            };
+            assert!(matches!(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(ci.clone()),
+                    request(Uuid::nil(), None, None)
+                )
+                .await,
+                Err(ApiError::Forbidden)
+            ));
+            assert!(matches!(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(owner(None)),
+                    request(Uuid::nil(), None, None)
+                )
+                .await,
+                Err(ApiError::Forbidden)
+            ));
+            assert!(matches!(
+                reconcile(State(state.clone()), LawyerSession(ci)).await,
+                Err(ApiError::Forbidden)
+            ));
+            assert!(matches!(
+                reconcile(State(state.clone()), LawyerSession(owner(None))).await,
+                Err(ApiError::Forbidden)
+            ));
+
+            // Nothing accepted yet: the calendar needs no check.
+            let idle = body(
+                reconcile(State(state.clone()), LawyerSession(session.clone()))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(idle["calendar_checked"], true);
+
+            let Some(Outcome::Draft { id, .. }) =
+                prepare(&state, &session, actor, &row).await.unwrap()
+            else {
+                panic!("a direct first contact prepares a draft")
+            };
+            // A foreign receipt reads as not found.
+            assert!(matches!(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    request(Uuid::now_v7(), None, None)
+                )
+                .await,
+                Err(ApiError::NotFound)
+            ));
+            let reserved = body(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    request(id, None, None),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            let attempt: Uuid = serde_json::from_value(reserved["attempt"].clone()).unwrap();
+            for bad in [
+                request(id, Some(attempt), None),
+                request(id, None, Some("draft")),
+                request(id, Some(attempt), Some("")),
+                request(id, Some(attempt), Some("has space")),
+            ] {
+                assert_eq!(
+                    draft(State(state.clone()), LawyerSession(session.clone()), bad)
+                        .await
+                        .unwrap()
+                        .status(),
+                    axum::http::StatusCode::BAD_REQUEST
+                );
+            }
+            assert!(matches!(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    request(id, Some(Uuid::now_v7()), Some("r-synthetic"))
+                )
+                .await,
+                Err(ApiError::NotFound)
+            ));
+            let accepted = body(
+                draft(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    request(id, Some(attempt), Some("r-synthetic")),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(accepted["accepted"], true);
+
+            // Accepted and awaiting a consultation; no calendar is connected, so none is checked.
+            let waiting = body(
+                reconcile(State(state.clone()), LawyerSession(session.clone()))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(waiting["calendar_checked"], false);
+            assert_eq!(waiting["consult_booked"], serde_json::json!([]));
+        })
+        .await;
+    }
+
+    #[test]
+    fn store_refusals_map_to_not_found_and_unavailable() {
+        assert!(matches!(
+            ApiError::from(Error::Forbidden),
+            ApiError::NotFound
+        ));
+        assert!(matches!(
+            ApiError::from(Error::Unavailable),
+            ApiError::Db(_)
+        ));
+    }
 }
