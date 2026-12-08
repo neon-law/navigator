@@ -818,21 +818,20 @@ fn every_declared_public_path_is_classified() {
 fn a_retired_external_redirect_is_not_treated_as_an_html_page() {
     let routes = audit_urls(neon::PUBLIC_PATHS);
     assert!(routes.contains(&"/".to_string()));
-    for path in ["/personal"] {
-        assert_eq!(
-            plan(path),
-            AuditPlan::Skip("an external practice redirect, not an HTML page"),
-            "`{path}` 301s off this host; Chrome must not follow it during axe"
-        );
-        assert!(
-            neon::PUBLIC_PATHS.contains(&path),
-            "`{path}` left the declared public surface — drop its arm in `plan` too"
-        );
-        assert!(
-            !routes.contains(&path.to_string()),
-            "`{path}` is back in the audited set"
-        );
-    }
+    let path = "/personal";
+    assert_eq!(
+        plan(path),
+        AuditPlan::Skip("an external practice redirect, not an HTML page"),
+        "`{path}` 301s off this host; Chrome must not follow it during axe"
+    );
+    assert!(
+        neon::PUBLIC_PATHS.contains(&path),
+        "`{path}` left the declared public surface — drop its arm in `plan` too"
+    );
+    assert!(
+        !routes.contains(&path.to_string()),
+        "`{path}` is back in the audited set"
+    );
 }
 
 #[test]
