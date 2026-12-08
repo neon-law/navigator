@@ -628,4 +628,73 @@ mod tests {
         );
         assert!(html.contains(r#"href="tel:+17025550142""#), "{html}");
     }
+
+    fn page(view: &str, term: &str, sections: Vec<MatterSection>) -> ContactsPage {
+        ContactsPage {
+            shell: crate::inbox::InboxShell::default(),
+            role: crate::people::ViewerRole::Lawyer,
+            logo: None,
+            firm: Some(Uuid::nil()),
+            view: view.into(),
+            term: term.into(),
+            project: Some("sample-litigation".into()),
+            total: sections.iter().map(|s| s.contacts.len()).sum(),
+            matters: sections.len(),
+            sections,
+        }
+    }
+
+    /// The firm's Contacts page lists each matter's contacts, or one table of
+    /// everyone with a person listed once per matter, and says when there is no one.
+    #[test]
+    fn the_contacts_page_lists_by_matter_or_as_one_table() {
+        let court = ContactCard {
+            person_id: None,
+            name: "Eighth District Court".into(),
+            role: "Court".into(),
+            side: "court".into(),
+            matter: "sample-litigation".into(),
+            ..ContactCard::default()
+        };
+        let sections = vec![MatterSection {
+            code: "sample-litigation".into(),
+            name: "Cruller v. Prine".into(),
+            contacts: vec![
+                contact("Dana Doe", "other-side", "Opposing counsel"),
+                contact("dana doe", "other-side", "Opposing counsel"),
+                court,
+            ],
+        }];
+        let by_matter =
+            dioxus_ssr::render_element(contacts_body(&page("matter", "", sections.clone())));
+        assert!(by_matter.contains("Cruller v. Prine"), "{by_matter}");
+        assert!(
+            by_matter.contains(r#"href="/app/projects/sample-litigation/contacts""#),
+            "{by_matter}"
+        );
+        assert!(
+            by_matter.contains("3 contacts across 1 matters"),
+            "{by_matter}"
+        );
+        assert!(
+            by_matter.contains("/app/contacts?view=all&#38;project=sample-litigation&#38;firm=00000000-0000-0000-0000-000000000000"),
+            "{by_matter}"
+        );
+
+        let all = dioxus_ssr::render_element(contacts_body(&page("all", "dana", sections)));
+        assert_eq!(
+            all.matches(r#"href="/app/contacts/00000000-0000-0000-0000-000000000000""#)
+                .count(),
+            1,
+            "{all}"
+        );
+        assert!(all.contains("<b>Eighth District Court</b>"), "{all}");
+        assert!(all.contains("(702) 555-0142") && all.contains("—"), "{all}");
+        assert!(all.contains("term=dana"), "{all}");
+
+        let none = dioxus_ssr::render_element(contacts_body(&page("matter", "", Vec::new())));
+        assert!(none.contains("No contacts on your matters yet."), "{none}");
+        let unmatched = dioxus_ssr::render_element(contacts_body(&page("all", "zed", Vec::new())));
+        assert!(unmatched.contains("No contacts match."), "{unmatched}");
+    }
 }

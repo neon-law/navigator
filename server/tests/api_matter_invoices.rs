@@ -130,7 +130,7 @@ async fn exercise_advance() {
     assert_eq!(first["line_items"].as_array().unwrap().len(), 1);
     assert_eq!(
         draft(&router, &url, &auth, &advance).await,
-        (StatusCode::OK, first)
+        (StatusCode::OK, first.clone())
     );
 
     let status: (String, String, String, bool) = sqlx::query_as(
@@ -148,6 +148,21 @@ async fn exercise_advance() {
         .await
         .unwrap();
     assert_eq!(entries, 0);
+
+    // The unsent draft is deleted in Stripe and released here; deleting it again changes nothing.
+    let invoice: Uuid = sqlx::query_scalar("SELECT id FROM matter_invoice WHERE project_id=$1")
+        .bind(project.id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    let delete = format!("{url}/{invoice}/delete-draft");
+    let (status, deleted) = draft(&router, &delete, &auth, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["status"], "void", "{deleted}");
+    assert_eq!(
+        draft(&router, &delete, &auth, &json!({})).await,
+        (StatusCode::OK, deleted)
+    );
     stripe.verify().await;
 }
 
@@ -222,5 +237,14 @@ async fn mount_synthetic_stripe(stripe: &MockServer, request: Uuid, person: Uuid
     Mock::given(matchers::method("GET")).and(matchers::path("/v1/invoices/in_AdvanceFixture"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id":"in_AdvanceFixture","livemode":false,"auto_advance":false,"status":"draft","currency":"usd","total":12345,"subtotal":12345
-        }))).expect(1).mount(stripe).await;
+        }))).expect(2).mount(stripe).await;
+    Mock::given(matchers::method("DELETE"))
+        .and(matchers::path("/v1/invoices/in_AdvanceFixture"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"in_AdvanceFixture","deleted":true})),
+        )
+        .expect(1)
+        .mount(stripe)
+        .await;
 }

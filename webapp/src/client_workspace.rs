@@ -712,9 +712,9 @@ pub fn workspace(view: &ClientWorkspace) -> Element {
             ClientPage::Home => home(view),
             ClientPage::Calendar => calendar(view),
             ClientPage::Deadlines => {
-                dated_list(view, &view.deadlines, "No open deadlines shared with you.")
+                dated_rows(view.deadlines.iter(), "No open deadlines shared with you.")
             }
-            ClientPage::Tasks => dated_list(view, &view.tasks, "Nothing is assigned to you."),
+            ClientPage::Tasks => dated_rows(view.tasks.iter(), "Nothing is assigned to you."),
             ClientPage::Matters => matters(view),
             ClientPage::Chat => chat(view),
             ClientPage::Inbox => inbox(view),
@@ -812,11 +812,6 @@ fn dated_rows<'a>(rows: impl Iterator<Item = &'a DatedLine>, empty: &'static str
             }
         }
     }
-}
-
-fn dated_list(view: &ClientWorkspace, rows: &[DatedLine], empty: &'static str) -> Element {
-    let _ = view;
-    dated_rows(rows.iter(), empty)
 }
 
 fn calendar(view: &ClientWorkspace) -> Element {
@@ -1102,6 +1097,69 @@ mod tests {
         assert!(!html.contains("My questions"), "{html}");
         assert!(html.contains("https://example.test/app/mcp"), "{html}");
         assert!(!html.contains("Sign out"), "{html}");
+    }
+
+    /// Each list page shows its rows, and says so plainly when it has none.
+    #[test]
+    fn each_list_page_shows_its_rows_or_says_it_has_none() {
+        let mut view = sample(ClientPage::Deadlines, None);
+        view.tasks = vec![DatedLine {
+            matter: "Sample Matter".into(),
+            title: "Upload the lease".into(),
+            time: "09:00".into(),
+            state: "Open".into(),
+            overdue: true,
+            ..DatedLine::default()
+        }];
+        view.conversations = vec![ConversationLine {
+            subject: "Your lease".into(),
+            channel: "email".into(),
+            matter: "Sample Matter".into(),
+            updated: "2026-12-01".into(),
+            unread: true,
+        }];
+        view.contacts = vec![ContactLine {
+            name: "Sample Lawyer".into(),
+            email: "lawyer@example.com".into(),
+            role: "Lawyer".into(),
+            matters: vec!["Sample Matter".into()],
+        }];
+        for (page, shown) in [
+            (ClientPage::Deadlines, r#"<time datetime="2026-12-10">"#),
+            (
+                ClientPage::Tasks,
+                r#"<li class="overdue"><b>Upload the lease</b>"#,
+            ),
+            (ClientPage::Tasks, "No date"),
+            (ClientPage::Inbox, r#"<li class="unread"><b>Your lease</b>"#),
+            (ClientPage::Contacts, r#"href="mailto:lawyer@example.com""#),
+        ] {
+            view.page = page;
+            let html = render(&view);
+            assert!(html.contains(shown), "{page:?} {shown}: {html}");
+        }
+        let empty = ClientWorkspace {
+            page: ClientPage::Home,
+            ..ClientWorkspace::default()
+        };
+        for (page, said) in [
+            (ClientPage::Deadlines, "No open deadlines shared with you."),
+            (ClientPage::Tasks, "Nothing is assigned to you."),
+            (ClientPage::Inbox, "No messages with the firm yet."),
+            (ClientPage::Matters, "You have no matters with this firm."),
+            (ClientPage::Calendar, "Nothing on your calendar."),
+            (
+                ClientPage::Contacts,
+                "No one at the firm is on your matters yet.",
+            ),
+        ] {
+            let html = render(&ClientWorkspace {
+                page,
+                ..empty.clone()
+            });
+            assert!(html.contains(said), "{page:?}: {html}");
+            assert!(!html.contains("book-a-meeting"), "{page:?}: {html}");
+        }
     }
 
     #[test]

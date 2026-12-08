@@ -1168,6 +1168,69 @@ async fn check_two_brand_portal() {
             "{path}"
         );
     }
+    // The client's own task, conversation and chat; the firm's task for the lawyer stays out.
+    let pg = PostgresDb::application().await.unwrap();
+    let client_id = client.person_id.unwrap();
+    for (title, assignee) in [
+        ("Upload the signed lease", client_id),
+        ("Review the lease", lawyer.person_id.unwrap()),
+    ] {
+        store::tasks::create(
+            &pg,
+            sibling.id,
+            lawyer.person_id.unwrap(),
+            &store::tasks::NewProjectTask {
+                title: title.into(),
+                body: None,
+                assignee_id: Some(assignee),
+                due_on: chrono::NaiveDate::from_ymd_opt(2020, 1, 2),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO inbox_conversation (id, firm_id, project_id, person_id, channel, external_address, \
+         provider_account, subject, unread, inserted_at, updated_at) \
+         VALUES ($1, $2, $3, $4, 'email', 'client@example.com', 'firm@example.com', '', TRUE, now(), now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sibling.firm_id)
+    .bind(sibling.id)
+    .bind(client_id)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    store::assistant_chat::create(&pg, client_id).await.unwrap();
+    for (page, shown, hidden) in [
+        ("tasks", "Upload the signed lease", "Review the lease"),
+        ("inbox", "(no subject)", "No messages"),
+        ("chat", "Untitled chat", "You have no chats yet."),
+    ] {
+        let response = request(invited_host, &format!("/app/client/{page}"), &client)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{page}");
+        let html = response_text(response).await;
+        assert!(
+            html.contains(shown) && !html.contains(hidden),
+            "{page}: {html}"
+        );
+    }
+    // The lawyer's retainer report reads every open matter they reach; a client is refused.
+    let retainers = request("www.neonlaw.com", "/app/api/retainers", &lawyer)
+        .await
+        .unwrap();
+    assert_eq!(retainers.status(), StatusCode::OK);
+    assert_eq!(retainers.headers()["cache-control"], "private, no-store");
+    let retainers: serde_json::Value =
+        serde_json::from_str(&response_text(retainers).await).unwrap();
+    assert!(retainers["revisions"].is_array(), "{retainers}");
+    assert!(retainers["unreadable_templates"].is_u64(), "{retainers}");
+    let refused = request("www.neonlaw.com", "/app/api/retainers", &client)
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let own = request(invited_host, "/app/client/documents", &client)
         .await
         .unwrap();
