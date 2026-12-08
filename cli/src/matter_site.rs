@@ -816,6 +816,7 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
                     Path::new("."),
                     None,
                     &projects::lifecycle::Disengagement::default(),
+                    &projects::lifecycle::OffboardOptions::default(),
                 )
                 .await
             }

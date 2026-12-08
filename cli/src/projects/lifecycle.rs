@@ -32,13 +32,23 @@ pub async fn onboard(
 
 /// Open the offboarding notation, or close and archive a matter whose signed
 /// offboarding pointer is already filed.
+/// Extra close controls on `project offboard`.
+#[derive(Debug, Default)]
+pub struct OffboardOptions {
+    /// Finish the close from an offboarding PDF already filed on the Project.
+    pub filed: bool,
+    /// Retire an offboarding Notation that is still at BEGIN.
+    pub cancel: bool,
+}
+
 pub async fn offboard(
     host: Option<&str>,
     root: &Path,
     effective_at: Option<DateTime<Utc>>,
     plan: &Disengagement,
+    options: &OffboardOptions,
 ) -> ExitCode {
-    run_offboard(root, host, effective_at, plan).await
+    run_offboard(root, host, effective_at, plan, options).await
 }
 
 async fn run(
@@ -136,12 +146,77 @@ async fn run_open(
     Ok(())
 }
 
+fn offboarding_notation<'a>(
+    code: &str,
+    rows: &'a [remote::ProjectNotationRow],
+) -> Option<&'a remote::ProjectNotationRow> {
+    rows.iter()
+        .find(|row| row.template_code == code && row.notation_id.is_some())
+}
+
+async fn cancel_begin_notation(host: Option<&str>, project: &str, code: &str) -> Result<()> {
+    let rows = remote::notation_rows(host, project).await?;
+    let Some(row) = offboarding_notation(code, &rows) else {
+        return Err(anyhow!("no open offboarding notation to cancel"));
+    };
+    let state = row.current_state.as_deref().unwrap_or("unknown");
+    anyhow::ensure!(
+        state == "BEGIN",
+        "only an offboarding Notation at BEGIN can be cancelled; this one is {state}"
+    );
+    let id = row
+        .notation_id
+        .as_deref()
+        .unwrap_or_default()
+        .parse()
+        .context("parse the offboarding notation id")?;
+    if remote::notation_retire(host, id).await != ExitCode::SUCCESS {
+        return Err(anyhow!("could not cancel the offboarding notation"));
+    }
+    Ok(())
+}
+
+async fn retire_begin_notation(host: Option<&str>, project: &str, code: &str) -> Result<()> {
+    let rows = remote::notation_rows(host, project).await?;
+    let Some(row) = offboarding_notation(code, &rows) else {
+        return Ok(());
+    };
+    if row.current_state.as_deref() != Some("BEGIN") {
+        return Ok(());
+    }
+    let id = row
+        .notation_id
+        .as_deref()
+        .unwrap_or_default()
+        .parse()
+        .context("parse the offboarding notation id")?;
+    if remote::notation_retire(host, id).await != ExitCode::SUCCESS {
+        return Err(anyhow!(
+            "could not retire the offboarding notation at BEGIN"
+        ));
+    }
+    Ok(())
+}
+
+async fn require_filed_offboarding(host: Option<&str>, project: &str) -> Result<()> {
+    let client = remote::DocumentClient::connect(host, project).await?;
+    let documents = client.list_documents().await?;
+    anyhow::ensure!(
+        documents
+            .iter()
+            .any(|document| document.kind.as_deref() == Some("offboarding")),
+        "no filed offboarding PDF on this Project"
+    );
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // The plan and ordinary closing paths share one gate before the archive.
 async fn run_offboard(
     root: &Path,
     host: Option<&str>,
     effective_at: Option<DateTime<Utc>>,
     flags: &Disengagement,
+    options: &OffboardOptions,
 ) -> ExitCode {
     let result = async {
         let project = project_coordinates(root)?;
@@ -150,6 +225,32 @@ async fn run_offboard(
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| anyhow!("the selected offboarding Draft has no UTF-8 filename stem"))?;
+        if options.cancel {
+            cancel_begin_notation(host, &project.code, code).await?;
+            return Ok(());
+        }
+        if options.filed {
+            require_filed_offboarding(host, &project.code).await?;
+            retire_begin_notation(host, &project.code, code).await?;
+            ensure_archive_ready(root)?;
+            let closed = super::archive::close(
+                host,
+                &project.code,
+                root,
+                super::archive::CloseOptions {
+                    reason: model::projects::ClosureReason::EngagementCompleted,
+                    effective_at,
+                    no_archive: false,
+                    dry_run: false,
+                    deadlines: None,
+                },
+            )
+            .await;
+            if closed != ExitCode::SUCCESS {
+                return Err(anyhow!("could not close the Project from the filed offboarding PDF"));
+            }
+            return Ok(());
+        }
         let plan = manifest::read(root).and_then(|manifest| manifest.legal_plan);
         let mut delivered = false;
         if let Some(plan) = plan.as_deref() {
@@ -1624,7 +1725,14 @@ By: {{client.signature}}
         let root = tempfile::tempdir().unwrap();
         write_manifest(root.path());
         assert_eq!(
-            run_offboard(root.path(), None, None, &super::Disengagement::default()).await,
+            run_offboard(
+                root.path(),
+                None,
+                None,
+                &super::Disengagement::default(),
+                &super::OffboardOptions::default(),
+            )
+            .await,
             ExitCode::SUCCESS
         );
         assert!(template_path(root.path(), OFFBOARDING).unwrap().is_file());
@@ -1639,7 +1747,14 @@ By: {{client.signature}}
         );
         std::fs::write(folder.join("letter_signed.pdf.yaml"), pointer).unwrap();
         assert_eq!(
-            run_offboard(root.path(), None, None, &super::Disengagement::default()).await,
+            run_offboard(
+                root.path(),
+                None,
+                None,
+                &super::Disengagement::default(),
+                &super::OffboardOptions::default(),
+            )
+            .await,
             ExitCode::FAILURE
         );
     }
@@ -1665,7 +1780,14 @@ By: {{client.signature}}
                 if kind == ONBOARDING {
                     super::onboard(host, root.path(), None, None).await
                 } else {
-                    super::offboard(host, root.path(), None, &super::Disengagement::default()).await
+                    super::offboard(
+                        host,
+                        root.path(),
+                        None,
+                        &super::Disengagement::default(),
+                        &super::OffboardOptions::default(),
+                    )
+                    .await
                 }
             };
             // An unreadable board, then a board with nothing open and no
@@ -1688,6 +1810,83 @@ By: {{client.signature}}
             let _open = board(serde_json::json!([row])).await;
             assert_eq!(open().await, ExitCode::SUCCESS);
         }
+    }
+
+    #[tokio::test]
+    async fn offboard_cancels_a_begin_notation_and_requires_a_filed_pdf() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::now_v7();
+        let notation = uuid::Uuid::now_v7();
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        let host = server.uri();
+        let row = serde_json::json!({
+            "template_code": "offboarding__letter",
+            "notation_id": notation,
+            "current_state": "BEGIN",
+            "workflow_states": ["BEGIN"],
+            "state_entered_at": {},
+            "respondent_email": "client@example.com",
+            "signature_request_id": null,
+            "last_transition_at": null,
+        });
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project}/notation-inventory"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([row])),
+            )
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/notations/{notation}/retirement")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "notation_id": notation,
+                    "state": "retired",
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/documents")))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), OFFBOARDING);
+        let host = Some(host.as_str());
+        assert_eq!(
+            super::offboard(
+                host,
+                root.path(),
+                None,
+                &super::Disengagement::default(),
+                &super::OffboardOptions {
+                    filed: false,
+                    cancel: true,
+                },
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::offboard(
+                host,
+                root.path(),
+                None,
+                &super::Disengagement::default(),
+                &super::OffboardOptions {
+                    filed: true,
+                    cancel: false,
+                },
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+        server.verify().await;
     }
 
     /// LAW-559: a voided envelope, or a completed one marked superseded,

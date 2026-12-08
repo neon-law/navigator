@@ -1350,6 +1350,12 @@ pub enum ProjectsCmd {
         /// A Legal Plan matter's disengagement letter, sent copy, and delivery.
         #[command(flatten)]
         plan: projects::lifecycle::Disengagement,
+        /// Finish the close from an offboarding PDF already filed on the Project.
+        #[arg(long, conflicts_with = "cancel")]
+        filed: bool,
+        /// Retire an offboarding Notation that is still at BEGIN.
+        #[arg(long, conflicts_with = "filed")]
+        cancel: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -4348,10 +4354,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::Offboard {
             effective_at,
             plan,
+            filed,
+            cancel,
             host,
         } => {
-            projects::lifecycle::offboard(host.host.as_deref(), Path::new("."), effective_at, &plan)
-                .await
+            projects::lifecycle::offboard(
+                host.host.as_deref(),
+                Path::new("."),
+                effective_at,
+                &plan,
+                &projects::lifecycle::OffboardOptions { filed, cancel },
+            )
+            .await
         }
         ProjectsCmd::MigrateLetter {} => {
             match projects::lifecycle::migrate_letter(Path::new(".")) {

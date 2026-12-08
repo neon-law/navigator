@@ -170,6 +170,14 @@ pub struct IntakeReviewData {
     /// The catalog string for the approve-and-send action, resolved server-side
     /// so the button and its accessible name cannot drift apart.
     pub approve_send_label: String,
+    /// The letter's own title. Present for an offboarding letter so the review
+    /// page does not use a retainer phase heading.
+    #[serde(default)]
+    pub document_title: Option<String>,
+    /// The firm has signed the closing letter and a lawyer can close the Project
+    /// by confirming delivery.
+    #[serde(default)]
+    pub confirm_delivery: bool,
 }
 
 /// The resolved review screen the portal pre-layer injects per request.
@@ -281,14 +289,38 @@ impl Phase {
 
 /// The loaded screen. Split from the component so the tests render a fixed view
 /// without standing up the server function.
+struct ReviewActions {
+    approve_send: String,
+    confirm_delivery: String,
+    send: String,
+    request_changes: String,
+    reask: String,
+}
+
+fn review_actions(notation_id: &str) -> ReviewActions {
+    let action = |name: &str| format!("/app/lawyer/notations/{notation_id}/{name}");
+    ReviewActions {
+        approve_send: action("approve-send"),
+        confirm_delivery: action("confirm-delivery"),
+        send: action("send"),
+        request_changes: action("request-changes"),
+        reask: action("reask"),
+    }
+}
+
+fn review_heading(data: &IntakeReviewData, phase: Phase) -> &str {
+    data.document_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| phase.heading())
+}
+
 fn review_body(view: &IntakeReviewView) -> Element {
     let data = &view.data;
     let phase = Phase::of(&data.workflow_state, data.signature_request_id.as_deref());
+    let heading = review_heading(data, phase);
     let notation_id = data.notation_id.clone();
-    let approve_send = format!("/app/lawyer/notations/{notation_id}/approve-send");
-    let send = format!("/app/lawyer/notations/{notation_id}/send");
-    let request_changes = format!("/app/lawyer/notations/{notation_id}/request-changes");
-    let reask = format!("/app/lawyer/notations/{notation_id}/reask");
+    let actions = review_actions(&notation_id);
     let csrf = view.csrf_token.clone();
     let signature = data.signature_request_id.clone().unwrap_or("—".to_string());
     let approve_label = data.approve_send_label.clone();
@@ -302,7 +334,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
         div { id: "intake-review", tabindex: "-1", class: "nav-theme",
-            h1 { {phase.heading()} }
+            h1 { "{heading}" }
             if can_approve {
                 p { class: "nav-muted",
                     "Intake is complete and the matter parks here for an attorney — no "
@@ -345,28 +377,29 @@ fn review_body(view: &IntakeReviewView) -> Element {
                     "from their portal — then resubmit for review."
                 }
                 p {
-                    a { class: "nav-btn nav-btn--primary", href: "{reask}",
+                    a { class: "nav-btn nav-btn--primary", href: "{actions.reask}",
                         "Re-collect flagged answers"
                     }
                 }
             }
             if can_approve {
-                form { method: "post", action: "{approve_send}", "aria-label": "{approve_label}",
+                form { method: "post", action: "{actions.approve_send}", "aria-label": "{approve_label}",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit", "{approve_label}" }
                 }
                 if offers_reask {
-                    {request_changes_panel(&request_changes, &csrf, &data.reask_questions)}
+                    {request_changes_panel(&actions.request_changes, &csrf, &data.reask_questions)}
                 }
             }
             if phase == Phase::ReadyToSend && data.document_ready {
-                form { method: "post", action: "{send}", "aria-label": "Send for signature",
+                form { method: "post", action: "{actions.send}", "aria-label": "Send for signature",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit",
                         "Send for signature"
                     }
                 }
             }
+                { confirm_delivery_form(data.confirm_delivery, &actions.confirm_delivery, &csrf) }
             if data.governing_law_defaulted {
                 p { class: "nav-muted", role: "status",
                     "Governing law defaulted to Nevada; confirm or change"
@@ -508,6 +541,21 @@ fn request_changes_panel(action: &str, csrf: &str, questions: &[ReaskQuestion]) 
     }
 }
 
+fn confirm_delivery_form(show: bool, action: &str, csrf: &str) -> Element {
+    if !show {
+        return rsx! {};
+    }
+    rsx! {
+        form { method: "post", action: "{action}", "aria-label": "Confirm delivery",
+            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Confirm delivery" }
+        }
+        p { class: "nav-muted",
+            "The firm signature is on the letter. Confirming delivery closes the Project."
+        }
+    }
+}
+
 fn approval_notice(notice: Option<ApprovalNotice>) -> Element {
     match notice {
         Some(ApprovalNotice::Pending) => rsx! {
@@ -545,6 +593,8 @@ mod tests {
                     label: "Client name".to_string(),
                 }],
                 approve_send_label: "Approve and render PDF".to_string(),
+                document_title: None,
+                confirm_delivery: false,
                 envelope: None,
             },
             csrf_token: "TOK".to_string(),
@@ -746,6 +796,31 @@ mod tests {
                 "a dispatched notation must not offer {action}: {html}"
             );
         }
+    }
+
+    #[test]
+    fn an_offboarding_letter_uses_its_title_and_can_confirm_delivery() {
+        let mut review = view("END", None);
+        review.data.document_title = Some("Closing Letter".into());
+        review.data.confirm_delivery = true;
+        let html = render(&review);
+        assert!(html.contains("Closing Letter"), "{html}");
+        assert!(!html.contains("Retainer intake started"), "{html}");
+        assert!(
+            html.contains(&format!(
+                "action=\"/app/lawyer/notations/{NOTATION}/confirm-delivery\""
+            )),
+            "{html}"
+        );
+        assert!(html.contains("Confirm delivery"), "{html}");
+        let parked = render(&view("lawyer_review", None));
+        assert!(parked.contains("Awaiting attorney review"), "{parked}");
+        assert!(
+            parked.contains(&format!(
+                "action=\"/app/lawyer/notations/{NOTATION}/approve-send\""
+            )),
+            "{parked}"
+        );
     }
 
     #[test]

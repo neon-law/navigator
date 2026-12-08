@@ -7,10 +7,10 @@ A dated obligation or scheduled [Event](event.md) on a [Project](project.md)'s d
 window closing appears as an all-day event on its governing date. A [Hearing](hearing.md) or client consultation
 occupies a timed slot. A [Task](task.md) tracks the work that prepares for the date.
 
-An open Deadline on a closed Project stays on `deadline list` and `deadline brief`, and both mark the Project as
-closed. `navigator project close` names each open Deadline and requires complete, cancel, or keep. Pass
-`--deadlines complete`, `--deadlines cancel`, or `--deadlines keep` when the close is not interactive; without that
-flag a scripted close that still has an open Deadline is refused.
+An open Deadline on a closed Project stays on `deadline list` and `deadline brief`, and both mark the Project as closed.
+`navigator project close` names each open Deadline and requires complete, cancel, or keep. Pass `--deadlines complete`,
+`--deadlines cancel`, or `--deadlines keep` when the close is not interactive; without that flag a scripted close that
+still has an open Deadline is refused.
 
 Review upcoming and overdue Deadlines daily and when new information changes the schedule. Verify and calculate the date
 from its source and trigger, obtain lawyer confirmation through Court date review for court dates, and record the

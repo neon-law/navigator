@@ -764,6 +764,15 @@ async fn completing_the_firm_signature_state_closes_the_persisted_matter() {
             fixture.signal(MachineKind::Workflow, "signed", None).await,
             "END"
         );
+        let still_open = store::projects::find_by_id(&fixture.application_store, project)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(still_open.status, "open");
+        assert!(still_open.closed_at.is_none());
+        workflows::close_matter(&fixture.application_store, fixture.id)
+            .await
+            .unwrap();
         let closed = store::projects::find_by_id(&fixture.application_store, project)
             .await
             .unwrap()
