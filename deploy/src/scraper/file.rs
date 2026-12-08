@@ -357,6 +357,7 @@ fn pointer_for(
         previous_version: None,
         authority_id: None,
         docusign_envelope_id: None,
+        retainer: None,
         stripe_invoice_id: None,
         source: None,
         external_id: None,

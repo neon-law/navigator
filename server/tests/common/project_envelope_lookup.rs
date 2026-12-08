@@ -611,7 +611,9 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
             .unwrap(),
         Some(store::project_envelopes::PacketBinding {
             project_id: fx.project,
-            filing: true
+            filing: true,
+            kind: None,
+            retainer: None,
         }),
     );
     assert_eq!(

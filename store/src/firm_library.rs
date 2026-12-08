@@ -12,6 +12,9 @@
 //!   commit SHA and body digest.
 //! - [`MANIFEST_FILE`] — a closed [`Manifest`] naming the Firm's default
 //!   `retainer`.
+//! - `clauses/library.yaml` and `retainers/library.yaml` — the Firm's own
+//!   Clauses and its Brands' versioned retainer terms
+//!   ([`rules::retainers`]), composed into its Drafts.
 //!
 //! The library is read the way a Project repository is: from the bare
 //! repository store at `main`'s HEAD, when a door needs it. A Firm with no
@@ -135,13 +138,20 @@ fn manifest_of(tree: &[(String, Vec<u8>)]) -> Result<Manifest, FirmLibraryError>
 fn clauses_of(
     tree: &[(String, Vec<u8>)],
 ) -> Result<Vec<rules::clauses::LibraryClause>, FirmLibraryError> {
-    let Some((_, bytes)) = tree.iter().find(|(path, _)| path == CLAUSES_FILE) else {
-        return Ok(Vec::new());
+    let file = |name: &str| {
+        tree.iter()
+            .find(|(path, _)| path == name)
+            .map(|(_, bytes)| {
+                std::str::from_utf8(bytes).map_err(|_| {
+                    TemplateSourceError::Composition(format!("Firm Library `{name}` must be UTF-8"))
+                })
+            })
+            .transpose()
     };
-    let raw = std::str::from_utf8(bytes).map_err(|_| {
-        TemplateSourceError::Composition("Firm Clause library must be UTF-8".into())
-    })?;
-    Ok(rules::clauses::parse_library(raw).map_err(TemplateSourceError::Composition)?)
+    Ok(
+        rules::retainers::firm_library(file(CLAUSES_FILE)?, file(rules::retainers::LIBRARY_FILE)?)
+            .map_err(TemplateSourceError::Composition)?,
+    )
 }
 
 pub(crate) async fn clauses_from_repo(
@@ -156,7 +166,12 @@ pub(crate) async fn clauses_from_repo(
         .transpose()
 }
 
-pub(crate) async fn clauses_from_forgejo(
+/// The Firm Library's Clauses and retainer revisions at the Forgejo
+/// repository's HEAD, or none when Forgejo is not configured.
+///
+/// # Errors
+/// An unreachable forge or a malformed library.
+pub async fn clauses_from_forgejo(
     application_store: &ApplicationStore,
     firm_id: Uuid,
 ) -> Result<Vec<rules::clauses::LibraryClause>, TemplateSourceError> {
@@ -189,14 +204,17 @@ pub(crate) async fn clauses_from_forgejo(
     else {
         return Ok(Vec::new());
     };
-    let source = forge
-        .read_file_at(REPOSITORY, CLAUSES_FILE, Some(&head))
-        .await
-        .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
-    source.as_deref().map_or_else(
-        || Ok(Vec::new()),
-        |source| rules::clauses::parse_library(source).map_err(TemplateSourceError::Composition),
-    )
+    let mut sources = Vec::new();
+    for file in [CLAUSES_FILE, rules::retainers::LIBRARY_FILE] {
+        sources.push(
+            forge
+                .read_file_at(REPOSITORY, file, Some(&head))
+                .await
+                .map_err(|_| TemplateSourceError::PublicationUnavailable)?,
+        );
+    }
+    rules::retainers::firm_library(sources[0].as_deref(), sources[1].as_deref())
+        .map_err(TemplateSourceError::Composition)
 }
 
 /// Every Draft code directly under the blueprint directory.

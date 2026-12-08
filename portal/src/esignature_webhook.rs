@@ -932,11 +932,24 @@ pub(crate) async fn file_completed_documents(
                 "completed envelope {envelope_id} names missing notation {notation_id}"
             ))
         })?;
-    let template_kind = store::templates::find_by_id(db, notation.template_id)
+    let template = store::templates::find_by_id(db, notation.template_id)
         .await
-        .map_err(|e| SignatureError::Provider(e.to_string()))?
-        .and_then(|template| template.kind)
-        .unwrap_or_else(|| "unclassified".to_string());
+        .map_err(|e| SignatureError::Provider(e.to_string()))?;
+    // The snapshot the PDF was rendered from names the retainer revision the
+    // client signed under (LAW-666), and its own `kind` when the row has none.
+    let snapshot = match template.as_ref() {
+        Some(template) => store::templates::body(db, storage, template).await.ok(),
+        None => None,
+    };
+    let retainer = snapshot
+        .as_deref()
+        .and_then(rules::retainers::pinned)
+        .map(|pin| pin.label());
+    let template_kind = completed_kind(
+        template.and_then(|template| template.kind),
+        snapshot.as_deref(),
+        retainer.is_some(),
+    );
     let filename_stem = completed_filename_stem(&template_kind, signed_on, filename_suffix);
     // The executed instrument is the client's own document; the certificate
     // of completion is the ESIGN record the firm keeps.
@@ -948,6 +961,7 @@ pub(crate) async fn file_completed_documents(
         envelope_id,
         &format!("{filename_stem}_signed.pdf"),
         None,
+        retainer.as_deref(),
         store::documents::visibility::CLIENT,
         &signed_key,
         docs.signed_pdf,
@@ -965,6 +979,7 @@ pub(crate) async fn file_completed_documents(
         envelope_id,
         &format!("{filename_stem}_certificate.pdf"),
         None,
+        retainer.as_deref(),
         store::documents::visibility::INTERNAL,
         &certificate_key,
         docs.certificate_pdf,
@@ -977,6 +992,23 @@ pub(crate) async fn file_completed_documents(
         "esignature webhook: filed signed document + certificate to the matter"
     );
     Ok(())
+}
+
+/// The kind a Notation's completed copies are filed as: the Template row's,
+/// else the `kind:` its snapshot declares, else `onboarding` when the
+/// snapshot pins a retainer. Never `unclassified` for a document that says
+/// what it is.
+fn completed_kind(row: Option<String>, snapshot: Option<&str>, pins_retainer: bool) -> String {
+    row.or_else(|| {
+        let (yaml, _) = rules::frontmatter::split(snapshot?)?;
+        serde_yaml::from_str::<serde_yaml::Value>(yaml)
+            .ok()?
+            .get("kind")?
+            .as_str()
+            .map(ToOwned::to_owned)
+    })
+    .or_else(|| pins_retainer.then(|| "onboarding".to_string()))
+    .unwrap_or_else(|| "unclassified".to_string())
 }
 
 /// The stem a completed envelope's two copies are filed under. An engagement
@@ -1009,10 +1041,10 @@ pub(crate) async fn file_external_completion(
     project: uuid::Uuid,
     envelope: &crate::signature::ExternalEnvelope,
     docs: crate::signature::CompletedDocuments,
-    filing: bool,
+    kind: &str,
+    retainer: Option<&str>,
 ) -> Result<(), crate::signature::SignatureError> {
     use crate::signature::SignatureError;
-    let kind = if filing { "filing" } else { "unclassified" };
     let completed = envelope
         .completed_date_time
         .ok_or_else(|| SignatureError::Provider("DocuSign completion time missing".into()))?;
@@ -1094,6 +1126,7 @@ pub(crate) async fn file_external_completion(
             &envelope_id,
             &slug,
             Some(&slug),
+            retainer,
             store::documents::visibility::INTERNAL,
             &format!("{root}/{suffix}.pdf"),
             bytes,
@@ -1118,17 +1151,22 @@ async fn file_signed_copy_back(
     envelope_id: &str,
     filename: &str,
     slug: Option<&str>,
+    retainer: Option<&str>,
     visibility: &str,
     secondary_key: &str,
     bytes: Vec<u8>,
     signing: Option<store::documents::Signing>,
 ) -> Result<(), crate::signature::SignatureError> {
+    let mut metadata = serde_json::json!({
+        store::document_pointers::DOCUSIGN_ENVELOPE_METADATA_KEY: envelope_id,
+    });
+    if let Some(retainer) = retainer {
+        metadata[store::document_pointers::RETAINER_METADATA_KEY] = retainer.into();
+    }
     let identity = store::documents::DocumentIdentity {
         slug,
         signing,
-        metadata: Some(serde_json::json!({
-            store::document_pointers::DOCUSIGN_ENVELOPE_METADATA_KEY: envelope_id,
-        })),
+        metadata: Some(metadata),
         ..store::documents::DocumentIdentity::default()
     };
     store::documents::ingest_bytes_exactly_once_as(
@@ -1155,6 +1193,21 @@ async fn file_signed_copy_back(
 #[cfg(test)]
 mod tests {
     use super::ConnectPayload;
+
+    #[test]
+    fn a_kindless_template_files_as_its_snapshot_declares_never_unclassified() {
+        use super::completed_kind;
+        assert_eq!(
+            completed_kind(Some("offboarding".into()), None, true),
+            "offboarding"
+        );
+        assert_eq!(
+            completed_kind(None, Some("---\nkind: onboarding\n---\nBody.\n"), false),
+            "onboarding"
+        );
+        assert_eq!(completed_kind(None, Some("Body."), true), "onboarding");
+        assert_eq!(completed_kind(None, None, false), "unclassified");
+    }
 
     #[test]
     fn letters_take_one_canonical_dated_name_however_they_complete() {

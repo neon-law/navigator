@@ -534,7 +534,10 @@ Review the document, signers, and fields before sending from DocuSign. Read the 
 `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
 Certificate of Completion with that envelope ID on the same Project.
 
-Use `--filing` when both completed PDFs belong in the Project as internal Filings.
+Use `--filing` when both completed PDFs belong in the Project as internal Filings. Use `--onboarding <draft>` when the
+PDF is the engagement letter: the completed copies are filed with kind `onboarding`, and the [retainer
+revision](retainers.md) the draft pins is recorded on the Project envelope and on both copies. Name the revision
+directly as `--onboarding <key>@<n>`, or pass `--onboarding` alone for a letter that pins none.
 
 ## Reconcile a filed retainer
 

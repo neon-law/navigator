@@ -81,6 +81,7 @@ cannot decay the way the old seven-line stub did.
 
 - [`notation.md`](notation.md) — the notation vocabulary: templates, questionnaires, workflows.
 - [`clauses.md`](clauses.md) — versioned reusable legal wording and explicit questionnaire inputs.
+- [`retainers.md`](retainers.md) — versioned Brand retainer terms and the revision each engagement is signed under.
 - [`notation-authoring.md`](notation-authoring.md) — authoring a notation template's body and structure.
 - [`business-notations.md`](business-notations.md) — the nine business Notations and their drafting choices.
 - [`frontmatter.md`](frontmatter.md) — the frontmatter cover sheet on every file, by document kind.

@@ -16,6 +16,8 @@ The repository holds:
 - `clauses/library.yaml` — optional private [Clause](clause.md) versions in the shared catalog's YAML format. Drafts
   from the Firm and its Projects resolve their pinned versions here first. The required engagement arbitration Clause
   comes from the bundled catalog. A saved Draft body keeps its expanded wording and `clause_sources` pins.
+- `retainers/library.yaml` — optional [Retainer Revisions](retainer-revision.md): each Brand's versioned fee terms,
+  pinned by onboarding Drafts with `retainer: <key>@<n>`.
 - `library.yaml` — a closed manifest. `retainer: <code>` names the [Template](template.md) every new matter of the Firm
   opens on: a Draft in the library, or a shared-catalog code. Its `kind` must open a matter. An unknown key is refused.
 

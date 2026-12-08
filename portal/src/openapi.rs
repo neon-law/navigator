@@ -122,6 +122,8 @@ fn add_packet_draft_operation(document: &mut Value) {
             "firm": { "type": "string", "format": "uuid" },
             "project_id": { "type": "string", "format": "uuid" },
             "filing": { "type": "boolean", "default": false, "description": "File both completed PDFs as internal Filings. Requires project_id." },
+            "kind": { "type": "string", "enum": ["onboarding"], "description": "File both completed PDFs as the engagement's `onboarding` copies. Requires project_id; not with filing." },
+            "retainer": { "type": "string", "description": "The retainer revision (`<key>@<n>`) the engagement letter was generated from, recorded on the Project envelope and on the filed copies. Implies kind `onboarding`." },
             "subject": { "type": "string", "maxLength": 100 },
             "document_name": { "type": "string" },
             "document_base64": { "type": "string" },
@@ -2930,6 +2932,21 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "500": { "description": "The matters could not be read", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/retainers": {
+          "get": {
+            "summary": "Read retainer revisions and the open Projects pinned to each",
+            "description": "Lists every retainer revision the caller's Firm Libraries publish (`retainers/library.yaml`), with its effective date, flat fee, named variants, and whether it is current or retired, and the open participating Projects whose Notation snapshot pins it. A pin no reachable library publishes is still listed. Authorization: lawyer tier, firm-side participation.",
+            "responses": {
+              "200": { "description": "Participation-scoped retainer usage", "content": { "application/json": {
+                "schema": { "type": "object", "required": ["revisions", "unreadable_templates"],
+                  "properties": { "revisions": { "type": "array", "items": { "type": "object" } },
+                                  "unreadable_templates": { "type": "integer" } } }
+              } } },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Lawyer session required" }
             }
           }
         },
