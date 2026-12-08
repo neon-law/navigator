@@ -912,6 +912,10 @@ mod tests {
                 "Call with the client\n".into(),
             ),
             record("four", "other@example.com", format!("Their work\n\n{ROW}")),
+            json!({
+                "commit_id": "commit-five", "change_id": "five", "description": "Merge the drafts\n",
+                "author": "lawyer@example.com", "signed": true, "conflict": true, "divergent": false,
+            }),
         ]
         .map(|record| format!("{record}\n"))
         .concat();
@@ -955,5 +959,90 @@ mod tests {
             })
             .collect();
         assert_eq!(posted, [r#""one""#, r#""two""#, r#""one""#, r#""two""#]);
+    }
+
+    #[tokio::test]
+    async fn explicit_time_writes_its_trailer_once_and_stages_it() {
+        use wiremock::matchers::{method, path};
+        let _jj = crate::projects::test_login::jj_stand_in();
+        let id = Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join(".jj");
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!(
+                "project:\n  name: sample-matter\n  host: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        let log = |author: &str| {
+            let record = json!({
+                "commit_id": "commit-one", "change_id": "one", "description": "Draft the \"motion\"\n",
+                "author": author, "signed": true, "conflict": false, "divergent": false,
+            });
+            std::fs::write(store.join("log"), format!("{record}\n")).unwrap();
+        };
+        let lawyer =
+            json!({"email": "lawyer@example.com", "role": "lawyer", "exp": 4_102_444_800_i64});
+        answer(&server, "GET", "/auth/cli/whoami", 200, lawyer).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{id}/billing-annotations")))
+            .respond_with(wiremock::ResponseTemplate::new(201))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let day: NaiveDate = "2026-11-20".parse().unwrap();
+        let stage = |hours: &'static str, date: NaiveDate| {
+            let dir = dir.path().to_path_buf();
+            async move {
+                stage_in(&dir, "@", Some((hours, date)))
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        };
+
+        // Someone else's change takes no time from this timekeeper.
+        log("other@example.com");
+        assert_eq!(
+            stage("0.2", day).await,
+            Err("the signed-in timekeeper must match the change author".into())
+        );
+        log("lawyer@example.com");
+        assert!(stage(
+            "0.2",
+            chrono::Utc::now().date_naive() + chrono::Days::new(2)
+        )
+        .await
+        .is_err());
+        // The trailer is written onto the change, and staging the same time again leaves it alone.
+        stage("0.2", day).await.unwrap();
+        let described = std::fs::read_to_string(store.join("log")).unwrap();
+        let (tenths, performed_on, annotation) =
+            trailer(&change(dir.path(), "@").unwrap().description).unwrap();
+        assert_eq!((tenths, performed_on), (2, day), "{described}");
+        stage("0.2", day).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(store.join("log")).unwrap(),
+            described
+        );
+        assert_eq!(
+            stage("0.3", day).await,
+            Err("the change already has different hours or a different work date".into())
+        );
+        let posted: Vec<serde_json::Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(posted.len(), 2);
+        assert!(posted
+            .iter()
+            .all(|body| body["id"] == json!(annotation) && body["tenths"] == 2));
     }
 }

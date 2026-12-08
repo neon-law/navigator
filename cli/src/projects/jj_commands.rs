@@ -241,6 +241,14 @@ mod tests {
             all: true,
         };
         let root = tempfile::tempdir().unwrap();
+        // One checkout is backfilled where it stands.
+        assert_eq!(
+            backfill(root.path(), "7d", None, false)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "run from a Jujutsu checkout root"
+        );
         let error = backfill(root.path(), "7d", None, true).await.unwrap_err();
         assert!(error
             .to_string()

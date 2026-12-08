@@ -220,6 +220,12 @@ case "${1:-} ${2:-}" in
       *"-T commit_id") git rev-parse HEAD ;;
       *) cat .jj/log 2>/dev/null || true ;;
     esac ;;
+  "describe --stdin")
+    # Rewrite the one logged change with the new description, as `jj describe` would.
+    author=$(sed -n 's/.*"author":"\([^"]*\)".*/\1/p' .jj/log | head -n 1)
+    description=$(awk '{gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s%s", (NR > 1 ? "\\n" : ""), $0}')
+    printf '{"commit_id":"%s","change_id":"described","description":"%s","author":"%s","signed":true,"conflict":false,"divergent":false}\n' \
+      "$4" "$description" "$author" > .jj/log ;;
   "new main@origin") git merge --quiet --ff-only origin/main ;;
   "config set" | "git push") ;;
   *) echo "jj stand-in: unsupported: $*" >&2; exit 64 ;;
