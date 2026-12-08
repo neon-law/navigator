@@ -73,6 +73,18 @@ read.
 - **Close with "In short."** One paragraph restates the answer. The conclusion then states the exact relief.
 - **Stop.** Cut every sentence the argument survives without. Shorter than the word limit is the goal, not the limit.
 
+Study these opinions before the rewrite. Each is a global Authority in Navigator, with its full text archived there:
+
+- Mercedes v. Rest. Mgmt., Inc., No. 25-cv-5535 (AS) (S.D.N.Y. May 4, 2026)
+  ([opinion](https://law.justia.com/cases/federal/district-courts/new-york/nysdce/1:2025cv05535/645292/20/)): three
+  pages; case and answer in the first sentence; a holding as the heading; one concrete comparison decides it.
+- Sanchez v. S&P Global, Inc., No. 23-cv-576 (AS) (S.D.N.Y. Dec. 4, 2023)
+  ([opinion](https://law.justia.com/cases/federal/district-courts/new-york/nysdce/1:2023cv00576/592835/52/)): dollar
+  amounts and transcript pinpoints carry the facts; "to be clear" says what the denial does not mean.
+- Bryant v. Buffalo Exch., Ltd., No. 23-cv-8286 (AS) (S.D.N.Y. Aug. 6, 2024)
+  ([opinion](https://law.justia.com/cases/federal/district-courts/new-york/nysdce/1:2023cv08286/606643/55/)): an adverse
+  reading conceded, then answered; the conclusion restates the reasoning in plain sentences.
+
 ## 6. Check the court's own rules
 
 Read the assigned judge's current individual practices and the local rules before the rewrite is final. When the
