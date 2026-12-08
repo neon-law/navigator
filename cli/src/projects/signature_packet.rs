@@ -689,6 +689,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_reviewed_onboarding_pdf_becomes_an_unsent_draft_pinned_to_its_retainer() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
