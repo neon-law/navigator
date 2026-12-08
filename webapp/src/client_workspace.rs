@@ -141,8 +141,11 @@ pub fn ClientShell(
     rsx! {
         document::Stylesheet { href: crate::redesign::STYLESHEET_HREF }
         document::Stylesheet { href: crate::redesign::APP_STYLESHEET_HREF }
+        // The client's own `/` palette and `?` help; a preview reader keeps their own.
+        if preview.is_none() { crate::keyboard::ShortcutHost {} }
         a { class: "workspace-skip", href: "#workspace-main", "Skip to main content" }
         div { class: if preview.is_some() { "shell client-shell client-preview" } else { "shell client-shell" },
+            id: "shell",
             "data-preview": preview.map(ClientPreview::slug),
             aside { class: "sidebar", "aria-label": "Client view",
                 div { class: "logo firm-mark",
