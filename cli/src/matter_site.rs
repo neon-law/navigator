@@ -811,7 +811,13 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
                     eprintln!("navigator site notation create: offboarding takes no answers file");
                     return ExitCode::FAILURE;
                 }
-                projects::lifecycle::offboard(host.host.as_deref(), Path::new("."), None).await
+                projects::lifecycle::offboard(
+                    host.host.as_deref(),
+                    Path::new("."),
+                    None,
+                    &projects::lifecycle::Disengagement::default(),
+                )
+                .await
             }
             _ => {
                 remote::notation_create_on_project(

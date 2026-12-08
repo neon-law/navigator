@@ -42,6 +42,27 @@ email with LAMP links; [LegalCORNER](https://legalcorner.legaleaseplan.com/) is 
 claims@legaleaseplan.com with the subject `Claim Submission <case number>`. Ask claimshelpdesk@legaleaseplan.com about
 claim status, and ask providersupport@legaleaseplan.com before working hours the plan has not approved.
 
+### Sign in to a provider portal
+
+Both providers use one sign-in command. Enroll once per Firm plan on your Mac, then open the portal when needed:
+
+```bash
+navigator legal-plans --firm <firm> portal --plan ARAG enroll --account <portal-username>
+navigator legal-plans --firm <firm> portal --plan ARAG open
+navigator legal-plans --firm <firm> portal --plan ARAG status
+```
+
+`enroll` opens the plan's portal so you can sign in, including any MFA or CAPTCHA. Enter the same password twice at the
+hidden prompt. The password is stored only in the macOS Keychain, as an Internet password for each approved origin's
+host. Navigator saves a [Plan Portal Binding](glossary/plan-portal-binding.md) with the provider, account, exact
+origins, and an opaque credential reference. The approved origin defaults to the plan's portal URL. Repeat `--origin
+<https-origin>` to approve exact origins.
+
+`open` reuses a valid browser session. If the portal asks you to sign in, your password manager offers the enrolled
+account only on an approved origin. Navigator refuses a different origin, a different `--account`, or a missing Keychain
+item. After a password rotation, run `enroll --replace` and confirm the replacement. The password never appears in
+arguments, output, logs, or Git.
+
 Record a plan once per Firm, with the portal and contact the Firm actually uses:
 
 ```bash
@@ -250,8 +271,34 @@ the provider record before recording evidence. A case number alone can identify 
   fixed fee or approved rate and covered minutes for that case. Track additional minutes as pending until written
   approval. Follow the [provider's payment instructions](https://www.legaleaseplan.com/page/provider-info).
 
-The lawyer submits through the provider's process. Keep any required receipt or supporting file under the approved
-manual filing process. Navigator records the evidence reference, date, and amount when known.
+Before submission, review the claim:
+
+```bash
+navigator project billing review --claim <claim-uuid>
+navigator project billing review --claim <claim-uuid> --by-complaint
+```
+
+The review shows the verified amount and fee shape, separating a fixed fee from an hourly rate and cap. It compares
+confirmed minutes with unbilled recorded time, lists other claims on the Plan Case Number, and flags a duplicate for the
+same work. It lists the fields to prefill, the evidence ready to attach, and what still needs evidence. Use `--citation
+<number>` for the case's citation. Use `--by-complaint` when a case proceeds by complaint with no separate citation. The
+review then reports that no citation exists, asks for the verified case number and court-stamped complaint, and tells
+you to stop if the provider's form requires a citation. It writes nothing. The lawyer accepts terms, certifies, signs,
+and submits through the provider's process.
+
+After submission, file the provider's original confirmation on the claim. Save an emailed confirmation as `.eml`, keep a
+downloaded file, or save a browser-only receipt as a PDF or screenshot:
+
+```bash
+navigator project billing receipt --claim <claim-uuid> --on 2026-11-02 \
+  --provider-reference sample-claim --filed-cents 8000 --file confirmation.pdf
+```
+
+The receipt must match the claim's provider reference, filed date, and filed amount. It files the original as an
+internal Project document and records the submission, or matches the one already recorded. It completes the claim's
+filing Deadline. A retry with the same provider reference or `--message-id` returns the first filing without a new
+document or claim event. Approval and payment remain separate events. The receipt never adds a Time Entry or reopens a
+completed Deadline.
 
 Run these commands from the Project checkout or pass `--project <code-or-uuid>` before the action. Pass `--host <host>`
 before the action if needed. The amounts in this example are synthetic.
@@ -360,6 +407,34 @@ Reuse the outer fields with a fresh event UUID and the date of each action.
 Use the personal worklist to review eligible completed work awaiting filing, missing terms, outstanding approvals, and
 denials. Closed matters can still need a claim or payment reconciliation. Firm-wide totals remain available to operators
 with the plan-metrics capability through the Firm collections report.
+
+## Disengage from a plan matter
+
+After the lawyer confirms the covered work is complete, ARAG and LegalEASE matters use the same `navigator project
+offboard` workflow. Draft the [Disengagement Letter](glossary/disengagement-letter.md) from the verified outcome and the
+client's remaining obligations:
+
+```bash
+navigator project offboard --outcome "The citation was dismissed." \
+  --obligation "Pay the remaining court fee by the date on the court's notice."
+```
+
+Use `--no-obligations` when nothing remains for the client. The Draft names the plan's billing terms and the Plan Case
+Number. The command refuses to draft without a stated outcome, obligations, or Plan Case Number. Edit and commit the
+Draft, then run `navigator project offboard` to open it for lawyer review. The lawyer sends the letter.
+
+File the exact sent copy and its delivery evidence. The delivery date is the lawyer's confirmation:
+
+```bash
+navigator project offboard --sent-letter sent.pdf --delivery-evidence delivery.eml \
+  --sent-message <gmail-message-id> --delivered-on 2026-11-03
+navigator project offboard --status
+```
+
+`--status` reports the Draft, sent copy, delivery evidence, each claim's stage, and the Project's closure status
+separately. A Draft is never treated as delivery, and a submitted claim is never treated as payment. Filing again with
+the same sent message adds nothing. Another message is refused. A plan matter closes with `navigator project offboard`
+only after delivery is filed.
 
 ## Correspondence
 

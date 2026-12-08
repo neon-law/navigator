@@ -16,6 +16,9 @@ use crate::{
     postgres::PostgresDb,
 };
 
+pub mod receipt;
+pub mod review;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimError {
     #[error("{0}")]
@@ -246,6 +249,15 @@ pub enum Event {
         asset_id: Uuid,
         sha256: String,
     },
+    /// The provider's original submission confirmation, filed on the
+    /// Project. Recorded by the receipt command, never from the wire.
+    ReceiptFiled {
+        asset_id: Uuid,
+        sha256: String,
+        provider_reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
     Approval {
         reference: String,
         cents: i32,
@@ -328,7 +340,7 @@ impl Event {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Stage {
+pub enum Stage {
     Completed,
     Prepared,
     Submitted,
@@ -345,6 +357,8 @@ struct ClaimState {
     sent_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packet_asset_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_asset_id: Option<Uuid>,
     submitted_on: Option<NaiveDate>,
     claimed_cents: Option<i32>,
     approved_cents: Option<i32>,
@@ -365,6 +379,7 @@ impl ClaimState {
             provider_reference: None,
             sent_message_id: None,
             packet_asset_id: None,
+            receipt_asset_id: None,
             submitted_on: None,
             claimed_cents: None,
             approved_cents: None,
@@ -471,6 +486,17 @@ impl ClaimState {
             {
                 self.packet_asset_id = Some(*asset_id);
             }
+            Event::ReceiptFiled {
+                asset_id,
+                provider_reference,
+                ..
+            } if self.submitted_on.is_some()
+                && self.provider_reference.as_deref().is_some_and(|reference| {
+                    reference.eq_ignore_ascii_case(provider_reference)
+                }) =>
+            {
+                self.receipt_asset_id = Some(*asset_id);
+            }
             Event::Correction {
                 provider_reference,
                 claimed_cents,
@@ -555,6 +581,29 @@ pub struct Claim {
     estimated_cents: Option<i64>,
     approved_outstanding_cents: Option<i64>,
     evidence: Vec<Evidence>,
+}
+
+impl Claim {
+    #[must_use]
+    pub const fn id(&self) -> Uuid {
+        self.id
+    }
+
+    #[must_use]
+    pub fn stage(&self) -> Stage {
+        self.state.stage
+    }
+
+    #[must_use]
+    pub fn provider_reference(&self) -> Option<String> {
+        self.state.provider_reference.clone()
+    }
+
+    /// Confirmed cash received net of reversals.
+    #[must_use]
+    pub fn net_cents(&self) -> i64 {
+        self.state.net_cents
+    }
 }
 
 type ClaimRow = (Uuid, Uuid, Uuid, String, Json<ClaimState>);
@@ -880,6 +929,11 @@ pub async fn record(
     if matches!(change.event, Event::PacketFiled { .. }) {
         return Err(ClaimError::Invalid(
             "file a claim packet with `navigator project billing packet`",
+        ));
+    }
+    if matches!(change.event, Event::ReceiptFiled { .. }) {
+        return Err(ClaimError::Invalid(
+            "file a submission receipt with `navigator project billing receipt`",
         ));
     }
     record_change(pg, project, firm, actor, timezone, change).await

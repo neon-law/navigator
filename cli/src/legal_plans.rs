@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "legal_plan_claim_forms.rs"]
 mod claim_forms;
+#[path = "legal_plan_portal.rs"]
+pub mod portal;
 
 #[derive(Subcommand)]
 pub enum LegalPlansCmd {
@@ -63,6 +65,15 @@ pub enum LegalPlansCmd {
         plan: Uuid,
         #[command(subcommand)]
         action: claim_forms::Action,
+    },
+    /// Sign in to a plan's provider portal: enroll the account once, then
+    /// open the portal with origin-bound autofill from the macOS Keychain.
+    Portal {
+        /// The plan's name, as `list` shows it.
+        #[arg(long)]
+        plan: String,
+        #[command(subcommand)]
+        action: portal::Action,
     },
     /// Record where and how a plan takes its claims, for the claim packet.
     ClaimFiling {
@@ -418,6 +429,42 @@ async fn configure_plan(
     Ok(json!({ "configuration": if dry_run { "validated" } else { "saved" } }))
 }
 
+/// `legal-plans portal`: resolve the Firm's plan, then run the local sign-in action.
+async fn portal_command(
+    client: &reqwest::Client,
+    route: &str,
+    token: &str,
+    firm: Uuid,
+    plan: &str,
+    action: portal::Action,
+) -> Result<Value> {
+    let plans = call(client.get(route).bearer_auth(token), "list").await?;
+    let row = plans
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(plan.trim()))
+        })
+        .ok_or_else(|| anyhow!("the Firm has no plan named {plan}"))?;
+    let plan = portal::Plan {
+        id: row["id"].as_str().context("the plan has no id")?.parse()?,
+        name: row["name"].as_str().unwrap_or_default().to_owned(),
+        portal: row["portal"].as_str().map(str::to_owned),
+    };
+    portal::run(
+        firm,
+        &plan,
+        action,
+        &portal::Bindings::default_location(),
+        &portal::Keychain,
+        &mut portal::Terminal,
+        &|url| crate::login::open_in_browser(url),
+    )
+}
+
 async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd) -> Result<Value> {
     let firm = match Uuid::parse_str(firm) {
         Ok(id) => id,
@@ -455,6 +502,9 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
         }
         LegalPlansCmd::ClaimForms { plan, action } => {
             claim_forms::run(base, token, &route, plan, action).await
+        }
+        LegalPlansCmd::Portal { plan, action } => {
+            portal_command(&client, &route, token, firm, &plan, action).await
         }
         LegalPlansCmd::ClaimFiling {
             plan,
@@ -616,6 +666,23 @@ pub enum ClaimCmd {
         #[arg(long)]
         interim_authorization: Option<String>,
     },
+    /// Check a claim before you submit it: the verified amount, fee shape,
+    /// confirmed and itemized time, other claims on the case, the evidence
+    /// ready to attach, and what still needs evidence. Writes nothing.
+    Review {
+        /// Claim UUID printed by 'claim work' or 'claim status'.
+        #[arg(long)]
+        claim: Uuid,
+        /// The citation (ticket) number the case began with.
+        #[arg(long, conflicts_with = "by_complaint")]
+        citation: Option<String>,
+        /// The case proceeds by complaint and has no separate citation.
+        #[arg(long)]
+        by_complaint: bool,
+    },
+    /// File the provider's original submission confirmation on the claim:
+    /// records or matches the submission and completes the filing Deadline.
+    Receipt(ClaimReceipt),
     /// Write the claim form, itemized invoice, and proof as one PDF, and file
     /// it on the Project linked to the claim.
     Packet {
@@ -688,6 +755,65 @@ pub struct ClaimSubmission {
     /// Filed amount in cents, if confirmed.
     #[arg(long)]
     claimed_cents: Option<i32>,
+}
+
+#[derive(Args)]
+pub struct ClaimReceipt {
+    /// Claim UUID printed by 'claim work' or 'claim status'.
+    #[arg(long)]
+    claim: Uuid,
+    /// The filed date the confirmation shows (YYYY-MM-DD).
+    #[arg(long)]
+    on: NaiveDate,
+    /// The claim reference on the confirmation.
+    #[arg(long)]
+    provider_reference: String,
+    /// The filed amount in cents, when the confirmation shows one.
+    #[arg(long)]
+    filed_cents: Option<i32>,
+    /// The confirmation email's message id, when it arrived by email.
+    #[arg(long)]
+    message_id: Option<String>,
+    /// The original confirmation: a PDF, PNG or JPEG screenshot, saved
+    /// email (.eml), or saved page (.html).
+    #[arg(long)]
+    file: std::path::PathBuf,
+}
+
+impl ClaimReceipt {
+    fn body(&self) -> Result<Value> {
+        use base64::Engine as _;
+        let extension = self
+            .file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        let content_type = match extension.as_deref() {
+            Some("pdf") => "application/pdf",
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("eml") => "message/rfc822",
+            Some("html" | "htm") => "text/html",
+            _ => {
+                return Err(anyhow!(
+                    "save the confirmation as .pdf, .png, .jpg, .eml, or .html"
+                ))
+            }
+        };
+        let bytes =
+            std::fs::read(&self.file).with_context(|| format!("read {}", self.file.display()))?;
+        let filename = self
+            .file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("the confirmation needs a UTF-8 file name")?;
+        Ok(json!({
+            "provider_reference": self.provider_reference, "filed_on": self.on,
+            "filed_cents": self.filed_cents, "message_id": self.message_id,
+            "filename": filename, "content_type": content_type,
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+        }))
+    }
 }
 
 #[derive(Args)]
@@ -839,6 +965,8 @@ impl ClaimCmd {
         let body = match self {
             Self::Status
             | Self::Packet { .. }
+            | Self::Review { .. }
+            | Self::Receipt(_)
             | Self::MemberBirthDate
             | Self::ConsultationDraft { .. } => return Ok(None),
             Self::Work(work) => {
@@ -932,6 +1060,34 @@ pub(crate) async fn claim_command(
     let client = remote::authenticated_client_builder(project_route)?.build()?;
     if let ClaimCmd::Packet { claim, out } = &action {
         return packet(&client, &route, token, *claim, out).await;
+    }
+    if let ClaimCmd::Review {
+        claim,
+        citation,
+        by_complaint,
+    } = &action
+    {
+        let mut query = vec![("by_complaint", by_complaint.to_string())];
+        query.extend(citation.clone().map(|number| ("citation", number)));
+        return call(
+            client
+                .get(format!("{route}/{claim}/review"))
+                .query(&query)
+                .bearer_auth(token),
+            "claim review",
+        )
+        .await;
+    }
+    if let ClaimCmd::Receipt(receipt) = &action {
+        return call_within(
+            client
+                .post(format!("{route}/{}/receipt", receipt.claim))
+                .bearer_auth(token)
+                .json(&receipt.body()?),
+            "claim receipt",
+            Duration::from_secs(120),
+        )
+        .await;
     }
     if let ClaimCmd::ConsultationDraft {
         claim,

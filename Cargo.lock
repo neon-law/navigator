@@ -1963,6 +1963,7 @@ dependencies = [
  "rules",
  "rustix",
  "security-framework",
+ "security-framework-sys",
  "semver",
  "serde",
  "serde_json",

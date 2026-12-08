@@ -438,3 +438,75 @@ async fn a_packet_names_the_proof_the_project_lacks() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewed_claim_files_a_browser_saved_receipt_once() {
+    store::test_support::with_postgres(async {
+        let (site, _) = plan_matter().await;
+        let served = (Utc::now().date_naive() - Duration::days(1)).to_string();
+        let work = site.json(&[
+            "billing",
+            "work",
+            "--service",
+            "legal-ease-legal-guard",
+            "--benefit",
+            "Letter",
+            "--performed-on",
+            &served,
+            "--attorney-minutes",
+            "30",
+            "--authorization-reference",
+            "synthetic-fixed",
+            "--fixed-cents",
+            "15000",
+        ]);
+        let claim = work["id"].as_str().unwrap().to_owned();
+        let review = site.json(&["billing", "review", "--claim", &claim, "--by-complaint"]);
+        assert_eq!(review["verified_cents"], 15_000);
+        assert_eq!(review["citation"]["status"], "none_by_complaint");
+        site.json(&["billing", "prepare", "--claim", &claim, "--on", &served]);
+
+        let saved = site.root.path().join("legalease-confirmation.png");
+        std::fs::write(&saved, b"\x89PNG synthetic confirmation").unwrap();
+        let receipt = |file: &std::path::Path| {
+            site.json(&[
+                "billing",
+                "receipt",
+                "--claim",
+                &claim,
+                "--on",
+                &served,
+                "--provider-reference",
+                "SYN-RECEIPT-9",
+                "--filed-cents",
+                "15000",
+                "--file",
+                &file.display().to_string(),
+            ])
+        };
+        let filed = receipt(&saved);
+        assert_eq!(filed["claim"]["state"]["stage"], "submitted");
+        assert_eq!(filed["reused"], false);
+        let retried = receipt(&saved);
+        assert_eq!(retried["reused"], true);
+        assert_eq!(retried["receipt_asset_id"], filed["receipt_asset_id"]);
+        let unsupported = site.root.path().join("confirmation.txt");
+        std::fs::write(&unsupported, "synthetic").unwrap();
+        site.navigator(&[
+            "billing",
+            "receipt",
+            "--claim",
+            &claim,
+            "--on",
+            &served,
+            "--provider-reference",
+            "SYN-RECEIPT-9",
+            "--file",
+            &unsupported.display().to_string(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(".pdf"));
+    })
+    .await;
+}

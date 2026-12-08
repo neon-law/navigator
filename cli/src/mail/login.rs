@@ -431,7 +431,7 @@ fn secret_from_client_json(bytes: &[u8], client_id: &str) -> Result<String> {
 /// Reads one line from the controlling terminal with echo off. Refuses when
 /// there is no terminal, so a secret is never read from a pipe or a file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn prompt_hidden(prompt: &str) -> Result<String> {
+pub(crate) fn prompt_hidden(prompt: &str) -> Result<String> {
     use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
     use std::io::{BufRead as _, Write as _};
 
@@ -439,9 +439,7 @@ fn prompt_hidden(prompt: &str) -> Result<String> {
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .context(
-            "no terminal to prompt for the client secret on; run navigator mail login interactively",
-        )?;
+        .context("no terminal to prompt for the secret on; run this command interactively")?;
     let original = tcgetattr(&tty).context("read the terminal settings")?;
     let mut hidden = original.clone();
     hidden.local_modes.remove(LocalModes::ECHO);
@@ -456,16 +454,14 @@ fn prompt_hidden(prompt: &str) -> Result<String> {
         Ok::<_, std::io::Error>(line)
     })();
     let restored = tcsetattr(&tty, OptionalActions::Now, &original);
-    let line = result.context("read the client secret from the terminal")?;
+    let line = result.context("read the secret from the terminal")?;
     restored.context("restore terminal echo")?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn prompt_hidden(_prompt: &str) -> Result<String> {
-    Err(anyhow!(
-        "prompting for the client secret is supported only on macOS"
-    ))
+pub(crate) fn prompt_hidden(_prompt: &str) -> Result<String> {
+    Err(anyhow!("prompting for a secret is supported only on macOS"))
 }
 
 /// A selected Secret Manager source. Values are identifiers, never secret bytes.

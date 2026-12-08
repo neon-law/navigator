@@ -572,3 +572,160 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         assert!(claim_row(&html, accruing).contains("Fileable"));
     }).await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One walk from review through a retried receipt.
+async fn a_reviewed_claim_files_its_receipt_once_and_completes_its_filing_deadline() {
+    use base64::Engine as _;
+    with_postgres(Box::pin(async {
+        let db = ApplicationStore::uninitialized();
+        let pg = PostgresDb::application().await.unwrap();
+        let pool = pg.pool();
+        sqlx::query("INSERT INTO brand(name,brand_key) VALUES ('Synthetic Receipt Brand','neon') ON CONFLICT DO NOTHING")
+            .execute(pool).await.unwrap();
+        let entity: Uuid = sqlx::query_scalar(
+            "WITH kind AS (INSERT INTO entity_type(name) VALUES ('Synthetic Receipt Entity Type') RETURNING id),
+              place AS (INSERT INTO jurisdiction(name) VALUES ('Synthetic Receipt Jurisdiction') RETURNING id)
+              INSERT INTO entity(name,entity_type_id,jurisdiction_id)
+              SELECT 'Synthetic Receipt Entity',kind.id,place.id FROM kind, place RETURNING id",
+        ).fetch_one(pool).await.unwrap();
+        let admin = person(&db, "receipt-admin@example.com", Role::Admin).await;
+        let lawyer = person(&db, "receipt-lawyer@example.com", Role::Lawyer).await;
+        let firm = create_firm(&db, entity, admin).await;
+        firms::ensure_membership(&db, &NewPersonFirmRole {
+            person_id: lawyer, firm_id: firm, membership: FirmMembership::Lawyer, is_dri: false,
+        }).await.unwrap();
+        let plan = legal_plans::create(&pg, firm, &NewLegalPlan {
+            name: "ARAG".into(), contact: None, portal: None,
+            acceptance_sla_hours: Some(24), turnaround_sla_days: Some(30), reporting_requirements: None,
+        }).await.unwrap();
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule
+             (legal_plan_id, benefit_code, effective_on, trigger, filing_window_days, filing_destination, filer)
+             VALUES ($1, 'SAMPLE', '2026-01-01', 'service_completed', 3650,
+                     'https://claims.example.com/', 'Handling lawyer')",
+        ).bind(plan.id).execute(pool).await.unwrap();
+        let project = projects::create(&db, &NewProject {
+            code: "synthetic-receipt-claim".into(), name: "Synthetic receipt claim".into(),
+            status: "open".into(), brand: store::test_support::project_brand_for_firm(&db, firm).await,
+            firm_id: Some(firm), entity_id: entity,
+            ..Default::default()
+        }).await.unwrap();
+        participation::add_participant(&db, &AddParticipantCommand {
+            project_id: project.id, person_id: lawyer, dri: DriRequest::Unchanged,
+            actor: DriActor::System,
+        }).await.unwrap();
+        projects::set_plan_columns(&db, &pg, project.id, &PlanColumns {
+            legal_plan_id: Some(plan.id),
+            plan_case_number: Some("sample-receipt-case".into()),
+            plan_member_id: Some("synthetic-member".into()),
+            ..PlanColumns::default()
+        }).await.unwrap().unwrap();
+
+        let app = crate::router(app_state(db.clone()).await);
+        let route = format!("/app/api/projects/{}/legal-plan-claims", project.id);
+        let claim = Uuid::new_v4();
+        let event = |event: Value| json!({
+            "claim_id": claim, "event_id": Uuid::new_v4(), "occurred_on": "2026-11-01", "event": event
+        });
+        let post = async |uri: &str, body: &Value| request(&app, "POST", uri, lawyer, Role::Lawyer, Some(body)).await;
+        let (status, recorded) = post(&route, &event(json!({"type":"work_recorded","work":{
+            "service":"arag_advice_only","benefit":"SAMPLE","performed_on":"2026-11-01",
+            "attorney_minutes":30,
+            "authorization":{"type":"fixed_fee","reference":"sample-benefit","cents":8000}
+        }}))).await;
+        assert_eq!(status, StatusCode::OK, "{recorded}");
+
+        let review_route = format!("{route}/{claim}/review");
+        let (status, review) = request(&app, "GET", &review_route, lawyer, Role::Lawyer, None).await;
+        assert_eq!(status, StatusCode::OK, "{review}");
+        assert_eq!(review["verified_cents"], 8000);
+        assert_eq!(review["fee"]["shape"], "fixed_fee");
+        assert_eq!(review["citation"]["status"], "not_stated");
+        let (status, complaint) = request(
+            &app, "GET", &format!("{review_route}?by_complaint=true"), lawyer, Role::Lawyer, None,
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{complaint}");
+        assert_eq!(complaint["citation"]["status"], "none_by_complaint");
+        assert_eq!(complaint["ready"], false);
+        let (status, _) = request(
+            &app, "GET", &format!("{review_route}?by_complaint=true&citation=SYN-1"), lawyer, Role::Lawyer, None,
+        ).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(post(&route, &event(json!({"type":"prepared"}))).await.0, StatusCode::OK);
+
+        let receipt_route = format!("{route}/{claim}/receipt");
+        let original = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4 synthetic confirmation");
+        let receipt = |reference: &str, cents: i32, content: &str| json!({
+            "provider_reference": reference, "filed_on": "2026-11-02", "filed_cents": cents,
+            "message_id": null, "filename": "2026.11.02_arag-confirmation.pdf",
+            "content_type": "application/pdf", "content_base64": content,
+        });
+        let (status, missing) = post(&receipt_route, &receipt("sample-claim", 8000, "")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{missing}");
+        let (status, filed) = post(&receipt_route, &receipt("sample-claim", 8000, &original)).await;
+        assert_eq!(status, StatusCode::OK, "{filed}");
+        assert_eq!(filed["claim"]["state"]["stage"], "submitted");
+        assert_eq!(filed["claim"]["state"]["submitted_on"], "2026-11-02");
+        assert_eq!(filed["claim"]["state"]["claimed_cents"], 8000);
+        assert_eq!(filed["claim"]["state"]["receipt_asset_id"], filed["receipt_asset_id"]);
+        assert_eq!(filed["filing_deadline"]["status"], "complete");
+        assert_eq!(filed["reused"], false);
+        let events = filed["claim"]["evidence"].as_array().unwrap().len();
+
+        let resent = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4 resaved confirmation");
+        let (status, retry) = post(&receipt_route, &receipt("SAMPLE-CLAIM", 8000, &resent)).await;
+        assert_eq!(status, StatusCode::OK, "{retry}");
+        assert_eq!(retry["reused"], true);
+        assert_eq!(retry["receipt_asset_id"], filed["receipt_asset_id"]);
+        assert_eq!(retry["claim"]["evidence"].as_array().unwrap().len(), events);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM asset WHERE project_id=$1 AND kind='invoice' AND deleted_at IS NULL",
+        ).bind(project.id).fetch_one(pool).await.unwrap();
+        assert_eq!(receipts, 1);
+
+        let (status, other) = post(&receipt_route, &receipt("another-claim", 8000, &resent)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{other}");
+        assert!(other["error"].as_str().unwrap().contains("reference"));
+        let (status, amount) = post(&receipt_route, &json!({
+            "provider_reference": "sample-claim-2", "filed_on": "2026-11-02", "filed_cents": 7000,
+            "message_id": null, "filename": "x.pdf", "content_type": "application/pdf",
+            "content_base64": resent,
+        })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{amount}");
+        let forged = event(json!({"type":"receipt_filed","asset_id":Uuid::new_v4(),"sha256":"0","provider_reference":"sample-claim"}));
+        assert_eq!(post(&route, &forged).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // The disengagement letter: an unsent draft is not delivery, the
+        // edited copy as sent is filed once with its evidence.
+        let disengagement = format!("/app/api/projects/{}/legal-plan-disengagement", project.id);
+        let (status, unsent) = request(&app, "GET", &disengagement, lawyer, Role::Lawyer, None).await;
+        assert_eq!(status, StatusCode::OK, "{unsent}");
+        assert_eq!(unsent["delivered"], false);
+        assert_eq!(unsent["missing"].as_array().unwrap().len(), 2);
+        assert_eq!(unsent["claims"][0]["stage"], "submitted");
+        assert_eq!(unsent["project_status"], "open");
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let sent = |message: &str| json!({
+            "sent_message_id": message, "delivered_on": "2026-11-03",
+            "letter": {"filename": "2026.11.03_disengagement_sent.pdf", "content_type": "application/pdf",
+                       "content_base64": encode(b"%PDF-1.4 edited disengagement letter")},
+            "delivery": {"filename": "2026.11.03_delivery.eml", "content_type": "message/rfc822",
+                         "content_base64": encode(b"Subject: delivered")},
+        });
+        let (status, filed) = post(&disengagement, &sent("18c0ffee0002")).await;
+        assert_eq!(status, StatusCode::OK, "{filed}");
+        assert_eq!(filed["delivered"], true);
+        assert_eq!(filed["delivered_on"], "2026-11-03");
+        assert_eq!(filed["project_status"], "open", "filing never closes the matter");
+        let (status, again) = post(&disengagement, &sent("18c0ffee0002")).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["sent_letter"], filed["sent_letter"]);
+        assert_eq!(post(&disengagement, &sent("18c0ffee0003")).await.0, StatusCode::CONFLICT);
+        let letters: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM asset WHERE project_id=$1 AND kind='offboarding' AND deleted_at IS NULL",
+        ).bind(project.id).fetch_one(pool).await.unwrap();
+        assert_eq!(letters, 1);
+    }))
+    .await;
+}

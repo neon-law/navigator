@@ -22,6 +22,7 @@ pub mod attachments;
 mod drafts;
 mod email_attachment;
 mod login;
+pub(crate) use login::prompt_hidden;
 mod outlook;
 mod outlook_auth;
 mod packet;
