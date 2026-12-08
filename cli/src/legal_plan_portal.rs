@@ -187,20 +187,16 @@ pub fn autofill_account<'a>(
             binding.plan
         );
     }
-    if let Some(expected) =
-        expected.filter(|expected| !expected.eq_ignore_ascii_case(&binding.account))
-    {
+    if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&binding.account)) {
         bail!(
-            "the saved {} account is {}, not {expected}; re-enroll with --replace to change it",
-            binding.plan,
-            binding.account
+            "the saved {} account is a different account; re-enroll with --replace to change it",
+            binding.plan
         );
     }
     if !vault.exists(&host, &binding.account)? {
         bail!(
-            "the Keychain holds no {} credential for {} at {host}; run `portal enroll`",
-            binding.plan,
-            binding.account
+            "the Keychain holds no {} credential for the enrolled account at {host}; run `portal enroll`",
+            binding.plan
         );
     }
     Ok(&binding.account)
@@ -251,8 +247,9 @@ pub fn run(
             let offered = autofill_account(&binding, vault, &url, account.as_deref())?;
             open(&url);
             eprintln!(
-                "navigator: opened {url}. If it asks you to sign in, choose {offered} from your \
-                 password manager; it is offered only on {}. Complete any MFA or CAPTCHA yourself.",
+                "navigator: opened {url}. If it asks you to sign in, choose the enrolled account \
+                 from your password manager; it is offered only on {}. Complete any MFA or CAPTCHA \
+                 yourself.",
                 binding.origins.join(", ")
             );
             Ok(json!({"plan": binding.plan, "opened": url, "account": offered}))
@@ -297,7 +294,7 @@ pub fn run(
                     );
                 }
                 if !prompt.confirm(&format!(
-                    "Replace the saved {} credential with {account}? Type yes: ",
+                    "Replace the saved {} credential? Type yes: ",
                     plan.name
                 ))? {
                     bail!("replacement cancelled; the saved credential is unchanged");
@@ -305,8 +302,8 @@ pub fn run(
             }
             open(&plan.portal.clone().unwrap_or_else(|| origins[0].clone()));
             eprintln!(
-                "navigator: sign in to {} as {account} in your browser, including any MFA or \
-                 CAPTCHA. Then enter the same password here.",
+                "navigator: sign in to {} in your browser, including any MFA or CAPTCHA. Then \
+                 enter the same password here.",
                 plan.name
             );
             let secret =
