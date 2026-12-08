@@ -395,3 +395,292 @@ pub(super) async fn packet(
     }))
     .into_response())
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ReviewQuery {
+    citation: Option<String>,
+    #[serde(default)]
+    by_complaint: bool,
+}
+
+/// `GET .../legal-plan-claims/{claim_id}/review` — check a claim before the
+/// lawyer submits it. Reads only.
+pub(super) async fn review(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path((project, claim)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ReviewQuery>,
+) -> Result<Response, ApiError> {
+    let (_, firm) = scope(&state, &lawyer, project).await?;
+    if query.by_complaint && query.citation.is_some() {
+        return Ok(packet_refusal(
+            "a case that proceeds by complaint has no citation number",
+        ));
+    }
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let start = plan_claims::review::CaseStart {
+        citation: query.citation.filter(|number| !number.trim().is_empty()),
+        by_complaint: query.by_complaint,
+    };
+    Ok(response(
+        plan_claims::review::review(&pg, project, firm, claim, start).await,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReceiptBody {
+    provider_reference: String,
+    filed_on: chrono::NaiveDate,
+    filed_cents: Option<i32>,
+    message_id: Option<String>,
+    filename: String,
+    content_type: String,
+    content_base64: String,
+}
+
+/// A filed copy's JSON body: up to 15 MiB of evidence as base64.
+pub(super) const MAX_FILED_COPY_REQUEST_BYTES: usize = 21 * 1024 * 1024;
+
+/// The confirmation formats a lawyer saves: a PDF, a screenshot, or the email.
+const RECEIPT_TYPES: [&str; 5] = [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "message/rfc822",
+    "text/html",
+];
+
+/// `POST .../legal-plan-claims/{claim_id}/receipt` — file the provider's
+/// original submission confirmation as an internal Project document, record
+/// or match the submission, and link the receipt to the claim. A retry with
+/// the same provider reference or message returns the earlier filing.
+pub(super) async fn receipt(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path((project, claim)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ReceiptBody>,
+) -> Result<Response, ApiError> {
+    use base64::Engine as _;
+    let (matter, firm) = scope(&state, &lawyer, project).await?;
+    let actor = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
+    let timezone = store::projects::calendar_timezone(&state.application_store, &matter)
+        .await
+        .map_err(|_| ApiError::Db("read the Project calendar timezone".to_owned()))?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let receipt = plan_claims::receipt::Receipt {
+        provider_reference: body.provider_reference,
+        filed_on: body.filed_on,
+        filed_cents: body.filed_cents,
+        message_id: body.message_id.filter(|id| !id.trim().is_empty()),
+    };
+    match plan_claims::receipt::existing(&pg, project, firm, claim, &receipt).await {
+        Ok(Some(asset)) => {
+            return Ok(response(
+                plan_claims::receipt::read_back(&pg, project, firm, claim, asset).await,
+            ))
+        }
+        Ok(None) => {}
+        Err(error) => return Ok(response::<()>(Err(error))),
+    }
+    if let Err(error) = plan_claims::receipt::check(&pg, project, firm, claim, &receipt).await {
+        return Ok(response::<()>(Err(error)));
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&body.content_base64) else {
+        return Ok(packet_refusal("the confirmation is not valid base64"));
+    };
+    let filename = body.filename.trim();
+    if bytes.is_empty()
+        || filename.is_empty()
+        || filename.contains(['/', '\\'])
+        || !RECEIPT_TYPES.contains(&body.content_type.as_str())
+    {
+        return Ok(packet_refusal(
+            "attach the original confirmation as a PDF, image, saved email, or saved page",
+        ));
+    }
+    let description = format!(
+        "Legal Plan Claim submission confirmation {} for claim {claim}",
+        receipt.provider_reference.trim()
+    );
+    let filed = store::documents::ingest_bytes_exactly_once(
+        &state.application_store,
+        &state.storage,
+        &store::documents::IngestArgs {
+            project_id: project,
+            source: store::documents::source::UPLOAD,
+            filename,
+            kind: "invoice",
+            content_type: &body.content_type,
+            description: Some(&description),
+            visibility: store::documents::visibility::INTERNAL,
+            secondary_storage_key: None,
+        },
+        &bytes,
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(response(
+        plan_claims::receipt::file(
+            &pg,
+            project,
+            firm,
+            actor,
+            timezone,
+            claim,
+            receipt,
+            (filed.asset_id, &filed.sha256_hex),
+        )
+        .await,
+    ))
+}
+
+/// `GET .../legal-plan-disengagement` — the sent letter, delivery evidence,
+/// claims, and closure status, each read on its own.
+pub(super) async fn disengagement(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(project): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let (_, firm) = scope(&state, &lawyer, project).await?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    Ok(response(
+        store::plan_disengagement::read(&pg, project, firm).await,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FiledFile {
+    filename: String,
+    content_type: String,
+    content_base64: String,
+}
+
+impl FiledFile {
+    fn decode(&self, allowed: &[&str]) -> Option<Vec<u8>> {
+        use base64::Engine as _;
+        let name = self.filename.trim();
+        if name.is_empty()
+            || name.contains(['/', '\\'])
+            || !allowed.contains(&self.content_type.as_str())
+        {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.content_base64)
+            .ok()
+            .filter(|bytes| !bytes.is_empty())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DisengagementBody {
+    sent_message_id: String,
+    delivered_on: chrono::NaiveDate,
+    letter: FiledFile,
+    delivery: FiledFile,
+}
+
+/// `POST .../legal-plan-disengagement` — file the disengagement letter
+/// exactly as sent and its delivery evidence. The lawyer's delivery date is
+/// the confirmation. A retry with the same sent message files nothing new.
+pub(super) async fn file_disengagement(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(project): Path<Uuid>,
+    Json(body): Json<DisengagementBody>,
+) -> Result<Response, ApiError> {
+    use store::plan_disengagement::{self as disengagement, METADATA_KEY};
+    let (_, firm) = scope(&state, &lawyer, project).await?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let message = body.sent_message_id.trim();
+    if message.is_empty() || message.chars().any(char::is_control) || message.len() > 256 {
+        return Ok(packet_refusal("enter the sent message's id"));
+    }
+    if body.delivered_on > chrono::Utc::now().date_naive() {
+        return Ok(packet_refusal("the delivery date is in the future"));
+    }
+    let current = match disengagement::read(&pg, project, firm).await {
+        Ok(current) => current,
+        Err(error) => return Ok(response::<()>(Err(error))),
+    };
+    if let Some(filed) = current.sent_message_id.as_deref() {
+        if current.delivered && filed == message {
+            return Ok(Json(current).into_response());
+        }
+        if filed != message {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error": "a different sent disengagement letter is already filed"})),
+            )
+                .into_response());
+        }
+    }
+    let Some(letter) = body.letter.decode(&["application/pdf"]) else {
+        return Ok(packet_refusal(
+            "attach the sent letter as the PDF that was sent",
+        ));
+    };
+    let Some(delivery) = body.delivery.decode(&RECEIPT_TYPES) else {
+        return Ok(packet_refusal(
+            "attach delivery evidence as a PDF, image, saved email, or saved page",
+        ));
+    };
+    let files = [
+        (
+            &body.letter,
+            letter,
+            "offboarding",
+            serde_json::json!({"role": disengagement::SENT_LETTER, "sent_message_id": message}),
+            format!("Legal Plan disengagement letter as sent in message {message}"),
+        ),
+        (
+            &body.delivery,
+            delivery,
+            "letter",
+            serde_json::json!({
+                "role": disengagement::DELIVERY_EVIDENCE, "sent_message_id": message,
+                "delivered_on": body.delivered_on,
+            }),
+            format!("Delivery evidence for the disengagement letter in message {message}"),
+        ),
+    ];
+    for (file, bytes, kind, block, description) in files {
+        store::documents::ingest_bytes_exactly_once_as(
+            &state.application_store,
+            &state.storage,
+            &store::documents::IngestArgs {
+                project_id: project,
+                source: store::documents::source::UPLOAD,
+                filename: file.filename.trim(),
+                kind,
+                content_type: &file.content_type,
+                description: Some(&description),
+                visibility: store::documents::visibility::INTERNAL,
+                secondary_storage_key: None,
+            },
+            &store::documents::DocumentIdentity {
+                metadata: Some(serde_json::json!({ METADATA_KEY: block })),
+                ..store::documents::DocumentIdentity::default()
+            },
+            &bytes,
+        )
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    }
+    Ok(response(disengagement::read(&pg, project, firm).await))
+}

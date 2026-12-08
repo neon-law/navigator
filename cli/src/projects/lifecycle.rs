@@ -8,8 +8,11 @@ use chrono::{DateTime, Utc};
 
 use crate::{projects::manifest, remote};
 
+#[path = "lifecycle_disengagement.rs"]
+mod disengagement;
 #[path = "lifecycle_letter.rs"]
 mod letter;
+pub use disengagement::Disengagement;
 
 /// The lifecycle kinds live in `project-scaffold` beside the Draft stubs
 /// they name, so the CLI's lifecycle commands and the shared scaffold
@@ -33,8 +36,9 @@ pub async fn offboard(
     host: Option<&str>,
     root: &Path,
     effective_at: Option<DateTime<Utc>>,
+    plan: &Disengagement,
 ) -> ExitCode {
-    run_offboard(root, host, effective_at).await
+    run_offboard(root, host, effective_at, plan).await
 }
 
 async fn run(
@@ -132,10 +136,12 @@ async fn run_open(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // The plan and ordinary closing paths share one gate before the archive.
 async fn run_offboard(
     root: &Path,
     host: Option<&str>,
     effective_at: Option<DateTime<Utc>>,
+    flags: &Disengagement,
 ) -> ExitCode {
     let result = async {
         let project = project_coordinates(root)?;
@@ -144,7 +150,65 @@ async fn run_offboard(
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| anyhow!("the selected offboarding Draft has no UTF-8 filename stem"))?;
-        if !template.is_file() {
+        let plan = manifest::read(root).and_then(|manifest| manifest.legal_plan);
+        let mut delivered = false;
+        if let Some(plan) = plan.as_deref() {
+            if flags.status {
+                let mut status = disengagement::status(host, &project.code).await?;
+                status["draft"] = if !template.is_file() {
+                    "not drafted"
+                } else if std::fs::read_to_string(&template).is_ok_and(|body| is_unedited_stub(&body)) {
+                    "unedited stub"
+                } else {
+                    "drafted"
+                }
+                .into();
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
+            if flags.sent_letter.is_some() {
+                let status = disengagement::file_sent(host, &project.code, flags).await?;
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
+            if flags.drafting() {
+                if template.is_file() {
+                    return Err(anyhow!(
+                        "{} already exists; edit it instead of drafting again",
+                        template.display()
+                    ));
+                }
+                let case_number = disengagement::case_number(host, &project.code).await?;
+                let letter = disengagement::draft(plan, case_number.as_deref(), flags)?;
+                std::fs::create_dir_all(template.parent().unwrap_or(Path::new(".")))?;
+                std::fs::write(&template, letter)
+                    .with_context(|| format!("write {}", template.display()))?;
+                println!(
+                    "wrote {} — review and edit the disengagement letter, commit it, then run `navigator project offboard` to open it",
+                    template.display()
+                );
+                return Ok(());
+            }
+            let status = disengagement::status(host, &project.code).await?;
+            delivered = status["delivered"] == true;
+            if !delivered && has_signed_pointer(root, OFFBOARDING)? {
+                return Err(anyhow!(
+                    "a Legal Plan matter closes only after its disengagement letter is delivered; file {}",
+                    status["missing"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ));
+            }
+        } else if flags.status || flags.sent_letter.is_some() || flags.drafting() {
+            return Err(anyhow!(
+                "the disengagement flags apply to a Legal Plan matter; navigator.yaml names no legal_plan"
+            ));
+        }
+        if !delivered && !template.is_file() {
             write_template_stub(&template, OFFBOARDING)?;
             println!(
                 "wrote {} — draft the letter before opening it",
@@ -152,9 +216,13 @@ async fn run_offboard(
             );
             return Ok(());
         }
-        let published = require_template_matches_main(root, OFFBOARDING)?;
+        let published = if delivered {
+            None
+        } else {
+            Some(require_template_matches_main(root, OFFBOARDING)?)
+        };
 
-        if !has_signed_pointer(root, OFFBOARDING)? {
+        if !delivered && !has_signed_pointer(root, OFFBOARDING)? {
             if let Some(row) = remote::notation_rows(host, &project.code)
                 .await?
                 .into_iter()
@@ -174,7 +242,7 @@ async fn run_offboard(
                 &project.code,
                 None,
                 None,
-                Some(&published),
+                published.as_ref(),
             )
             .await
                 != ExitCode::SUCCESS
@@ -1542,7 +1610,7 @@ By: {{client.signature}}
         let root = tempfile::tempdir().unwrap();
         write_manifest(root.path());
         assert_eq!(
-            run_offboard(root.path(), None, None).await,
+            run_offboard(root.path(), None, None, &super::Disengagement::default()).await,
             ExitCode::SUCCESS
         );
         assert!(template_path(root.path(), OFFBOARDING).unwrap().is_file());
@@ -1557,7 +1625,7 @@ By: {{client.signature}}
         );
         std::fs::write(folder.join("letter_signed.pdf.yaml"), pointer).unwrap();
         assert_eq!(
-            run_offboard(root.path(), None, None).await,
+            run_offboard(root.path(), None, None, &super::Disengagement::default()).await,
             ExitCode::FAILURE
         );
     }
@@ -1583,7 +1651,7 @@ By: {{client.signature}}
                 if kind == ONBOARDING {
                     super::onboard(host, root.path(), None, None).await
                 } else {
-                    super::offboard(host, root.path(), None).await
+                    super::offboard(host, root.path(), None, &super::Disengagement::default()).await
                 }
             };
             // An unreadable board, then a board with nothing open and no

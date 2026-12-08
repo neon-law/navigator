@@ -404,6 +404,30 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(plan_claims_api::packet),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/legal-plan-disengagement",
+            get(plan_claims_api::disengagement),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/legal-plan-disengagement",
+            post(plan_claims_api::file_disengagement).layer(DefaultBodyLimit::max(
+                2 * plan_claims_api::MAX_FILED_COPY_REQUEST_BYTES,
+            )),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/legal-plan-claims/{claim_id}/review",
+            get(plan_claims_api::review),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/legal-plan-claims/{claim_id}/receipt",
+            post(plan_claims_api::receipt).layer(DefaultBodyLimit::max(
+                plan_claims_api::MAX_FILED_COPY_REQUEST_BYTES,
+            )),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/legal-plan-claims/{claim_id}/drafts",
             post(restricted_claim_drafts_api::prepare),

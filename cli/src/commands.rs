@@ -1316,6 +1316,9 @@ pub enum ProjectsCmd {
         /// Close the Project as of this RFC 3339 timestamp.
         #[arg(long)]
         effective_at: Option<chrono::DateTime<chrono::Utc>>,
+        /// A Legal Plan matter's disengagement letter, sent copy, and delivery.
+        #[command(flatten)]
+        plan: projects::lifecycle::Disengagement,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -4282,8 +4285,13 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
-        ProjectsCmd::Offboard { effective_at, host } => {
-            projects::lifecycle::offboard(host.host.as_deref(), Path::new("."), effective_at).await
+        ProjectsCmd::Offboard {
+            effective_at,
+            plan,
+            host,
+        } => {
+            projects::lifecycle::offboard(host.host.as_deref(), Path::new("."), effective_at, &plan)
+                .await
         }
         ProjectsCmd::MigrateLetter {} => {
             match projects::lifecycle::migrate_letter(Path::new(".")) {

@@ -1935,6 +1935,63 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/legal-plan-disengagement": {
+          "get": {
+            "summary": "Read a Legal Plan matter's disengagement status",
+            "description": "Reports the disengagement letter as sent, its delivery evidence and confirmed delivery date, each Legal Plan Claim's stage, and the Project's closure status, each on its own, with what is still missing before the matter may close.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": {
+              "200": { "description": "The disengagement status", "content": { "application/json": { "schema": { "type": "object", "properties": { "delivered": { "type": "boolean" }, "missing": { "type": "array", "items": { "type": "string" } } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The session lacks lawyer-tier access" },
+              "404": { "description": "Project outside the caller's scope" }
+            }
+          },
+          "post": {
+            "summary": "File a sent disengagement letter and its delivery evidence",
+            "description": "Files the letter exactly as sent and the delivery evidence as internal Project documents. The lawyer's delivery date confirms delivery. A retry with the same sent message files nothing new.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["sent_message_id", "delivered_on", "letter", "delivery"], "properties": { "sent_message_id": { "type": "string" }, "delivered_on": { "type": "string", "format": "date" }, "letter": { "$ref": "#/components/schemas/FiledFile" }, "delivery": { "$ref": "#/components/schemas/FiledFile" } } } } } },
+            "responses": {
+              "200": { "description": "The disengagement status after filing" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The session lacks lawyer-tier access" },
+              "404": { "description": "Project outside the caller's scope" },
+              "409": { "description": "A different sent letter is already filed" },
+              "422": { "description": "A missing or unsupported file, message id, or date" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/legal-plan-claims/{claim_id}/review": {
+          "get": {
+            "summary": "Review a Legal Plan claim before submission",
+            "description": "Reads the claim's verified fee terms and amount, confirmed and itemized time, other claims on the plan case, the evidence ready to attach, the fields to prefill, and what still needs evidence. A case that proceeds by complaint reports no citation and the court record. Writes nothing; the lawyer accepts terms, certifies, signs, and submits.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "claim_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "citation", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "by_complaint", "in": "query", "required": false, "schema": { "type": "boolean" } }],
+            "responses": {
+              "200": { "description": "The claim review", "content": { "application/json": { "schema": { "type": "object", "properties": { "ready": { "type": "boolean" }, "verified_cents": { "type": ["integer", "null"] }, "needs_evidence": { "type": "array", "items": { "type": "string" } }, "lawyer_steps": { "type": "array", "items": { "type": "string" } } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The session lacks lawyer-tier access" },
+              "404": { "description": "Claim or Project outside the caller's scope" },
+              "422": { "description": "A citation was given for a case that proceeds by complaint" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/legal-plan-claims/{claim_id}/receipt": {
+          "post": {
+            "summary": "File a Legal Plan claim's submission confirmation",
+            "description": "Files the provider's original confirmation as an internal Project document, records the submission or matches the recorded one by provider reference, date, and amount, links the receipt to the claim, and completes the claim's filing Deadline. A retry with the same provider reference or message returns the earlier filing.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "claim_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["provider_reference", "filed_on", "filename", "content_type", "content_base64"], "properties": { "provider_reference": { "type": "string" }, "filed_on": { "type": "string", "format": "date" }, "filed_cents": { "type": ["integer", "null"] }, "message_id": { "type": ["string", "null"] }, "filename": { "type": "string" }, "content_type": { "type": "string", "enum": ["application/pdf", "image/png", "image/jpeg", "message/rfc822", "text/html"] }, "content_base64": { "type": "string" } } } } } },
+            "responses": {
+              "200": { "description": "The claim, the receipt document, whether an earlier filing was reused, and the filing Deadline", "content": { "application/json": { "schema": { "type": "object", "properties": { "receipt_asset_id": { "type": "string", "format": "uuid" }, "reused": { "type": "boolean" }, "filing_deadline": { "type": ["object", "null"] } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The session lacks lawyer-tier access" },
+              "404": { "description": "Claim or Project outside the caller's scope" },
+              "409": { "description": "The provider reference is already used by another claim" },
+              "422": { "description": "The confirmation does not match the claim, or the file is missing or unsupported" }
+            }
+          }
+        },
         "/app/api/projects/{id}/claim-member-birth-date": {
           "get": {
             "summary": "Read whether the Legal Plan Claim Member Birth Date is on file",
@@ -7658,6 +7715,11 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "schemas": {
+          "FiledFile": {
+            "type": "object",
+            "required": ["filename", "content_type", "content_base64"],
+            "properties": { "filename": { "type": "string" }, "content_type": { "type": "string" }, "content_base64": { "type": "string" } }
+          },
           "Person": {
             "type": "object",
             "required": ["id", "name", "email", "role",

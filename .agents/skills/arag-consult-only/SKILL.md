@@ -7,6 +7,9 @@ description: >-
 
 # Wind down an ARAG consultation Project
 
+Use the Gmail MCP connector as the only mailbox path for Gmail: search, reading, attachments, labels, drafts, and
+archive. Leave every email as an unsent draft for the lawyer to send.
+
 Match the exact CaseAssist confirmation, Firm, Project and consultation. Use [ARAG cases](../arag-cases/SKILL.md) to
 verify current coverage and preserve the original evidence.
 

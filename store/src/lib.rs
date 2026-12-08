@@ -155,6 +155,7 @@ pub mod persons;
 pub mod pinned_tabs;
 pub mod plan_assignment;
 pub mod plan_claims;
+pub mod plan_disengagement;
 pub mod plan_first_contacts;
 pub mod plan_intake;
 pub mod plan_metrics;
