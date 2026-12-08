@@ -9,7 +9,7 @@ use std::{path::Path, process::ExitCode};
 use super::{
     forge_forgejo::ForgejoForge,
     forge_github::GitHubForge,
-    lifecycle::{git_text, github_origin, github_token},
+    lifecycle::{git_text, github_origin, github_token, published_main},
     manifest, workspace,
 };
 use crate::remote::{self, DocumentClient};
@@ -213,24 +213,48 @@ fn checkout_head(root: &Path) -> Result<String> {
     git_text(root, &["rev-parse", "--verify", "HEAD^{commit}"])
 }
 
-async fn filed_commit(client: &DocumentClient) -> Result<Option<String>> {
-    let documents = client.list_documents().await?;
-    let mut archives = documents
+struct FiledArchive {
+    commit: String,
+    slug: String,
+}
+
+/// The newest `closed_repository` row is the live archive. A later filing
+/// uses its slug, so the new bytes are a revision of that asset.
+pub(super) fn newest_closed_repository(
+    documents: &[remote::LiveDocumentSummary],
+) -> Option<&remote::LiveDocumentSummary> {
+    documents
         .iter()
-        .filter(|doc| doc.kind.as_deref() == Some("closed_repository"));
-    let Some(archive) = archives.next() else {
-        return Ok(None);
-    };
-    ensure!(
-        archives.next().is_none(),
-        "more than one closed_repository revision needs reconciliation"
-    );
+        .filter(|doc| doc.kind.as_deref() == Some("closed_repository"))
+        .max_by_key(|doc| doc.id)
+}
+
+fn filed_archive_from(archive: &remote::LiveDocumentSummary) -> Result<FiledArchive> {
     let commit = archive
         .metadata
         .as_ref()
         .and_then(|metadata| metadata["commit_sha"].as_str())
         .context("the filed repository archive has no recorded commit")?;
-    Ok(Some(commit.to_string()))
+    let slug = archive
+        .slug
+        .clone()
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or_else(|| "closed_repository.zip".to_string());
+    Ok(FiledArchive {
+        commit: commit.to_string(),
+        slug,
+    })
+}
+
+async fn filed_archive(client: &DocumentClient) -> Result<Option<FiledArchive>> {
+    let documents = client.list_documents().await?;
+    newest_closed_repository(&documents)
+        .map(filed_archive_from)
+        .transpose()
+}
+
+async fn filed_commit(client: &DocumentClient) -> Result<Option<String>> {
+    Ok(filed_archive(client).await?.map(|archive| archive.commit))
 }
 
 pub(crate) struct CloseOptions {
@@ -246,21 +270,17 @@ pub(crate) async fn close(
     root: &Path,
     options: CloseOptions,
 ) -> ExitCode {
-    if options.no_archive && !options.dry_run {
-        let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
-        if closed != ExitCode::SUCCESS {
-            return closed;
-        }
-        return remote::archive_repository(host, code, root).await;
-    }
     let result = async {
-        let head = checkout_head(root)?;
+        checkout_head(root)?;
+        let commit = published_main(root)?;
         let project = workspace::checkout_project(root, host).await?;
-        ensure!(project.code == code, "selected Project differs from the checkout");
-        ensure!(matches!(project.status.as_str(), "pitch" | "open"), "Project is not open or in pitch; use the repository archive command for an already closed Project");
+        ensure!(
+            project.code == code,
+            "selected Project differs from the checkout"
+        );
         let forges = Forges::connect(root, code, project.repository_remotes).await?;
         let states = forges.states().await?;
-        states.verify(&head)?;
+        states.verify(&commit)?;
         if options.dry_run {
             println!("{}", serde_json::to_string(&states)?);
             return Ok(());
@@ -268,18 +288,43 @@ pub(crate) async fn close(
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
         let client = DocumentClient::connect(host, code).await?;
-        ensure!(filed_commit(&client).await?.is_none(), "the Project already has a filed repository archive");
-        let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
-        ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
-        remote::file_archive_at(&client, code, root, &head).await?;
-        forges.apply(&head).await
-    }.await;
+        let filed = filed_archive(&client).await?;
+        let already_closed = project.status == "closed";
+        if !already_closed {
+            ensure!(
+                matches!(project.status.as_str(), "pitch" | "open"),
+                "Project is not open, in pitch, or closed"
+            );
+            ensure!(
+                filed.is_none(),
+                "the Project already has a filed repository archive"
+            );
+            let closed =
+                remote::matter_close(host, code, options.reason, options.effective_at).await;
+            ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
+        }
+        let same_commit = filed
+            .as_ref()
+            .is_some_and(|archive| archive.commit.eq_ignore_ascii_case(&commit));
+        if !same_commit {
+            let slug = filed
+                .as_ref()
+                .map_or("closed_repository.zip", |archive| archive.slug.as_str());
+            remote::file_archive_at(&client, code, root, &commit, slug).await?;
+        }
+        if options.no_archive {
+            return Ok(());
+        }
+        forges.apply(&commit).await
+    }
+    .await;
     outcome(result, code)
 }
 
 pub(crate) async fn retry(host: Option<&str>, code: &str, root: &Path, dry_run: bool) -> ExitCode {
     let result = async {
-        let head = checkout_head(root)?;
+        checkout_head(root)?;
+        let commit = published_main(root)?;
         let project = workspace::checkout_project(root, host).await?;
         ensure!(
             project.code == code,
@@ -293,19 +338,22 @@ pub(crate) async fn retry(host: Option<&str>, code: &str, root: &Path, dry_run: 
         let client = DocumentClient::connect(host.or(manifest.host.as_deref()), code).await?;
         let forges = Forges::connect(root, code, project.repository_remotes).await?;
         let states = forges.states().await?;
-        states.verify(&head)?;
-        let filed = filed_commit(&client).await?;
-        if let Some(commit) = filed.as_deref() {
-            states.verify(commit)?;
-        }
+        states.verify(&commit)?;
+        let filed = filed_archive(&client).await?;
         if dry_run {
             println!("{}", serde_json::to_string(&states)?);
             return Ok(());
         }
-        if filed.is_none() {
-            remote::file_archive_at(&client, code, root, &head).await?;
+        let same_commit = filed
+            .as_ref()
+            .is_some_and(|archive| archive.commit.eq_ignore_ascii_case(&commit));
+        if !same_commit {
+            let slug = filed
+                .as_ref()
+                .map_or("closed_repository.zip", |archive| archive.slug.as_str());
+            remote::file_archive_at(&client, code, root, &commit, slug).await?;
         }
-        forges.apply(&head).await
+        forges.apply(&commit).await
     }
     .await;
     outcome(result, code)
@@ -418,5 +466,43 @@ mod tests {
         );
         forgejo.verify().await;
         Ok(())
+    }
+
+    fn closed_repository(id: u128, slug: &str, commit: &str) -> remote::LiveDocumentSummary {
+        remote::LiveDocumentSummary {
+            metadata: Some(serde_json::json!({ "commit_sha": commit })),
+            id: uuid::Uuid::from_u128(id),
+            byte_size: 1,
+            sha256_hex: "aa".into(),
+            filename: Some(slug.to_string()),
+            kind: Some("closed_repository".into()),
+            visibility: "internal".into(),
+            slug: Some(slug.into()),
+            inserted_at: "2026-01-01T00:00:00Z".into(),
+            source: None,
+            signing: None,
+            notarization: Vec::new(),
+            folder: None,
+        }
+    }
+
+    #[test]
+    fn a_rearchive_keeps_the_newest_closed_repository_slug() {
+        let current_id = uuid::Uuid::from_u128(2);
+        let letter = remote::LiveDocumentSummary {
+            kind: Some("letter".into()),
+            ..closed_repository(9, "letter.pdf", HEAD)
+        };
+        let rows = [
+            letter,
+            closed_repository(1, "closed_repository.zip", HEAD),
+            closed_repository(2, "closed_repository.zip", OTHER),
+        ];
+        let chosen = newest_closed_repository(&rows).unwrap();
+        assert_eq!(chosen.id, current_id);
+        assert_eq!(chosen.slug.as_deref(), Some("closed_repository.zip"));
+        let filed = filed_archive_from(chosen).unwrap();
+        assert_eq!(filed.commit, OTHER);
+        assert_eq!(filed.slug, "closed_repository.zip");
     }
 }

@@ -7,10 +7,11 @@ description: >-
 The [Asset](asset.md) kind `rules::kind::Kind::ClosedRepository` (`kind: closed_repository`) names: a zip of a closed
 [Project](project.md)'s repository working tree at its final commit, with no git history, filed on the matter once the
 repository is redundant. The [Offboarding](../../templates/notations/neon_law/offboarding__letter.md) close uses its
-signed closing letter. `navigator project close <code>` checks that the local commit equals `main` on each recorded
-forge, closes the Project, files the ZIP for that commit, and verifies that each repository is archived. The readback
-reports the commit on each configured forge. A mismatch holds the close and reports the different commits. Asset-lane
-only: `Kind::valid_for(Lane::Template)` refuses it, so no template ever declares this kind.
+signed closing letter. `navigator project close <code>` fetches `origin/main` and archives that commit when it
+equals the local `HEAD` and `main` on each recorded forge, then closes the Project, files the ZIP, and verifies that
+each repository is archived. A mismatch names both commits and holds the close. Re-archiving a closed Project files a
+new revision of the existing `closed_repository` asset. The readback reports the commit on each configured forge.
+Asset-lane only: `Kind::valid_for(Lane::Template)` refuses it, so no template ever declares this kind.
 
 Use `project close --dry-run` to verify the repositories and main commits without filing or archiving. Use
 `--no-archive` to close and file while leaving the forges writable. For an already closed Project, run `navigator

@@ -709,15 +709,22 @@ fn ensure_archive_ready(root: &Path) -> Result<()> {
     if !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
         return Err(anyhow!("refusing to archive a dirty Project repository"));
     }
+    published_main(root)?;
+    Ok(())
+}
+
+/// The commit `origin/main` publishes. A checkout whose `HEAD` is any other
+/// commit is refused, and the error names both commits.
+pub(crate) fn published_main(root: &Path) -> Result<String> {
     git(root, &["fetch", "origin", "main"]).context("fetch origin/main before archiving")?;
-    let head = git_text(root, &["rev-parse", "HEAD"])?;
-    let main = git_text(root, &["rev-parse", "origin/main"])?;
-    if head != main {
+    let head = git_text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let main = git_text(root, &["rev-parse", "--verify", "origin/main^{commit}"])?;
+    if !head.eq_ignore_ascii_case(&main) {
         return Err(anyhow!(
-            "refusing to archive: HEAD does not equal origin/main"
+            "refusing to archive: HEAD {head} differs from origin/main {main}"
         ));
     }
-    Ok(())
+    Ok(main)
 }
 
 pub fn git_text(root: &Path, args: &[&str]) -> Result<String> {
@@ -791,9 +798,9 @@ pub fn github_owner_name(remote: &str) -> Result<(String, String)> {
 mod tests {
     use super::{
         checkout_draft, ensure_archive_ready, github_owner_name, github_token, has_signed_pointer,
-        project_coordinates, require_template_matches_main, run_offboard, run_open, scaffold_draft,
-        template_code, template_path, template_relative, write_template_stub, OFFBOARDING,
-        ONBOARDING,
+        project_coordinates, published_main, require_template_matches_main, run_offboard, run_open,
+        scaffold_draft, template_code, template_path, template_relative, write_template_stub,
+        OFFBOARDING, ONBOARDING,
     };
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode};
@@ -1194,10 +1201,16 @@ mod tests {
         std::fs::write(root.path().join("new.txt"), "ahead of main").unwrap();
         git_ok(root.path(), &["add", "new.txt"]);
         git_ok(root.path(), &["commit", "--quiet", "-m", "Local change"]);
+        let head = super::git_text(root.path(), &["rev-parse", "HEAD"]).unwrap();
+        let main = super::git_text(root.path(), &["rev-parse", "origin/main"]).unwrap();
         let ahead = ensure_archive_ready(root.path()).unwrap_err();
-        assert!(ahead
-            .to_string()
-            .contains("HEAD does not equal origin/main"));
+        let message = ahead.to_string();
+        assert!(
+            message.contains(&head) && message.contains(&main) && message.contains("origin/main"),
+            "{message}"
+        );
+        assert_ne!(head, main);
+        assert!(published_main(root.path()).is_err());
     }
 
     fn legacy_letter() -> String {
