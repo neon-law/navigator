@@ -20,8 +20,8 @@
 //!
 //! **Where the money lands.** The matter's state IOLTA, else the Firm's
 //! Nevada IOLTA where that is permitted (`store::firm_secrets::stripe_trust_route`).
-//! A missing trust route never selects Operating. The matter's responsible
-//! lawyer may approve Operating for one invoice of earned work with a
+//! A missing trust route never selects Operating. Any firm lawyer on the
+//! matter may approve Operating for one invoice of earned work with a
 //! reason; the approval is the audit record and the batch is pinned to it.
 //!
 //! Route admission is lawyer tier (the `LawyerSession` extractor plus an
@@ -296,12 +296,14 @@ pub(crate) struct GenerateInput {
     #[serde(default)]
     pub through: Option<NaiveDate>,
     /// Collect this invoice into the Firm's Operating account, for this
-    /// reason. Only the matter's responsible lawyer may, and only for
-    /// earned work.
+    /// reason. Any firm lawyer on the matter may, and only for earned work.
     #[serde(default)]
     pub operating_reason: Option<String>,
     #[serde(default)]
     pub advance: Option<AdvanceDeposit>,
+    /// Unbilled expenses the lawyer leaves off this invoice; they stay unbilled for the next one.
+    #[serde(default)]
+    pub hold_costs: Vec<Uuid>,
 }
 
 /// The reviewed destination: the digest the lawyer saw, bound to the trust
@@ -341,8 +343,8 @@ pub(crate) async fn stripe_client<'a>(
 
 /// Generate the matter's invoice as one Stripe draft. `now` is the
 /// reservation timestamp and cost-date cutoff; the caller's authorization
-/// seam governs who may call, and `responsible` says whether the caller is
-/// the matter's responsible lawyer.
+/// seam admits only firm lawyers on the matter, and any of them may approve
+/// Operating (the approval records who).
 ///
 /// # Errors
 ///
@@ -357,7 +359,7 @@ pub(crate) async fn generate_invoice(
     pg: &store::postgres::PostgresDb,
     kms: &dyn cloud::RuntimeKms,
     project_id: Uuid,
-    (actor_id, responsible): (Uuid, bool),
+    actor_id: Uuid,
     now: DateTime<Utc>,
     input: &GenerateInput,
 ) -> Result<InvoiceReceipt, InvoiceGenerationError> {
@@ -433,6 +435,7 @@ pub(crate) async fn generate_invoice(
         entries.retain(|entry| entry.performed_on <= through);
         unbilled_costs.retain(|cost| cost.occurred_on <= through);
     }
+    unbilled_costs.retain(|cost| !input.hold_costs.contains(&cost.id));
     let fee_billed = agreed_fee_cents.is_some() && flat_fee_cents.is_none();
     if flat_fee_cents.is_none() && entries.is_empty() && unbilled_costs.is_empty() {
         return Err(InvoiceGenerationError::NothingToInvoice);
@@ -465,21 +468,30 @@ pub(crate) async fn generate_invoice(
     {
         return Err(InvoiceGenerationError::PreviewChanged);
     }
-    // A flat fee may be an advance for work not yet done; unearned money
-    // collects into trust, never Operating.
-    let operating =
-        input
-            .operating_reason
-            .as_deref()
-            .map(|reason| invoice_destinations::OperatingRequest {
-                reason: reason.to_owned(),
-            });
-    let route = invoice_destinations::choose(
-        route,
-        operating.as_ref(),
-        responsible,
-        flat_fee_cents.is_some(),
-    )?;
+    // An invoice of earned work (time already worked, expenses the firm already paid) collects into the Firm's
+    // Operating account: earned fees never sit in trust (Waleed, 2026-12-07). The approval is recorded under the
+    // lawyer creating the draft. A flat fee may be an advance for work not yet done; unearned money collects into
+    // trust, never Operating.
+    let operating = flat_fee_cents
+        .is_none()
+        .then(|| invoice_destinations::OperatingRequest {
+            reason: input
+                .operating_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .unwrap_or(invoice_destinations::EARNED_WORK)
+                .to_owned(),
+        })
+        .or_else(|| {
+            input
+                .operating_reason
+                .as_deref()
+                .map(|reason| invoice_destinations::OperatingRequest {
+                    reason: reason.to_owned(),
+                })
+        });
+    let route = invoice_destinations::choose(route, operating.as_ref(), flat_fee_cents.is_some())?;
     let kind = route.as_ref().map_or(
         store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
         store::firm_secrets::TrustRoute::credential_kind,
@@ -865,7 +877,8 @@ pub(crate) async fn generate(
     input: Option<Json<GenerateInput>>,
 ) -> Result<Response, ApiError> {
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
-    let viewer = store::access::matter_viewer(
+    // Any firm lawyer on the matter drafts its invoice.
+    let _firm_side = store::access::matter_viewer(
         &state.application_store,
         session.person_id,
         session.role,
@@ -885,7 +898,7 @@ pub(crate) async fn generate(
         &pg,
         kms.as_ref(),
         project_id,
-        (actor_id, viewer == store::access::MatterViewer::LawyerDri),
+        actor_id,
         Utc::now(),
         &input,
     )

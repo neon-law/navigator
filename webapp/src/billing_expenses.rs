@@ -15,7 +15,7 @@ pub const PATH: &str = "/app/portal/expenses";
 
 /// The categories a hand-entered expense may take, as `model::documents::ExpenseCategory` stores them. Model usage
 /// is posted by the matter workspace itself, so it is not offered here.
-pub const CATEGORIES: [(&str, &str); 11] = [
+pub const CATEGORIES: [(&str, &str); 12] = [
     ("court_filing_fee", "Court filing fee"),
     ("e_filing_service_fee", "E-filing service fee"),
     (
@@ -29,6 +29,7 @@ pub const CATEGORIES: [(&str, &str); 11] = [
     ("travel", "Travel"),
     ("mileage", "Mileage"),
     ("expert_fees", "Expert fees"),
+    ("records_retrieval", "Records retrieval"),
     ("other", "Other expense"),
 ];
 
@@ -45,6 +46,9 @@ pub struct FiledReceipt {
     pub amount: String,
     pub payee: String,
     pub category: String,
+    /// What the charge was for, as read off the receipt.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// The date a firm file name opens with: `2026.11.20_regal-invoice.pdf` → 2026-11-20.
@@ -94,6 +98,7 @@ pub fn drawer(form: &ExpenseForm) -> Element {
     let amount = receipt.map(|r| r.amount.clone()).unwrap_or_default();
     let payee = receipt.map(|r| r.payee.clone()).unwrap_or_default();
     let category = receipt.map(|r| r.category.clone()).unwrap_or_default();
+    let description = receipt.map(|r| r.description.clone()).unwrap_or_default();
     rsx! {
         div { class: "drawer", id: "expense-new", role: "dialog", "aria-modal": "true", "aria-label": "{title}", hidden: true,
             "data-open": if receipt.is_some() { "true" },
@@ -132,7 +137,7 @@ pub fn drawer(form: &ExpenseForm) -> Element {
                     }
                 }
                 div { label { class: "lbl", r#for: "x-desc", "Description" }
-                    textarea { class: "field", id: "x-desc", name: "description", placeholder: "What the charge was for. This is what the client sees on the invoice.", maxlength: 2000, required: true }
+                    textarea { class: "field", id: "x-desc", name: "description", placeholder: "What the charge was for. This is what the client sees on the invoice.", maxlength: 2000, required: true, "{description}" }
                 }
                 if let Some(r) = receipt {
                     div { span { class: "lbl", "Receipt" }
@@ -169,15 +174,61 @@ pub fn pending_receipts(code: &str, pending: &[FiledReceipt]) -> Element {
             }
             ul { class: "plain-list",
                 for r in pending {
-                    li {
-                        span { "{r.name}" }
-                        " "
-                        a { class: "btn sm", href: "/app/projects/{code}/finances?receipt={r.id}", "Record expense" }
+                    li { class: "pending-receipt",
+                        div {
+                            {receipt_summary(r)}
+                            if !r.description.is_empty() { div { class: "small", "{r.description}" } }
+                            div { class: "muted small", "{r.name}" }
+                        }
+                        a { class: "btn sm", href: "/app/projects/{code}/billing?receipt={r.id}", "Record expense" }
                     }
                 }
             }
         }
     }
+}
+
+/// A receipt's line at a glance: amount, kind of cost, payee and date, as read off it. A receipt nobody has read yet
+/// says so, so the row never passes for a described one.
+fn receipt_summary(r: &FiledReceipt) -> Element {
+    let label = CATEGORIES
+        .iter()
+        .find(|(value, _)| *value == r.category)
+        .map(|(_, label)| *label);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(label) = label {
+        parts.push(label.to_string());
+    }
+    if !r.payee.is_empty() {
+        parts.push(r.payee.clone());
+    }
+    if let Some(day) = r.day {
+        parts.push(day.format("%b %-d, %Y").to_string());
+    }
+    let rest = parts.join(" · ");
+    rsx! {
+        div {
+            if r.amount.is_empty() {
+                span { class: "muted", "Details not read yet" }
+            } else {
+                b { class: "num", "{dollars(&r.amount)}" }
+            }
+            if !rest.is_empty() { " · {rest}" }
+        }
+    }
+}
+
+/// "1875.00" → "$1,875.00".
+fn dollars(amount: &str) -> String {
+    let (whole, cents) = amount.split_once('.').unwrap_or((amount, "00"));
+    let mut grouped = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("${grouped}.{cents}")
 }
 
 #[cfg(test)]
@@ -213,6 +264,7 @@ mod tests {
             amount: "1875.00".into(),
             payee: "Regal Court Reporting".into(),
             category: "deposition_and_court_reporter".into(),
+            description: "Deposition deposit".into(),
         });
         let html = dioxus_ssr::render_element(drawer(&form));
         assert!(html.contains("Record expense"));
@@ -224,6 +276,39 @@ mod tests {
         assert!(html.contains("Regal Court Reporting"));
         let csrf = html.find("name=\"_csrf\"").unwrap();
         assert!(csrf < html.find("name=\"receipt_document\"").unwrap());
+    }
+
+    #[test]
+    fn an_unrecorded_receipt_reads_at_a_glance() {
+        let read = FiledReceipt {
+            id: uuid::Uuid::from_u128(7),
+            name: "2026.11.01_regal-court-reporting-deposit-receipt.pdf".into(),
+            day: file_name_day("2026.11.01_regal.pdf"),
+            amount: "1875.00".into(),
+            payee: "Regal Court Reporting".into(),
+            category: "deposition_and_court_reporter".into(),
+            description: "Deposition deposit".into(),
+        };
+        let unread = FiledReceipt {
+            id: uuid::Uuid::from_u128(8),
+            name: "2026.11.02_copies.pdf".into(),
+            ..FiledReceipt::default()
+        };
+        let html = dioxus_ssr::render_element(pending_receipts("m", &[read, unread]));
+        for shown in [
+            "$1,875.00",
+            "Deposition and court reporter",
+            "Regal Court Reporting",
+            "Nov 1, 2026",
+            "Deposition deposit",
+            "2026.11.01_regal-court-reporting-deposit-receipt.pdf",
+            "Details not read yet",
+            "2026.11.02_copies.pdf",
+        ] {
+            assert!(html.contains(shown), "{shown}: {html}");
+        }
+        assert_eq!(dollars("5.00"), "$5.00");
+        assert_eq!(dollars("123456.70"), "$123,456.70");
     }
 
     #[test]

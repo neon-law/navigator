@@ -540,7 +540,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                         div { class: "entries",
                                             for row in &view.pending {
                                                 if row.source == "jujutsu" {
-                                                    a { class: "erow compact", href: "/app/projects/{row.code}/finances",
+                                                    a { class: "erow compact", href: "/app/projects/{row.code}/billing",
                                                         span { class: "avatar sm", "{initials}" }
                                                         div { class: "what", div { class: "m", "{row.matter}" } div { class: "d", "Jujutsu change · review on the matter" }
                                                             div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{row.day}", "{day_label(view.day, row.day)}" } } }
@@ -572,7 +572,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                 div { class: "entries",
                                     if view.recent.is_empty() { div { class: "empty", b { "No entries yet" } "Add your first one above." } }
                                     for item in &view.recent {
-                                        a { class: "erow compact", href: "/app/projects/{item.matter_code}/finances",
+                                        a { class: "erow compact", href: "/app/projects/{item.matter_code}/billing",
                                             span { class: "avatar sm", "{initials}" }
                                             div { class: "what", div { class: "m", "{item.matter_name}" } div { class: "d", "{item.description}" }
                                                 div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{item.day}", "{day_label(view.day, item.day)}" } if item.locked { " · locked" } }
@@ -587,7 +587,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                 div { class: "card-body",
                                     if top.is_empty() { div { class: "muted", "No time this period yet." } }
                                     for m in top {
-                                        a { href: "/app/projects/{m.code}/finances", style: "display:block;padding:8px 0",
+                                        a { href: "/app/projects/{m.code}/billing", style: "display:block;padding:8px 0",
                                             div { style: "display:flex;justify-content:space-between;gap:10px",
                                                 span { style: "font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis", "{m.name}" }
                                                 b { class: "num", "{hours(m.minutes)} h" }
@@ -651,13 +651,13 @@ mod tests {
             own_cycles: 0,
         };
         let lawyer = dioxus_ssr::render_element(dashboard_body(&view));
-        assert!(lawyer.contains("/app/projects/example/finances"));
+        assert!(lawyer.contains("/app/projects/example/billing"));
         assert!(lawyer.contains("0.3 h"), "{lawyer}");
         assert!(lawyer.contains("Save entry") && lawyer.contains("Quick entry"));
         view.clerk = true;
         let clerk = dioxus_ssr::render_element(dashboard_body(&view));
         assert!(clerk.contains("assigned matters"));
-        assert!(!clerk.contains("/app/projects/example/finances"));
+        assert!(!clerk.contains("/app/projects/example/billing"));
         assert!(!clerk.contains("Save entry"));
     }
 

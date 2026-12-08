@@ -398,6 +398,32 @@ pub struct PreviewLine {
     pub description: String,
     /// The line's priced amount, server-formatted from integer cents.
     pub amount: String,
+    /// The expense this line bills, which the lawyer may leave off this invoice (or put back); none for time.
+    #[serde(default)]
+    pub expense: Option<uuid::Uuid>,
+}
+
+/// The expenses a lawyer left off this invoice, as the preview's `hold` carries them: comma-separated ids.
+#[must_use]
+pub fn held_expenses(hold: Option<&str>) -> Vec<uuid::Uuid> {
+    hold.unwrap_or_default()
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok())
+        .collect()
+}
+
+/// The preview's address with `hold` as given, keeping the work-through date.
+fn preview_href(code: &str, through: Option<chrono::NaiveDate>, hold: &[uuid::Uuid]) -> String {
+    use std::fmt::Write as _;
+    let mut href = format!("/app/projects/{code}/billing?confirm=1");
+    if let Some(through) = through {
+        let _ = write!(href, "&through={through}");
+    }
+    if !hold.is_empty() {
+        let ids: Vec<String> = hold.iter().map(ToString::to_string).collect();
+        let _ = write!(href, "&hold={}", ids.join(","));
+    }
+    href
 }
 
 /// A governed state trust account available for a separately reviewed advance.
@@ -412,6 +438,7 @@ pub struct AdvanceDepositView {
 /// the very composition the command runs — the same lines, in the same
 /// order, priced by the same snapshot rules.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent states of one preview, each rendered on its own.
 pub struct GenerateInvoiceView {
     pub through: Option<chrono::NaiveDate>,
     /// `true` when raising would compose at least one line — the action is
@@ -445,6 +472,16 @@ pub struct GenerateInvoiceView {
     pub trust_state: Option<String>,
     #[serde(default)]
     pub advance: Option<AdvanceDepositView>,
+    /// The expenses left off this invoice, shown so each can be put back.
+    #[serde(default)]
+    pub held: Vec<PreviewLine>,
+    /// Sent invoices still open on the matter: work on one of them must not be billed again.
+    #[serde(default)]
+    pub open_invoices: Vec<String>,
+    /// The invoice bills earned work (time and reimbursed expenses), so it collects into the Firm's Operating
+    /// account; a flat fee follows the trust rules.
+    #[serde(default)]
+    pub earned: bool,
 }
 
 /// The human word and chip tone for an entry's billing status. `Reserved`
@@ -486,6 +523,11 @@ fn expense_billing_label(billing_status: &str) -> &'static str {
         "resolved" => "Resolved",
         _ => "Unbilled",
     }
+}
+
+/// Whether a lawyer may delete the expense: anything not drawn into an invoice (Waleed, 2026-12-07).
+fn expense_deletable(billing_status: &str) -> bool {
+    matches!(billing_status, "unbilled" | "resolved")
 }
 
 fn expense_billing_tone(billing_status: &str) -> BadgeTone {
@@ -568,7 +610,7 @@ pub(crate) fn RunningTimer() -> Element {
     };
     rsx! {
         document::Script { src: "/public/js/timer-widget.js", defer: true }
-        a { class: "nav-link", href: "/app/projects/{timer.code}/finances",
+        a { class: "nav-link", href: "/app/projects/{timer.code}/billing",
             "Running timer " span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
         }
     }
@@ -679,7 +721,7 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
                         input { class: "nav-timer-note field", name: "description", required: true, placeholder: "What you worked on", "aria-label": "Description" }
                         label { class: "nav-timer-billable", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", checked: true } " Billable" }
                         button { class: "nav-timer-go btn primary", r#type: "submit", "Stop and save" }
-                        a { class: "mi", href: "/app/projects/{timer.code}/finances", "Open the matter’s Billing tab" }
+                        a { class: "mi", href: "/app/projects/{timer.code}/billing", "Open the matter’s Billing tab" }
                     }
                 }
             };
@@ -773,7 +815,7 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
                 {
                     a {
                         class: "nav-link",
-                        href: "/app/projects/{other_code}/finances",
+                        href: "/app/projects/{other_code}/billing",
                         "{other_name}"
                     }
                 } else {
@@ -1339,7 +1381,13 @@ pub fn BillingTab(
                                                 form { method: "post", action: "/app/projects/{code}/invoices/send",
                                                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                                                     input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
-                                                    button { class: "nav-btn nav-btn--primary", "Send reviewed draft" }
+                                                    button { class: "nav-btn nav-btn--primary", "data-busy-label": "Sending…", "Send reviewed draft" }
+                                                }
+                                                form { method: "post", action: "/app/projects/{code}/invoices/delete-draft",
+                                                    "data-confirm": "Delete this draft in Stripe? It was never sent. Its time and expenses go back to unbilled.",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
+                                                    button { class: "nav-btn", "data-busy-label": "Deleting…", "Delete draft" }
                                                 }
                                             }
                                             if row.stripe_account_bound {
@@ -1398,6 +1446,7 @@ pub fn BillingTab(
                                     th { scope: "col", "Billing" }
                                     if link_costs { th { scope: "col", "Invoice" } }
                                     th { scope: "col", "Receipt" }
+                                    th { scope: "col", span { class: "nav-visually-hidden", "Delete" } }
                                 }
                             }
                             tbody {
@@ -1443,6 +1492,16 @@ pub fn BillingTab(
                                                     aria_label: "View receipt for {row.description}", "View receipt" }
                                             } else {
                                                 "Receipt missing"
+                                            }
+                                        }
+                                        td {
+                                            if let Some(id) = row.id.filter(|_| expense_deletable(&row.billing_status)) {
+                                                form { method: "post", action: "/app/projects/{code}/costs/{id}/delete",
+                                                    "data-confirm": "Delete this expense? It leaves every list and total, and its receipt can be recorded again.",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    button { class: "nav-link", r#type: "submit",
+                                                        aria_label: "Delete expense {row.description}", "Delete" }
+                                                }
                                             }
                                         }
                                     }
@@ -1533,10 +1592,19 @@ fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) ->
 fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Element {
     rsx! {
         p { class: "nav-muted",
-            {match generate.stripe_iolta {
-                Some(true) => "This creates an unsent Stripe draft collected into the trust account below. Before sending it, verify the payment belongs there.",
-                _ => "No trust account receives this matter's payments. Link the state's IOLTA, or, as the responsible lawyer, approve the Firm's Operating account for this invoice of earned work with a reason.",
+            {match (generate.earned, generate.stripe_iolta) {
+                (true, _) => "This creates an unsent Stripe draft collected into the Firm's Operating account: it bills earned work, so the payment belongs to the firm.",
+                (false, Some(true)) => "This creates an unsent Stripe draft collected into the trust account below. Before sending it, verify the payment belongs there.",
+                _ => "No trust account receives this matter's payments. A flat fee that is not yet earned collects into trust: link the state's IOLTA, or, if the fee agreement makes it earned, approve the Firm's Operating account with a reason.",
             }}
+        }
+        if !generate.open_invoices.is_empty() {
+            div { class: "nav-alert", role: "note",
+                p { strong { "A sent invoice is still open on this matter." }
+                    " Check that nothing below is already on it, or it will be billed twice. Leave such expenses off, or void the open invoice and bill everything here."
+                }
+                ul { for invoice in generate.open_invoices.iter() { li { "{invoice}" } } }
+            }
         }
         if let Some(state)=&generate.trust_state { p { strong { "Trust destination: {state}" } } }
         div { class: "nav-table-wrap",
@@ -1550,13 +1618,30 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
                 tbody {
                     for line in generate.lines.iter() {
                         tr {
-                            td { "{line.description}" }
+                            td { "{line.description}"
+                                if let Some(id) = line.expense {
+                                    " "
+                                    a { class: "nav-link", href: "{preview_href(code, generate.through, &held_ids(generate, Some(id), None))}", "Leave off" }
+                                }
+                            }
                             td { "{line.amount}" }
                         }
                     }
                     tr { class: "matter-billing-generate-total",
                         td { "Total" }
                         td { "{generate.total}" }
+                    }
+                }
+            }
+        }
+        if !generate.held.is_empty() {
+            p { class: "nav-muted", "Left off this invoice; they stay unbilled for the next one:" }
+            ul {
+                for line in generate.held.iter() {
+                    li { "{line.description} · {line.amount} "
+                        if let Some(id) = line.expense {
+                            a { class: "nav-link", href: "{preview_href(code, generate.through, &held_ids(generate, None, Some(id)))}", "Put back" }
+                        }
                     }
                 }
             }
@@ -1574,7 +1659,10 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
             if let Some(through) = generate.through {
                 input { r#type: "hidden", name: "through", value: "{through}" }
             }
-            if !generate.flat_fee {
+            if !generate.held.is_empty() {
+                input { r#type: "hidden", name: "hold", value: "{held_ids(generate, None, None).iter().map(ToString::to_string).collect::<Vec<_>>().join(\",\")}" }
+            }
+            if generate.flat_fee && generate.stripe_iolta != Some(true) {
                 label { class: "matter-billing-operating",
                     "Collect into Operating instead (earned work only) — reason"
                     textarea {
@@ -1592,8 +1680,23 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
                 "Create Stripe draft"
             }
         }
-        a { class: "nav-link", href: "/app/projects/{code}/finances", "Not now" }
+        a { class: "nav-link", href: "/app/projects/{code}/billing", "Not now" }
     }
+}
+
+/// The expenses held off the invoice, with one more left off or one put back.
+fn held_ids(
+    generate: &GenerateInvoiceView,
+    leave_off: Option<uuid::Uuid>,
+    put_back: Option<uuid::Uuid>,
+) -> Vec<uuid::Uuid> {
+    generate
+        .held
+        .iter()
+        .filter_map(|line| line.expense)
+        .filter(|id| Some(*id) != put_back)
+        .chain(leave_off)
+        .collect()
 }
 
 fn unbilled_expense_summary(expenses: &[ExpenseRow]) -> Element {
@@ -1609,6 +1712,11 @@ fn unbilled_expense_summary(expenses: &[ExpenseRow]) -> Element {
     if groups.is_empty() {
         return rsx! {};
     }
+    // One overall figure per currency, so the lawyer sees what the next invoice would carry at a glance.
+    let mut totals = std::collections::BTreeMap::new();
+    for ((_, currency), total) in &groups {
+        *totals.entry(*currency).or_insert(0i128) += total;
+    }
     rsx! {
         h4 { "Confirmed, unbilled expenses" }
         dl {
@@ -1616,7 +1724,12 @@ fn unbilled_expense_summary(expenses: &[ExpenseRow]) -> Element {
                 dt { "{category}" }
                 dd { {crate::firm_expenses::format_expense(total, currency)} }
             }
+            for (currency, total) in totals {
+                dt { class: "matter-billing-unbilled-total", b { "Unbilled total" } }
+                dd { class: "matter-billing-unbilled-total", b { {crate::firm_expenses::format_expense(total, currency)} } }
+            }
         }
+        p { class: "nav-muted", "Unbilled only: resolved and invoiced expenses are not counted." }
     }
 }
 
@@ -1924,6 +2037,7 @@ pub(crate) async fn read_generate(
     pg: &store::postgres::PostgresDb,
     project: &store::projects::Project,
     through: Option<chrono::NaiveDate>,
+    hold: &[uuid::Uuid],
 ) -> Result<GenerateInvoiceView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use store::firm_secrets;
@@ -1991,6 +2105,7 @@ pub(crate) async fn read_generate(
                             .and_then(serde_json::Value::as_i64)
                             .unwrap_or(0),
                     ),
+                    expense: None,
                 });
             }
         }
@@ -2008,6 +2123,7 @@ pub(crate) async fn read_generate(
             stripe_iolta,
             trust_state: batch.trust_state,
             advance: None,
+            ..GenerateInvoiceView::default()
         });
     }
 
@@ -2067,6 +2183,17 @@ pub(crate) async fn read_generate(
         entries.retain(|entry| entry.performed_on <= through);
         unbilled_costs.retain(|cost| cost.occurred_on <= through);
     }
+    // The lawyer chooses which expenses go on this invoice (Waleed, 2026-12-07); the rest wait for the next one.
+    let left_off: Vec<PreviewLine> = unbilled_costs
+        .iter()
+        .filter(|cost| hold.contains(&cost.id))
+        .map(|cost| PreviewLine {
+            description: format!("{} — {}", cost.description, cost.payee),
+            amount: crate::portal_project_detail::format_usd(cost.amount_cents),
+            expense: Some(cost.id),
+        })
+        .collect();
+    unbilled_costs.retain(|cost| !hold.contains(&cost.id));
     let fee_billed = agreed_fee_cents.is_some() && flat_fee_cents.is_none();
 
     // Mirror the command's rule refusals as a not-ready action with the
@@ -2116,6 +2243,25 @@ pub(crate) async fn read_generate(
             });
         }
     }
+    // Earned work collects into Operating (as the command decides); check that account's credential.
+    let earned = flat_fee_cents.is_none();
+    if earned
+        && kind != firm_secrets::IntegrationSecretKind::StripeOperatingAppKey
+        && !firm_secrets::stripe_credential_configured(
+            application_store,
+            firm,
+            firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+        )
+        .await
+        .map_err(server_error)?
+    {
+        return Ok(GenerateInvoiceView {
+            note: Some(
+                "Configure the Firm's Operating Stripe credential before creating a draft.".into(),
+            ),
+            ..Default::default()
+        });
+    }
     let digest = store::billing_batches::invoice_destination_digest(
         store::billing_batches::preview_digest(&entries, &unbilled_costs, flat_fee_cents),
         Some(route.is_some()),
@@ -2131,6 +2277,7 @@ pub(crate) async fn read_generate(
         lines.push(PreviewLine {
             description: "Flat fee — legal services per the fee agreement".to_string(),
             amount: crate::portal_project_detail::format_usd(fee_cents),
+            expense: None,
         });
         total_cents += fee_cents;
     } else {
@@ -2140,6 +2287,7 @@ pub(crate) async fn read_generate(
             lines.push(PreviewLine {
                 description: format!("{} — {}", entry.description, entry.performed_on),
                 amount: crate::portal_project_detail::format_usd(cents),
+                expense: None,
             });
             total_cents += cents;
         }
@@ -2148,9 +2296,30 @@ pub(crate) async fn read_generate(
         lines.push(PreviewLine {
             description: format!("{} — {}", cost.description, cost.payee),
             amount: crate::portal_project_detail::format_usd(cost.amount_cents),
+            expense: Some(cost.id),
         });
         total_cents += cost.amount_cents;
     }
+    // A sent invoice still open may already carry some of this work (Waleed, 2026-12-07: seven Taheri expenses were
+    // on a sent invoice but not linked to it, so the preview would have billed them twice).
+    let open_invoices = store::matter_invoices::for_projects(application_store, &[project_id])
+        .await
+        .map_err(server_error)?
+        .into_iter()
+        .filter(|invoice| invoice.status == store::matter_invoices::Status::Sent)
+        .map(|invoice| {
+            format!(
+                "{} ({}, {} due)",
+                invoice.reference,
+                crate::portal_project_detail::format_usd(invoice.reported_total_cents()),
+                crate::portal_project_detail::format_usd(
+                    invoice
+                        .amount_cents
+                        .saturating_sub(invoice.amount_paid_cents)
+                ),
+            )
+        })
+        .collect();
 
     Ok(GenerateInvoiceView {
         ready: !lines.is_empty() && total_cents != 0,
@@ -2161,9 +2330,12 @@ pub(crate) async fn read_generate(
         flat_fee: flat_fee_cents.is_some(),
         note: None,
         digest,
-        stripe_iolta,
-        trust_state: route.map(|route| route.state),
+        stripe_iolta: if earned { Some(false) } else { stripe_iolta },
+        trust_state: route.filter(|_| !earned).map(|route| route.state),
         advance,
+        held: left_off,
+        open_invoices,
+        earned,
     })
 }
 
@@ -2191,6 +2363,9 @@ mod tests {
         assert!(html.contains("Court filing fee"));
         assert!(html.contains("$13.50"));
         assert!(!html.contains("$63.50"));
+        // The overall figure counts only what is unbilled, and says so.
+        assert!(html.contains("Unbilled total"));
+        assert!(html.contains("resolved and invoiced expenses are not counted"));
     }
 
     #[test]
@@ -2329,8 +2504,8 @@ mod tests {
             }
         });
         assert!(
-            html.contains("/app/projects/other/finances"),
-            "missing [/app/projects/other/finances]"
+            html.contains("/app/projects/other/billing"),
+            "missing [/app/projects/other/billing]"
         );
         assert!(
             !html.contains("/app/projects/acme/timer/stop"),
@@ -2599,7 +2774,7 @@ mod tests {
                 rate_cents: None,
                 priceable: false,
             }],
-            return_to: "/app/projects/acme/finances".into(),
+            return_to: "/app/projects/acme/billing".into(),
             receipt: None,
             pending: Vec::new(),
         };
@@ -2621,7 +2796,7 @@ mod tests {
             "{section}"
         );
         assert!(
-            section.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
+            section.contains(r#"name="return_to" value="/app/projects/acme/billing""#),
             "{section}"
         );
         assert!(
@@ -2643,7 +2818,7 @@ mod tests {
                 rate_cents: Some(25_000),
                 priceable: false,
             }],
-            return_to: "/app/projects/acme/finances".into(),
+            return_to: "/app/projects/acme/billing".into(),
         };
         let html = dioxus_ssr::render_element(rsx! {
             BillingTab {
@@ -2653,23 +2828,20 @@ mod tests {
                 today: "2026-11-04".to_owned(), entry: Some(entry),
             }
         });
-        assert!(html.contains("data-new-entry"), "{html}");
+        assert!(html.contains("data-new-entry"), "missing [data-new-entry]");
         assert!(
             html.contains(r#"id="f-hours""#) && html.contains("Tenths of an hour"),
-            "{html}"
+            "missing the hours field"
         );
         assert!(
             html.contains(r#"<option value="acme" data-rate="25000" selected"#),
-            "the matter is chosen: {html}"
+            "the matter is chosen"
         );
         assert!(
-            html.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
-            "{html}"
+            html.contains(r#"name="return_to" value="/app/projects/acme/billing""#),
+            "missing the return_to field"
         );
-        assert!(
-            !html.contains(r#"name="minutes""#),
-            "no minutes field: {html}"
-        );
+        assert!(!html.contains(r#"name="minutes""#), "no minutes field");
     }
 
     #[test]
@@ -3024,10 +3196,12 @@ mod tests {
                     PreviewLine {
                         description: "Drafted the motion to compel — 2026-11-03".to_string(),
                         amount: "$375.00".to_string(),
+                        expense: None,
                     },
                     PreviewLine {
                         description: "Filing fee — Hamilton County".to_string(),
                         amount: "$120.00".to_string(),
+                        expense: None,
                     },
                 ],
                 total: "$495.00".to_string(),
@@ -3037,9 +3211,17 @@ mod tests {
                 stripe_iolta: None,
                 trust_state: None,
                 advance: None,
+                held: Vec::new(),
+                open_invoices: vec!["WE7DEXVW-0001 ($850.85, $850.85 due)".to_string()],
+                earned: true,
             },
             true,
         );
+        assert!(
+            html.contains("A sent invoice is still open"),
+            "missing the open-invoice warning"
+        );
+        assert!(html.contains("WE7DEXVW-0001 ($850.85, $850.85 due)"));
         assert!(
             html.contains("Drafted the motion to compel — 2026-11-03"),
             "missing [Drafted the motion to compel — 2026-11-03]"
@@ -3066,14 +3248,16 @@ mod tests {
             html.contains("name=\"digest\" value=\"digest-of-the-reviewed-compose\""),
             "missing [name=\"digest\" value=\"digest-of-the-reviewed-compose\"]"
         );
-        assert!(html.contains(r#"href="/app/projects/acme/finances""#));
-        // No trust route: the draft needs an Operating approval with a reason.
+        assert!(html.contains(r#"href="/app/projects/acme/billing""#));
+        // Earned work collects into Operating with no reason to type.
         assert!(
-            html.contains("No trust account receives this matter"),
-            "{html}"
+            html.contains("Operating account: it bills earned work"),
+            "missing the Operating explanation"
         );
-        assert!(html.contains("name=\"operating_reason\""), "{html}");
-        assert!(html.contains("required"), "{html}");
+        assert!(
+            !html.contains("name=\"operating_reason\""),
+            "an Operating reason field is shown"
+        );
     }
 
     // ---- the server-side reads, against PostgreSQL ----

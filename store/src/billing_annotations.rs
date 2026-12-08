@@ -135,6 +135,37 @@ pub async fn review_with_claim(
     review_annotation(pg, project, actor, id, decision, note, claim_id, None).await
 }
 
+/// Enter staged time at once as the author's own billable Time Entry, worded as the change describes it (Nick and
+/// Waleed, 2026-12-07: time a lawyer commits is entered in one step, editable until invoiced). Time that cannot be
+/// entered as it stands, because there is no wording or no rate to price it at, stays pending for review: returns
+/// `false`.
+///
+/// # Errors
+/// A database failure, or a refusal other than missing information.
+pub async fn enter(
+    pg: &PostgresDb,
+    project: Uuid,
+    author: Uuid,
+    id: Uuid,
+    narrative: Option<&str>,
+) -> Result<bool, TimeEntryError> {
+    let Some(narrative) = narrative.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(false);
+    };
+    // A replay of time already entered or reviewed changes nothing.
+    if !is_pending(pg, project, id).await? {
+        return Ok(false);
+    }
+    match review(pg, project, author, id, Decision::Bill, narrative).await {
+        Ok(()) => Ok(true),
+        Err(TimeEntryError::Invalid(reason)) => {
+            tracing::info!(%project, %id, reason, "staged time left for review");
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether `id` names staged time still awaiting review on `project`.
 pub(crate) async fn is_pending(
     pg: &PostgresDb,

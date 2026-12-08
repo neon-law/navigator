@@ -230,7 +230,7 @@ async fn money(
         "SELECT project_id, SUM(amount_cents)::bigint AS costs, \
            COALESCE(SUM(amount_cents) FILTER (WHERE billing_status <> 'invoiced'), 0)::bigint AS unbilled \
          FROM project_costs \
-         WHERE project_id = ANY($1) AND occurred_on BETWEEN $2 AND $3 \
+         WHERE project_id = ANY($1) AND occurred_on BETWEEN $2 AND $3 AND billing_status <> 'deleted' \
          GROUP BY project_id",
     )
     .bind(projects)

@@ -54,18 +54,30 @@ pub(crate) async fn candidates(
     let end = occurred_on
         .checked_add_days(Days::new(WINDOW_DAYS))
         .ok_or(())?;
-    let mut matches: Vec<_> = client
+    let mut charges = client
         .search_receipt_charges(start, end, receipt.payee.trim())
         .await
-        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    let mut payee = Some(receipt.payee.as_str());
+    let named = |charges: &[Transaction], payee: Option<&str>| {
+        charges.iter().any(|transaction| {
+            match_charge(transaction, payee, receipt.amount_cents, occurred_on).is_some()
+        })
+    };
+    // The card statement may name the processor, not the payee (a court fee paid through "I3 Verticals"): with no
+    // charge under the payee's name, every card charge of the exact amount in the window is a candidate. The lawyer
+    // picks one, or none.
+    if !named(&charges, payee) {
+        charges = client
+            .search_receipt_charges(start, end, "")
+            .await
+            .map_err(|_| ())?;
+        payee = None;
+    }
+    let mut matches: Vec<_> = charges
         .into_iter()
         .filter_map(|transaction| {
-            let date = match_charge(
-                &transaction,
-                &receipt.payee,
-                receipt.amount_cents,
-                occurred_on,
-            )?;
+            let date = match_charge(&transaction, payee, receipt.amount_cents, occurred_on)?;
             Some(Candidate {
                 id: transaction.id,
                 occurred_on: date,
@@ -118,7 +130,7 @@ pub(crate) fn import_matches<'a>(
             }
             if match_charge(
                 transaction,
-                &cost.payee,
+                Some(&cost.payee),
                 cost.amount_cents,
                 cost.occurred_on,
             )
@@ -149,9 +161,11 @@ fn words(text: &str) -> String {
         .to_lowercase()
 }
 
+/// The charge's date when it is a pending or posted card debit of exactly `amount_cents` within the window of
+/// `occurred_on`, and, when `payee` is given, names the payee.
 pub(crate) fn match_charge(
     transaction: &Transaction,
-    payee: &str,
+    payee: Option<&str>,
     amount_cents: i64,
     occurred_on: NaiveDate,
 ) -> Option<NaiveDate> {
@@ -174,6 +188,9 @@ pub(crate) fn match_charge(
     if (date - occurred_on).num_days().unsigned_abs() > WINDOW_DAYS {
         return None;
     }
+    let Some(payee) = payee else {
+        return Some(date);
+    };
     let payee = words(payee);
     if payee.is_empty() {
         return None;
@@ -239,8 +256,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                match_charge(&transaction, "Example Mail", 1000, date).is_some(),
+                match_charge(&transaction, Some("Example Mail"), 1000, date).is_some(),
                 expected
+            );
+            // Without a payee to look for, the amount and date decide.
+            assert_eq!(
+                match_charge(&transaction, None, 1000, date).is_some(),
+                expected || merchant == "EXAMPLE MAILBOX"
             );
         }
     }

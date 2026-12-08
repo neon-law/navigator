@@ -174,9 +174,12 @@ impl Mercury {
                     ("start", start.to_string()),
                     ("end", end.to_string()),
                     ("limit", PAGE_SIZE.to_string()),
-                    ("search", payee.to_owned()),
                     ("order", "asc".to_owned()),
                 ]);
+            // A blank payee reads every charge in the window, for a payee the card statement names differently.
+            if !payee.trim().is_empty() {
+                request = request.query(&[("search", payee.to_owned())]);
+            }
             if let Some(after) = cursor {
                 request = request.query(&[("start_after", after)]);
             }

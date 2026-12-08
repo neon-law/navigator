@@ -21,6 +21,8 @@ pub enum InvoiceCmd {
     List,
     /// Finalize a reviewed draft and send it to the client.
     Send { id: Uuid },
+    /// Delete a Stripe draft that was never sent. Its time and expenses return to unbilled.
+    DeleteDraft { id: Uuid },
     /// Void a sent invoice.
     Void {
         id: Uuid,
@@ -144,10 +146,11 @@ pub struct DraftArgs {
     /// A retainer or deposit: unearned money, which always collects into trust.
     #[arg(long)]
     advance: bool,
-    /// Where the payment lands. Operating needs the responsible lawyer and --reason.
-    #[arg(long, value_enum, default_value_t = Account::Trust)]
-    account: Account,
-    /// Why this invoice collects into Operating; kept with the approval.
+    /// Where the payment lands. Unset, billed work collects into Operating (it is earned when invoiced) and an
+    /// --advance into trust.
+    #[arg(long, value_enum)]
+    account: Option<Account>,
+    /// Why this invoice collects into Operating, kept with the approval; defaults to earned work.
     #[arg(long)]
     reason: Option<String>,
     /// A stable id for this request. Repeating it returns the first draft.
@@ -291,9 +294,8 @@ impl DraftArgs {
             let (index, why) = numbered(text, items.len())?;
             items[index]["discount"] = json!({ "percent_bps": 10_000, "reason": why });
         }
-        let operating = matches!(account, Account::Operating);
-        if operating != reason.is_some() {
-            return Err(anyhow!("--account operating and --reason go together"));
+        if reason.is_some() && (*advance || matches!(account, Some(Account::Trust))) {
+            return Err(anyhow!("--reason goes with an Operating invoice"));
         }
         let credit = credit
             .as_deref()
@@ -319,7 +321,7 @@ impl DraftArgs {
                 "credit": credit,
                 "advance": advance,
                 "replaces_invoice_id": replaces_invoice,
-                "account": if operating { "operating" } else { "trust" },
+                "account": account.map(|account| if matches!(account, Account::Operating) { "operating" } else { "trust" }),
                 "operating_reason": reason,
         }))
     }
@@ -333,6 +335,11 @@ impl InvoiceCmd {
             Self::List => (Http::GET, "invoices".into(), None),
             // GKE's ingress answers a POST without `Content-Length` with 411.
             Self::Send { id } => (Http::POST, format!("invoices/{id}/send"), Some(json!({}))),
+            Self::DeleteDraft { id } => (
+                Http::POST,
+                format!("invoices/{id}/delete-draft"),
+                Some(json!({})),
+            ),
             Self::Void { id, reason } => (
                 Http::POST,
                 format!("invoices/{id}/void"),
@@ -689,10 +696,22 @@ mod tests {
         );
         assert_eq!(
             (sent["terms"].as_str(), sent["account"].as_str()),
-            (Some("net_30"), Some("trust"))
+            (Some("net_30"), None)
         );
         assert!(body(&["create", "--line", "A=1", "--write-off", "2:x"]).is_err());
-        assert!(body(&["create", "--line", "A=1", "--account", "operating"]).is_err());
+        // Unset, the server collects earned work into Operating with a default reason.
+        let earned = body(&["create", "--line", "A=1", "--account", "operating"]).unwrap();
+        assert!(earned["operating_reason"].is_null());
+        assert!(body(&[
+            "create",
+            "--line",
+            "A=1",
+            "--account",
+            "trust",
+            "--reason",
+            "x"
+        ])
+        .is_err());
         let operating = body(&[
             "create",
             "--line",
@@ -723,7 +742,7 @@ mod tests {
             due_on: None,
             memo: None,
             advance: false,
-            account: Account::Trust,
+            account: None,
             reason: None,
             request_id: None,
         }
@@ -787,7 +806,7 @@ mod tests {
         assert!(sent["advance"].as_bool().unwrap());
         assert_eq!(sent["request_id"], json!(Uuid::from_u128(9)));
         assert_eq!(sent["replaces_invoice_id"], json!(Uuid::from_u128(8)));
-        assert_eq!(sent["account"], "trust");
+        assert!(sent["account"].is_null());
 
         let mut transfer = draft_args(&["Retainer=25"]);
         transfer.credit = Some("10".into());
@@ -820,11 +839,12 @@ mod tests {
         );
         let mut reasoned = draft_args(&["Retainer=25"]);
         reasoned.reason = Some("Earned".into());
+        reasoned.advance = true;
         let paired = reasoned.draft().unwrap_err();
         assert!(
             paired
                 .to_string()
-                .contains("--account operating and --reason go together"),
+                .contains("--reason goes with an Operating invoice"),
             "{paired}"
         );
     }
@@ -841,6 +861,10 @@ mod tests {
         let (method, path, body) = (InvoiceCmd::Send { id }).request().unwrap();
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, format!("invoices/{id}/send"));
+        assert_eq!(body, Some(json!({})));
+        let (method, path, body) = (InvoiceCmd::DeleteDraft { id }).request().unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, format!("invoices/{id}/delete-draft"));
         assert_eq!(body, Some(json!({})));
         let (_method, path, body) = (InvoiceCmd::Void {
             id,

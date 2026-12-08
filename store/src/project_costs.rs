@@ -330,6 +330,9 @@ pub async fn record_receipt_details(
         model::documents::ReceiptMetadataError::Payee => {
             ProjectCostError::Invalid("enter who was paid")
         }
+        model::documents::ReceiptMetadataError::Description => {
+            ProjectCostError::Invalid("describe the charge in at most 2000 characters")
+        }
         _ => ProjectCostError::Invalid("invalid receipt details"),
     })?;
     if prior.as_ref() != Some(&details) {
@@ -444,7 +447,7 @@ pub async fn post_receipt_cost(
         }
         lock_source(&mut tx, source).await?;
         let already_claimed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM project_costs WHERE source_reference=$1 AND project_id<>$2)",
+            "SELECT EXISTS(SELECT FROM project_costs WHERE source_reference=$1 AND project_id<>$2 AND billing_status<>'deleted')",
         )
         .bind(source)
         .bind(project_id)
@@ -473,7 +476,7 @@ async fn reconcile_receipt(
     source: &str,
 ) -> Result<Option<(ProjectCost, bool)>, ProjectCostError> {
     let prior = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 FOR UPDATE",
+        "SELECT id FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 AND billing_status<>'deleted' FOR UPDATE",
     )
     .bind(project_id)
     .bind(input.receipt_document_id)
@@ -576,6 +579,7 @@ pub async fn create_hand_entered(
                 currency: input.currency.clone(),
                 payee: input.payee.clone(),
                 category: expense.category,
+                description: Some(input.description.clone()),
                 journal_entry_id: None,
                 transaction_id: Some(source_reference),
             }
@@ -607,6 +611,81 @@ pub async fn create_hand_entered(
     Ok(create(application_store, pg, project_id, actor_id, &input).await?)
 }
 
+/// File a document as a receipt: one already filed as a receipt stays as it is, and one in Costs becomes a receipt.
+async fn file_as_receipt(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    document_id: Uuid,
+) -> Result<(), ProjectCostError> {
+    let asset = live_document(application_store, project_id, document_id).await?;
+    if asset.kind.as_deref() == Some("receipt") {
+        return Ok(());
+    }
+    if !slug_in_costs(asset.slug.as_deref()) {
+        return Err(ProjectCostError::Invalid(
+            "only a receipt, or a document in Costs, can record an expense",
+        ));
+    }
+    let accepted = asset
+        .kind
+        .as_deref()
+        .and_then(rules::kind::Kind::parse)
+        .is_some_and(|kind| kind.valid_for(rules::kind::Lane::Asset));
+    let filed = if accepted {
+        crate::assets::reclassify_accepted_kind(
+            application_store,
+            project_id,
+            asset.id,
+            "receipt",
+            false,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    } else {
+        crate::assets::reclassify_kind(application_store, project_id, asset.id, "receipt", false)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    if let Err(error) = filed {
+        tracing::warn!(%error, document = %asset.id, "could not file the Costs document as a receipt");
+        return Err(ProjectCostError::Invalid(
+            "the document could not be filed as a receipt",
+        ));
+    }
+    Ok(())
+}
+
+/// What was read off a receipt still waiting for its expense (Waleed, 2026-12-07: everything in the portal reads at
+/// a glance): amount, payee, category and a line on what it was for. Saved on the receipt, they show on its row and
+/// fill "Record expense". A document in Costs becomes a receipt. A receipt that already supports an expense keeps
+/// the details it was recorded with.
+///
+/// # Errors
+/// [`ProjectCostError::Invalid`] for a document that is not a live receipt on this matter (or in its Costs folder),
+/// or details that fail validation; [`ProjectCostError::ReceiptTaken`] when an expense already names the receipt.
+pub async fn describe_receipt(
+    application_store: &ApplicationStore,
+    pg: &PostgresDb,
+    project_id: Uuid,
+    receipt_document_id: Uuid,
+    details: model::documents::ReceiptMetadata,
+) -> Result<model::documents::ReceiptMetadata, ProjectCostError> {
+    let recorded: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 AND billing_status<>'deleted' LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(receipt_document_id)
+    .fetch_optional(&pg.0)
+    .await?;
+    if recorded.is_some() {
+        return Err(ProjectCostError::ReceiptTaken);
+    }
+    file_as_receipt(application_store, project_id, receipt_document_id).await?;
+    record_receipt_details(application_store, project_id, receipt_document_id, details).await
+}
+
 /// An expense a lawyer records from a receipt already filed on the matter, in Costs or already filed as a receipt:
 /// what they read off it.
 #[derive(Debug, Clone)]
@@ -619,12 +698,13 @@ pub struct FiledReceiptExpense<'a> {
     pub amount_cents: i64,
 }
 
-/// The details saved on a receipt document, to prefill "Record expense": amount in dollars (`1875.00`), payee, and
-/// the stored category (`deposition_and_court_reporter`).
+/// The details saved on a receipt document, to show on its row and prefill "Record expense": amount in dollars
+/// (`1875.00`), payee, the stored category (`deposition_and_court_reporter`), and what it was for (empty when none
+/// was read).
 #[must_use]
 pub fn saved_receipt_details(
     metadata: Option<&serde_json::Value>,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, String)> {
     let saved = model::documents::ReceiptMetadata::from_asset_metadata("receipt", metadata)
         .ok()
         .flatten()?;
@@ -640,6 +720,7 @@ pub fn saved_receipt_details(
         ),
         saved.payee,
         category,
+        saved.description.unwrap_or_default(),
     ))
 }
 
@@ -680,7 +761,7 @@ pub async fn record_from_filed_receipt(
     validate(&input)?;
     // A receipt that already supports another cost keeps its saved details untouched.
     let supported: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT source_reference FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 LIMIT 1",
+        "SELECT source_reference FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 AND billing_status<>'deleted' LIMIT 1",
     )
     .bind(project_id)
     .bind(expense.receipt_document_id)
@@ -689,48 +770,7 @@ pub async fn record_from_filed_receipt(
     if supported.is_some_and(|source| source.as_deref() != Some(source_reference.as_str())) {
         return Err(ProjectCostError::ReceiptTaken);
     }
-    let asset = live_document(application_store, project_id, expense.receipt_document_id).await?;
-    if asset.kind.as_deref() != Some("receipt") {
-        if !slug_in_costs(asset.slug.as_deref()) {
-            return Err(ProjectCostError::Invalid(
-                "only a receipt, or a document in Costs, can record an expense",
-            ));
-        }
-        let accepted = asset
-            .kind
-            .as_deref()
-            .and_then(rules::kind::Kind::parse)
-            .is_some_and(|kind| kind.valid_for(rules::kind::Lane::Asset));
-        let filed = if accepted {
-            crate::assets::reclassify_accepted_kind(
-                application_store,
-                project_id,
-                asset.id,
-                "receipt",
-                false,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        } else {
-            crate::assets::reclassify_kind(
-                application_store,
-                project_id,
-                asset.id,
-                "receipt",
-                false,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        };
-        if let Err(error) = filed {
-            tracing::warn!(%error, document = %asset.id, "could not file the Costs document as a receipt");
-            return Err(ProjectCostError::Invalid(
-                "the document could not be filed as a receipt",
-            ));
-        }
-    }
+    file_as_receipt(application_store, project_id, expense.receipt_document_id).await?;
     record_receipt_details(
         application_store,
         project_id,
@@ -740,6 +780,7 @@ pub async fn record_from_filed_receipt(
             currency: input.currency.clone(),
             payee: input.payee.clone(),
             category: expense.category,
+            description: Some(input.description.clone()),
             journal_entry_id: None,
             transaction_id: Some(source_reference),
         },
@@ -864,7 +905,7 @@ async fn insert_cost(
         "receipt_document_id": input.receipt_document_id,
         "source_reference": source, "matter_invoice_id": null
     });
-    let existing = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE")
+    let existing = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND idempotency_key=$2 AND billing_status<>'deleted' FOR UPDATE")
         .bind(project_id).bind(input.idempotency_key.trim()).fetch_optional(&mut **tx).await?.as_ref().map(from_row).transpose()?;
     if let Some(cost) = existing {
         if source.is_none() && cost.source_reference.is_some() {
@@ -1036,6 +1077,41 @@ pub async fn resolve(
     fetch(pg, id).await
 }
 
+/// Delete an expense that should not be billed (Waleed, 2026-12-07: lawyers keep full control). It mirrors a deleted
+/// time entry: the row stays, marked deleted, with a `deleted` event holding its whole state, and every read leaves it
+/// out. An unbilled or resolved expense can be deleted; one drawn into a billing batch or invoiced cannot, and the
+/// database refuses it too. Deleting frees the receipt, which can then record its expense again.
+///
+/// # Errors
+/// [`ProjectCostError::NotFound`] when there is no such cost or it is already deleted;
+/// [`ProjectCostError::Invalid`] for a cost that is reserved or invoiced.
+pub async fn delete(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+) -> Result<ProjectCost, ProjectCostError> {
+    let mut tx = pg.0.begin().await?;
+    let before = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_optional(&mut *tx).await?.as_ref().map(from_row).transpose()?.ok_or(ProjectCostError::NotFound)?;
+    match before.billing_status.as_str() {
+        "unbilled" | "resolved" => {}
+        "deleted" => return Err(ProjectCostError::NotFound),
+        _ => {
+            return Err(ProjectCostError::Invalid(
+                "an expense drawn into an invoice can no longer be deleted",
+            ))
+        }
+    }
+    set_audit_context(&mut tx, actor_id, "deleted", None).await?;
+    sqlx::query("UPDATE project_costs SET billing_status='deleted',updated_at=$2 WHERE id=$1")
+        .bind(id)
+        .bind(Utc::now())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    fetch(pg, id).await
+}
+
 /// Draw unbilled confirmed costs into a pending billing batch: 'unbilled' →
 /// 'reserved', all-or-nothing. A reserved cost cannot be resolved or
 /// amount-confirmed — the batch's provider call bills it, or the batch
@@ -1111,7 +1187,7 @@ pub async fn list_for_project(
     pg: &PostgresDb,
     project_id: Uuid,
 ) -> Result<Vec<ProjectCost>, ProjectCostError> {
-    sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 ORDER BY occurred_on DESC,id")
+    sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND billing_status<>'deleted' ORDER BY occurred_on DESC,id")
         .bind(project_id).fetch_all(&pg.0).await?.iter().map(from_row).collect::<Result<_,_>>().map_err(Into::into)
 }
 
@@ -1150,7 +1226,7 @@ pub async fn for_expense_review(
          LEFT JOIN efiling_transactions f ON f.fee_cost_id = c.id AND f.project_id = c.project_id
          LEFT JOIN asset a ON a.id = COALESCE(f.fee_receipt_document_id, c.receipt_document_id)
            AND a.project_id = c.project_id
-         WHERE c.project_id = ANY($1)
+         WHERE c.project_id = ANY($1) AND c.billing_status <> 'deleted'
            AND (NOT $2 OR (c.amount_status = 'confirmed' AND c.billing_status = 'unbilled'))
          ORDER BY c.project_id, c.occurred_on DESC, c.id",
     )
@@ -1207,8 +1283,13 @@ pub async fn awaiting_receipt_match(
         .map_err(Into::into)
 }
 
+/// A live cost by id; a deleted one is not found.
 pub async fn find_by_id(pg: &PostgresDb, id: Uuid) -> Result<ProjectCost, ProjectCostError> {
-    fetch(pg, id).await
+    let cost = fetch(pg, id).await?;
+    if cost.billing_status == "deleted" {
+        return Err(ProjectCostError::NotFound);
+    }
+    Ok(cost)
 }
 
 /// The cost already imported for one provider transaction, if any. A bulk
@@ -1226,7 +1307,7 @@ async fn find_source<'e>(
     project_id: Uuid,
     source_reference: &str,
 ) -> Result<Option<ProjectCost>, ProjectCostError> {
-    sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND source_reference=$2 ORDER BY inserted_at,id LIMIT 1")
+    sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND source_reference=$2 AND billing_status<>'deleted' ORDER BY inserted_at,id LIMIT 1")
         .bind(project_id)
         .bind(source_reference)
         .fetch_optional(executor)
@@ -1560,6 +1641,141 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(memo_row.kind.as_deref(), Some("letter"));
+        })
+        .await;
+    }
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_deleted_expense_frees_its_receipt_and_leaves_every_read() {
+        use crate::documents::{DocumentIdentity, IngestArgs};
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = crate::test_support::seed_project_id(&db, "costs-delete").await;
+            let lawyer = crate::assistant_turns::postgres_tests::person(&pg).await;
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(crate::test_support::MemoryStorage::default());
+            let file = |slug: &'static str, bytes: &'static [u8]| {
+                let db = db.clone();
+                let storage = storage.clone();
+                async move {
+                    let identity = DocumentIdentity {
+                        slug: Some(slug),
+                        ..DocumentIdentity::default()
+                    };
+                    let args = IngestArgs {
+                        project_id: project,
+                        source: crate::documents::source::UPLOAD,
+                        filename: slug.rsplit('/').next().unwrap(),
+                        kind: "receipt",
+                        content_type: "application/pdf",
+                        description: None,
+                        visibility: crate::documents::visibility::INTERNAL,
+                        secondary_storage_key: None,
+                    };
+                    match crate::assets::file_revision(&db, &storage, &args, &identity, bytes)
+                        .await
+                        .unwrap()
+                    {
+                        crate::assets::Filed::Revision(document) => document.asset_id,
+                        crate::assets::Filed::Unchanged { asset_id } => asset_id,
+                    }
+                }
+            };
+            let deposit = file("Costs/2026.11.01_regal-deposit.pdf", b"%PDF-1.4 deposit").await;
+            let copies = file("Costs/2026.11.02_copies.pdf", b"%PDF-1.4 copies").await;
+            let expense = |receipt_document_id, amount_cents| super::FiledReceiptExpense {
+                receipt_document_id,
+                occurred_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                payee: "Regal Court Reporting",
+                category: model::documents::ExpenseCategory::DepositionAndCourtReporter,
+                description: "Deposition deposit",
+                amount_cents,
+            };
+            let recorded = super::record_from_filed_receipt(
+                &db,
+                &pg,
+                project,
+                lawyer,
+                &expense(deposit, 187_500),
+            )
+            .await
+            .unwrap();
+
+            // An unbilled expense is deleted: it leaves every read and its history keeps it.
+            let deleted = super::delete(&pg, recorded.id, lawyer).await.unwrap();
+            assert_eq!(deleted.billing_status, "deleted");
+            assert!(super::list_for_project(&pg, project)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(super::for_expense_review(&pg, &[project], false)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(matches!(
+                super::find_by_id(&pg, recorded.id).await,
+                Err(ProjectCostError::NotFound)
+            ));
+            assert!(matches!(
+                super::delete(&pg, recorded.id, lawyer).await,
+                Err(ProjectCostError::NotFound)
+            ));
+            let events = super::list_events(&pg, recorded.id).await.unwrap();
+            assert_eq!(events.last().unwrap().event_kind, "deleted");
+            assert_eq!(events.last().unwrap().actor_person_id, lawyer);
+
+            // The freed receipt records its expense again, even with different details.
+            let again = super::record_from_filed_receipt(
+                &db,
+                &pg,
+                project,
+                lawyer,
+                &expense(deposit, 190_000),
+            )
+            .await
+            .unwrap();
+            assert_ne!(again.id, recorded.id);
+            assert_eq!(again.amount_cents, 190_000);
+            assert_eq!(again.amount_status, "confirmed");
+
+            // A resolved expense can be deleted too, and its receipt is free again.
+            super::resolve(&pg, again.id, lawyer, "Deposition rescheduled")
+                .await
+                .unwrap();
+            super::delete(&pg, again.id, lawyer).await.unwrap();
+            assert!(super::list_for_project(&pg, project)
+                .await
+                .unwrap()
+                .is_empty());
+            super::record_from_filed_receipt(&db, &pg, project, lawyer, &expense(deposit, 187_500))
+                .await
+                .unwrap();
+
+            // An expense drawn into a billing batch is refused, by the store and by the database.
+            let reserved = super::record_from_filed_receipt(
+                &db,
+                &pg,
+                project,
+                lawyer,
+                &expense(copies, 1_200),
+            )
+            .await
+            .unwrap();
+            super::reserve(&pg, &[reserved.id], lawyer).await.unwrap();
+            assert!(matches!(
+                super::delete(&pg, reserved.id, lawyer).await,
+                Err(ProjectCostError::Invalid(_))
+            ));
+            let mut tx = pg.0.begin().await.unwrap();
+            super::set_audit_context(&mut tx, lawyer, "deleted", None)
+                .await
+                .unwrap();
+            assert!(
+                sqlx::query("UPDATE project_costs SET billing_status='deleted' WHERE id=$1")
+                    .bind(reserved.id)
+                    .execute(&mut *tx)
+                    .await
+                    .is_err()
+            );
         })
         .await;
     }

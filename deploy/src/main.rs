@@ -1224,7 +1224,7 @@ enum SiteCmd {
     /// Deprecated alias for `navigator site document`.
     Document {
         #[command(subcommand)]
-        action: cli::matter_site::DocumentAction,
+        action: Box<cli::matter_site::DocumentAction>,
     },
     /// Deprecated alias for `navigator site authorities`.
     Authorities {
@@ -3155,7 +3155,7 @@ fn run() -> ExitCode {
             SiteCmd::Whoami { host } => login::run_whoami(host.as_deref()),
             SiteCmd::Document { action } => {
                 moved_to_navigator("site document");
-                runtime().block_on(cli::matter_site::run_document(action))
+                runtime().block_on(cli::matter_site::run_document(*action))
             }
             SiteCmd::Mail { action } => {
                 moved_to_navigator("site mail");

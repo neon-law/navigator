@@ -14,11 +14,12 @@ ownership, and how the processor handles fees and chargebacks. Keep the bank ver
 Configure `NAVIGATOR_STRIPE_TRUST_ROUTES` in that deployment with a JSON array. Each entry has the Firm UUID in `firm`,
 the two-letter `state`, and the verified Stripe account ID in `account`. Account IDs must be distinct across
 destinations. A Nevada route may list `fallback_states`: states whose matters collect into the Nevada IOLTA while they
-have no trust account of their own, listed only once the Firm has confirmed that state's rules allow it. A matter with
-no route is refused: a missing route never selects Operating. The matter's responsible lawyer may approve the Firm's
-Operating account for one invoice of earned work with a reason (`--account operating --reason`), never for an advance;
-the approval is retained as an [Invoice Destination Approval](glossary/invoice-destination-approval.md). A configured
-trust destination with an unavailable credential blocks the draft.
+have no trust account of their own, listed only once the Firm has confirmed that state's rules allow it. Billed time and
+reimbursed expenses are earned when invoiced, so their invoice collects into the Firm's Operating account by default,
+with an [Invoice Destination Approval](glossary/invoice-destination-approval.md) recording the firm lawyer and the
+reason (`--reason` overrides the default; `--account trust` keeps an invoice in trust). An advance, a deposit, or an
+unearned flat fee collects into trust: a matter with no route is refused, and a missing route never moves unearned money
+to Operating. A configured destination with an unavailable credential blocks the draft.
 
 Connected accounts use the Firm's platform credential (`STRIPE_OPERATING_APP_KEY`). Every customer, draft, and invoice
 item request targets the selected connected account. Trust drafts require an account distinct from the platform. A

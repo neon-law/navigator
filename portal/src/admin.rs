@@ -940,6 +940,11 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             get(crate::project_documents::download),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/billing/invoices/{{invoice_id}}/pdf"),
+            get(crate::client_invoice_pdf::download),
+        )
+        // The same PDF at its address from before the Billing tab was renamed, for links already sent.
+        .route(
             &format!("{prefix}/{{project_code}}/finances/invoices/{{invoice_id}}/pdf"),
             get(crate::client_invoice_pdf::download),
         )
@@ -1055,12 +1060,20 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(crate::project_billing_forms::send_reviewed_invoice),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/invoices/delete-draft"),
+            post(crate::project_billing_forms::delete_invoice_draft),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/invoices/reconcile"),
             post(crate::project_billing_forms::reconcile_invoice),
         )
         .route(
             &format!("{prefix}/{{project_code}}/costs/{{cost}}/invoice"),
             post(crate::project_billing_forms::link_cost_invoice),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/costs/{{cost}}/delete"),
+            post(crate::project_billing_forms::delete_cost),
         )
         .route(
             &format!("{prefix}/{{project_code}}/time-entries/{{entry}}/invoice"),

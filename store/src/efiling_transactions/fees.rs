@@ -269,7 +269,7 @@ pub async fn settle(
 
     costs::lock_source(&mut tx, &source).await?;
     let claimed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM project_costs WHERE source_reference=$1 AND project_id<>$2)
+        "SELECT EXISTS(SELECT FROM project_costs WHERE source_reference=$1 AND project_id<>$2 AND billing_status<>'deleted')
               OR EXISTS(SELECT FROM efiling_transactions WHERE fee_source_reference=$1)",
     )
     .bind(&source)

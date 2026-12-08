@@ -30,22 +30,23 @@ use crate::session::SessionData;
 /// The success toast rides `?flash=`; a refusal rides `?error=` — two
 /// channels, because one names what happened and the other what to do next.
 fn back_to_billing(code: &str, flash: Option<&str>, error: Option<&str>) -> Response {
-    back_to_page(&format!("/app/projects/{code}/finances"), flash, error)
+    back_to_page(&format!("/app/projects/{code}/billing"), flash, error)
 }
 
 /// The page a timer control was used on (the redesign's top-bar and billing-bar timer), when it is a path inside
 /// `/app/`; anything else, an absolute or protocol-relative URL included, falls back to the matter's Billing tab.
-/// A matter's Billing tab (`/app/projects/{code}/finances`) named by a form, or `None` for any other page.
+/// A matter's Billing tab (`/app/projects/{code}/billing`) named by a form, or `None` for any other page. A form
+/// rendered before the tab was renamed names `/finances`; it returns to `/billing` all the same.
 pub(crate) fn matter_billing_page(page: Option<&str>) -> Option<String> {
-    let page = page?;
-    let code = page
-        .strip_prefix("/app/projects/")?
-        .strip_suffix("/finances")?;
-    model::projects::is_valid_code(code).then(|| page.to_string())
+    let rest = page?.strip_prefix("/app/projects/")?;
+    let code = rest
+        .strip_suffix("/billing")
+        .or_else(|| rest.strip_suffix("/finances"))?;
+    model::projects::is_valid_code(code).then(|| format!("/app/projects/{code}/billing"))
 }
 
 /// The page a saved time entry returns to: Time entries, a matter's Billing tab
-/// (`/app/projects/{code}/finances`), or else the Billing dashboard. Nothing else is honored.
+/// (`/app/projects/{code}/billing`), or else the Billing dashboard. Nothing else is honored.
 fn entry_return(page: Option<&str>) -> String {
     match (page, matter_billing_page(page)) {
         (_, Some(matter)) => matter,
@@ -1829,7 +1830,10 @@ pub(crate) struct GenerateInvoiceForm {
     pub(crate) digest: Option<String>,
     #[serde(default, deserialize_with = "optional_billing_date")]
     pub(crate) through: Option<chrono::NaiveDate>,
-    /// The responsible lawyer's reason to collect this invoice into the
+    /// Expenses the lawyer left off this invoice, comma-separated.
+    #[serde(default)]
+    pub(crate) hold: Option<String>,
+    /// A firm lawyer's reason to collect this invoice into the
     /// Firm's Operating account. Blank means trust.
     #[serde(default)]
     pub(crate) operating_reason: Option<String>,
@@ -1923,12 +1927,76 @@ pub(crate) async fn send_reviewed_invoice(
     )
     .await
     {
-        Ok(_) => back_to_billing(&code, Some("Stripe invoice reviewed for sending."), None),
-        Err(_) => back_to_billing(
+        Ok(_) => back_to_billing(
             &code,
+            Some("Invoice sent to the client through Stripe."),
             None,
-            Some("The Stripe draft could not be sent. Check the draft and payment destination."),
         ),
+        Err(error) => {
+            tracing::warn!(event = "invoice_send_failed", project = %project.id, invoice = %input.invoice, %error);
+            let reason = match &error {
+                crate::matter_invoice_api::InvoiceError::Invalid(reason)
+                | crate::matter_invoice_api::InvoiceError::Ledger(
+                    store::matter_invoices::MatterInvoiceError::Invalid(reason),
+                ) => capitalize(reason),
+                _ => "The invoice could not be sent. Nothing was sent twice: try again, or refresh it from Stripe."
+                    .to_string(),
+            };
+            back_to_billing(&code, None, Some(&reason))
+        }
+    }
+}
+
+/// Delete a never-sent Stripe draft from the matter's Billing tab; its time and expenses return to unbilled.
+pub(crate) async fn delete_invoice_draft(
+    State(admin): State<crate::admin::AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    Form(input): Form<InvoiceSelection>,
+) -> Response {
+    let db = &admin.application_store;
+    let Some(session) = session else {
+        return not_found_response();
+    };
+    let Some(person) = session.person_id else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(db, &session, project.id).await {
+        return not_found_response();
+    }
+    match crate::matter_invoice_api::delete_stripe_draft(
+        db,
+        admin.runtime_kms.as_ref(),
+        project.id,
+        input.invoice,
+        person,
+    )
+    .await
+    {
+        Ok(_) => back_to_billing(
+            &code,
+            Some("Draft deleted. Its time and expenses are unbilled again."),
+            None,
+        ),
+        Err(error) => {
+            tracing::warn!(event = "invoice_draft_delete_failed", project = %project.id, invoice = %input.invoice, %error);
+            let reason = match &error {
+                crate::matter_invoice_api::InvoiceError::Invalid(reason)
+                | crate::matter_invoice_api::InvoiceError::Ledger(
+                    store::matter_invoices::MatterInvoiceError::Invalid(reason),
+                ) => capitalize(reason),
+                _ => "The draft could not be deleted. Refresh it from Stripe and try again."
+                    .to_string(),
+            };
+            back_to_billing(&code, None, Some(&reason))
+        }
     }
 }
 
@@ -1948,6 +2016,68 @@ pub(crate) async fn link_cost_invoice(
     Form(input): Form<InvoiceSelection>,
 ) -> Response {
     link_billed_item(db, session, code, BilledItem::Cost(cost), input.invoice).await
+}
+
+/// Delete an unbilled or resolved expense from the matter's Billing tab; its receipt returns to the receipts in Costs
+/// that have no expense yet.
+pub(crate) async fn delete_cost(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, cost)): Path<(String, Uuid)>,
+) -> Response {
+    let Some(session) = session else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(&db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(&db, &session, project.id).await {
+        return not_found_response();
+    }
+    let Ok(pg) = crate::time_tracking_api::prepared_store(&db, "delete_cost", project.id).await
+    else {
+        return back_to_billing(
+            &code,
+            None,
+            Some("Billing is unavailable. Try again shortly."),
+        );
+    };
+    match store::project_costs::find_by_id(&pg, cost).await {
+        Ok(row) if row.project_id == project.id => {}
+        _ => return not_found_response(),
+    }
+    match store::project_costs::delete(&pg, cost, actor).await {
+        Ok(_) => back_to_billing(
+            &code,
+            Some("Deleted the expense. Its receipt can record an expense again."),
+            None,
+        ),
+        Err(store::project_costs::ProjectCostError::Invalid(reason)) => {
+            back_to_billing(&code, None, Some(&capitalize(reason)))
+        }
+        Err(error) => {
+            tracing::warn!(%error, project = %code, "expense delete failed");
+            back_to_billing(
+                &code,
+                None,
+                Some("The expense was not deleted. Try again shortly."),
+            )
+        }
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), chars.as_str())
+    })
 }
 
 enum BilledItem {
@@ -2081,9 +2211,9 @@ pub(crate) async fn generate_invoice(
     .ok()
     .flatten()
     .filter(|viewer| viewer.is_firm_side());
-    let Some(viewer) = viewer else {
+    if viewer.is_none() {
         return not_found_response();
-    };
+    }
     let advance = match reviewed_advance(&input) {
         Ok(advance) => advance,
         Err(message) => return back_to_billing(&code, None, Some(message)),
@@ -2091,11 +2221,18 @@ pub(crate) async fn generate_invoice(
     // The first POST is the action's start: nothing provider-bound has run,
     // and the compose preview is a read rendered at `?confirm=1`.
     if input.confirm.is_none() {
-        let cutoff = input
+        let mut cutoff = input
             .through
             .map(|date| format!("&through={date}"))
             .unwrap_or_default();
-        return Redirect::to(&format!("/app/projects/{code}/finances?confirm=1{cutoff}"))
+        let held = webapp::project_billing::held_expenses(input.hold.as_deref());
+        if !held.is_empty() {
+            let ids: Vec<String> = held.iter().map(ToString::to_string).collect();
+            cutoff.push('&');
+            cutoff.push_str("hold=");
+            cutoff.push_str(&ids.join(","));
+        }
+        return Redirect::to(&format!("/app/projects/{code}/billing?confirm=1{cutoff}"))
             .into_response();
     }
     let Ok(pg) = crate::time_tracking_api::postgres("generate_invoice", Some(project.id)).await
@@ -2112,11 +2249,12 @@ pub(crate) async fn generate_invoice(
         &pg,
         admin.runtime_kms.as_ref(),
         project.id,
-        (person_id, viewer == store::access::MatterViewer::LawyerDri),
+        person_id,
         now,
         &crate::project_billing_api::GenerateInput {
             preview_digest: input.digest.clone(),
             through: input.through,
+            hold_costs: webapp::project_billing::held_expenses(input.hold.as_deref()),
             advance,
             operating_reason: input
                 .operating_reason
@@ -2304,8 +2442,12 @@ mod tests {
     fn a_time_entry_returns_to_the_matter_it_was_logged_from() {
         use super::entry_return;
         assert_eq!(
+            entry_return(Some("/app/projects/tansy/billing")),
+            "/app/projects/tansy/billing"
+        );
+        assert_eq!(
             entry_return(Some("/app/projects/tansy/finances")),
-            "/app/projects/tansy/finances"
+            "/app/projects/tansy/billing"
         );
         assert_eq!(
             entry_return(Some(webapp::lawyer_dashboard::billing::PATH)),
@@ -2408,22 +2550,22 @@ mod tests {
         // No channel: the bare tab path, no dangling separator.
         assert_eq!(
             redirect_location(&back_to_billing("ACME", None, None)),
-            "/app/projects/ACME/finances"
+            "/app/projects/ACME/billing"
         );
         // Success alone rides `?flash=`; a refusal alone rides `?error=`.
         assert_eq!(
             redirect_location(&back_to_billing("ACME", Some("Time logged."), None)),
-            "/app/projects/ACME/finances?flash=Time%20logged."
+            "/app/projects/ACME/billing?flash=Time%20logged."
         );
         assert_eq!(
             redirect_location(&back_to_billing("ACME", None, Some("Capture the time in whole minutes — for example, 90."))),
-            "/app/projects/ACME/finances?error=Capture%20the%20time%20in%20whole%20minutes%20%E2%80%94%20for%20example,%2090."
+            "/app/projects/ACME/billing?error=Capture%20the%20time%20in%20whole%20minutes%20%E2%80%94%20for%20example,%2090."
         );
         // Both channels: flash opens the query, error continues it — an `&`
         // before the first parameter would break the path outright.
         assert_eq!(
             redirect_location(&back_to_billing("ACME", Some("a?b"), Some("c&d"))),
-            "/app/projects/ACME/finances?flash=a%3Fb&error=c%26d"
+            "/app/projects/ACME/billing?flash=a%3Fb&error=c%26d"
         );
     }
 
@@ -2873,6 +3015,7 @@ mod tests {
             Path("ACME".to_string()),
             Form(GenerateInvoiceForm {
                 through: None,
+                hold: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -2894,6 +3037,7 @@ mod tests {
             Path("NOT-A-MATTER".to_string()),
             Form(GenerateInvoiceForm {
                 through: None,
+                hold: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -2920,6 +3064,7 @@ mod tests {
             Path("NOT-A-MATTER".to_string()),
             Form(GenerateInvoiceForm {
                 through: None,
+                hold: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -2956,24 +3101,24 @@ mod end_to_end_tests {
     fn back_to_billing_rides_two_channels_and_encodes_both() {
         let response = back_to_billing("acme", None, None);
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(location(&response), "/app/projects/acme/finances");
+        assert_eq!(location(&response), "/app/projects/acme/billing");
 
         let response = back_to_billing("acme", Some("Time logged."), None);
         assert_eq!(
             location(&response),
-            "/app/projects/acme/finances?flash=Time%20logged."
+            "/app/projects/acme/billing?flash=Time%20logged."
         );
 
         let response = back_to_billing("acme", None, Some("Capture the time in whole minutes."));
         assert_eq!(
             location(&response),
-            "/app/projects/acme/finances?error=Capture%20the%20time%20in%20whole%20minutes."
+            "/app/projects/acme/billing?error=Capture%20the%20time%20in%20whole%20minutes."
         );
 
         let response = back_to_billing("acme", Some("Time & time again?"), Some("#hash"));
         assert_eq!(
             location(&response),
-            "/app/projects/acme/finances?flash=Time%20%26%20time%20again%3F&error=%23hash"
+            "/app/projects/acme/billing?flash=Time%20%26%20time%20again%3F&error=%23hash"
         );
     }
 

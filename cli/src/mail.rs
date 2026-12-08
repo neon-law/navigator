@@ -29,6 +29,7 @@ mod provider;
 mod provider_settings;
 use provider::Provider;
 mod receipt_body;
+pub(crate) use receipt_body::{email_pdf, image_pdf};
 mod signature;
 mod source;
 

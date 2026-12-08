@@ -378,9 +378,9 @@ fn expenses_body(view: &ExpensesView) -> Element {
                         } }
                     }
                     for r in &view.rows {
-                        tr { "data-href": "/app/projects/{r.code}/finances",
+                        tr { "data-href": "/app/projects/{r.code}/billing",
                             td { class: "nowrap", "{r.day.format(\"%b %-d, %Y\")}" }
-                            td { class: "mname", a { href: "/app/projects/{r.code}/finances", b { "{r.matter}" } span { "{r.code}" } } }
+                            td { class: "mname", a { href: "/app/projects/{r.code}/billing", b { "{r.matter}" } span { "{r.code}" } } }
                             td { class: "hide-sm", "{r.payee}" }
                             td { class: "hide-sm", "{r.description}" }
                             td { class: "hide-sm muted", "{r.category}" }
@@ -496,8 +496,8 @@ fn matters_body(view: &MattersView) -> Element {
                 tbody {
                     if view.rows.is_empty() { tr { td { colspan: 7, class: "muted", "No matters match." } } }
                     for m in &view.rows {
-                        tr { "data-href": "/app/projects/{m.code}/finances",
-                            td { class: "mname", a { href: "/app/projects/{m.code}/finances", b { "{m.name}" } span { "{m.code}" } } }
+                        tr { "data-href": "/app/projects/{m.code}/billing",
+                            td { class: "mname", a { href: "/app/projects/{m.code}/billing", b { "{m.name}" } span { "{m.code}" } } }
                             td { class: "hide-sm", span { class: "tag", if m.legal_plan { "Legal plan" } else { "Hourly" } } }
                             td { class: "r num", b { "{hours(m.unbilled_minutes)} h" } }
                             td { class: "r num hide-sm", "{dollars(m.unbilled_cents)}" }
@@ -753,11 +753,11 @@ fn invoices_body(view: &InvoicesView) -> Element {
                     tbody {
                         if view.plans.is_empty() { tr { td { colspan: 4, class: "muted", "No matter bills a legal plan." } } }
                         for p in &view.plans {
-                            tr { "data-href": "/app/projects/{p.code}/finances",
-                                td { class: "mname", a { href: "/app/projects/{p.code}/finances", b { "{p.matter}" } span { "{p.code}" } } }
+                            tr { "data-href": "/app/projects/{p.code}/billing",
+                                td { class: "mname", a { href: "/app/projects/{p.code}/billing", b { "{p.matter}" } span { "{p.code}" } } }
                                 td { class: "r num", b { "{hours(p.unbilled_minutes)} h" } }
                                 td { class: "r num hide-sm", "{dollars(p.unbilled_cents)}" }
-                                td { class: "r", a { class: "btn sm", href: "/app/projects/{p.code}/finances", "Open claims" } }
+                                td { class: "r", a { class: "btn sm", href: "/app/projects/{p.code}/billing", "Open claims" } }
                             }
                         }
                     }
@@ -1006,7 +1006,7 @@ fn reports_body(view: &ReportsView) -> Element {
             div { class: "card-body",
                 if view.matters.is_empty() { div { class: "muted", "No time in this period." } }
                 for m in &view.matters {
-                    a { href: "/app/projects/{m.code}/finances", style: "display:block;padding:9px 0;border-bottom:1px solid var(--rule)",
+                    a { href: "/app/projects/{m.code}/billing", style: "display:block;padding:9px 0;border-bottom:1px solid var(--rule)",
                         div { style: "display:flex;gap:12px;justify-content:space-between",
                             span { style: "font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", "{m.name}" }
                             span { class: "num", style: "white-space:nowrap", b { "{hours(m.minutes)} h" } span { class: "muted", " · {dollars(m.cents)}" } }
@@ -1080,7 +1080,7 @@ fn settings_body(view: &SettingsView) -> Element {
                     for m in &view.common.matters {
                         if let Some(c) = view.common.cycle(&m.code) {
                             tr { style: "cursor:default",
-                                td { class: "mname", a { href: "/app/projects/{m.code}/finances", b { "{m.name}" } span { "{m.code}" } } }
+                                td { class: "mname", a { href: "/app/projects/{m.code}/billing", b { "{m.name}" } span { "{m.code}" } } }
                                 td { "{c.describe}" if !c.own { span { class: "muted", " (default)" } } }
                                 td { class: "hide-sm", {format!("{} – {} · invoice {}", c.start.format("%b %-d"), c.end.format("%b %-d"), c.invoice_on.format("%b %-d"))} }
                                 td { class: "r",
@@ -1541,7 +1541,7 @@ mod tests {
             "$1,000",
             "Legal plan",
             "Today",
-            "/app/projects/sample/finances",
+            "/app/projects/sample/billing",
         ] {
             assert!(html.contains(text), "{text}");
         }

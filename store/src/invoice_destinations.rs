@@ -41,6 +41,9 @@ pub struct OperatingRequest {
     pub reason: String,
 }
 
+/// The reason recorded for an invoice of earned work, which collects into Operating without asking.
+pub const EARNED_WORK: &str = "Earned work: time worked and expenses the firm paid";
+
 /// The retained audit record of one Operating approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OperatingApproval {
@@ -61,13 +64,13 @@ pub struct OperatingApproval {
 ///
 /// # Errors
 /// [`DestinationError::TrustRouteMissing`] with neither a route nor an
-/// approval; [`DestinationError::NotResponsibleLawyer`] or
-/// [`DestinationError::NotEligible`] for an approval the matter does not
-/// permit.
+/// approval; [`DestinationError::NotEligible`] for an approval the matter
+/// does not permit. Any firm lawyer on the matter may approve (Waleed,
+/// 2026-12-07); the caller's authorization seam admits only them, and the
+/// approval records who it was.
 pub fn choose(
     route: Option<TrustRoute>,
     operating: Option<&OperatingRequest>,
-    responsible_lawyer: bool,
     unearned: bool,
 ) -> Result<Option<TrustRoute>, DestinationError> {
     match operating {
@@ -77,9 +80,6 @@ pub fn choose(
                 return Err(DestinationError::Invalid(
                     "an Operating approval needs a reason of 1 to 1000 characters",
                 ));
-            }
-            if !responsible_lawyer {
-                return Err(DestinationError::NotResponsibleLawyer);
             }
             if unearned {
                 return Err(DestinationError::NotEligible);
@@ -171,30 +171,26 @@ mod tests {
     }
 
     #[test]
-    fn operating_is_chosen_only_by_the_responsible_lawyer_for_earned_work() {
+    fn operating_is_chosen_by_a_lawyer_for_earned_work_only() {
         let request = OperatingRequest {
             reason: "Earned fees for completed work".into(),
         };
-        assert!(choose(Some(route()), None, false, false).unwrap().is_some());
+        assert!(choose(Some(route()), None, false).unwrap().is_some());
         assert!(matches!(
-            choose(None, None, true, false),
+            choose(None, None, false),
             Err(DestinationError::TrustRouteMissing)
         ));
-        assert!(choose(None, Some(&request), true, false).unwrap().is_none());
-        assert!(choose(Some(route()), Some(&request), true, false)
+        assert!(choose(None, Some(&request), false).unwrap().is_none());
+        assert!(choose(Some(route()), Some(&request), false)
             .unwrap()
             .is_none());
         assert!(matches!(
-            choose(None, Some(&request), false, false),
-            Err(DestinationError::NotResponsibleLawyer)
-        ));
-        assert!(matches!(
-            choose(None, Some(&request), true, true),
+            choose(None, Some(&request), true),
             Err(DestinationError::NotEligible)
         ));
         let blank = OperatingRequest { reason: " ".into() };
         assert!(matches!(
-            choose(None, Some(&blank), true, false),
+            choose(None, Some(&blank), false),
             Err(DestinationError::Invalid(_))
         ));
     }

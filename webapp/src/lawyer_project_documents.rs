@@ -222,7 +222,7 @@ fn file_menu(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element
             div { class: "row-menu__body",
                 a { class: "nav-link", href: "{base}/{doc.id}/download", "Download" }
                 if doc.record_expense {
-                    a { class: "nav-link", href: "/app/projects/{view.code}/finances?receipt={doc.id}", "Record expense" }
+                    a { class: "nav-link", href: "/app/projects/{view.code}/billing?receipt={doc.id}", "Record expense" }
                 }
                 span { class: "small muted",
                     "{access_label(&doc.visibility)} · "
@@ -359,7 +359,7 @@ mod tests {
         };
         let html = render_documents(vec![row(true)]);
         assert!(
-            html.contains("href=\"/app/projects/sample-litigation/finances?receipt=rcpt\""),
+            html.contains("href=\"/app/projects/sample-litigation/billing?receipt=rcpt\""),
             "{html}"
         );
         assert!(html.contains("Record expense"));

@@ -682,6 +682,18 @@ impl<'a> StripeInvoiceClient<'a> {
             .await
             .map_err(|_| provider_error("Stripe response invalid"))
     }
+
+    /// [`Self::call`], with Stripe's 404 for an object that no longer exists (a deleted draft) as `None`.
+    async fn call_existing<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<Option<T>, BillingError> {
+        match self.call(method, path, None, &[]).await {
+            Err(BillingError::Missing) => Ok(None),
+            found => found.map(Some),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1347,6 +1359,64 @@ impl StripeInvoiceClient<'_> {
             return Err(provider_error("Stripe invoice snapshot does not match"));
         }
         Ok(invoice)
+    }
+
+    /// The invoice as Stripe holds it now, or `None` when Stripe no longer has it (a draft deleted there).
+    pub async fn invoice_if_exists(&self, id: &str) -> Result<Option<SentInvoice>, BillingError> {
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let Some(invoice) = self
+            .call_existing::<SentInvoice>(Method::GET, &format!("invoices/{id}"))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if invoice.id != id || invoice.livemode != self.live_mode() || invoice.currency != "usd" {
+            return Err(provider_error("Stripe invoice snapshot does not match"));
+        }
+        Ok(Some(invoice))
+    }
+
+    /// Delete a draft that was never finalized. A draft Stripe no longer has is already deleted.
+    pub async fn delete_draft(&self, id: &str) -> Result<(), BillingError> {
+        #[derive(Deserialize)]
+        struct Deleted {
+            id: String,
+            deleted: bool,
+        }
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        match self
+            .call_existing::<Deleted>(Method::DELETE, &format!("invoices/{id}"))
+            .await?
+        {
+            Some(deleted) if deleted.id != id || !deleted.deleted => {
+                Err(provider_error("Stripe did not delete the draft"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Email an invoice already finalized (in Stripe, or by an earlier attempt that stopped before sending) under
+    /// the same `{key}/send` a full send uses, so a retry never sends twice.
+    pub async fn send_finalized(&self, key: Uuid, id: &str) -> Result<SentInvoice, BillingError> {
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let sent: SentInvoice = self
+            .call(
+                Method::POST,
+                &format!("invoices/{id}/send"),
+                Some(&format!("{key}/send")),
+                &[],
+            )
+            .await?;
+        if sent.id != id || sent.livemode != self.live_mode() || sent.status == "draft" {
+            return Err(provider_error("Stripe invoice does not match the request"));
+        }
+        Ok(sent)
     }
 
     /// Check this account's retained events for an email send of this invoice.

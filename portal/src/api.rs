@@ -836,6 +836,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/receipts/{document_id}/details",
+            post(crate::project_costs_api::describe_receipt),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/costs/{cost_id}/confirm",
             post(crate::project_costs_api::confirm),
         ),
@@ -848,6 +853,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/costs/{cost_id}/resolve",
             post(crate::project_costs_api::resolve),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/costs/{cost_id}/delete",
+            post(crate::project_costs_api::delete),
         ),
         (
             "GET",
@@ -903,6 +913,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/invoices/{invoice_id}/payments",
             post(crate::matter_invoice_api::payment),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/invoices/{invoice_id}/delete-draft",
+            post(crate::matter_invoice_api::delete_draft),
         ),
         (
             "POST",

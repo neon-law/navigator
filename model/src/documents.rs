@@ -16,6 +16,8 @@ pub enum ExpenseCategory {
     Travel,
     Mileage,
     ExpertFees,
+    /// Medical, billing or other records obtained from a custodian, often by subpoena.
+    RecordsRetrieval,
     /// AI model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
     AiModelUsage,
     Other,
@@ -23,7 +25,7 @@ pub enum ExpenseCategory {
 
 impl ExpenseCategory {
     /// Every category, in the order the New expense drawer offers them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::CourtFilingFee,
         Self::EFilingServiceFee,
         Self::DepositionAndCourtReporter,
@@ -34,6 +36,7 @@ impl ExpenseCategory {
         Self::Travel,
         Self::Mileage,
         Self::ExpertFees,
+        Self::RecordsRetrieval,
         Self::AiModelUsage,
         Self::Other,
     ];
@@ -51,6 +54,7 @@ impl ExpenseCategory {
             Self::Travel => "Travel",
             Self::Mileage => "Mileage",
             Self::ExpertFees => "Expert fees",
+            Self::RecordsRetrieval => "Records retrieval",
             Self::AiModelUsage => "AI model usage",
             Self::Other => "Other expense",
         }
@@ -65,6 +69,9 @@ pub struct ReceiptMetadata {
     pub currency: String,
     pub payee: String,
     pub category: ExpenseCategory,
+    /// What the charge was for, in a line read off the receipt: what the client sees on the invoice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_entry_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +88,8 @@ pub enum ReceiptMetadataError {
     Amount,
     #[error("receipt metadata requires a nonempty payee")]
     Payee,
+    #[error("receipt metadata takes a description of at most 2000 characters")]
+    Description,
     #[error("receipt metadata accepts at most one valid journal entry ID or transaction ID")]
     Reference,
     #[error("receipt metadata has an invalid shape")]
@@ -105,6 +114,11 @@ impl ReceiptMetadata {
             || self.payee.chars().any(char::is_control)
         {
             return Err(ReceiptMetadataError::Payee);
+        }
+        if self.description.as_deref().is_some_and(|description| {
+            description.trim().is_empty() || description.chars().count() > 2000
+        }) {
+            return Err(ReceiptMetadataError::Description);
         }
         match (self.journal_entry_id, self.transaction_id.as_deref()) {
             (None, None) => Ok(()),
@@ -683,8 +697,9 @@ mod expense_category_tests {
                 ExpenseCategory::Travel => 7,
                 ExpenseCategory::Mileage => 8,
                 ExpenseCategory::ExpertFees => 9,
-                ExpenseCategory::AiModelUsage => 10,
-                ExpenseCategory::Other => 11,
+                ExpenseCategory::RecordsRetrieval => 10,
+                ExpenseCategory::AiModelUsage => 11,
+                ExpenseCategory::Other => 12,
             };
             assert_eq!(position, index, "{category:?}");
         }
@@ -697,6 +712,11 @@ mod expense_category_tests {
             (ExpenseCategory::Travel, "travel", "Travel"),
             (ExpenseCategory::Mileage, "mileage", "Mileage"),
             (ExpenseCategory::ExpertFees, "expert_fees", "Expert fees"),
+            (
+                ExpenseCategory::RecordsRetrieval,
+                "records_retrieval",
+                "Records retrieval",
+            ),
         ] {
             assert_eq!(serde_json::to_value(category).unwrap(), stored);
             assert_eq!(

@@ -71,14 +71,32 @@ pub(super) async fn file(
     Ok((slug, pointer))
 }
 
+/// An emailed receipt as a PDF anyone can open: its body as the mail client shows it.
+pub(crate) async fn email_pdf(raw: &[u8]) -> Result<Vec<u8>> {
+    render(&print_html(raw)?).await
+}
+
+/// A photographed or scanned receipt (PNG, JPEG, GIF or WebP) as a one-page PDF.
+pub(crate) async fn image_pdf(bytes: &[u8], image_type: &str) -> Result<Vec<u8>> {
+    let image = base64::engine::general_purpose::STANDARD.encode(bytes);
+    render(&page(&format!(
+        r#"<img alt="Receipt" src="data:image/{image_type};base64,{image}">"#
+    )))
+    .await
+}
+
 fn print_html(raw: &[u8]) -> Result<String> {
     let message = mail_parser::MessageParser::default()
         .parse(raw)
         .context("invalid receipt email")?;
-    let body = message
-        .body_html(0)
-        .filter(|body| !body.trim().is_empty())
-        .context("the email has no receipt body to print")?;
+    // A plain-text receipt prints as its text.
+    let Some(body) = message.body_html(0).filter(|body| !body.trim().is_empty()) else {
+        let text = message
+            .body_text(0)
+            .filter(|body| !body.trim().is_empty())
+            .context("the email has no receipt body to print")?;
+        return Ok(page(&format!("<pre>{}</pre>", ammonia::clean_text(&text))));
+    };
     let images: HashMap<_, _> = message
         .parts()
         .filter_map(|part| {
@@ -121,7 +139,12 @@ fn print_html(raw: &[u8]) -> Result<String> {
         "the email has no receipt body to print"
     );
 
-    Ok(format!(
+    Ok(page(&body))
+}
+
+/// A passive page for printing: no scripts, no network, only inline images.
+fn page(body: &str) -> String {
+    format!(
         r#"<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <title>Email receipt</title>
@@ -134,7 +157,7 @@ img {{ max-width: 100%; max-height: 225mm; object-fit: contain }}
 pre {{ white-space: pre-wrap }}
 </style>
 <body>{body}</body>"#
-    ))
+    )
 }
 
 async fn render(html: &str) -> Result<Vec<u8>> {

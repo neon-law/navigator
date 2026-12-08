@@ -1654,7 +1654,14 @@ pub fn project_detail_router(
     // every one, so no page is shadowed.
     let mut router = Router::<FullstackState>::new()
         .route(PROJECT_DETAIL_PATH, show_page())
-        .route(&format!("{PROJECT_DETAIL_PATH}/billing"), show_page());
+        .route(
+            &format!("{PROJECT_DETAIL_PATH}/finances"),
+            get(legacy_tab_redirect),
+        )
+        .route(
+            &format!("{PROJECT_DETAIL_PATH}/matter-fields"),
+            get(legacy_tab_redirect),
+        );
     for path in project_tab_paths() {
         router = router.route(&path, show_page());
     }
@@ -1665,6 +1672,24 @@ pub fn project_detail_router(
             crate::policy::require_policy,
         ))
         .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+}
+
+/// A tab's address from before tabs were named for what they show (2026-12-07): `/finances` is now `/billing` and
+/// `/matter-fields` is `/answers`. Bookmarks and old links land on the new address, query string kept.
+async fn legacy_tab_redirect(uri: axum::http::Uri) -> axum::response::Redirect {
+    let path = uri.path();
+    let path = path
+        .strip_suffix("/finances")
+        .map(|base| format!("{base}/billing"))
+        .or_else(|| {
+            path.strip_suffix("/matter-fields")
+                .map(|base| format!("{base}/answers"))
+        })
+        .unwrap_or_else(|| path.to_string());
+    match uri.query() {
+        Some(query) => axum::response::Redirect::permanent(&format!("{path}?{query}")),
+        None => axum::response::Redirect::permanent(&path),
+    }
 }
 
 /// Each built-in section's route under [`PROJECT_DETAIL_PATH`].

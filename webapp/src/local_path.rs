@@ -17,7 +17,7 @@ mod tests {
 
     #[test]
     fn only_a_path_on_this_site_is_local() {
-        assert!(is_local("/app/projects/tansy/finances"));
+        assert!(is_local("/app/projects/tansy/billing"));
         assert!(is_local("/app/deadlines?owner=me&from=2026-12-01"));
         for refused in [
             "//evil.example/",

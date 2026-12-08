@@ -117,12 +117,79 @@ struct Annotation<'a> {
     commit_id: &'a str,
     tenths: i32,
     performed_on: NaiveDate,
+    /// The invoice wording: the change's message and the files it touched. With it, the time is entered at once;
+    /// without it, the lawyer writes the wording at review (Nick and Waleed, 2026-12-07).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    narrative: Option<String>,
+}
+
+/// The change's message without its trailer block, then the files it changed: the time entry's description.
+fn narrative(description: &str, files: &[String]) -> Option<String> {
+    use std::fmt::Write as _;
+    const SHOWN: usize = 5;
+    let lines: Vec<&str> = description.lines().collect();
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    // The last paragraph is trailers (`Billing-Time:`, `Signed-off-by:` …) when every line is `Hyphenated-Key: value`.
+    let start = lines[..end]
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map_or(0, |blank| blank + 1);
+    if start < end
+        && lines[start..end].iter().all(|line| {
+            line.split_once(':').is_some_and(|(key, _)| {
+                key.contains('-') && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        })
+    {
+        end = start;
+    }
+    let message = lines[..end].join("\n").trim().to_owned();
+    if message.is_empty() {
+        return None;
+    }
+    let mut text = message;
+    if !files.is_empty() {
+        let names: Vec<&str> = files
+            .iter()
+            .take(SHOWN)
+            .map(|path| path.rsplit('/').next().unwrap_or(path))
+            .collect();
+        let more = files.len().saturating_sub(SHOWN);
+        text.push_str("\n\nFiles: ");
+        text.push_str(&names.join(", "));
+        if more > 0 {
+            let _ = write!(text, " (+{more} more)");
+        }
+    }
+    Some(text.chars().take(2000).collect())
+}
+
+/// The paths a change touched, read without a shell.
+fn changed_files(dir: &Path, commit_id: &str) -> Vec<String> {
+    Command::new("jj")
+        .current_dir(dir)
+        .args(["diff", "--name-only", "--no-pager", "-r", commit_id])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| {
+            text.lines()
+                .map(str::to_owned)
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn annotations<'a>(
     changes: &'a [JujutsuChange],
     email: &str,
     explicit: bool,
+    files: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Vec<Annotation<'a>>> {
     let mut annotations = Vec::new();
     let mut ids = std::collections::HashSet::new();
@@ -154,6 +221,7 @@ fn annotations<'a>(
             commit_id: &change.commit_id,
             tenths,
             performed_on,
+            narrative: narrative(&change.description, &files(&change.commit_id)),
         });
     }
     Ok(annotations)
@@ -289,7 +357,9 @@ async fn stage_changes(
         );
         *selected = annotate(dir, selected, hours, date)?;
     }
-    let annotations = annotations(&changes, &email, explicit)?;
+    let annotations = annotations(&changes, &email, explicit, &|commit| {
+        changed_files(dir, commit)
+    })?;
     if annotations.is_empty() {
         return Ok(());
     }
@@ -311,7 +381,15 @@ async fn stage_changes(
             annotation.change_id,
             response.status()
         );
-        if !explicit {
+        let entered = response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|body| body["entered"].as_bool())
+            .unwrap_or(false);
+        if entered {
+            println!("billing: entered time for change {}", annotation.change_id);
+        } else if !explicit || annotation.narrative.is_some() {
             println!("billing: staged change {} for review", annotation.change_id);
         }
     }
@@ -325,6 +403,28 @@ mod tests {
     use serde_json::json;
 
     const ROW: &str = "Billing-Time: 0.2 2026-11-20 00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn a_change_message_and_its_files_become_the_time_description() {
+        let description = format!("Draft the opposition to the motion to compel\n\nCites the meet-and-confer letters.\n\n{ROW}\nSigned-off-by: Nick\n");
+        let files = (1..=7)
+            .map(|n| format!("documents/Work Product/file-{n}.md"))
+            .collect::<Vec<_>>();
+        let text = narrative(&description, &files).unwrap();
+        assert!(text.starts_with(
+            "Draft the opposition to the motion to compel\n\nCites the meet-and-confer letters."
+        ));
+        assert!(!text.contains("Billing-Time"));
+        assert!(text
+            .ends_with("Files: file-1.md, file-2.md, file-3.md, file-4.md, file-5.md (+2 more)"));
+        // A change with only its trailer has no wording: the lawyer writes it at review.
+        assert_eq!(narrative(&format!("{ROW}\n"), &files), None);
+        assert_eq!(narrative("Short note", &[]).as_deref(), Some("Short note"));
+        assert_eq!(
+            narrative("Research: statute of limitations", &[]).as_deref(),
+            Some("Research: statute of limitations")
+        );
+    }
 
     fn authored(author: &str, description: &str) -> JujutsuChange {
         JujutsuChange {
@@ -426,6 +526,7 @@ mod tests {
                 "commit_id": "commit-one",
                 "tenths": 2,
                 "performed_on": "2026-11-20",
+                "narrative": "Subject",
             })))
             .respond_with(wiremock::ResponseTemplate::new(201))
             .expect(1)
@@ -467,7 +568,7 @@ mod tests {
             conflict: true,
             ..authored("lawyer@example.com", &description)
         };
-        let error = annotations(&[conflicted], "lawyer@example.com", true)
+        let error = annotations(&[conflicted], "lawyer@example.com", true, &|_| Vec::new())
             .err()
             .unwrap();
         assert_eq!(error.to_string(), "resolve the change before staging time");
@@ -475,12 +576,12 @@ mod tests {
             authored("lawyer@example.com", &description),
             authored("lawyer@example.com", &description),
         ];
-        let error = annotations(&twice, "lawyer@example.com", true)
+        let error = annotations(&twice, "lawyer@example.com", true, &|_| Vec::new())
             .err()
             .unwrap();
         assert!(error.to_string().contains("reused on multiple changes"));
         let untagged = [authored("lawyer@example.com", "Subject")];
-        let error = annotations(&untagged, "lawyer@example.com", true)
+        let error = annotations(&untagged, "lawyer@example.com", true, &|_| Vec::new())
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains("read billing trailer on change change-one"));
@@ -508,7 +609,7 @@ mod tests {
                 divergent: false,
             },
         ];
-        let rows = annotations(&changes, "lawyer@example.com", false).unwrap();
+        let rows = annotations(&changes, "lawyer@example.com", false, &|_| Vec::new()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
             serde_json::to_value(&rows[0]).unwrap(),
@@ -517,10 +618,11 @@ mod tests {
                 "change_id": "change-one",
                 "commit_id": "commit-one",
                 "tenths": 2,
-                "performed_on": "2026-11-20"
+                "performed_on": "2026-11-20",
+                "narrative": "Change one"
             })
         );
-        assert!(annotations(&changes[1..], "lawyer@example.com", true).is_err());
+        assert!(annotations(&changes[1..], "lawyer@example.com", true, &|_| Vec::new()).is_err());
     }
 
     #[test]

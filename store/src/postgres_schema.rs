@@ -1607,6 +1607,9 @@ mod tests {
             ("20261206180000_admin_principals.sql", include_str!("../postgres/migrations/20261206180000_admin_principals.sql")),
             ("20261206181000_person_calendar_matter_invites.sql", include_str!("../postgres/migrations/20261206181000_person_calendar_matter_invites.sql")),
             ("20261207180000_notation_superseded.sql", include_str!("../postgres/migrations/20261207180000_notation_superseded.sql")),
+            ("20261207200000_project_cost_deleted.sql", include_str!("../postgres/migrations/20261207200000_project_cost_deleted.sql")),
+            ("20261207210000_pinned_tab_answers.sql", include_str!("../postgres/migrations/20261207210000_pinned_tab_answers.sql")),
+            ("20261207220000_release_deleted_draft_work.sql", include_str!("../postgres/migrations/20261207220000_release_deleted_draft_work.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

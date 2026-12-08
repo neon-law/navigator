@@ -69,6 +69,9 @@ pub struct MatterQuery {
     #[serde(default)]
     pub confirm: Option<String>,
     pub through: Option<chrono::NaiveDate>,
+    /// Expenses left off the invoice being previewed, comma-separated.
+    #[serde(default)]
+    pub hold: Option<String>,
     #[serde(default)]
     pub review: Option<String>,
     /// Billing's "Record expense" for one receipt filed in Costs: the drawer opens filled from it.
@@ -820,8 +823,14 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     };
     let invoice_generate = match pg.as_ref().filter(|_| active_tab.is_financial()) {
         Some(pg) => {
-            crate::project_billing::read_generate(&application_store, pg, &project, query.through)
-                .await?
+            crate::project_billing::read_generate(
+                &application_store,
+                pg,
+                &project,
+                query.through,
+                &crate::project_billing::held_expenses(query.hold.as_deref()),
+            )
+            .await?
         }
         None => GenerateInvoiceView::default(),
     };
@@ -849,7 +858,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                         .firm_id
                         .is_some_and(|firm| principal_of.contains(&firm)),
                 }],
-                return_to: format!("/app/projects/{}/finances", project.code),
+                return_to: format!("/app/projects/{}/billing", project.code),
             })
         }
         _ => None,
@@ -1301,7 +1310,7 @@ async fn pending_receipts(
             })
             .map(|doc| {
                 let (_, name) = crate::workspace_documents::split_path(&doc.documents_path());
-                let (amount, payee, category) =
+                let (amount, payee, category, description) =
                     store::project_costs::saved_receipt_details(doc.metadata.as_ref())
                         .unwrap_or_default();
                 crate::billing_expenses::FiledReceipt {
@@ -1310,6 +1319,7 @@ async fn pending_receipts(
                     amount,
                     payee,
                     category,
+                    description,
                     name,
                 }
             })
