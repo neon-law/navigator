@@ -43,7 +43,6 @@ Feature: Public routing on the firm's own host
       | staging.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
       | staging.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Your Life. Less Exposed.               |
       | staging.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
-      | staging.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
       | staging.deleteyourdebt.com      | DeleteYourDebt.com       | DeleteYourDebt.com \| Home        | A next step beyond debt.                |
       | staging.guiebshook.com       | Guieb & Shook            | Guieb & Shook \| Home                       | written engagement before work begins   |
 

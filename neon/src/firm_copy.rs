@@ -50,90 +50,6 @@ pub fn delete_your_data_gateway(
     locales::delete_your_data_gateway(branding, deployment_host)
 }
 
-/// `/immigration` — Neon's own gateway to the Abhaya Immigration practice.
-/// See `locales/en/neon/gateway-immigration.yaml`.
-pub fn immigration_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_gateway(branding, deployment_host)
-}
-
-/// `/immigration/family-green-cards` — Abhaya Immigration's family-petition
-/// and marriage-based green-card page. See
-/// `locales/en/neon/immigration-family-green-cards.yaml`.
-pub fn immigration_family_green_cards(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_family_green_cards(branding, deployment_host)
-}
-
-/// `/immigration/citizenship` — Abhaya Immigration's naturalization page. See
-/// `locales/en/neon/immigration-citizenship.yaml`.
-pub fn immigration_citizenship(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_citizenship(branding, deployment_host)
-}
-
-/// `/immigration/employment-visas` — Abhaya Immigration's employment-visa
-/// page. See `locales/en/neon/immigration-employment-visas.yaml`.
-pub fn immigration_employment_visas(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_employment_visas(branding, deployment_host)
-}
-
-/// `/immigration/consular-processing` — Abhaya Immigration's
-/// consular-processing page. See
-/// `locales/en/neon/immigration-consular-processing.yaml`.
-pub fn immigration_consular_processing(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_consular_processing(branding, deployment_host)
-}
-
-/// `/immigration/uscis-notices` — Abhaya Immigration's page on responding
-/// to USCIS notices. See `locales/en/neon/immigration-uscis-notices.yaml`.
-pub fn immigration_uscis_notices(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_uscis_notices(branding, deployment_host)
-}
-
-/// `/immigration/humanitarian-relief` — Abhaya Immigration's page on
-/// humanitarian relief. See
-/// `locales/en/neon/immigration-humanitarian-relief.yaml`.
-pub fn immigration_humanitarian_relief(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_humanitarian_relief(branding, deployment_host)
-}
-
-/// `/immigration/removal-defense` — Abhaya Immigration's immigration-court
-/// defense page. See `locales/en/neon/immigration-removal-defense.yaml`.
-pub fn immigration_removal_defense(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_removal_defense(branding, deployment_host)
-}
-
-/// `/immigration/free-support` — Abhaya Immigration's free-support hub. See
-/// `locales/en/neon/immigration-free-support.yaml`.
-pub fn immigration_free_support(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::immigration_free_support(branding, deployment_host)
-}
-
 /// `/estate-planning` — Neon's own gateway to the Vesta Estate Planning
 /// practice. See `locales/en/neon/gateway-estate-planning.yaml`.
 pub fn estate_planning_gateway(
@@ -805,33 +721,6 @@ mod firm_copy_tests {
             super::delete_your_data_gateway(neon, host),
             "Privacy and data removal",
         );
-        assert_catalog(super::immigration_gateway(neon, host), "Immigration");
-        assert_catalog(
-            super::immigration_family_green_cards(neon, host),
-            "Family green cards",
-        );
-        assert_catalog(super::immigration_citizenship(neon, host), "Citizenship");
-        assert_catalog(
-            super::immigration_employment_visas(neon, host),
-            "Employment visas",
-        );
-        assert_catalog(
-            super::immigration_consular_processing(neon, host),
-            "Consular processing",
-        );
-        assert_catalog(
-            super::immigration_uscis_notices(neon, host),
-            "USCIS notices",
-        );
-        assert_catalog(
-            super::immigration_humanitarian_relief(neon, host),
-            "Humanitarian relief",
-        );
-        assert_catalog(
-            super::immigration_removal_defense(neon, host),
-            "Removal defense",
-        );
-        assert_catalog(super::immigration_free_support(neon, host), "Free support");
         assert_catalog(
             super::estate_planning_gateway(neon, host),
             "Estate planning",
