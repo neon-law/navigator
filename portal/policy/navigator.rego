@@ -1450,6 +1450,18 @@ route_allow if {
     is_authenticated(input.session)
 }
 
+# `/app/client/{page}` is the client workspace: a client's own nine pages, and
+# a firm-side participant's read-only preview of them. Every authenticated tier
+# reaches the route; the handler decides from the session and the matter's
+# participation, and answers 404 to anyone it does not admit.
+route_allow if {
+    input.method == "GET"
+    count(input.path) == 3
+    input.path[0] == "app"
+    input.path[1] == "client"
+    is_authenticated(input.session)
+}
+
 # A native form on `/app/profile` may also post to the sibling `/app/avatar`
 # when the browser replaces the last path segment. Same session-resolved
 # person id as `/app/me/avatar` above.
