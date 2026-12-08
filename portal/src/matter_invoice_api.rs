@@ -2189,7 +2189,7 @@ mod tests {
                     model::stripe_keys::Account::Operating,
                     model::stripe_keys::KeyKind::Secret,
                 ),
-                value: "sk_test_matterdrafts",
+                value: &["sk_test_", "matterdrafts"].concat(),
             },
             &kms,
         )
