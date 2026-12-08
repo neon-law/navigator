@@ -472,7 +472,7 @@ fn body_reflection(body: LineBody) -> &'static str {
 /// A self-contained design specimen: one real calculated chart, embedded.
 /// The specimen lines use fixed inputs; the interactive basemap downloads tiles.
 #[component]
-pub fn AstrocartographyDesign() -> Element {
+pub fn AstrocartographyDesign(#[props(default)] aster_asset_href: String) -> Element {
     let Ok(lines) = &*SPECIMEN else {
         return rsx! {
             section { id: "astrocartography", class: "astro-map-design", role: "alert",
@@ -520,7 +520,7 @@ pub fn AstrocartographyDesign() -> Element {
             div { class: "astro-map-frame",
                 AstrocartographyMap { overlays: chart_overlays }
             }
-            AstrocartographyMapIsland {}
+            AstrocartographyMapIsland { aster_asset_href }
             div { class: "astro-map-selection", role: "group", "aria-label": "Read about a planetary line",
                 for (index, item) in LINE_BODIES.iter().enumerate() {
                     button { class: "nav-btn", r#type: "button", "aria-pressed": selected() == index,
@@ -539,8 +539,40 @@ pub fn AstrocartographyDesign() -> Element {
             details {
                 summary { "Read the map" }
                 p { "MC: Midheaven. IC: lower meridian. ASC: Ascendant. DSC: Descendant. These angles mark where a celestial body is on an angle for a particular moment — here, the calculated chart cast for {SPECIMEN_INSTANT}." }
+                SpecimenCoordinateTable { body }
                 p { "Coordinates use signed degrees: negative longitude is west, positive longitude is east; positive latitude is north, negative latitude is south. Lines crossing the 180th meridian are split there rather than drawn across the world." }
                 p { "These reflection prompts do not determine your legal wishes or recommend relocation." }
+            }
+        }
+    }
+}
+
+/// Readable coordinates from the same geometry as the reference map.
+#[component]
+fn SpecimenCoordinateTable(body: LineBody) -> Element {
+    let Ok(lines) = &*SPECIMEN else {
+        return rsx! {};
+    };
+    rsx! {
+        table {
+            caption { "{body_display_name(body)} reference line coordinates" }
+            thead {
+                tr {
+                    th { scope: "col", "Angle" }
+                    th { scope: "col", "Sample longitude" }
+                    th { scope: "col", "Sample latitude" }
+                }
+            }
+            tbody {
+                for line in lines.iter().filter(|line| line.body == body) {
+                    if let Some(Point(longitude, latitude)) = line.points.get(line.points.len() / 2) {
+                        tr {
+                            th { scope: "row", "{line.angle.name().to_uppercase()}" }
+                            td { "{wrap_longitude(*longitude):.2}°" }
+                            td { "{latitude:.2}°" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -557,7 +589,7 @@ pub fn AstrocartographyDesign() -> Element {
 /// does the script flag the mount `data-live`, which the stylesheet reads to
 /// retire the static frame — the "Read the map" text alternative below stays.
 #[component]
-fn AstrocartographyMapIsland() -> Element {
+fn AstrocartographyMapIsland(aster_asset_href: String) -> Element {
     let Ok(payload) = &*ISLAND_PAYLOAD else {
         return rsx! {
             p { class: "astro-demo-notice", role: "alert",
@@ -574,6 +606,14 @@ fn AstrocartographyMapIsland() -> Element {
             role: "application",
             "aria-label": "Interactive astrocartography map: pan and zoom a world map with the specimen's calculated planetary lines. The checkboxes above toggle each body's lines, and the map carries the same angles and styles as the static map.",
             tabindex: "0"
+        }
+        if !aster_asset_href.is_empty() {
+            template { id: "astro-map-aster",
+                crate::components::aster::AsterArtwork {
+                    src: aster_asset_href,
+                    pose: crate::components::aster::AsterPose::Illustrate,
+                }
+            }
         }
         script { r#type: "application/json", id: ISLAND_DATA_ID, "{payload}" }
         document::Stylesheet { href: MAPLIBRE_STYLESHEET_HREF }
@@ -910,6 +950,37 @@ mod tests {
         assert!(!payload.contains("</"), "no closing tag hazard");
     }
 
+    #[test]
+    fn specimen_exposes_calculated_coordinates_without_the_interactive_basemap() {
+        fn app() -> Element {
+            rsx! { AstrocartographyDesign {} }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let table = html
+            .split_once("reference line coordinates</caption>")
+            .unwrap()
+            .1;
+        let table = table.split_once("</table>").unwrap().0;
+        let body = LINE_BODIES[0];
+        let lines = SPECIMEN.as_ref().unwrap();
+        let mut rows = 0;
+        for line in lines.iter().filter(|line| line.body == body) {
+            let Point(longitude, latitude) = line.points[line.points.len() / 2];
+            assert!(
+                table.contains(&format!(
+                    r#"<th scope="row">{}</th><td>{:.2}°</td><td>{latitude:.2}°</td>"#,
+                    line.angle.name().to_uppercase(),
+                    wrap_longitude(longitude)
+                )),
+                "{table}"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 4);
+    }
+
     /// The island ships as an empty mount (CSS `:empty` hides it without
     /// JavaScript), an inert JSON payload, the vendored bundle's stylesheet,
     /// and the deferred boot script — with body checkboxes carrying the
@@ -917,7 +988,7 @@ mod tests {
     #[test]
     fn specimen_renders_the_island_as_progressive_enhancement() {
         fn app() -> Element {
-            rsx! { crate::astrocartography::AstrocartographyDesign {} }
+            rsx! { AstrocartographyDesign { aster_asset_href: "/public/aster-board.png".to_string() } }
         }
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
@@ -932,6 +1003,8 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"id="astro-map-island-data""#), "{html}");
+        assert!(html.contains(r#"id="astro-map-aster""#));
+        assert!(html.contains(r#"data-aster-pose="illustrate""#));
         let payload = ISLAND_PAYLOAD.as_ref().expect("payload builds");
         assert!(
             html.contains(payload),

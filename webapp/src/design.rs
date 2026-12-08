@@ -697,8 +697,8 @@ const ICONS: &[(IconName, &str)] = &[
 #[allow(non_snake_case)]
 pub fn DesignGallery() -> Element {
     let resource = use_server_future(design_chrome)?;
-    let chrome = match &*resource.read() {
-        Some(Ok(chrome)) => chrome.clone(),
+    let (chrome, aster_asset_href) = match &*resource.read() {
+        Some(Ok(content)) => content.clone(),
         _ => return rsx! {},
     };
     let header = rsx! {
@@ -710,18 +710,21 @@ pub fn DesignGallery() -> Element {
             header,
             footer: rsx! { crate::public_chrome::PublicFooter { chrome: chrome.clone() } },
             main_landmark: false,
-            DesignGalleryContent { chrome }
+            DesignGalleryContent { chrome, aster_asset_href }
         }
     }
 }
 
 #[server]
-async fn design_chrome() -> Result<crate::public_chrome::PublicChrome, ServerFnError> {
-    Ok(crate::public_chrome::firm_public_chrome_from_context().await)
+async fn design_chrome() -> Result<(PublicChrome, String), ServerFnError> {
+    Ok((
+        crate::public_chrome::firm_public_chrome_from_context().await,
+        views::assets::asset_url(views::assets::ASTER_BOARD_KEY),
+    ))
 }
 
 #[component]
-fn DesignGalleryContent(chrome: PublicChrome) -> Element {
+fn DesignGalleryContent(chrome: PublicChrome, aster_asset_href: String) -> Element {
     rsx! {
         document::Stylesheet { href: THEME_STYLESHEET_HREF }
         // The social-share preview tags hoist into <head>, resolved from the
@@ -730,7 +733,7 @@ fn DesignGalleryContent(chrome: PublicChrome) -> Element {
         main { id: "design", class: "nav-theme design-gallery",
             GalleryIntro {}
             crate::astrology_chart::AstrologyChartDesign {}
-            crate::astrocartography::AstrocartographyDesign {}
+            crate::astrocartography::AstrocartographyDesign { aster_asset_href }
 
             ContractsSection {}
             PaletteSection {}

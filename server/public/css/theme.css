@@ -6784,6 +6784,14 @@ a.nav-steps__step:focus-visible {
 .astro-map-island__angles, .astro-map-island__persons { position: absolute; top: .75rem; right: .75rem; z-index: 2; display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding: .5rem .75rem; background: var(--nav-color-surface); border: 1px solid var(--nav-color-border); border-radius: var(--nav-radius-sm); font-size: .875rem; }
 .astro-map-island__angles label, .astro-map-island__persons label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; }
 .astro-map-island__angles input, .astro-map-island__persons input { accent-color: var(--nav-color-primary); }
+.astro-map-island__painter { position: absolute; inset: .75rem auto auto .75rem; z-index: 2; display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; max-width: calc(100% - 1.5rem); padding: .5rem; background: var(--nav-color-surface); border: 1px solid var(--nav-color-border); border-radius: var(--nav-radius-sm); }
+.astro-map-island__painter label { display: grid; gap: .2rem; font-size: .875rem; }
+.astro-map-island__painter select { max-width: 100%; color: var(--nav-color-text); background: var(--nav-color-surface); }
+.astro-map-island__aster { pointer-events: none; }
+.astro-map-island__aster svg { display: block; width: min(7.5rem, 24vw); height: auto; transform: translate(-77%, -11%); clip-path: polygon(1% 54%, 12% 34%, 36% 19%, 60% 29%, 77% 9%, 80% 15%, 69% 42%, 64% 94%, 16% 95%, 3% 80%); }
+@media (max-width: 650px) {
+  .astro-map-island__angles, .astro-map-island__persons { top: auto; bottom: 2.25rem; }
+}
 .astro-map-island .maplibregl-canvas:focus-visible { outline: 2px solid var(--nav-color-primary); outline-offset: -2px; }
 .astro-map-design:has(.astro-map-island[data-live="true"]) .astro-map-frame { display: none; }
 .astro-map-detail { border-left: 3px solid var(--nav-color-primary); padding: .5rem 1.25rem; background: var(--nav-color-surface-subtle); }
