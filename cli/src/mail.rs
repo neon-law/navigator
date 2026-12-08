@@ -4534,7 +4534,11 @@ impl DispositionRow {
             from: field("from")?.to_string(),
             subject: field("subject")?.to_string(),
             project: field("project").and_then(|value| {
-                if value.is_empty() { None } else { Some(value.to_string()) }
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                }
             }),
             filing,
             note: field("note")?.to_string(),
@@ -4601,14 +4605,18 @@ fn write_disposition_report(path: &Path, rows: &[DispositionRow]) -> Result<()> 
 
 /// Read a disposition report back for the run's reconciliation step.
 fn read_disposition_report(path: &Path) -> Result<Vec<DispositionRow>> {
-    let mut reader = csv::Reader::from_path(path)
-        .with_context(|| format!("open {}", path.display()))?;
+    let mut reader =
+        csv::Reader::from_path(path).with_context(|| format!("open {}", path.display()))?;
     reader
         .records()
         .map(|record| {
             let record = record.with_context(|| format!("read {}", path.display()))?;
-            DispositionRow::from_record(&record)
-                .ok_or_else(|| anyhow!("{} carries a row the report's columns cannot read", path.display()))
+            DispositionRow::from_record(&record).ok_or_else(|| {
+                anyhow!(
+                    "{} carries a row the report's columns cannot read",
+                    path.display()
+                )
+            })
         })
         .collect()
 }
@@ -4628,8 +4636,8 @@ fn disposition_report_command(notes: &Path, input: &str) -> Result<()> {
         "the checkout at {} declares no Project; the report needs the Firm's administrative Project",
         checkout.display()
     );
-    let rows: Vec<DispositionRow> = serde_json::from_str(input)
-        .context("parse the disposition rows as a JSON array")?;
+    let rows: Vec<DispositionRow> =
+        serde_json::from_str(input).context("parse the disposition rows as a JSON array")?;
     let date = chrono::Local::now().date_naive().to_string();
     let path = disposition_report_path(notes, &date);
     write_disposition_report(&path, &rows)?;
@@ -9316,22 +9324,13 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         let notes = directory.path().join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         let first = disposition_report_path(&notes, "2026-12-07");
-        assert_eq!(
-            first.file_name().unwrap(),
-            "inbox-triage-2026-12-07.csv"
-        );
+        assert_eq!(first.file_name().unwrap(), "inbox-triage-2026-12-07.csv");
         std::fs::write(&first, "").unwrap();
         let second = disposition_report_path(&notes, "2026-12-07");
-        assert_eq!(
-            second.file_name().unwrap(),
-            "inbox-triage-2026-12-07-2.csv"
-        );
+        assert_eq!(second.file_name().unwrap(), "inbox-triage-2026-12-07-2.csv");
         std::fs::write(&second, "").unwrap();
         let third = disposition_report_path(&notes, "2026-12-07");
-        assert_eq!(
-            third.file_name().unwrap(),
-            "inbox-triage-2026-12-07-3.csv"
-        );
+        assert_eq!(third.file_name().unwrap(), "inbox-triage-2026-12-07-3.csv");
     }
 
     /// The command refuses a report directory outside a Project checkout:
