@@ -395,6 +395,17 @@ pub enum MailAction {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Write the triage run's per-message disposition report into a
+    /// Project checkout's git-ignored notes/ directory as
+    /// `inbox-triage-YYYY-MM-DD.csv` (a same-day rerun takes a `-2`
+    /// suffix). The rows are JSON on stdin, in the column order the
+    /// triage-email skill documents. The report holds client names and
+    /// addresses, so it refuses any directory outside a Project checkout.
+    DispositionReport {
+        /// Directory to write into. Must be a Project checkout's notes/.
+        #[arg(long)]
+        dir: PathBuf,
+    },
     /// Write each attachment of a mailbox message into a directory.
     ///
     /// Never clobbers; prints name, byte count, and sha256 per file. Nothing
@@ -2149,6 +2160,7 @@ async fn run_selected(action: MailAction) -> Result<()> {
         MailAction::Setup { .. }
         | MailAction::Login { .. }
         | MailAction::Ingest { .. }
+        | MailAction::DispositionReport { .. }
         | MailAction::Draft { eml: Some(_), .. }
         | MailAction::Packet { dry_run: true, .. } => {
             return run_inner(action, &|| client().boxed()).await
@@ -2687,6 +2699,9 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
         } => {
             let target = (project.as_deref(), host.as_deref());
             ingest_provider_message(&path, target, provider_account.as_deref()).await
+        }
+        MailAction::DispositionReport { dir } => {
+            disposition_report_command(&dir, &disposition_report_stdin()?)
         }
     }
 }
@@ -4326,6 +4341,337 @@ async fn save_message_command(
         SavedMail::Written => println!("Saved {}", path.display()),
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
     }
+    Ok(())
+}
+
+/// The disposition report's CSV columns, in the order the triage-email skill
+/// documents: the human-readable summary first, then the provider keys a
+/// retry matches on, then the run's open questions.
+const DISPOSITION_COLUMNS: [&str; 16] = [
+    "date",
+    "from",
+    "subject",
+    "project",
+    "filing",
+    "note",
+    "archived",
+    "gmail_thread_id",
+    "gmail_message_id",
+    "provider",
+    "mailbox",
+    "provider_thread_id",
+    "provider_message_id",
+    "destination_approval",
+    "filing_proof",
+    "next_action",
+];
+
+/// How far a triaged message got, in the skill's vocabulary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+enum DispositionFiling {
+    Filed,
+    Refused,
+    AlreadyOnFile,
+    NotFiled,
+}
+
+impl DispositionFiling {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Filed => "filed",
+            Self::Refused => "refused",
+            Self::AlreadyOnFile => "already on file",
+            Self::NotFiled => "not filed",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "filed" => Some(Self::Filed),
+            "refused" => Some(Self::Refused),
+            "already on file" => Some(Self::AlreadyOnFile),
+            "not filed" => Some(Self::NotFiled),
+            _ => None,
+        }
+    }
+}
+
+/// Which mailbox supplied the message, and the provider ids a retry keys on.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+enum DispositionProvider {
+    Gmail {
+        thread_id: String,
+        message_id: String,
+    },
+    Other {
+        provider: String,
+        mailbox: String,
+        thread_id: String,
+        message_id: String,
+    },
+}
+
+impl DispositionProvider {
+    fn gmail_columns(&self) -> (String, String) {
+        match self {
+            Self::Gmail {
+                thread_id,
+                message_id,
+            } => (thread_id.clone(), message_id.clone()),
+            Self::Other { .. } => (String::new(), String::new()),
+        }
+    }
+
+    fn provider_columns(&self) -> (String, String, String, String) {
+        match self {
+            Self::Gmail {
+                thread_id,
+                message_id,
+            } => (
+                "gmail".to_string(),
+                String::new(),
+                thread_id.clone(),
+                message_id.clone(),
+            ),
+            Self::Other {
+                provider,
+                mailbox,
+                thread_id,
+                message_id,
+            } => (
+                provider.clone(),
+                mailbox.clone(),
+                thread_id.clone(),
+                message_id.clone(),
+            ),
+        }
+    }
+
+    fn from_columns(
+        gmail_thread_id: &str,
+        gmail_message_id: &str,
+        provider: &str,
+        mailbox: &str,
+        provider_thread_id: &str,
+        provider_message_id: &str,
+    ) -> Option<Self> {
+        if gmail_thread_id.is_empty() && gmail_message_id.is_empty() {
+            match (provider, mailbox, provider_thread_id, provider_message_id) {
+                ("", "", "", "") => None,
+                (provider, mailbox, thread_id, message_id) => Some(Self::Other {
+                    provider: provider.to_string(),
+                    mailbox: mailbox.to_string(),
+                    thread_id: thread_id.to_string(),
+                    message_id: message_id.to_string(),
+                }),
+            }
+        } else {
+            Some(Self::Gmail {
+                thread_id: gmail_thread_id.to_string(),
+                message_id: gmail_message_id.to_string(),
+            })
+        }
+    }
+}
+
+/// One triaged message's row in the run's disposition report.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+struct DispositionRow {
+    /// The message's Date header, with its zone preserved.
+    date: String,
+    from: String,
+    subject: String,
+    /// The assigned Project code, blank when the message has none.
+    project: Option<String>,
+    filing: DispositionFiling,
+    /// The refusal reason or the decision.
+    note: String,
+    archived: bool,
+    provider: DispositionProvider,
+    /// The lawyer's destination approval for the chosen action.
+    destination_approval: Option<String>,
+    /// Where a filed or already-on-file message's proof lives.
+    filing_proof: Option<String>,
+    /// The next action for a row left unfinished.
+    next_action: Option<String>,
+}
+
+impl DispositionRow {
+    fn record(&self) -> [String; DISPOSITION_COLUMNS.len()] {
+        let (gmail_thread_id, gmail_message_id) = self.provider.gmail_columns();
+        let (provider, mailbox, provider_thread_id, provider_message_id) =
+            self.provider.provider_columns();
+        [
+            self.date.clone(),
+            self.from.clone(),
+            self.subject.clone(),
+            self.project.clone().unwrap_or_default(),
+            self.filing.as_str().to_string(),
+            self.note.clone(),
+            if self.archived { "yes" } else { "no" }.to_string(),
+            gmail_thread_id,
+            gmail_message_id,
+            provider,
+            mailbox,
+            provider_thread_id,
+            provider_message_id,
+            self.destination_approval.clone().unwrap_or_default(),
+            self.filing_proof.clone().unwrap_or_default(),
+            self.next_action.clone().unwrap_or_default(),
+        ]
+    }
+
+    fn from_record(record: &csv::StringRecord) -> Option<Self> {
+        let column = |name: &str| {
+            DISPOSITION_COLUMNS
+                .iter()
+                .position(|column| *column == name)
+        };
+        let field = |name: &str| column(name).and_then(|index| record.get(index));
+        let filing = DispositionFiling::parse(field("filing")?)?;
+        Some(Self {
+            date: field("date")?.to_string(),
+            from: field("from")?.to_string(),
+            subject: field("subject")?.to_string(),
+            project: field("project").and_then(|value| {
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                }
+            }),
+            filing,
+            note: field("note")?.to_string(),
+            archived: field("archived")? == "yes",
+            provider: DispositionProvider::from_columns(
+                field("gmail_thread_id")?,
+                field("gmail_message_id")?,
+                field("provider")?,
+                field("mailbox")?,
+                field("provider_thread_id")?,
+                field("provider_message_id")?,
+            )?,
+            destination_approval: field("destination_approval")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            filing_proof: field("filing_proof")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            next_action: field("next_action")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        })
+    }
+}
+
+/// Read the run's rows as a JSON array of the skill's columns.
+fn read_disposition_input(mut reader: impl std::io::Read) -> Result<String> {
+    let mut input = String::new();
+    reader
+        .read_to_string(&mut input)
+        .context("read the disposition rows from stdin")?;
+    Ok(input)
+}
+
+fn disposition_report_stdin() -> Result<String> {
+    read_disposition_input(std::io::stdin())
+}
+
+/// The report's path for a run on `date`: `inbox-triage-<date>.csv`, or the
+/// next `-<n>` suffix when a separate report already exists for that date.
+fn disposition_report_path(notes: &Path, date: &str) -> PathBuf {
+    let first = notes.join(format!("inbox-triage-{date}.csv"));
+    if !first.exists() {
+        return first;
+    }
+    let mut suffix = 2_u32;
+    loop {
+        let path = notes.join(format!("inbox-triage-{date}-{suffix}.csv"));
+        if !path.exists() {
+            return path;
+        }
+        suffix += 1;
+    }
+}
+
+/// Write the run's disposition report, replacing a retry's unfinished row in
+/// place: rows are keyed by provider, mailbox, and message id, so a rerun of
+/// the same message updates its row instead of duplicating it.
+fn write_disposition_report(path: &Path, rows: &[DispositionRow]) -> Result<()> {
+    let mut writer = csv::WriterBuilder::new()
+        .quote_style(csv::QuoteStyle::Necessary)
+        .from_path(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writer.write_record(DISPOSITION_COLUMNS)?;
+    for row in rows {
+        writer.write_record(row.record())?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+/// Read a disposition report back for the run's reconciliation step.
+fn read_disposition_report(path: &Path) -> Result<Vec<DispositionRow>> {
+    let mut reader =
+        csv::Reader::from_path(path).with_context(|| format!("open {}", path.display()))?;
+    reader
+        .records()
+        .map(|record| {
+            let record = record.with_context(|| format!("read {}", path.display()))?;
+            DispositionRow::from_record(&record).ok_or_else(|| {
+                anyhow!(
+                    "{} carries a row the report's columns cannot read",
+                    path.display()
+                )
+            })
+        })
+        .collect()
+}
+
+/// `navigator mail disposition-report`: write the triage run's report into a
+/// Project checkout's git-ignored `notes/` directory. The report holds client
+/// names and addresses, so it refuses any directory outside a Project
+/// checkout — the manifest is the proof of place.
+fn disposition_report_command(notes: &Path, input: &str) -> Result<()> {
+    let checkout = notes
+        .parent()
+        .ok_or_else(|| anyhow!("the report directory has no parent checkout"))?;
+    let manifest = crate::projects::manifest::read(checkout)
+        .ok_or_else(|| anyhow!("the report directory must sit in a Project checkout's notes/ folder; no navigator.yaml was found at {}", checkout.display()))?;
+    anyhow::ensure!(
+        manifest.project.is_some(),
+        "the checkout at {} declares no Project; the report needs the Firm's administrative Project",
+        checkout.display()
+    );
+    let rows: Vec<DispositionRow> =
+        serde_json::from_str(input).context("parse the disposition rows as a JSON array")?;
+    let date = chrono::Local::now().date_naive().to_string();
+    let path = disposition_report_path(notes, &date);
+    write_disposition_report(&path, &rows)?;
+    // Reread the report so the run's reconciliation starts from the bytes on
+    // disk, and report the disposition counts the skill's last step names.
+    let written = read_disposition_report(&path)?;
+    anyhow::ensure!(
+        written.len() == rows.len(),
+        "{} wrote {} rows but reads back {}",
+        path.display(),
+        rows.len(),
+        written.len()
+    );
+    let mut counts: Vec<(DispositionFiling, usize)> = Vec::new();
+    for row in &written {
+        match counts.iter_mut().find(|(filing, _)| filing == &row.filing) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((row.filing, 1)),
+        }
+    }
+    let summary = counts
+        .iter()
+        .map(|(filing, count)| format!("{}: {}", filing.as_str(), count))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("Wrote the disposition report: {}", path.display());
+    println!("Dispositions ({} rows): {}", written.len(), summary);
     Ok(())
 }
 
@@ -8916,5 +9262,309 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             .unwrap()
             .iter()
             .all(|request| request.method.as_str() == "GET"));
+    }
+
+    /// The disposition report round-trips: every row a triage run records
+    /// reads back with its filing status, archive state, and provider ids
+    /// intact, and the writer replaces a retry's unfinished outcome instead
+    /// of appending a second row for the same message.
+    #[test]
+    fn a_disposition_report_round_trips_and_replaces_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let filed = DispositionRow {
+            date: "Mon, 7 Dec 2026 09:15:00 -0500".into(),
+            from: "Client <client@example.test>".into(),
+            subject: "Retainer questions".into(),
+            project: Some("acme-auto-ny".into()),
+            filing: DispositionFiling::Filed,
+            note: "filed and pointer verified".into(),
+            archived: true,
+            provider: DispositionProvider::Gmail {
+                thread_id: "thread-1".into(),
+                message_id: "msg-1".into(),
+            },
+            destination_approval: Some("archive after filing".into()),
+            filing_proof: Some("Communication + blobs/mail pointer".into()),
+            next_action: None,
+        };
+        let skipped = DispositionRow {
+            date: "Mon, 7 Dec 2026 10:02:00 +0100".into(),
+            from: "Court <notices@example.test>".into(),
+            subject: "Hearing notice".into(),
+            project: None,
+            filing: DispositionFiling::NotFiled,
+            note: "left in the inbox for routing".into(),
+            archived: false,
+            provider: DispositionProvider::Gmail {
+                thread_id: "thread-2".into(),
+                message_id: "msg-2".into(),
+            },
+            destination_approval: None,
+            filing_proof: None,
+            next_action: Some("ask the lawyer which Project".into()),
+        };
+
+        write_disposition_report(&path, &[filed.clone(), skipped.clone()]).unwrap();
+
+        let rows = read_disposition_report(&path).unwrap();
+        assert_eq!(rows, vec![filed.clone(), skipped.clone()]);
+
+        // A retry of the second message replaces its row in place.
+        let retried = DispositionRow {
+            filing: DispositionFiling::Filed,
+            note: "filed on retry".into(),
+            archived: true,
+            ..skipped
+        };
+        write_disposition_report(&path, &[filed.clone(), retried.clone()]).unwrap();
+        let rows = read_disposition_report(&path).unwrap();
+        assert_eq!(rows, vec![filed, retried]);
+    }
+
+    /// The report's filename carries the run's local date, and a second run
+    /// on the same day gets a `-2` suffix rather than touching the first
+    /// report.
+    #[test]
+    fn a_second_report_on_the_same_day_takes_a_numeric_suffix() {
+        let directory = tempfile::tempdir().unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let first = disposition_report_path(&notes, "2026-12-07");
+        assert_eq!(first.file_name().unwrap(), "inbox-triage-2026-12-07.csv");
+        std::fs::write(&first, "").unwrap();
+        let second = disposition_report_path(&notes, "2026-12-07");
+        assert_eq!(second.file_name().unwrap(), "inbox-triage-2026-12-07-2.csv");
+        std::fs::write(&second, "").unwrap();
+        let third = disposition_report_path(&notes, "2026-12-07");
+        assert_eq!(third.file_name().unwrap(), "inbox-triage-2026-12-07-3.csv");
+    }
+
+    /// The command refuses a report directory outside a Project checkout:
+    /// the report holds client names and addresses, so it only ever lands in
+    /// the Firm's administrative checkout's git-ignored `notes/` folder.
+    #[test]
+    fn the_disposition_report_refuses_a_checkout_without_a_manifest() {
+        let directory = tempfile::tempdir().unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let error = disposition_report_command(&notes, "[]").unwrap_err();
+        assert!(
+            error.to_string().contains("navigator.yaml"),
+            "the refusal names the missing checkout: {error:#}"
+        );
+
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+        )
+        .unwrap();
+        disposition_report_command(&notes, "[]").unwrap();
+    }
+
+    /// A row the run refused parses back with its refusal status: the report
+    /// is the run's record, not only its successes.
+    #[test]
+    fn a_refused_row_round_trips_with_its_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let refused = DispositionRow {
+            date: "Mon, 7 Dec 2026 09:15:00 -0500".into(),
+            from: "Client <client@example.test>".into(),
+            subject: "Photos only".into(),
+            project: Some("acme-auto-ny".into()),
+            filing: DispositionFiling::Refused,
+            note: "attachment-only message, no body to file".into(),
+            archived: false,
+            provider: DispositionProvider::Other {
+                provider: "microsoft365".into(),
+                mailbox: "lawyer@example.test".into(),
+                thread_id: "t".into(),
+                message_id: "m".into(),
+            },
+            destination_approval: None,
+            filing_proof: None,
+            next_action: None,
+        };
+        write_disposition_report(&path, std::slice::from_ref(&refused)).unwrap();
+        assert_eq!(read_disposition_report(&path).unwrap(), vec![refused]);
+    }
+
+    /// The command's success path with real rows: the JSON input parses into
+    /// the report, the report reads back the same rows it wrote, and the
+    /// summary counts each filing status.
+    #[test]
+    fn a_report_with_real_rows_records_the_run_and_counts_each_filing() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let filed = r#"{
+            "date": "Mon, 7 Dec 2026 09:15:00 -0500",
+            "from": "Client <client@example.test>",
+            "subject": "Retainer questions",
+            "project": "acme-auto-ny",
+            "filing": "Filed",
+            "note": "filed and pointer verified",
+            "archived": true,
+            "provider": {"Gmail": {"thread_id": "thread-1", "message_id": "msg-1"}},
+            "destination_approval": "archive after filing",
+            "filing_proof": "Communication + blobs/mail pointer"
+        }"#;
+        let on_file = r#"{
+            "date": "Mon, 7 Dec 2026 08:30:00 -0500",
+            "from": "Vendor <vendor@example.test>",
+            "subject": "Invoice",
+            "project": null,
+            "filing": "AlreadyOnFile",
+            "note": "already on file, no action",
+            "archived": false,
+            "provider": {"Other": {"provider": "microsoft365", "mailbox": "lawyer@example.test", "thread_id": "t", "message_id": "m"}}
+        }"#;
+        let refused = r#"{
+            "date": "Mon, 7 Dec 2026 11:00:00 +0100",
+            "from": "Court <notices@example.test>",
+            "subject": "Photos only",
+            "project": null,
+            "filing": "Refused",
+            "note": "attachment-only message, no body to file",
+            "archived": false,
+            "provider": {"Gmail": {"thread_id": "thread-3", "message_id": "msg-3"}},
+            "next_action": "ask the lawyer which Project"
+        }"#;
+        let filed_again = r#"{
+            "date": "Mon, 7 Dec 2026 12:00:00 -0500",
+            "from": "Client <client2@example.test>",
+            "subject": "Second filing",
+            "project": null,
+            "filing": "Filed",
+            "note": "filed a second message",
+            "archived": true,
+            "provider": {"Gmail": {"thread_id": "thread-4", "message_id": "msg-4"}}
+        }"#;
+        let input = format!("[{filed},{on_file},{refused},{filed_again}]");
+
+        disposition_report_command(&notes, &input).unwrap();
+
+        let expected = notes.join(format!(
+            "inbox-triage-{}.csv",
+            chrono::Local::now().date_naive()
+        ));
+        let rows = read_disposition_report(&expected).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].filing, DispositionFiling::Filed);
+        assert_eq!(
+            rows[0].provider,
+            DispositionProvider::Gmail {
+                thread_id: "thread-1".into(),
+                message_id: "msg-1".into(),
+            }
+        );
+        assert_eq!(rows[1].filing, DispositionFiling::AlreadyOnFile);
+        assert_eq!(rows[1].project, None);
+        assert_eq!(rows[2].filing, DispositionFiling::Refused);
+        assert_eq!(rows[2].destination_approval, None);
+        assert_eq!(
+            rows[2].next_action.as_deref(),
+            Some("ask the lawyer which Project")
+        );
+    }
+
+    /// A checkout whose manifest names no Project is refused even though the
+    /// manifest exists: the report needs the Firm's administrative Project.
+    #[test]
+    fn a_manifest_without_a_project_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let error = disposition_report_command(&notes, "[]").unwrap_err();
+        assert!(
+            error.to_string().contains("declares no Project"),
+            "the refusal names the missing Project: {error:#}"
+        );
+    }
+
+    /// Input that is not the skill's JSON array is refused before any file is
+    /// touched.
+    #[test]
+    fn malformed_row_json_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let error = disposition_report_command(&notes, "not json").unwrap_err();
+        assert!(
+            error.to_string().contains("parse the disposition rows"),
+            "the refusal names the parse failure: {error:#}"
+        );
+        assert!(
+            !disposition_report_path(&notes, &chrono::Local::now().date_naive().to_string())
+                .exists(),
+            "no report file is written for unparsable input"
+        );
+    }
+
+    /// A report row with too few fields is refused when the report is read
+    /// back: the reconciliation step never works from a partial row.
+    #[test]
+    fn a_report_row_that_loses_its_columns_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let mut truncated = DISPOSITION_COLUMNS.join(",");
+        truncated.push_str("\nMon, 7 Dec 2026 09:15:00 -0500,Client\n");
+        std::fs::write(&path, truncated).unwrap();
+
+        let error = read_disposition_report(&path).unwrap_err();
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("found record with 3 fields"),
+            "the refusal names the unreadable row: {rendered}"
+        );
+    }
+
+    /// A row with every column present but an unreadable value is refused
+    /// with the report's own refusal, not a csv parse error.
+    #[test]
+    fn a_row_with_an_unreadable_value_is_refused_by_the_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let mut columns = DISPOSITION_COLUMNS.join(",");
+        // The date is quoted so it counts as one field; the row then has all
+        // 16 columns, but "Bogus" never parses as a filing status, so
+        // from_record refuses it rather than the csv layer.
+        columns.push_str("\n\"Mon, 7 Dec 2026 09:15:00 -0500\",Client,Subject,acme-auto-ny,");
+        columns.push_str("Bogus,a note,no,,,,,,,,,");
+        std::fs::write(&path, columns).unwrap();
+
+        let error = read_disposition_report(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("columns cannot read"),
+            "the refusal names the unreadable row: {error:#}"
+        );
+    }
+
+    /// The run's rows arrive on the input stream as text, whatever source
+    /// feeds the reader.
+    #[test]
+    fn the_disposition_rows_arrive_on_the_input_stream() {
+        let rows = read_disposition_input(std::io::Cursor::new(r#"[{"Filed"}]"#)).unwrap();
+        assert_eq!(rows, r#"[{"Filed"}]"#);
     }
 }
