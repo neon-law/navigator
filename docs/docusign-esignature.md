@@ -256,10 +256,24 @@ runs before the notation leaves Lawyer Review: a letter that cannot render fails
 at review. A notation already parked at its render step without a PDF renders again on the next approval, or reports why
 it cannot.
 
-The client signs every onboarding letter. A `kind: onboarding` Draft must draw a `{{client.signature}}` block and declare
-a `sent_for_signature` state; `navigator project gate` reports `N136` otherwise and the Draft does not publish. A
-notation opened from such a Draft before the rule returns `422 client_signer_missing` at approval and at envelope
+The client signs every onboarding letter. A `kind: onboarding` Draft must draw a `{{client.signature}}` block and
+declare a `sent_for_signature` state; `navigator project gate` reports `N136` otherwise and the Draft does not publish.
+A notation opened from such a Draft before the rule returns `422 client_signer_missing` at approval and at envelope
 preparation. No envelope is created, and the notation keeps its state.
+
+### Reissue an onboarding letter
+
+A matter has at most one live onboarding notation. A void supersedes the voided envelope's notation, so `navigator
+project onboard` opens the replacement. A completed envelope whose pinned Draft collected no `{{client.signature}}`
+stays live until the lawyer supersedes it:
+
+```bash
+navigator project envelope supersede "$envelope_id_or_link" --host "$host"
+```
+
+The door refuses an envelope still out (`envelope_open`; void it first) and one the client signed (`client_signed`). A
+superseded notation never counts toward an Official onboarding. `navigator project status` names the live onboarding
+envelope and marks each superseded one.
 
 A completed envelope files `YYYY.MM.DD_engagement-letter_signed.pdf` and `YYYY.MM.DD_engagement-letter_certificate.pdf`,
 dated by signing, whether the webhook, a re-delivery, or an adoption files it. The same envelope's bytes are filed once.

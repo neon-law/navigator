@@ -94,7 +94,8 @@ async fn run_open(
         .find(|row| {
             row.template_code == code
                 && row.notation_id.is_some()
-                && (kind != ONBOARDING || row.signature_state.as_deref() != Some("voided"))
+                && (kind != ONBOARDING
+                    || !(row.superseded || row.signature_state.as_deref() == Some("voided")))
         })
     {
         let notation_id = row.notation_id.as_deref().unwrap_or_default();
@@ -1155,12 +1156,18 @@ workflow:
   BEGIN:
     created: lawyer_review
   lawyer_review:
-    approved: END
+    approved: generate_pdf__letter_pdf
+  generate_pdf__letter_pdf:
+    pdf_persisted: sent_for_signature__pending
+  sent_for_signature__pending:
+    signature_received: END
 ---
 
 {{> arbitration}}
 
 The Firm will represent the client.
+
+By: {{client.signature}}
 "
         .to_string()
     }
@@ -1601,45 +1608,51 @@ The Firm will represent the client.
         }
     }
 
+    /// LAW-559: a voided envelope, or a completed one marked superseded,
+    /// frees the matter for a replacement onboarding notation.
     #[tokio::test]
-    async fn onboarding_opens_a_replacement_after_confirmed_void() {
+    async fn onboarding_opens_a_replacement_after_confirmed_void_or_supersession() {
         use wiremock::matchers::{method, path};
-        let project = uuid::Uuid::now_v7();
-        let old = uuid::Uuid::now_v7();
-        let replacement = uuid::Uuid::now_v7();
-        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
-        let (server, _login) = crate::projects::test_login::site(inventory).await;
-        wiremock::Mock::given(method("GET"))
-            .and(path(format!(
-                "/app/api/projects/{project}/notation-inventory"
-            )))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
-                    "template_code": template_code(ONBOARDING),
-                    "notation_id": old,
-                    "current_state": "END",
-                    "workflow_states": ["END"],
-                    "state_entered_at": {},
-                    "signature_state": "voided",
-                }])),
-            )
-            .mount(&server)
-            .await;
-        wiremock::Mock::given(method("POST"))
-            .and(path("/app/projects/acme/notations/new"))
-            .respond_with(wiremock::ResponseTemplate::new(303).append_header(
-                "location",
-                format!("/app/lawyer/notations/{replacement}/step"),
-            ))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let root = tempfile::tempdir().unwrap();
-        init_project_repository(root.path(), ONBOARDING);
-        assert_eq!(
-            super::onboard(Some(&server.uri()), root.path(), None, None).await,
-            ExitCode::SUCCESS
-        );
+        for (signature_state, superseded) in [("voided", false), ("completed", true)] {
+            let project = uuid::Uuid::now_v7();
+            let old = uuid::Uuid::now_v7();
+            let replacement = uuid::Uuid::now_v7();
+            let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+            let (server, _login) = crate::projects::test_login::site(inventory).await;
+            wiremock::Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/projects/{project}/notation-inventory"
+                )))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!([{
+                        "template_code": template_code(ONBOARDING),
+                        "notation_id": old,
+                        "current_state": "END",
+                        "workflow_states": ["END"],
+                        "state_entered_at": {},
+                        "signature_state": signature_state,
+                        "superseded": superseded,
+                    }]),
+                ))
+                .mount(&server)
+                .await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/app/projects/acme/notations/new"))
+                .respond_with(wiremock::ResponseTemplate::new(303).append_header(
+                    "location",
+                    format!("/app/lawyer/notations/{replacement}/step"),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let root = tempfile::tempdir().unwrap();
+            init_project_repository(root.path(), ONBOARDING);
+            assert_eq!(
+                super::onboard(Some(&server.uri()), root.path(), None, None).await,
+                ExitCode::SUCCESS,
+                "{signature_state}"
+            );
+        }
     }
 
     #[test]

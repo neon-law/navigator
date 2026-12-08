@@ -1,6 +1,6 @@
-//! `navigator project envelope read|void` (LAW-501, LAW-430): reach any
-//! envelope in the caller's Firm `DocuSign` account by its ID or a `DocuSign`
-//! notification link, whether or not a Project records it.
+//! `navigator project envelope read|void|supersede` (LAW-501, LAW-430,
+//! LAW-559): reach any envelope in the caller's Firm `DocuSign` account by its
+//! ID or a `DocuSign` notification link, whether or not a Project records it.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -45,6 +45,28 @@ pub async fn void(host: Option<&str>, envelope: &str, reason: &str) -> ExitCode 
     }
     .await;
     finish("void", result, |_| {})
+}
+
+/// Supersede a recorded onboarding envelope that was voided, or that
+/// completed from a Draft that never collected the client's signature, so
+/// `navigator project onboard` opens its replacement.
+pub async fn supersede(host: Option<&str>, envelope: &str) -> ExitCode {
+    let result = async {
+        let id = envelope_id_from(envelope)?;
+        let (base, token) = remote::resolve(host)?;
+        request(
+            &base,
+            &token,
+            reqwest::Method::POST,
+            &format!("{id}/supersede"),
+            None,
+        )
+        .await
+    }
+    .await;
+    finish("supersede", result, |_| {
+        eprintln!("Superseded. Reissue it with: navigator project onboard");
+    })
 }
 
 fn finish(
@@ -311,6 +333,42 @@ mod tests {
                 .to_string()
                 .contains("authenticated transfers require HTTPS"),
             "{insecure}"
+        );
+    }
+
+    #[tokio::test]
+    async fn supersede_posts_to_the_envelope_and_reports_a_refusal() {
+        let server = MockServer::start().await;
+        let envelope = uuid::Uuid::new_v4();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        assert_eq!(supersede(Some(&host), "not-an-id").await, ExitCode::FAILURE);
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/envelopes/{envelope}/supersede")))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "envelopeId": envelope,
+                "superseded_at": "2026-12-07T00:00:00Z"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let link = format!("https://app.docusign.com/documents/details?m={envelope}");
+        assert_eq!(supersede(Some(&host), &link).await, ExitCode::SUCCESS);
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/envelopes/{envelope}/supersede")))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "error": "client_signed",
+                "message": "The client signed this engagement; a signed onboarding is not superseded",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            supersede(Some(&host), &envelope.to_string()).await,
+            ExitCode::FAILURE
         );
     }
 

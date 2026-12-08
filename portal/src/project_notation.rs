@@ -229,6 +229,14 @@ async fn unfinished_run(
     template: &store::templates::Template,
     email: &str,
 ) -> Result<Option<Uuid>, CreateProjectNotationError> {
+    // A matter has at most one live onboarding notation, finished or not;
+    // only a superseded one frees it for another (LAW-559).
+    if template.kind.as_deref() == Some("onboarding") {
+        return store::notations::live_onboarding(application_store, project_id)
+            .await
+            .map(|live| live.map(|notation| notation.id))
+            .map_err(|error| CreateProjectNotationError::Db(error.to_string()));
+    }
     let person = if store::projects::template_opens_a_matter(template.kind.as_deref()) {
         None
     } else {

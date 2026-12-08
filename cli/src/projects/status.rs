@@ -192,10 +192,8 @@ fn print_onboarding(onboarding: &serde_json::Value) {
         "onboarding status: {}",
         onboarding["status"].as_str().unwrap_or("unknown")
     );
-    for (label, key) in [("signed PDF", "signed_pdf"), ("certificate", "certificate")] {
-        if let Some(name) = onboarding[key].as_str() {
-            println!("onboarding {label}: {name}");
-        }
+    for line in onboarding_evidence_lines(onboarding) {
+        println!("{line}");
     }
     if let Some(documents) = onboarding["documents"].as_array() {
         for doc in documents {
@@ -206,6 +204,40 @@ fn print_onboarding(onboarding: &serde_json::Value) {
             );
         }
     }
+}
+
+/// The live onboarding envelope and the evidence filed for it.
+fn onboarding_evidence_lines(onboarding: &serde_json::Value) -> Vec<String> {
+    [
+        ("envelope", "envelope"),
+        ("signed PDF", "signed_pdf"),
+        ("certificate", "certificate"),
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| {
+        onboarding[key]
+            .as_str()
+            .map(|name| format!("onboarding {label}: {name}"))
+    })
+    .collect()
+}
+
+/// One envelope's heading; a superseded onboarding envelope says so.
+fn envelope_heading(entry: &serde_json::Value) -> String {
+    let envelope = &entry["envelope"];
+    let notation = entry["notation_id"]
+        .as_str()
+        .map_or_else(String::new, |id| format!(" (Notation {id})"));
+    let superseded = if entry["superseded"] == true {
+        " [superseded]"
+    } else {
+        ""
+    };
+    format!(
+        "DocuSign envelope {}: {}{superseded}{notation}",
+        envelope["envelopeId"].as_str().unwrap_or("unknown"),
+        envelope["status"].as_str().unwrap_or("unknown"),
+    )
 }
 
 fn print_status(value: &serde_json::Value) {
@@ -257,14 +289,7 @@ fn print_status(value: &serde_json::Value) {
     {
         for adoption in adoptions {
             let envelope = &adoption["envelope"];
-            let notation = adoption["notation_id"]
-                .as_str()
-                .map_or_else(String::new, |id| format!(" (Notation {id})"));
-            println!(
-                "DocuSign envelope {}: {}{notation}",
-                envelope["envelopeId"].as_str().unwrap_or("unknown"),
-                envelope["status"].as_str().unwrap_or("unknown"),
-            );
+            println!("{}", envelope_heading(adoption));
             if let Some(signers) = envelope["signers"].as_array() {
                 for signer in signers {
                     let signed = signer["signedDateTime"]
@@ -305,6 +330,34 @@ fn print_status(value: &serde_json::Value) {
         for item in missing {
             println!("missing: {}", item.as_str().unwrap_or_default());
         }
+    }
+}
+
+#[cfg(test)]
+mod reissue_tests {
+    use super::{envelope_heading, onboarding_evidence_lines};
+
+    #[test]
+    fn status_names_the_live_onboarding_envelope_and_marks_a_superseded_one() {
+        let onboarding = serde_json::json!({"envelope": "env-new", "signed_pdf": null});
+        assert_eq!(
+            onboarding_evidence_lines(&onboarding),
+            ["onboarding envelope: env-new"]
+        );
+        let voided = serde_json::json!({
+            "notation_id": "n-1",
+            "superseded": true,
+            "envelope": {"envelopeId": "env-old", "status": "voided"},
+        });
+        assert_eq!(
+            envelope_heading(&voided),
+            "DocuSign envelope env-old: voided [superseded] (Notation n-1)"
+        );
+        let live = serde_json::json!({
+            "notation_id": null,
+            "envelope": {"envelopeId": "env-new", "status": "sent"},
+        });
+        assert_eq!(envelope_heading(&live), "DocuSign envelope env-new: sent");
     }
 }
 

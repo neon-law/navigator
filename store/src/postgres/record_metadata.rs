@@ -185,6 +185,7 @@ pub(crate) fn columns(name: &str) -> Option<&'static [&'static str]> {
             "git_commit_sha",
             "template_source_commit_sha",
             "template_body_sha256",
+            "superseded_at",
             "inserted_at",
             "updated_at",
         ]),

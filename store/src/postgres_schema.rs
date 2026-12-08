@@ -1606,6 +1606,7 @@ mod tests {
             ("20261206175000_firm_membership_record.sql", include_str!("../postgres/migrations/20261206175000_firm_membership_record.sql")),
             ("20261206180000_admin_principals.sql", include_str!("../postgres/migrations/20261206180000_admin_principals.sql")),
             ("20261206181000_person_calendar_matter_invites.sql", include_str!("../postgres/migrations/20261206181000_person_calendar_matter_invites.sql")),
+            ("20261207180000_notation_superseded.sql", include_str!("../postgres/migrations/20261207180000_notation_superseded.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

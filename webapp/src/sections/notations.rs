@@ -1129,6 +1129,7 @@ Later prose is outside the table.",
             git_commit_sha: None,
             template_source_commit_sha: None,
             template_body_sha256: None,
+            superseded_at: None,
             inserted_at: at,
             updated_at: at,
         }

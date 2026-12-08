@@ -5350,6 +5350,22 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/envelopes/{envelope_id}/supersede": {
+          "post": {
+            "summary": "Supersede the onboarding notation behind a recorded envelope",
+            "description": "Marks the onboarding notation superseded so the matter can open a new one. A voided envelope qualifies, and so does a completed envelope whose Draft never collected the client's signature. The notation and envelope stay readable, and a superseded notation never counts toward Official. DocuSign is not called. Authorization: lawyer tier, plus firm-side participation in the notation's Project.",
+            "parameters": [
+              { "name": "envelope_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "`envelopeId`, `notation_id`, and `superseded_at`, the first instant it was superseded" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "envelope_not_recorded, or the Project is outside the caller's matters" },
+              "409": { "description": "not_onboarding, envelope_open (void it first), or client_signed" }
+            }
+          }
+        },
         "/app/api/projects/{id}/envelopes/{envelope_id}": {
           "get": {
             "summary": "Read a linked or uniquely matched envelope from the Firm account",

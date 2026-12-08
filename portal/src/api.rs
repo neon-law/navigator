@@ -1423,6 +1423,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(firm_envelope_api::void),
         ),
         (
+            "POST",
+            "/app/api/envelopes/{envelope_id}/supersede",
+            post(firm_envelope_api::supersede),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/envelopes/{envelope_id}",
             get(lookup_project_envelope),
@@ -3735,6 +3740,15 @@ async fn project_status_door(
     }
     let remotes = repository_remotes(&state, &project, &lawyer.0).await?;
     let (envelopes, adopted_envelopes) = stored_project_envelopes(&state, id).await?;
+    // The live onboarding notation's envelope; a superseded one never stands for the matter.
+    let onboarding_envelope = store::notations::live_onboarding(&state.application_store, id)
+        .await?
+        .and_then(|live| {
+            envelopes
+                .iter()
+                .find(|entry| entry["notation_id"] == serde_json::json!(live.id))
+                .and_then(|entry| entry["envelope"]["envelopeId"].as_str().map(str::to_owned))
+        });
     let client_update =
         match store::communications::client_update::read(id, chrono::Utc::now()).await {
             Ok(update) => serde_json::json!(update),
@@ -3760,6 +3774,7 @@ async fn project_status_door(
             "execution_verified": onboarding_status == store::projects::OnboardingStatus::Official,
             "signed_pdf": evidence.signed_pdf,
             "certificate": evidence.certificate,
+            "envelope": onboarding_envelope,
         },
         "repository_remotes": remotes,
         "envelopes": envelopes,
@@ -3805,7 +3820,11 @@ async fn stored_project_envelopes(
         if let Some(envelope) =
             crate::signature_adoption::evidence(state.storage.as_ref(), notation.id).await?
         {
-            let entry = serde_json::json!({"notation_id": notation.id, "envelope": envelope});
+            let entry = serde_json::json!({
+                "notation_id": notation.id,
+                "superseded": notation.superseded_at.is_some(),
+                "envelope": envelope,
+            });
             envelopes.push(entry.clone());
             adopted_envelopes.push(entry);
         } else {
@@ -3825,6 +3844,7 @@ async fn stored_project_envelopes(
                 .await;
                 envelopes.push(serde_json::json!({
                     "notation_id": notation.id,
+                    "superseded": notation.superseded_at.is_some(),
                     "envelope": {
                         "envelopeId": signature.signature_request_id,
                         "status": signature.state,

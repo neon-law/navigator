@@ -570,3 +570,71 @@ async fn recorded_retainer_methods_use_scoped_onboarding_evidence() {
         .is_empty());
     pg.pool().close().await;
 }
+
+/// LAW-559: a superseded onboarding notation never counts toward Official,
+/// and a void Connect confirms supersedes it and frees the matter.
+#[tokio::test]
+async fn a_superseded_onboarding_is_not_official_and_a_void_supersedes() {
+    let Some((pg, project, notation)) = native_notation_fixture().await else {
+        return;
+    };
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    PostgresDb::with_test_db(pg.clone(), async {
+        let provider = crate::signatures::SignatureProvider::DocuSign;
+        let completed = Uuid::now_v7().to_string();
+        crate::signatures::record_request(&db, notation, provider, &completed)
+            .await
+            .unwrap();
+        crate::signatures::stamp_signed(&db, provider, &completed, "2026-12-01T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            official_projects(&pg, &[project]).await.unwrap(),
+            HashSet::from([project])
+        );
+        let live = crate::notations::live_onboarding(&db, project)
+            .await
+            .unwrap();
+        assert_eq!(live.map(|n| n.id), Some(notation));
+
+        let first = crate::notations::supersede(&db, notation).await.unwrap();
+        assert!(first.is_some());
+        assert_eq!(
+            crate::notations::supersede(&db, notation).await.unwrap(),
+            first,
+            "superseding again keeps the first instant"
+        );
+        assert!(official_projects(&pg, &[project]).await.unwrap().is_empty());
+        assert!(crate::notations::live_onboarding(&db, project)
+            .await
+            .unwrap()
+            .is_none());
+        let read = crate::notations::find_by_id(&db, notation).await.unwrap();
+        assert_eq!(read.and_then(|n| n.superseded_at), first);
+
+        // A void on a fresh, live onboarding notation supersedes it.
+        sqlx::query("UPDATE notation SET superseded_at=NULL WHERE id=$1")
+            .bind(notation)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let voided = Uuid::now_v7().to_string();
+        sqlx::query("DELETE FROM signature WHERE notation_id=$1")
+            .bind(notation)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        crate::signatures::record_request(&db, notation, provider, &voided)
+            .await
+            .unwrap();
+        assert!(crate::signatures::stamp_voided(&db, provider, &voided)
+            .await
+            .unwrap());
+        assert!(crate::notations::live_onboarding(&db, project)
+            .await
+            .unwrap()
+            .is_none());
+    })
+    .await;
+    pg.pool().close().await;
+}

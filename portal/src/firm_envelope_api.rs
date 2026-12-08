@@ -255,6 +255,70 @@ pub(super) async fn void(
     }
 }
 
+/// Mark the onboarding notation behind a recorded envelope superseded
+/// (LAW-559), freeing the matter for a new onboarding notation. A voided
+/// envelope qualifies, and so does a completed one whose Draft never
+/// collected the client's signature. DocuSign is not called.
+pub(super) async fn supersede(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(envelope_id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    use crate::signature_flow::SupersedeRefusal as Refusal;
+    let db = &state.application_store;
+    if let Some(signature) = store::signatures::by_provider(
+        db,
+        store::signatures::SignatureProvider::DocuSign,
+        &envelope_id.to_string(),
+    )
+    .await
+    .map_err(crate::signature_adoption::internal)?
+    {
+        let notation = store::notations::find_by_id(db, signature.notation_id).await?;
+        let in_scope = match notation {
+            Some(notation) => participates_as_firm(&state, &lawyer, notation.project_id).await,
+            None => false,
+        };
+        if !in_scope {
+            return Err(ApiError::NotFound);
+        }
+    }
+    let outcome = crate::signature_flow::supersede_onboarding_envelope(
+        db,
+        &state.storage,
+        &envelope_id.to_string(),
+    )
+    .await?;
+    Ok(match outcome {
+        Ok((notation, at)) => Json(json!({
+            "envelopeId": envelope_id,
+            "notation_id": notation.id,
+            "superseded_at": at,
+        }))
+        .into_response(),
+        Err(Refusal::NotRecorded) => refusal(
+            StatusCode::NOT_FOUND,
+            "envelope_not_recorded",
+            &format!("Navigator records no notation for envelope {envelope_id}"),
+        ),
+        Err(Refusal::NotOnboarding) => refusal(
+            StatusCode::CONFLICT,
+            "not_onboarding",
+            "Only an onboarding envelope is superseded",
+        ),
+        Err(Refusal::StillOut) => refusal(
+            StatusCode::CONFLICT,
+            "envelope_open",
+            "The envelope is still out for signature; void it with navigator project envelope void",
+        ),
+        Err(Refusal::ClientSigned) => refusal(
+            StatusCode::CONFLICT,
+            "client_signed",
+            "The client signed this engagement; a signed onboarding is not superseded",
+        ),
+    })
+}
+
 /// The notation recorded for an envelope, and the matter it belongs to:
 /// the notation's matter when Navigator recorded it, otherwise the matter
 /// DocuSign's own fields point at. The inner `Err` says why no matter was
