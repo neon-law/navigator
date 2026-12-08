@@ -1045,4 +1045,67 @@ mod tests {
             .iter()
             .all(|body| body["id"] == json!(annotation) && body["tenths"] == 2));
     }
+
+    #[tokio::test]
+    async fn an_explicit_change_with_its_files_is_entered_at_once() {
+        use wiremock::matchers::{body_json, method, path};
+        let _jj = crate::projects::test_login::jj_stand_in();
+        let id = Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!(
+                "project:\n  name: sample-matter\n  host: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        let store = dir.path().join(".jj");
+        std::fs::create_dir(&store).unwrap();
+        let record = json!({
+            "commit_id": "commit-one", "change_id": "change-one",
+            "description": format!("Subject\n\n{ROW}\n"),
+            "author": "lawyer@example.com", "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(store.join("log"), format!("{record}\n")).unwrap();
+        std::fs::write(store.join("diff"), "documents/brief.md\n\nnotes/call.md\n").unwrap();
+        assert_eq!(
+            changed_files(dir.path(), "commit-one"),
+            ["documents/brief.md", "notes/call.md"]
+        );
+        let lawyer =
+            json!({"email": "lawyer@example.com", "role": "lawyer", "exp": 4_102_444_800_i64});
+        answer(&server, "GET", "/auth/cli/whoami", 200, lawyer).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{id}/billing-annotations")))
+            .and(body_json(json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "change_id": "change-one",
+                "commit_id": "commit-one",
+                "tenths": 2,
+                "performed_on": "2026-11-20",
+                "narrative": "Subject\n\nFiles: brief.md, call.md",
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(json!({"entered": true})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        stage_in(dir.path(), "@", None).await.unwrap();
+        // Naming the time the change already carries stages it again without rewriting it.
+        let date = "2026-11-20".parse().unwrap();
+        stage_in(dir.path(), "@", Some(("0.2", date)))
+            .await
+            .unwrap();
+        let tomorrow = chrono::Utc::now().date_naive() + chrono::Days::new(1);
+        let error = stage_in(dir.path(), "@", Some(("0.2", tomorrow)))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the work date cannot be in the future");
+        // Outside a Jujutsu checkout the stand-in fails, and a change lists no files.
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(changed_files(elsewhere.path(), "commit-one").is_empty());
+    }
 }

@@ -2097,4 +2097,521 @@ mod tests {
         })
         .await;
     }
+
+    /// Runs Stripe in sandbox mode against a local stand-in for one test and puts the variables back after.
+    struct StripeBase(Vec<(&'static str, Option<String>)>);
+
+    impl StripeBase {
+        fn set(uri: &str) -> Self {
+            Self(
+                [
+                    ("NAVIGATOR_ENVIRONMENT", "dev"),
+                    ("NAVIGATOR_STRIPE_API_BASE", uri),
+                ]
+                .into_iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (key, previous)
+                })
+                .collect(),
+            )
+        }
+    }
+
+    impl Drop for StripeBase {
+        fn drop(&mut self) {
+            for (key, previous) in &self.0 {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A matter on a Firm whose Operating Stripe key is stored, with its responsible lawyer.
+    async fn stripe_matter() -> (
+        ApiState,
+        Extension<Arc<dyn cloud::RuntimeKms>>,
+        Uuid,
+        Uuid,
+        Uuid,
+    ) {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        let firm = store::firms::firm_id_for_brand_key(&db, store::firms::CLOSED_BRAND_KEYS[0])
+            .await
+            .unwrap()
+            .unwrap();
+        let project = store::test_support::seed_project_on_firm(&db, Some(firm), "stripe drafts")
+            .await
+            .id;
+        let lawyer = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Drafting Lawyer",
+                "draft-lawyer@example.com",
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project,
+                person_id: lawyer,
+                dri: store::participation::DriRequest::Designate(store::projects::DriSide::Lawyer),
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let dri = store::firms::memberships_for_firm(&db, firm)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+            .unwrap();
+        let kms = cloud::FakeKms::new("matter-invoice-drafts");
+        store::firm_secrets::put(
+            &db,
+            store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(dri.person_id),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                    model::stripe_keys::Account::Operating,
+                    model::stripe_keys::KeyKind::Secret,
+                ),
+                value: &["sk_test_", "matterdrafts"].concat(),
+            },
+            &kms,
+        )
+        .await
+        .unwrap();
+        (
+            api_state(db).await,
+            Extension(Arc::new(kms)),
+            project,
+            firm,
+            lawyer,
+        )
+    }
+
+    /// A Navigator-composed Operating draft attached to the Stripe invoice `external_id`.
+    async fn operating_draft(project: Uuid, firm: Uuid, lawyer: Uuid, external_id: &str) -> Uuid {
+        let today = Utc::now().date_naive();
+        let plan = matter_invoices::DraftPlan {
+            project_id: project,
+            request_id: Uuid::now_v7(),
+            reference: format!("Draft {external_id}"),
+            amount_cents: 2_500,
+            currency: "USD".into(),
+            issued_on: today,
+            due_on: today,
+            memo: None,
+            composition: serde_json::json!({}),
+            destination: "operating",
+            trust_state: None,
+            stripe_account_id: "acct_sample".into(),
+            destination_approval_id: None,
+            billed_person_id: lawyer,
+            created_by: lawyer,
+        };
+        let pending = matter_invoices::insert_pending_operating(
+            &plan,
+            firm,
+            invoice_destinations::EARNED_WORK,
+            "digest",
+        )
+        .await
+        .unwrap();
+        matter_invoices::attach_stripe(project, pending.id, external_id)
+            .await
+            .unwrap()
+            .id
+    }
+
+    fn stripe_invoice_body(id: &str, status: &str, total: i64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "livemode": false, "status": status, "currency": "usd",
+            "total": total, "amount_paid": 0
+        })
+    }
+
+    async fn mount(
+        server: &wiremock::MockServer,
+        method: &str,
+        path: &str,
+        status: u16,
+        body: serde_json::Value,
+    ) {
+        wiremock::Mock::given(wiremock::matchers::method(method))
+            .and(wiremock::matchers::path(path))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sending_reads_stripe_first_and_finishes_a_finalized_invoice() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let store = &state.application_store;
+
+            // Stripe no longer has the draft.
+            let gone = operating_draft(project, firm, lawyer, "in_gone").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_gone",
+                404,
+                serde_json::json!({}),
+            )
+            .await;
+            assert!(matches!(
+                send_invoice(store, kms.as_ref(), project, gone)
+                    .await
+                    .unwrap_err(),
+                InvoiceError::Invalid(_)
+            ));
+
+            // Stripe shows it settled: refused, to be refreshed instead.
+            let settled = operating_draft(project, firm, lawyer, "in_settled").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_settled",
+                200,
+                stripe_invoice_body("in_settled", "paid", 2_500),
+            )
+            .await;
+            assert!(matches!(
+                send_invoice(store, kms.as_ref(), project, settled)
+                    .await
+                    .unwrap_err(),
+                InvoiceError::Invalid(_)
+            ));
+
+            // A draft in Stripe is finalized and sent.
+            let fresh = operating_draft(project, firm, lawyer, "in_fresh").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_fresh",
+                200,
+                stripe_invoice_body("in_fresh", "draft", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
+                "/v1/invoices/in_fresh/finalize",
+                200,
+                stripe_invoice_body("in_fresh", "open", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
+                "/v1/invoices/in_fresh/send",
+                200,
+                stripe_invoice_body("in_fresh", "open", 2_500),
+            )
+            .await;
+            let sent = send_invoice(store, kms.as_ref(), project, fresh)
+                .await
+                .unwrap();
+            assert_eq!(sent.status, Status::Sent);
+            assert!(sent.client_visible);
+            // Sent and shared, a repeat send changes nothing.
+            assert_eq!(
+                send_invoice(store, kms.as_ref(), project, fresh)
+                    .await
+                    .unwrap()
+                    .status,
+                Status::Sent
+            );
+
+            // Finalized in Stripe but never sent to the client: only the send step runs.
+            let finalized = operating_draft(project, firm, lawyer, "in_finalized").await;
+            matter_invoices::set_status(project, finalized, Status::Sent, None)
+                .await
+                .unwrap();
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_finalized",
+                200,
+                stripe_invoice_body("in_finalized", "open", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
+                "/v1/invoices/in_finalized/send",
+                200,
+                stripe_invoice_body("in_finalized", "open", 2_500),
+            )
+            .await;
+            let response = send(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Extension(kms.clone()),
+                Path((project, finalized)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let stored = matter_invoices::find(project, finalized)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Sent);
+            assert!(stored.client_visible);
+
+            // An open invoice whose total differs from the ledger is not sent.
+            let differs = operating_draft(project, firm, lawyer, "in_differs").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_differs",
+                200,
+                stripe_invoice_body("in_differs", "open", 9_999),
+            )
+            .await;
+            assert!(matches!(
+                send_invoice(store, kms.as_ref(), project, differs)
+                    .await
+                    .unwrap_err(),
+                InvoiceError::Invalid(_)
+            ));
+        })
+        .await;
+    }
+
+    fn lawyer_session(person: Uuid) -> LawyerSession {
+        lawyer(Some(person))
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn deleting_a_draft_removes_it_in_stripe_and_releases_it() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let store = &state.application_store;
+
+            let draft = operating_draft(project, firm, lawyer, "in_delete").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_delete",
+                200,
+                stripe_invoice_body("in_delete", "draft", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "DELETE",
+                "/v1/invoices/in_delete",
+                200,
+                serde_json::json!({"id": "in_delete", "deleted": true}),
+            )
+            .await;
+            let response = delete_draft(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Extension(kms.clone()),
+                Path((project, draft)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let stored = matter_invoices::find(project, draft)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Void);
+            assert_eq!(
+                stored.status_reason.as_deref(),
+                Some("Draft deleted before it was sent")
+            );
+            // Deleting it again returns the voided record.
+            assert_eq!(
+                delete_stripe_draft(store, kms.as_ref(), project, draft, lawyer)
+                    .await
+                    .unwrap()
+                    .status,
+                Status::Void
+            );
+
+            // A draft Stripe already deleted closes the same way.
+            let vanished = operating_draft(project, firm, lawyer, "in_vanished").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_vanished",
+                404,
+                serde_json::json!({}),
+            )
+            .await;
+            assert_eq!(
+                delete_stripe_draft(store, kms.as_ref(), project, vanished, lawyer)
+                    .await
+                    .unwrap()
+                    .status,
+                Status::Void
+            );
+
+            // Finalized in Stripe: refused, to be voided instead.
+            let finalized = operating_draft(project, firm, lawyer, "in_open").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_open",
+                200,
+                stripe_invoice_body("in_open", "open", 2_500),
+            )
+            .await;
+            assert!(matches!(
+                delete_stripe_draft(store, kms.as_ref(), project, finalized, lawyer)
+                    .await
+                    .unwrap_err(),
+                InvoiceError::Invalid(_)
+            ));
+
+            // Sent in Navigator: refused before Stripe is asked.
+            let sent = operating_draft(project, firm, lawyer, "in_sent").await;
+            matter_invoices::set_status(project, sent, Status::Sent, None)
+                .await
+                .unwrap();
+            let response = delete_draft(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Extension(kms.clone()),
+                Path((project, sent)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn closing_a_draft_reads_stripe_before_refusing() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let close_as = |id: Uuid| {
+                close(
+                    State(state.clone()),
+                    lawyer_session(lawyer),
+                    Extension(kms.clone()),
+                    Path((project, id, "void".into())),
+                    Json(CloseInput {
+                        reason: "Issued in error".into(),
+                    }),
+                )
+            };
+
+            // Still a draft in Stripe: a draft is deleted, not voided.
+            let draft = operating_draft(project, firm, lawyer, "in_still_draft").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_still_draft",
+                200,
+                stripe_invoice_body("in_still_draft", "draft", 2_500),
+            )
+            .await;
+            assert_eq!(
+                close_as(draft).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            assert_eq!(
+                matter_invoices::find(project, draft)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                Status::Draft
+            );
+
+            // Stripe cannot be read: refused without a change.
+            let unreadable = operating_draft(project, firm, lawyer, "in_unreadable").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_unreadable",
+                500,
+                serde_json::json!({}),
+            )
+            .await;
+            assert_eq!(
+                close_as(unreadable).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+
+            // Deleted in Stripe: the refresh already voided it, so the close records the reason.
+            let deleted = operating_draft(project, firm, lawyer, "in_deleted_there").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_deleted_there",
+                404,
+                serde_json::json!({}),
+            )
+            .await;
+            assert_eq!(close_as(deleted).await.unwrap().status(), StatusCode::OK);
+            assert_eq!(
+                matter_invoices::find(project, deleted)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                Status::Void
+            );
+        })
+        .await;
+    }
 }

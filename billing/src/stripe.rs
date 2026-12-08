@@ -2077,4 +2077,111 @@ mod one_off_tests {
             Err(BillingError::Provider(_))
         ));
     }
+
+    #[tokio::test]
+    async fn an_invoice_deleted_in_stripe_reads_as_gone_and_a_foreign_snapshot_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_synthetic"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(sent("draft", 0)))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_deleted"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_unavailable"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let mut euro = sent("draft", 0);
+        euro["id"] = json!("in_euro");
+        euro["currency"] = json!("eur");
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_euro"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(euro))
+            .mount(&server)
+            .await;
+        let stripe = client(&server);
+        let found = stripe.invoice_if_exists("in_synthetic").await.unwrap();
+        assert_eq!(
+            found.map(|invoice| invoice.status).as_deref(),
+            Some("draft")
+        );
+        assert!(stripe
+            .invoice_if_exists("in_deleted")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            stripe.invoice_if_exists("in_unavailable").await,
+            Err(BillingError::Provider(_))
+        ));
+        // An invoice not in dollars, or an identity that could leave the invoice path, is refused.
+        assert!(stripe.invoice_if_exists("in_euro").await.is_err());
+        assert!(stripe.invoice_if_exists("../customers").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_deleted_once_and_a_draft_stripe_no_longer_has_is_already_deleted() {
+        let server = MockServer::start().await;
+        for (id, status, body) in [
+            (
+                "in_synthetic",
+                200,
+                json!({"id":"in_synthetic", "deleted":true}),
+            ),
+            ("in_gone", 404, json!({})),
+            ("in_kept", 200, json!({"id":"in_kept", "deleted":false})),
+            ("in_swapped", 200, json!({"id":"in_other", "deleted":true})),
+            ("in_unavailable", 500, json!({})),
+        ] {
+            Mock::given(matchers::method("DELETE"))
+                .and(matchers::path(format!("/v1/invoices/{id}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let stripe = client(&server);
+        stripe.delete_draft("in_synthetic").await.unwrap();
+        stripe.delete_draft("in_gone").await.unwrap();
+        for refused in ["in_kept", "in_swapped", "in_unavailable", "not_an_invoice"] {
+            assert!(stripe.delete_draft(refused).await.is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finalized_invoice_is_sent_under_the_full_sends_key_and_a_mismatch_is_refused() {
+        let server = MockServer::start().await;
+        let key = Uuid::nil();
+        for (id, body) in [
+            ("in_synthetic", sent("open", 0)),
+            ("in_draft", {
+                let mut body = sent("draft", 0);
+                body["id"] = json!("in_draft");
+                body
+            }),
+            ("in_swapped", sent("open", 0)),
+        ] {
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(format!("/v1/invoices/{id}/send")))
+                .and(matchers::header("Idempotency-Key", format!("{key}/send")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let stripe = client(&server);
+        let invoice = stripe.send_finalized(key, "in_synthetic").await.unwrap();
+        assert_eq!(invoice.status, "open");
+        for refused in ["in_draft", "in_swapped", "../customers"] {
+            assert!(
+                stripe.send_finalized(key, refused).await.is_err(),
+                "{refused}"
+            );
+        }
+    }
 }

@@ -269,6 +269,147 @@ sample_divorce_retainer@2:
         assert!(usage[2].projects.is_empty());
     }
 
+    async fn api_state(db: store::application_store::ApplicationStore) -> super::ApiState {
+        let app = crate::test_support::app_state(db).await;
+        super::ApiState {
+            jev: None,
+            application_store: app.application_store,
+            email: app.email,
+            bootstrap_owner_email: app.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: app.questionnaire_runtime,
+            storage: app.storage,
+            workflow_runtime: app.workflow_runtime,
+            assets_storage: app.assets_storage,
+            forms_registry: app.forms_registry,
+            signature_provider: app.signature_provider,
+            contract_reviewer: app.contract_reviewer,
+            integration_providers: app.integration_providers,
+            billing_provider: app.billing_provider,
+            canonical_base_url: None,
+        }
+    }
+
+    fn lawyer(person: uuid::Uuid) -> super::LawyerSession {
+        let mut session =
+            crate::session::SessionData::fresh("lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(person);
+        super::LawyerSession(session)
+    }
+
+    /// The route reads each open Project's Notation snapshot and lists it under
+    /// the revision its letter pinned; a CI-scoped session is refused.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, its pinned letter, and the scoped refusal.
+    async fn the_route_lists_an_open_project_under_the_revision_its_letter_pinned() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let seeded = store::test_support::seed_notation(&db).await;
+            let seeded = store::notations::find_by_id(&db, seeded)
+                .await
+                .unwrap()
+                .unwrap();
+            let state = api_state(db.clone()).await;
+            let letter =
+                include_str!("../../templates/notations/neon_law/onboarding__letter.md").replacen(
+                    "kind: onboarding\n",
+                    "kind: onboarding\nretainer: sample_divorce_retainer@2\n",
+                    1,
+                ) + "\n## Retainer\n\n{{> retainer}}\n";
+            let template = store::template_source::persist_with_clauses(
+                &db,
+                &state.storage,
+                store::templates::Scope::Project(seeded.project_id),
+                "sample_onboarding",
+                letter,
+                "a".repeat(40),
+                &rules::retainers::library_clauses(LIBRARY).unwrap(),
+            )
+            .await
+            .unwrap()
+            .template;
+            let notation = store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(
+                    template.id,
+                    seeded.person_id,
+                    seeded.project_id,
+                    "BEGIN",
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            let project = store::projects::find_by_id(&db, seeded.project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Retainer Lawyer",
+                    format!("retainer-usage-{}@example.com", uuid::Uuid::now_v7()),
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: person,
+                    dri: store::participation::DriRequest::Unchanged,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+
+            let response =
+                super::retainer_usage(axum::extract::State(state.clone()), lawyer(person))
+                    .await
+                    .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            assert_eq!(
+                response.headers()[axum::http::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let usage: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let pinned = usage["revisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|revision| revision["source"] == "sample_divorce_retainer@2")
+                .unwrap();
+            assert_eq!(
+                pinned["projects"],
+                serde_json::json!([{
+                    "project": project.code,
+                    "pin": "sample_divorce_retainer@2",
+                    "notation": notation.to_string(),
+                }])
+            );
+
+            let mut scoped = lawyer(person);
+            scoped.0.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id: project.id,
+                    project_code: project.code.clone(),
+                },
+            ));
+            let refused = super::retainer_usage(axum::extract::State(state), scoped)
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+        })
+        .await;
+    }
+
     #[test]
     fn a_pin_no_reachable_library_publishes_is_still_reported() {
         let usage = report(&[], vec![pin("sample_divorce_retainer@4", "sample-matter")]);

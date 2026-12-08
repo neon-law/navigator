@@ -234,4 +234,136 @@ mod tests {
             .unwrap()
             .contains("a_b_retainer@1"));
     }
+
+    #[tokio::test]
+    async fn list_prints_the_table_or_json_and_fails_on_a_refused_read() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::projects::test_login::signed_in(&base).await;
+        let report = json!({"revisions": [
+            {"source": "sample_divorce_retainer@1", "effective": "2026-01-01",
+             "current": false, "retired": true, "projects": []}
+        ]});
+        Mock::given(method("GET"))
+            .and(path("/app/api/retainers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&report))
+            .expect(2)
+            .mount(&server)
+            .await;
+        assert_eq!(list(Some(&base), false).await, ExitCode::SUCCESS);
+        assert_eq!(list(Some(&base), true).await, ExitCode::SUCCESS);
+        assert_eq!(
+            table(&report),
+            "sample_divorce_retainer@1  effective 2026-01-01  -  retired\n"
+        );
+        assert_eq!(
+            table(&json!({})),
+            "No retainer revisions are published or pinned.\n"
+        );
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/retainers"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert_eq!(list(Some(&base), false).await, ExitCode::FAILURE);
+    }
+
+    const LIBRARY: &str = "sample_divorce_retainer@1:
+  effective: 2026-01-01
+  flat_fee_usd: 1500
+  installments:
+  - amount_usd: 1500
+    due: on signing
+  scope: An uncontested dissolution.
+  refund: Any unearned part of the fee is refunded if the engagement ends early.
+  body: |
+    The flat fee is {{flat_fee}}, payable:
+
+    {{installments}}
+
+    It covers {{scope}} It does not cover:
+
+    {{exclusions}}
+
+    {{refund}}
+sample_divorce_retainer@2:
+  effective: 2026-06-01
+  flat_fee_usd: 2500
+  installments:
+  - amount_usd: 2500
+    due: on signing
+  scope: An uncontested dissolution.
+  refund: Any unearned part of the fee is refunded if the engagement ends early.
+  body: |
+    The flat fee is {{flat_fee}}, payable:
+
+    {{installments}}
+
+    It covers {{scope}} It does not cover:
+
+    {{exclusions}}
+
+    {{refund}}
+";
+
+    /// A Project checkout bound to a synced Firm Library holding [`LIBRARY`].
+    fn bound_project(workspace: &std::path::Path) -> std::path::PathBuf {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            assert!(super::super::lifecycle::git(dir, args)
+                .unwrap()
+                .status
+                .success());
+        };
+        let firm = "sample-firm";
+        let project = workspace.join("sample");
+        let rules_checkout = workspace.join(".firm").join(firm);
+        let library_checkout = workspace.join(".firm-library").join(firm);
+        let library = library_checkout.join(rules::retainers::LIBRARY_FILE);
+        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&rules_checkout).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        for dir in [&project, &rules_checkout, &library_checkout] {
+            git(dir, &["init", "-q"]);
+        }
+        for (dir, repository) in [
+            (&rules_checkout, "workspace"),
+            (&library_checkout, "library"),
+        ] {
+            let url = format!("https://forge.example.test/{firm}/{repository}.git");
+            git(dir, &["remote", "add", "origin", &url]);
+        }
+        std::fs::write(project.join("navigator.yaml"), format!("firm: {firm}\n")).unwrap();
+        std::fs::write(
+            project.join("AGENTS.override.md"),
+            format!("<!-- navigator: Firm {firm} -->\n"),
+        )
+        .unwrap();
+        std::fs::write(library, LIBRARY).unwrap();
+        project
+    }
+
+    #[test]
+    fn repin_moves_an_unsigned_draft_to_the_current_revision_once() {
+        let workspace = tempfile::tempdir().unwrap();
+        let project = bound_project(workspace.path());
+        let draft = project.join("onboarding.md");
+        std::fs::write(
+            &draft,
+            "---\nkind: onboarding\nretainer: sample_divorce_retainer@1\n---\nBody.\n",
+        )
+        .unwrap();
+        assert_eq!(repin(&draft), ExitCode::SUCCESS);
+        let repinned = std::fs::read_to_string(&draft).unwrap();
+        assert!(
+            repinned.contains("retainer: sample_divorce_retainer@2"),
+            "{repinned}"
+        );
+        assert!(repinned.ends_with("---\nBody.\n"));
+        // Already current: nothing to write, and the command still succeeds.
+        assert_eq!(repin_draft(&draft).unwrap(), None);
+        assert_eq!(repin(&draft), ExitCode::SUCCESS);
+        // A missing draft fails the command.
+        assert_eq!(repin(&project.join("missing.md")), ExitCode::FAILURE);
+    }
 }

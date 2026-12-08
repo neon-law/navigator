@@ -1115,4 +1115,120 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_draft_deleted_in_stripe_is_released_and_a_vanished_sent_invoice_is_an_error() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            // A sandbox deployment, so the synthetic test key and the loopback stand-in are accepted.
+            let _base = Restore::set(&[
+                ("NAVIGATOR_ENVIRONMENT", "dev"),
+                ("NAVIGATOR_STRIPE_API_BASE", &server.uri()),
+            ]);
+            for (path, status, body) in [
+                ("/v1/account", 200, serde_json::json!({"id": "acct_sample"})),
+                ("/v1/invoices/in_gone", 404, serde_json::json!({})),
+                ("/v1/invoices/in_gone_sent", 404, serde_json::json!({})),
+            ] {
+                wiremock::Mock::given(wiremock::matchers::method("GET"))
+                    .and(wiremock::matchers::path(path))
+                    .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, firm) = seeded_firm(&db, "stripe deleted draft").await;
+            let dri = store::firms::memberships_for_firm(&db, firm)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+                .unwrap();
+            let kms = cloud::FakeKms::new("stripe-deleted-draft");
+            store::firm_secrets::put(
+                &db,
+                store::firm_secrets::SecretPutRequest {
+                    actor_role: store::persons::Role::Admin,
+                    actor_person_id: Some(dri.person_id),
+                    firm_id: firm,
+                    provider: store::firm_secrets::IntegrationProvider::Stripe,
+                    kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                        model::stripe_keys::Account::Operating,
+                        model::stripe_keys::KeyKind::Secret,
+                    ),
+                    value: "sk_test_synthetic",
+                },
+                &kms,
+            )
+            .await
+            .unwrap();
+            let lawyer = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new(
+                    "Deleted Draft Lawyer",
+                    "deleted-draft@example.com",
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            let draft = |external_id: &'static str| async move {
+                let today = Utc::now().date_naive();
+                let plan = matter_invoices::DraftPlan {
+                    project_id: project.id,
+                    request_id: uuid::Uuid::now_v7(),
+                    reference: format!("Draft {external_id}"),
+                    amount_cents: 2_500,
+                    currency: "USD".into(),
+                    issued_on: today,
+                    due_on: today,
+                    memo: None,
+                    composition: serde_json::json!({}),
+                    destination: "operating",
+                    trust_state: None,
+                    stripe_account_id: "acct_sample".into(),
+                    destination_approval_id: None,
+                    billed_person_id: lawyer,
+                    created_by: lawyer,
+                };
+                let pending = matter_invoices::insert_pending_operating(
+                    &plan,
+                    firm,
+                    store::invoice_destinations::EARNED_WORK,
+                    "digest",
+                )
+                .await
+                .unwrap();
+                matter_invoices::attach_stripe(project.id, pending.id, external_id)
+                    .await
+                    .unwrap()
+            };
+
+            let gone = draft("in_gone").await;
+            refresh(&db, &kms, &gone).await.unwrap();
+            let stored = matter_invoices::find(project.id, gone.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Void);
+            assert_eq!(stored.status_reason.as_deref(), Some(DELETED_IN_STRIPE));
+
+            let sent = draft("in_gone_sent").await;
+            matter_invoices::set_status(project.id, sent.id, Status::Sent, None)
+                .await
+                .unwrap();
+            let sent = matter_invoices::find(project.id, sent.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(refresh(&db, &kms, &sent)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("no longer has invoice in_gone_sent"));
+        })
+        .await;
+    }
 }

@@ -383,3 +383,76 @@ pub async fn review_group(
     tx.commit().await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration;
+
+    use super::*;
+    use crate::{
+        attorney_rates::{self, NewAttorneyRate},
+        postgres::fixtures::{connect, fresh_schema},
+    };
+
+    #[tokio::test]
+    async fn entered_time_bills_at_once_and_time_that_cannot_be_priced_stays_pending() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        let fixture = crate::firm_side::tests::matter(&pg).await;
+        let (project, lawyer) = (fixture.project_id, fixture.lawyer);
+        let today = Utc::now().date_naive();
+        let annotation = Annotation {
+            id: Uuid::new_v4(),
+            change_id: "k".repeat(32),
+            commit_id: "a".repeat(40),
+            tenths: 3,
+            performed_on: today,
+        };
+        stage(&pg, project, lawyer, &annotation).await.unwrap();
+        let id = annotation.id;
+
+        // No wording, or wording that is only whitespace, leaves the time for review.
+        for narrative in [None, Some("  ")] {
+            assert!(!enter(&pg, project, lawyer, id, narrative).await.unwrap());
+        }
+        // No rate to price it at leaves it for review too.
+        assert!(!enter(&pg, project, lawyer, id, Some("Drafted the motion"))
+            .await
+            .unwrap());
+        assert!(is_pending(&pg, project, id).await.unwrap());
+        assert!(time_entries::list_for_project(&pg, project)
+            .await
+            .unwrap()
+            .is_empty());
+
+        attorney_rates::set_hourly_rate(
+            &pg,
+            NewAttorneyRate {
+                person_id: lawyer,
+                project_id: None,
+                hourly_rate_cents: 30_000,
+                effective_on: today - Duration::days(365),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            enter(&pg, project, lawyer, id, Some(" Drafted the motion "))
+                .await
+                .unwrap()
+        );
+        assert!(!is_pending(&pg, project, id).await.unwrap());
+        // A replay of time already entered changes nothing.
+        assert!(!enter(&pg, project, lawyer, id, Some("Drafted the motion"))
+            .await
+            .unwrap());
+        let entries = time_entries::list_for_project(&pg, project).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].attorney_id, lawyer);
+        assert_eq!(entries[0].minutes, 18);
+        assert_eq!(entries[0].description, "Drafted the motion");
+        pg.pool().close().await;
+    }
+}

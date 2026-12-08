@@ -878,4 +878,90 @@ sample_divorce_retainer@2:
         assert!(findings[0].contains("retainer: sample_divorce_retainer@"));
         assert!(advisories(&unpinned, &[]).is_empty());
     }
+
+    #[test]
+    fn an_empty_library_is_empty_and_malformed_terms_are_refused() {
+        assert!(parse_library("  \n").unwrap().is_empty());
+        assert!(firm_library(None, None).unwrap().is_empty());
+        assert_eq!(firm_library(None, Some(SAMPLE)).unwrap().len(), 3);
+        assert!(parse_library("sample_divorce_retainer@1: [")
+            .unwrap_err()
+            .starts_with("retainer library:"));
+        assert!(parse_library(&SAMPLE.replacen(
+            "installments:\n  - amount_usd: 1500\n    due: on signing\n",
+            "installments: []\n",
+            1
+        ))
+        .unwrap_err()
+        .contains("at least one installment"));
+        assert!(parse_library(&SAMPLE.replacen(
+            "scope: An uncontested dissolution.",
+            "scope: \" \"",
+            1
+        ))
+        .unwrap_err()
+        .contains("scope and refund"));
+        assert!(
+            parse_library(&SAMPLE.replace("negotiation:", "Negotiation:"))
+                .unwrap_err()
+                .contains("snake_case")
+        );
+    }
+
+    #[test]
+    fn a_pin_that_cannot_compose_is_refused_with_its_reason() {
+        let refused =
+            |pin: &str| crate::clauses::compile_for_firm(&letter(pin), &library()).unwrap_err();
+        assert!(
+            refused("retainer:\n  source: sample_divorce_retainer@2\n  variant: trial\n")
+                .contains("unknown retainer variant")
+        );
+        assert!(
+            refused("retainer:\n  source: sample_divorce_retainer@2\n  bogus: 1\n")
+                .contains("invalid `retainer:`")
+        );
+        assert!(refused(
+            "retainer:\n  source: sample_divorce_retainer@1\n  overrides:\n    reason: Agreed.\n"
+        )
+        .contains("`reason`"));
+        assert!(refused(
+            "retainer: sample_divorce_retainer@2\nclauses:\n  retainer:\n    source: sample_divorce_retainer@1\n"
+        )
+        .contains("reserved"));
+        assert!(refused("retainer: sample@1\n").contains("<brand>_<practice>_retainer"));
+    }
+
+    #[test]
+    fn a_draft_without_a_readable_pin_gets_no_advice_and_cannot_repin() {
+        let plain = letter("");
+        assert_eq!(pinned(&plain), None);
+        assert_eq!(pinned("no frontmatter"), None);
+        assert!(advisories("no frontmatter", &library()).is_empty());
+        assert!(advisories("---\nkind: [\n---\nbody\n", &library()).is_empty());
+        assert!(advisories(
+            &letter("retainer: sample_divorce_retainer@1\n")
+                .replace("kind: onboarding", "kind: letter"),
+            &library()
+        )
+        .is_empty());
+        assert_eq!(
+            Pin {
+                source: "sample_divorce_retainer@1".into(),
+                ..Pin::default()
+            }
+            .label(),
+            "sample_divorce_retainer@1"
+        );
+
+        let refused = |markdown: &str| repin(markdown, &library()).unwrap_err();
+        assert_eq!(refused("no frontmatter"), "the draft has no frontmatter");
+        assert!(!refused("---\nkind: [\n---\nbody\n").is_empty());
+        assert_eq!(refused(&plain), "the draft pins no retainer");
+        assert_eq!(
+            refused(&letter("retainer:\n  bogus: 1\n")),
+            "the draft's `retainer:` is malformed"
+        );
+        assert!(refused(&letter("retainer: other_brand_retainer@1\n"))
+            .contains("has no `other_brand_retainer`"));
+    }
 }

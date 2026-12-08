@@ -270,4 +270,49 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
             .attachments
             .is_empty());
     }
+
+    #[test]
+    fn a_plain_text_receipt_prints_as_escaped_text_and_an_empty_one_is_refused() {
+        let plain = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\nContent-Type: text/plain\r\n\r\nTotal USD 10.00 <b>paid</b>\r\n";
+        let html = print_html(plain).unwrap();
+        assert!(html.contains("&lt;b&gt;paid"));
+        assert!(!html.contains("<b>"));
+
+        // A blank HTML alternative falls back to the text part, printed preformatted.
+        let blank_html = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain\r\n\r\nTotal USD 10.00 <b>paid</b>\r\n--alt\r\nContent-Type: text/html\r\n\r\n   \r\n--alt--\r\n";
+        let html = print_html(blank_html).unwrap();
+        assert!(html.contains("<pre>Total"), "{html}");
+        assert!(!html.contains("<b>"));
+
+        let empty = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain\r\n\r\n  \r\n--alt\r\nContent-Type: text/html\r\n\r\n   \r\n--alt--\r\n";
+        let scripted = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>\r\n";
+        for raw in [&empty[..], &scripted[..]] {
+            assert_eq!(
+                print_html(raw).unwrap_err().to_string(),
+                "the email has no receipt body to print"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_receipt_that_chrome_cannot_print_is_refused() {
+        std::env::set_var("CHROME_BINARY", "/usr/bin/false");
+        assert!(email_pdf(HTML_RECEIPT)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("could not render"));
+        assert!(image_pdf(b"GIF89a", "gif")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("could not render"));
+        std::env::set_var("CHROME_BINARY", "/nonexistent/navigator-test-chrome");
+        assert!(image_pdf(b"GIF89a", "gif")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("CHROME_BINARY"));
+        std::env::remove_var("CHROME_BINARY");
+    }
 }
