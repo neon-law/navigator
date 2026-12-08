@@ -3796,12 +3796,23 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     );
     press_enter(&c).await;
     wait_url_ends(&c, "/app/client/documents").await;
-    c.wait()
+    if c.wait()
+        .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(
-            "#shell.client-shell nav a[aria-current='page'][href='/app/client/documents']",
+            "#shell.client-shell a[aria-current='page'][href='/app/client/documents']",
         ))
         .await
-        .expect("Documents opens the client's own documents page");
+        .is_err()
+    {
+        let page = c
+            .execute(
+                "return [location.href, document.title, document.body.innerText.slice(0, 1500)];",
+                vec![],
+            )
+            .await
+            .unwrap_or_default();
+        panic!("Documents did not open the client's own documents page: {page}");
+    }
 
     c.goto(&format!("{}/app/projects", base_url()))
         .await

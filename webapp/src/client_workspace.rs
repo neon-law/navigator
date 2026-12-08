@@ -1069,6 +1069,11 @@ mod tests {
         }
         assert!(html.contains("Sign out"), "{html}");
         assert!(html.contains("Welcome, Sample."), "{html}");
+        assert!(html.contains(r#"id="shell""#), "{html}");
+        assert!(
+            html.contains(r#"<a class="active" href="/app/client/home" aria-current="page">"#),
+            "{html}"
+        );
     }
 
     /// A preview keeps its lens on every link, says it is logged, and hides

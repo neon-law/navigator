@@ -1175,6 +1175,16 @@ async fn check_two_brand_portal() {
     let own = response_text(own).await;
     assert!(own.contains("released-welcome.pdf") && !own.contains("internal-review.pdf"));
     assert!(own.contains("Sign out") && !own.contains("Viewing as"));
+    // A host with none of the client's matters still opens the client's frame, empty.
+    let elsewhere = request("www.neonlaw.com", "/app/client/documents", &client)
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), StatusCode::OK);
+    let elsewhere = response_text(elsewhere).await;
+    assert!(
+        elsewhere.contains(r#"id="shell""#) && !elsewhere.contains("released-welcome.pdf"),
+        "{elsewhere}"
+    );
     {
         let path = url.path();
         let signed_out = fx
