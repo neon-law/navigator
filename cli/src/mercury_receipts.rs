@@ -583,6 +583,7 @@ mod tests {
     #[test]
     fn a_dashboard_url_can_only_name_an_exact_mercury_transaction() {
         let id = Uuid::new_v4();
+        assert_eq!(transaction_id(&id.to_string()), Ok(id));
         assert_eq!(
             transaction_id(&format!(
                 "https://app.mercury.com/transactions?transactionId={id}"
@@ -591,6 +592,10 @@ mod tests {
         );
         assert_eq!(
             transaction_id(&format!("https://app.mercury.com/transactions/{id}")),
+            Ok(id)
+        );
+        assert_eq!(
+            transaction_id(&format!("https://app.mercury.com/transaction/{id}")),
             Ok(id)
         );
         assert!(transaction_id(&format!(
@@ -602,6 +607,70 @@ mod tests {
             Uuid::new_v4()
         ))
         .is_err());
+        assert!(transaction_id(&format!(
+            "https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"
+        ))
+        .is_err());
         assert!(transaction_id("https://app.mercury.com/transactions").is_err());
+        assert!(transaction_id("http://app.mercury.com/transactions").is_err());
+        assert!(
+            transaction_id(&format!("https://user@app.mercury.com/transactions/{id}")).is_err()
+        );
+        assert!(
+            transaction_id(&format!("https://app.mercury.com:8443/transactions/{id}")).is_err()
+        );
+        assert!(transaction_id("not-a-uuid-or-url").is_err());
+    }
+
+    fn card(kind: &str, status: &str, amount: &str) -> Transaction {
+        let mut tx = transaction(amount, Some(false));
+        tx.kind = Some(kind.into());
+        tx.status = Some(status.into());
+        tx
+    }
+
+    #[test]
+    fn charge_cents_reads_card_debits_in_sent_or_pending_status() {
+        assert_eq!(
+            charge_cents(&card("creditCardTransaction", "pending", "-12.5")),
+            Some(1250)
+        );
+        assert_eq!(
+            charge_cents(&card("debitCardTransaction", "sent", "-80")),
+            Some(8000)
+        );
+        assert_eq!(
+            charge_cents(&card("debitCardTransaction", "sent", "-1.00")),
+            Some(100)
+        );
+        assert_eq!(charge_cents(&card("ach", "sent", "-80.00")), None);
+        assert_eq!(
+            charge_cents(&card("debitCardTransaction", "failed", "-80.00")),
+            None
+        );
+        assert_eq!(
+            charge_cents(&card("debitCardTransaction", "sent", "80.00")),
+            None
+        );
+        assert_eq!(
+            charge_cents(&card("debitCardTransaction", "sent", "-1.234")),
+            None
+        );
+        assert_eq!(
+            charge_date(&card("debitCardTransaction", "sent", "-12.00")),
+            NaiveDate::from_ymd_opt(2026, 1, 15)
+        );
+        let mut with_receipt = card("debitCardTransaction", "sent", "-80.00");
+        with_receipt.attachments.push(MercuryAttachment {
+            attachment_type: "receipt".into(),
+            file_name: Some("receipt.pdf".into()),
+            url: "https://app.mercury.com/file".into(),
+        });
+        assert!(!missing_receipt(&with_receipt));
+        assert!(missing_receipt(&card(
+            "debitCardTransaction",
+            "sent",
+            "-80.00"
+        )));
     }
 }

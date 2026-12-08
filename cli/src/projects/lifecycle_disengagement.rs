@@ -354,4 +354,42 @@ mod tests {
         assert!(error.contains("--sent-letter"));
         assert!(error.contains("--delivered-on"));
     }
+
+    #[tokio::test]
+    async fn send_returns_json_and_names_http_errors() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/ok"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"plan_case_number": "4900000-001"})),
+            )
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/no"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error": "not admitted"})),
+            )
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let body = send(
+            client.get(format!("{}/ok", server.uri())),
+            "read the Legal Plan",
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["plan_case_number"], "4900000-001");
+        let error = send(
+            client.get(format!("{}/no", server.uri())),
+            "read the Legal Plan",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("HTTP 403"));
+        assert!(error.contains("not admitted"));
+    }
 }
