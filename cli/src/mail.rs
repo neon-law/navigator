@@ -9515,9 +9515,8 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             "the refusal names the parse failure: {error:#}"
         );
         assert!(
-            disposition_report_path(&notes, &chrono::Local::now().date_naive().to_string())
-                .exists()
-                == false,
+            !disposition_report_path(&notes, &chrono::Local::now().date_naive().to_string())
+                .exists(),
             "no report file is written for unparsable input"
         );
     }
