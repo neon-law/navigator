@@ -944,4 +944,129 @@ mod tests {
         assert_eq!(placed[0].page, 4);
         assert_eq!((placed[0].tab_x, placed[0].tab_y), (72, 294));
     }
+
+    #[test]
+    fn an_onboarding_retainer_is_named_or_read_from_its_draft() {
+        assert_eq!(onboarding_retainer("").unwrap(), None);
+        assert_eq!(
+            onboarding_retainer("sample_divorce_retainer@2").unwrap(),
+            Some("sample_divorce_retainer@2".into())
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("onboarding.md");
+        std::fs::write(
+            &draft,
+            "---\nkind: onboarding\nretainer: sample_divorce_retainer@1\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            onboarding_retainer(draft.to_str().unwrap()).unwrap(),
+            Some("sample_divorce_retainer@1".into())
+        );
+        std::fs::write(&draft, "---\nkind: onboarding\n---\n").unwrap();
+        let error = onboarding_retainer(draft.to_str().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("pins no retainer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn prepare_pdf_records_an_unsent_onboarding_draft_on_the_project() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": id, "code": "sample-matter"}
+        ]))
+        .await;
+        let host = server.uri();
+        let dir = tempfile::tempdir().unwrap();
+        let reviewed = dir.path().join("engagement.pdf");
+        std::fs::write(&reviewed, pdf::render("A single reviewed page").unwrap()).unwrap();
+        let sign = ["client@example.test=1,40,150".to_string()];
+        let prepare = |onboarding: Option<String>, filing: bool| {
+            let (host, reviewed, sign) = (host.clone(), reviewed.clone(), sign.clone());
+            async move {
+                prepare_pdf(
+                    Some(&host),
+                    "sample-matter",
+                    &reviewed,
+                    &sign,
+                    &[],
+                    false,
+                    filing,
+                    onboarding.as_deref(),
+                )
+                .await
+            }
+        };
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/api/envelopes"))
+            .and(body_partial_json(serde_json::json!({
+                "project_id": id,
+                "filing": true,
+                "kind": "onboarding",
+                "retainer": "sample_divorce_retainer@2",
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201)
+                    .set_body_json(serde_json::json!({"envelopeId": "env-1", "status": "created"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/api/envelopes"))
+            .and(body_partial_json(serde_json::json!({"project_id": id})))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                    "envelopeId": "env-2", "status": "created",
+                    "senderViewUrl": "https://docusign.example.test/review",
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            prepare(Some("sample_divorce_retainer@2".into()), true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(prepare(None, false).await, ExitCode::SUCCESS);
+        // A refused draft, an unreadable PDF, and a draft that pins no retainer fail the command.
+        server.reset().await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([{"id": id, "code": "sample-matter"}]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            "/app/api/envelopes",
+            422,
+            serde_json::json!({"message": "the signer needs a Person"}),
+        )
+        .await;
+        assert_eq!(prepare(None, false).await, ExitCode::FAILURE);
+        let unpinned = dir.path().join("onboarding.md");
+        std::fs::write(&unpinned, "---\nkind: onboarding\n---\n").unwrap();
+        assert_eq!(
+            prepare(Some(unpinned.to_str().unwrap().into()), false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            prepare_pdf(
+                Some(&host),
+                "sample-matter",
+                &dir.path().join("missing.pdf"),
+                &sign,
+                &[],
+                false,
+                false,
+                None,
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+    }
 }

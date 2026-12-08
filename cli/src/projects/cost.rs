@@ -802,6 +802,29 @@ mod tests {
             ReceiptFile::of("IMG_1.JPG").unwrap(),
             ReceiptFile::Image("jpeg")
         );
+        for (name, kind) in [
+            ("scan.png", ReceiptFile::Image("png")),
+            ("scan.gif", ReceiptFile::Image("gif")),
+            ("scan.webp", ReceiptFile::Image("webp")),
+            ("receipt.eml", ReceiptFile::Email),
+        ] {
+            assert_eq!(ReceiptFile::of(name).unwrap(), kind);
+        }
+        // A PDF needs no rendering; a refused filing fails the command.
+        assert_eq!(
+            receipt_pdf(ReceiptFile::Pdf, b"%PDF-as-is".to_vec())
+                .await
+                .unwrap(),
+            b"%PDF-as-is"
+        );
+        assert_eq!(
+            run(CostCmd::FileReceipt {
+                from: sheet,
+                name: None
+            })
+            .await,
+            ExitCode::FAILURE
+        );
     }
 
     #[test]
@@ -1174,6 +1197,96 @@ mod tests {
             .unwrap(),
             (cost, true)
         );
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_cost_previews_its_receipt_and_mercury_match() {
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let (receipt, transaction) = (Uuid::now_v7(), Uuid::now_v7());
+        let host = server.uri();
+        let _login = test_login::signed_in(&host).await;
+        let projects = || {
+            Mock::given(method("GET"))
+                .and(path("/app/api/projects"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": project, "code": PROJECT}
+                ])))
+        };
+        let route = format!("/app/api/projects/{project}/costs/from-receipt");
+        let preview_command = || CostCmd::Create {
+            host: HostOpt {
+                host: Some(host.clone()),
+            },
+            project: Some(PROJECT.to_owned()),
+            receipt,
+            occurred_on: occurred_on(),
+            confirm: false,
+            transaction_id: None,
+            details: ReceiptDetails {
+                amount: Some("10.00".into()),
+                payee: Some("Synthetic Mail".into()),
+                category: Some("other".into()),
+                currency: None,
+                description: None,
+            },
+        };
+        let receipt_json = serde_json::json!(
+            {"payee": "Synthetic Mail", "amount_cents": 1000, "currency": "USD", "category": "other"}
+        );
+        for review in [
+            serde_json::json!({"receipt": receipt_json, "mercury_available": false, "candidates": []}),
+            serde_json::json!({"receipt": receipt_json, "mercury_available": true, "candidates": []}),
+            serde_json::json!({"receipt": receipt_json, "mercury_available": true, "candidates": [],
+                               "source_reference": "receipt:synthetic"}),
+        ] {
+            server.reset().await;
+            projects().mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(&route))
+                .and(body_json(serde_json::json!({
+                    "receipt_document_id": receipt, "occurred_on": occurred_on(), "preview": true,
+                    "amount_cents": 1000, "payee": "Synthetic Mail", "category": "other", "currency": "USD",
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(review))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(run(preview_command()).await, ExitCode::SUCCESS);
+        }
+        // A Mercury match is verified only when the review lists it on that day.
+        server.reset().await;
+        projects().mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "receipt": receipt_json, "mercury_available": true,
+                "candidates": [{"id": transaction, "status": "posted", "payee": "Synthetic Mail",
+                                "occurred_on": occurred_on()}]
+            })))
+            .mount(&server)
+            .await;
+        verify_mercury_receipt_match(Some(&host), PROJECT, receipt, occurred_on(), transaction)
+            .await
+            .unwrap();
+        assert!(verify_mercury_receipt_match(
+            Some(&host),
+            PROJECT,
+            receipt,
+            occurred_on(),
+            Uuid::now_v7()
+        )
+        .await
+        .is_err());
+        // A refused review fails the preview.
+        server.reset().await;
+        projects().mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        assert_eq!(run(preview_command()).await, ExitCode::FAILURE);
     }
 
     #[tokio::test]

@@ -266,4 +266,139 @@ mod tests {
             );
         }
     }
+
+    fn card_charge(amount: i64, merchant: &str, note: Option<&str>) -> Transaction {
+        serde_json::from_str(
+            &serde_json::json!({
+                "id": Uuid::now_v7(), "accountId": Uuid::now_v7(),
+                "amount": amount, "status": "sent", "counterpartyName": merchant,
+                "note": note, "createdAt": "2026-10-01T12:00:00Z", "kind": "debitCardTransaction"
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    fn pending_cost(project_id: Uuid, payee: &str, amount_cents: i64) -> costs::ProjectCost {
+        let now = chrono::Utc::now();
+        costs::ProjectCost {
+            id: Uuid::now_v7(),
+            project_id,
+            occurred_on: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            payee: payee.into(),
+            description: "Synthetic charge".into(),
+            amount_cents,
+            currency: "USD".into(),
+            amount_status: "confirmed".into(),
+            billing_status: "unbilled".into(),
+            receipt_document_id: Uuid::now_v7(),
+            source_reference: None,
+            matter_invoice_id: None,
+            inserted_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn an_import_matches_only_a_charge_and_receipt_that_name_each_other_alone() {
+        let (left, right) = (Uuid::now_v7(), Uuid::now_v7());
+        let pending = [
+            pending_cost(left, "Example Mail", 1_000),
+            pending_cost(right, "Example Mail", 1_000),
+            pending_cost(left, "Example Court", 2_000),
+        ];
+        let projects = [
+            ("sample-left".to_string(), left),
+            ("sample-right".to_string(), right),
+        ];
+        let mut failed = card_charge(-20, "EXAMPLE COURT", None);
+        failed.status = "failed".into();
+        let charges = [
+            card_charge(-10, "EXAMPLE MAIL", None),
+            card_charge(-10, "EXAMPLE MAIL", Some("sample-right")),
+            card_charge(-20, "EXAMPLE COURT", None),
+            failed,
+        ];
+        let [shared, coded, court, failed] = charges.each_ref().map(|charge| charge.id);
+        let matches = import_matches(&charges, &pending, &projects);
+        assert!(matches!(matches[&shared], ImportMatch::Ambiguous));
+        // The note's project code narrows the charge to one receipt, which the shared charge also matches.
+        assert!(matches!(matches[&coded], ImportMatch::Ambiguous));
+        assert!(matches!(matches[&court], ImportMatch::Unique(cost) if cost.id == pending[2].id));
+        assert!(!matches.contains_key(&failed));
+
+        let alone = import_matches(&charges[1..2], &pending, &projects);
+        assert!(matches!(alone[&coded], ImportMatch::Unique(cost) if cost.id == pending[1].id));
+    }
+
+    #[test]
+    fn a_blank_payee_names_no_charge() {
+        let date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let charge = card_charge(-10, "EXAMPLE MAIL", None);
+        assert_eq!(match_charge(&charge, Some(" - "), 1000, date), None);
+        assert_eq!(match_charge(&charge, None, 1000, date), Some(date));
+    }
+
+    async fn api_state(db: store::application_store::ApplicationStore) -> ApiState {
+        let app = crate::test_support::app_state(db).await;
+        ApiState {
+            jev: None,
+            application_store: app.application_store,
+            email: app.email,
+            bootstrap_owner_email: app.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: app.questionnaire_runtime,
+            storage: app.storage,
+            workflow_runtime: app.workflow_runtime,
+            assets_storage: app.assets_storage,
+            forms_registry: app.forms_registry,
+            signature_provider: app.signature_provider,
+            contract_reviewer: app.contract_reviewer,
+            integration_providers: app.integration_providers,
+            billing_provider: app.billing_provider,
+            canonical_base_url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn candidates_need_a_usd_receipt_on_a_firm_with_a_mercury_feed() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let firm = store::firms::firm_id_for_brand_key(&db, store::firms::CLOSED_BRAND_KEYS[0])
+                .await
+                .unwrap()
+                .unwrap();
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "mercury receipt").await;
+            let state = api_state(db).await;
+            let date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+            let mut receipt = ReceiptMetadata {
+                amount_cents: 1_000,
+                currency: "EUR".into(),
+                payee: "Example Mail".into(),
+                category: model::documents::ExpenseCategory::CertifiedMailAndPostage,
+                description: None,
+                journal_entry_id: None,
+                transaction_id: None,
+            };
+            // A foreign-currency receipt has no card debit to match.
+            assert!(candidates(&state, project.id, &receipt, date)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty());
+            receipt.currency = "USD".into();
+            // An unknown matter, or a Firm without a Mercury read token, has no feed to search.
+            assert!(candidates(&state, Uuid::now_v7(), &receipt, date)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(candidates(&state, project.id, &receipt, date)
+                .await
+                .unwrap()
+                .is_none());
+        })
+        .await;
+    }
 }

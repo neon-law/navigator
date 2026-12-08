@@ -1374,3 +1374,66 @@ async fn a_deleted_draft_returns_its_work_to_unbilled_and_a_sent_invoice_keeps_i
     .await
     .is_err());
 }
+
+#[tokio::test]
+async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let matter = crate::firm_side::tests::matter(&pg).await;
+    let project = matter.project_id;
+    let draft = |created_by: Option<Uuid>| {
+        let pg = pg.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, status, amount_cents,
+                   currency, created_by)
+                 VALUES ($1, $2, 'stripe', $3, 'Synthetic draft', 'draft', 2700, 'USD', $4)",
+            )
+            .bind(id)
+            .bind(project)
+            .bind(format!("in_Synthetic{}", id.simple()))
+            .bind(created_by)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let unattributed = draft(None).await;
+    let paid = draft(Some(matter.lawyer)).await;
+    sqlx::query(
+        "INSERT INTO matter_invoice_payment (id, invoice_id, amount_cents, received_on, source)
+         VALUES ($1, $2, 1000, current_date, 'check')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(paid)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let lawyer = matter.lawyer;
+    crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        assert!(matches!(
+            release_deleted_draft(Uuid::new_v4(), paid, Some(lawyer), "Never sent").await,
+            Err(MatterInvoiceError::NotFound)
+        ));
+        assert!(matches!(
+            release_deleted_draft(project, unattributed, None, "Deleted in Stripe").await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            release_deleted_draft(project, paid, Some(lawyer), "Never sent").await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        // Naming the lawyer who deleted it closes a draft that names none.
+        let closed =
+            release_deleted_draft(project, unattributed, Some(lawyer), "Deleted by the lawyer")
+                .await
+                .unwrap();
+        assert_eq!(closed.status, Status::Void);
+    })
+    .await;
+}
