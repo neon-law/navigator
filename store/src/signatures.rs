@@ -523,7 +523,9 @@ pub async fn stamp_declined(
     stamp_terminal(db, provider, provider_id, SignatureState::Declined).await
 }
 
-/// Stamp a voided terminal state for a known provider envelope.
+/// Stamp a voided terminal state for a known provider envelope, and mark its
+/// onboarding notation superseded so the matter can open a new one
+/// (LAW-559).
 ///
 /// A missing envelope or an already-terminal row is a no-op.
 pub async fn stamp_voided(
@@ -531,7 +533,18 @@ pub async fn stamp_voided(
     provider: SignatureProvider,
     provider_id: &str,
 ) -> Result<bool, SignatureError> {
-    stamp_terminal(db, provider, provider_id, SignatureState::Voided).await
+    let stamped = stamp_terminal(db, provider, provider_id, SignatureState::Voided).await?;
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE notation n SET superseded_at = COALESCE(n.superseded_at, now()) \
+         FROM signature s, template t \
+         WHERE s.notation_id = n.id AND t.id = n.template_id AND t.kind = 'onboarding' \
+           AND s.provider = $1 AND s.provider_id = $2 AND s.state = 'voided'",
+    )
+    .bind(provider.as_str())
+    .bind(provider_id);
+    authority::affected(&pg, query).await?;
+    Ok(stamped)
 }
 
 /// Stamp an expired terminal state for a known provider envelope.

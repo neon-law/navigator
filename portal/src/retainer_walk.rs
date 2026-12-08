@@ -1736,6 +1736,16 @@ pub enum WorkflowDriveError {
     /// envelope is not sent.
     #[error("declared signer role `{role}` is unresolved: missing name or email")]
     UnresolvedSigner { role: String },
+    /// An onboarding the client never signs (LAW-657): its Draft draws no
+    /// `{{client.signature}}` block or declares no `sent_for_signature`
+    /// state, so its envelope would carry the Firm alone. Refused at
+    /// approval and at envelope preparation; no envelope is created.
+    #[error(
+        "the onboarding letter {0}, so the client would never sign it. Add \
+         `{{{{client.signature}}}}` and a `sent_for_signature__pending` state to the Draft, \
+         publish it, and open a new notation"
+    )]
+    ClientSignerMissing(String),
     /// The template's `form:` binding or its field map failed to
     /// resolve — a vendoring or mapping defect, never silently skipped.
     #[error("government form `{form_code}`: {reason}")]
@@ -2166,6 +2176,30 @@ async fn rerender(
     Ok(())
 }
 
+/// Refuse an onboarding whose Draft the client never signs (LAW-657), by the
+/// gate's own N136 test. A seeded shared body is stored without its
+/// frontmatter; its bundled markdown carries the workflow the test reads.
+pub(crate) fn require_client_signature(
+    kind: Option<&str>,
+    code: &str,
+    body: &str,
+) -> Result<(), WorkflowDriveError> {
+    if kind != Some("onboarding") {
+        return Ok(());
+    }
+    let source = if rules::frontmatter::extract(body).is_some() {
+        body
+    } else if let Some(seeded) = store::seed::seeded_template_markdown(code) {
+        seeded
+    } else {
+        return Ok(());
+    };
+    match rules::onboarding_client_signature_gap(source) {
+        Some(gap) => Err(WorkflowDriveError::ClientSignerMissing(gap.to_owned())),
+        None => Ok(()),
+    }
+}
+
 async fn approval_document_payload(
     deps: &RenderDeps<'_>,
     notation: &store::notations::Notation,
@@ -2179,6 +2213,7 @@ async fn approval_document_payload(
         .await
         .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
     let body = store::notation_clauses::splice(&source, &clauses);
+    require_client_signature(template.kind.as_deref(), &template.code, &body)?;
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
     require_matter_page_bindings(&body, &keys)?;
@@ -2344,6 +2379,9 @@ pub async fn approve_send_post(
             | WorkflowDriveError::ApprovalRunFailed
             | WorkflowDriveError::RenderFailed(_)),
         ) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+        Err(e @ WorkflowDriveError::ClientSignerMissing(_)) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response()
+        }
         Err(e) => {
             tracing::error!(error = %e, %notation_id, "approve_send: render_and_park failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "approve failed").into_response()
@@ -2361,6 +2399,15 @@ pub async fn approve_send_post(
 /// hasn't rendered, or its storage is misconfigured — it returns `409`
 /// with a JSON `{error, reason}` body so the operator gets an actionable
 /// "not yet, retry" instead of an opaque 500 or a silent retry loop.
+/// A `422` naming why the send was refused.
+fn unprocessable(error: &str, reason: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        axum::Json(serde_json::json!({"error": error, "reason": reason})),
+    )
+        .into_response()
+}
+
 pub async fn send_post(
     State(state): State<AdminState>,
     AxumPath(notation_id): AxumPath<Uuid>,
@@ -2410,33 +2457,29 @@ pub async fn send_post(
             )
                 .into_response()
         }
+        Err(ref e @ WorkflowDriveError::ClientSignerMissing(_)) => {
+            tracing::info!(%notation_id, "send: refused — the client never signs");
+            unprocessable("client_signer_missing", &e.to_string())
+        }
         Err(WorkflowDriveError::ClausesRequired(_)) => {
             tracing::info!(%notation_id, "send: refused — the fee clause is missing");
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({
-                    "error": "clauses_required",
-                    "reason": "the fee terms have not been written — this engagement \
-                               agreement leaves the fee to its custom clauses. Add at \
-                               least one clause on the review screen, then send again.",
-                })),
+            unprocessable(
+                "clauses_required",
+                "the fee terms have not been written — this engagement agreement leaves the \
+                 fee to its custom clauses. Add at least one clause on the review screen, then \
+                 send again.",
             )
-                .into_response()
         }
         Err(WorkflowDriveError::Unfinished(ref findings)) => {
             tracing::info!(%notation_id, count = findings.len(), "send: refused — the document is not final");
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({
-                    "error": "unfinished_document",
-                    "reason": format!(
-                        "the document is not final, so it is not sent: {}. Answer the \
-                         questionnaire or correct the clause, then send again.",
-                        findings.join("; ")
-                    ),
-                })),
+            unprocessable(
+                "unfinished_document",
+                &format!(
+                    "the document is not final, so it is not sent: {}. Answer the \
+                     questionnaire or correct the clause, then send again.",
+                    findings.join("; ")
+                ),
             )
-                .into_response()
         }
         Err(WorkflowDriveError::Signature(
             error @ (crate::signature::SignatureError::FirmSigner
@@ -2445,17 +2488,13 @@ pub async fn send_post(
         )) => crate::api::signature_workflow_response(&error),
         Err(WorkflowDriveError::UnresolvedSigner { ref role }) => {
             tracing::info!(%notation_id, %role, "send: refused — a declared signer is unresolved");
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({
-                    "error": "unresolved_signer",
-                    "reason": format!(
-                        "declared signer role `{role}` has no resolved name and email — \
-                         the envelope is not sent until every declared role can sign"
-                    ),
-                })),
+            unprocessable(
+                "unresolved_signer",
+                &format!(
+                    "declared signer role `{role}` has no resolved name and email — \
+                     the envelope is not sent until every declared role can sign"
+                ),
             )
-                .into_response()
         }
         Err(e) => {
             tracing::error!(error = %e, %notation_id, "send: dispatch failed");
@@ -5091,6 +5130,336 @@ workflow:
             assert_eq!(notation_state(&db, notation).await, "lawyer_review");
             assert_prepare_requires_step(&state, notation, lawyer, "lawyer_review", "Approve")
                 .await;
+        })
+        .await;
+    }
+
+    /// LAW-657: an onboarding Draft the client never signs — its workflow
+    /// ends at the render and its body draws only the Firm's signature — is
+    /// refused at Approve with a 422, stays at lawyer review, and creates no
+    /// envelope.
+    /// Publish a Firm-only version of the one-question onboarding — its
+    /// workflow ends at the render and its body draws only the Firm's
+    /// signature — as a Draft published before N136 would have been,
+    /// without the gate that now refuses it.
+    async fn publish_firm_only_onboarding(
+        state: &crate::admin::AdminState,
+        db: &store::application_store::ApplicationStore,
+        project: Uuid,
+    ) {
+        let firm_only = ONE_QUESTION_ONBOARDING
+            .replace(
+                "    generated: sent_for_signature__pending\n  sent_for_signature__pending:\n    signed: END\n",
+                "    generated: END\n",
+            )
+            .replace("{{client.signature}} {{client.date}} ", "");
+        assert!(rules::onboarding_client_signature_gap(&firm_only).is_some());
+        let asset_id = store::assets::ingest_content(
+            db,
+            &state.storage,
+            firm_only.as_bytes(),
+            "text/markdown",
+        )
+        .await
+        .unwrap();
+        store::templates::save_version(
+            db,
+            Some(project),
+            "onboarding",
+            store::templates::Version {
+                title: "Synthetic Firm-only onboarding".into(),
+                respondent_type: "person".into(),
+                asset_id: Some(asset_id),
+                form_code: None,
+                kind: Some("onboarding".into()),
+                source_commit_sha: Some("synthetic-commit-2".into()),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approving_an_onboarding_the_client_never_signs_is_refused() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            publish_firm_only_onboarding(&state, &db, project).await;
+            let notation = open_notation(&state, &db, "onboarding", client, project).await;
+            let response = post_step(
+                &state,
+                notation,
+                lawyer,
+                &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            session.person_id = Some(lawyer);
+            let approval = super::approve_send_post(
+                axum::extract::State(state.clone()),
+                axum::extract::Path(notation),
+                Some(axum::Extension(session)),
+            )
+            .await;
+            assert_eq!(approval.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = axum::body::to_bytes(approval.into_body(), 4096)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains("{{client.signature}}"), "{body}");
+
+            let deps = super::RenderDeps {
+                application_store: &state.application_store,
+                runtime: state.workflow_runtime.as_ref(),
+                storage: &state.storage,
+                assets_storage: &state.assets_storage,
+                forms_registry: &state.forms_registry,
+            };
+            let error = super::render_and_park(&deps, notation, Some(lawyer))
+                .await
+                .unwrap_err();
+            let response =
+                axum::response::IntoResponse::into_response(crate::api::ApiError::from(error));
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+            assert!(store::signatures::latest_for_notation(&db, notation)
+                .await
+                .unwrap()
+                .is_none());
+        })
+        .await;
+    }
+
+    /// LAW-657: a notation opened from a Firm-only Draft and approved
+    /// before the Approve guard existed, parked at its render step, is not
+    /// prepared; no envelope is recorded.
+    #[tokio::test]
+    async fn preparing_an_onboarding_envelope_the_client_never_signs_is_refused() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            publish_firm_only_onboarding(&state, &db, project).await;
+            let notation = open_notation(&state, &db, "onboarding", client, project).await;
+            let response = post_step(
+                &state,
+                notation,
+                lawyer,
+                &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            // Approved before the guard existed: the runtime's own approval,
+            // which the Approve route now refuses to reach.
+            let row = store::notations::find_by_id(&db, notation)
+                .await
+                .unwrap()
+                .unwrap();
+            let next = state
+                .workflow_runtime
+                .approve(notation, row.updated_at.timestamp_micros(), "{}", None)
+                .await
+                .unwrap()
+                .expect("the approval advances the workflow");
+            super::sync_notation_state(&db, notation, next.as_str())
+                .await
+                .unwrap();
+            assert!(next.as_str().starts_with("generate_pdf"), "{next:?}");
+
+            // The worker's rendered PDF, which this runtime does not render.
+            state
+                .storage
+                .put(
+                    &store::notations::document_pdf_storage_key(notation),
+                    b"%PDF-1.7 synthetic",
+                    "application/pdf",
+                )
+                .await
+                .unwrap();
+            let ctx = super::SendFlowContext {
+                application_store: &state.application_store,
+                runtime: state.workflow_runtime.as_ref(),
+                storage: &state.storage,
+                acting: Some(lawyer),
+            };
+            let error = super::send_notation_for_signature(
+                &ctx,
+                notation,
+                state.signature_provider.as_ref(),
+                super::SendMode::Prepare,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(error, super::WorkflowDriveError::ClientSignerMissing(_)),
+                "{error}"
+            );
+            assert!(store::signatures::latest_for_notation(&db, notation)
+                .await
+                .unwrap()
+                .is_none());
+        })
+        .await;
+    }
+
+    /// LAW-559: a recorded onboarding envelope supersedes its notation once
+    /// voided, or once completed from a Draft that never collected the
+    /// client's signature — never while out, and never once the client
+    /// signed. Superseding frees the matter's onboarding.
+    #[tokio::test]
+    async fn a_voided_or_firm_only_onboarding_envelope_supersedes_its_notation() {
+        use super::super::signature_flow::{supersede_onboarding_envelope, SupersedeRefusal};
+        use store::signatures::SignatureProvider::DocuSign;
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, _lawyer) = onboarding_matter(&state, &db).await;
+            let supersede = |envelope: String| {
+                let db = db.clone();
+                let storage = state.storage.clone();
+                async move {
+                    supersede_onboarding_envelope(&db, &storage, &envelope)
+                        .await
+                        .unwrap()
+                }
+            };
+            let unknown = Uuid::now_v7().to_string();
+            assert_eq!(
+                supersede(unknown).await.unwrap_err(),
+                SupersedeRefusal::NotRecorded
+            );
+
+            // The client signs this Draft: out, then signed, it stays live.
+            let signed = open_notation(&state, &db, "onboarding", client, project).await;
+            let envelope = Uuid::now_v7().to_string();
+            store::signatures::record_request(&db, signed, DocuSign, &envelope)
+                .await
+                .unwrap();
+            assert_eq!(
+                supersede(envelope.clone()).await.unwrap_err(),
+                SupersedeRefusal::StillOut
+            );
+            store::signatures::stamp_signed(&db, DocuSign, &envelope, "2026-12-01T00:00:00Z")
+                .await
+                .unwrap();
+            assert_eq!(
+                supersede(envelope.clone()).await.unwrap_err(),
+                SupersedeRefusal::ClientSigned
+            );
+            assert_eq!(
+                store::notations::live_onboarding(&db, project)
+                    .await
+                    .unwrap()
+                    .map(|n| n.id),
+                Some(signed)
+            );
+
+            // A void supersedes at once; superseding again keeps that instant.
+            let reissue = open_notation(&state, &db, "onboarding", client, project).await;
+            let voided = Uuid::now_v7().to_string();
+            store::signatures::record_request(&db, reissue, DocuSign, &voided)
+                .await
+                .unwrap();
+            store::signatures::stamp_voided(&db, DocuSign, &voided)
+                .await
+                .unwrap();
+            let stamped = store::notations::find_by_id(&db, reissue)
+                .await
+                .unwrap()
+                .and_then(|n| n.superseded_at);
+            assert!(stamped.is_some(), "a void supersedes its notation");
+            let (notation, at) = supersede(voided).await.unwrap();
+            assert_eq!((notation.id, Some(at)), (reissue, stamped));
+            assert_eq!(
+                store::notations::live_onboarding(&db, project)
+                    .await
+                    .unwrap()
+                    .map(|n| n.id),
+                Some(signed)
+            );
+
+            // A Firm-only Draft's completed envelope supersedes.
+            publish_firm_only_onboarding(&state, &db, project).await;
+            let firm_only = open_notation(&state, &db, "onboarding", client, project).await;
+            let completed = Uuid::now_v7().to_string();
+            store::signatures::record_request(&db, firm_only, DocuSign, &completed)
+                .await
+                .unwrap();
+            store::signatures::stamp_signed(&db, DocuSign, &completed, "2026-12-02T00:00:00Z")
+                .await
+                .unwrap();
+            assert_eq!(
+                store::notations::live_onboarding(&db, project)
+                    .await
+                    .unwrap()
+                    .map(|n| n.id),
+                Some(firm_only)
+            );
+            let (notation, _) = supersede(completed).await.unwrap();
+            assert_eq!(notation.id, firm_only);
+            assert_eq!(
+                store::notations::live_onboarding(&db, project)
+                    .await
+                    .unwrap()
+                    .map(|n| n.id),
+                Some(signed)
+            );
+        })
+        .await;
+    }
+
+    /// LAW-559: a revised onboarding Draft opens a new notation while the
+    /// live one is unsent; once an envelope goes out, that notation holds the
+    /// matter until a void supersedes it.
+    #[tokio::test]
+    async fn a_sent_onboarding_holds_the_matter_until_superseded() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, _lawyer) = onboarding_matter(&state, &db).await;
+            let held = || async {
+                let template = store::templates::resolve(&db, Some(project), "onboarding")
+                    .await
+                    .unwrap()
+                    .expect("onboarding template");
+                crate::project_notation::unfinished_run(
+                    &db,
+                    project,
+                    &template,
+                    "client@example.com",
+                )
+                .await
+                .unwrap()
+            };
+            let first = open_notation(&state, &db, "onboarding", client, project).await;
+            assert_eq!(held().await, Some(first));
+            publish_firm_only_onboarding(&state, &db, project).await;
+            assert_eq!(
+                held().await,
+                None,
+                "a revised Draft opens beside an unsent one"
+            );
+
+            let revised = open_notation(&state, &db, "onboarding", client, project).await;
+            let envelope = Uuid::now_v7().to_string();
+            let docusign = store::signatures::SignatureProvider::DocuSign;
+            store::signatures::record_request(&db, revised, docusign, &envelope)
+                .await
+                .unwrap();
+            publish_firm_only_onboarding(&state, &db, project).await;
+            assert_eq!(
+                held().await,
+                Some(revised),
+                "a sent notation holds the matter"
+            );
+            store::signatures::stamp_voided(&db, docusign, &envelope)
+                .await
+                .unwrap();
+            assert_eq!(held().await, None, "a void frees the matter");
         })
         .await;
     }

@@ -20,6 +20,11 @@ pub struct ProjectNotationRow {
     pub signature_request_id: Option<String>,
     #[serde(default)]
     pub signature_state: Option<String>,
+    /// The onboarding run was superseded: its envelope voided, or completed
+    /// without the client's signature. It no longer holds the matter's
+    /// onboarding (LAW-559).
+    #[serde(default)]
+    pub superseded: bool,
     pub last_transition_at: Option<String>,
     /// Whether the run's pinned template digest has been overtaken by the
     /// template's current definition on the repository's main (LAW-201).
@@ -118,6 +123,7 @@ pub async fn project_notation_board(
             respondent_email: respondent.map(|person| person.email),
             signature_request_id: signature.as_ref().map(|row| row.provider_id.clone()),
             signature_state: signature.map(|row| row.state.as_str().to_owned()),
+            superseded: notation.superseded_at.is_some(),
             last_transition_at,
             template_stale,
         });
@@ -577,6 +583,7 @@ mod tests {
             signature_state: Some("requested".to_string()),
             last_transition_at: Some("2026-09-25T14:03:00Z".to_string()),
             template_stale: false,
+            superseded: false,
         };
         let waiting = ProjectNotationRow {
             template_code: "will".to_string(),

@@ -1921,6 +1921,15 @@ pub enum ProjectEnvelopeCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Supersede a recorded onboarding envelope that was voided, or that completed from a
+    /// Draft with no `{{client.signature}}`, so `navigator project onboard` opens its
+    /// replacement. A signed or still-open envelope is refused.
+    Supersede {
+        /// The envelope ID, or a `DocuSign` notification link whose `m=` value is the ID.
+        envelope: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Assemble a Signature Packet from local Markdown documents and PDFs,
     /// and report where every signature field lands before anything is sent.
     ///
@@ -3323,6 +3332,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 reason,
                 host,
             } => projects::firm_envelope::void(host.host.as_deref(), &envelope, &reason).await,
+            ProjectEnvelopeCmd::Supersede { envelope, host } => {
+                projects::firm_envelope::supersede(host.host.as_deref(), &envelope).await
+            }
             ProjectEnvelopeCmd::Packet {
                 spec,
                 out,

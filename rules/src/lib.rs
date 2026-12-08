@@ -48,6 +48,7 @@ pub mod f130;
 pub mod f131;
 pub mod f133;
 pub mod f134;
+pub mod f136;
 pub mod final_document;
 pub mod frontmatter;
 pub mod kind;
@@ -179,6 +180,7 @@ pub use f130::F130PleadingBodyHasNoCaption;
 pub use f131::F131TemplateHasNoDraftingMarkers;
 pub use f133::F133PleadingDocketUndeclared;
 pub use f134::F134AgreementLetterOutput;
+pub use f136::{onboarding_client_signature_gap, F136OnboardingClientSignature};
 pub use kind::Kind;
 pub use m001::M001HeadingIncrement;
 pub use m003::M003HeadingStyle;
@@ -430,6 +432,7 @@ pub fn description_for_code(code: &str) -> &'static str {
         "N131" => "A notation template carries no drafting markers: brackets, fill-in blanks outside a signature block, notes, or the render's Signer Box marker",
         "N133" => "A pleading in a Project repository declares no `docket:`; the caption cannot say which case the filing serves",
         "N134" => "An agreement selects a letter render profile instead of its contract frame",
+        "N136" => "An onboarding Draft must draw a `{{client.signature}}` block and declare a `sent_for_signature` state",
         "E001" => "Event must declare both a `starts_at` timestamp and a `timezone`",
         "E002" => "A file is either an event or a notation template, never both",
         "E004" => "Event must declare a `luma_url` to check it out on Luma",

@@ -93,6 +93,12 @@ pub struct Notation {
     /// that do not hash to it, so a later edit to `drafts/` cannot change
     /// what this Notation says.
     pub template_body_sha256: Option<String>,
+    /// When an onboarding notation was superseded: its envelope voided, or
+    /// completed without the client's signature (LAW-559). A superseded
+    /// notation stays readable, frees the matter for a new onboarding
+    /// notation, and never counts toward Official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -280,6 +286,52 @@ pub async fn delete_uncommitted(_db: &ApplicationStore, id: Uuid) -> Result<(), 
     }
 }
 
+/// Mark a notation superseded, keeping the first instant when it already is.
+/// Returns the instant, or `None` when no notation has `id`.
+///
+/// # Errors
+///
+/// [`NotationError::Db`] if the write fails.
+pub async fn supersede(
+    _db: &ApplicationStore,
+    id: Uuid,
+) -> Result<Option<DateTime<Utc>>, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    Ok(sqlx::query_scalar(
+        "UPDATE notation SET superseded_at = COALESCE(superseded_at, now()) WHERE id = $1 \
+         RETURNING superseded_at",
+    )
+    .bind(id)
+    .fetch_optional(pg.pool())
+    .await?)
+}
+
+/// The matter's live onboarding notation: the newest `kind: onboarding`
+/// notation not superseded. A matter has at most one (LAW-559).
+///
+/// # Errors
+///
+/// [`NotationError::Db`] if the lookup fails.
+pub async fn live_onboarding(
+    _db: &ApplicationStore,
+    project_id: Uuid,
+) -> Result<Option<Notation>, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    sqlx::query(
+        "SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL \
+         THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row \
+         FROM notation n JOIN template t ON t.id = n.template_id \
+         WHERE n.project_id = $1 AND t.kind = 'onboarding' AND n.superseded_at IS NULL \
+         ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pg.pool())
+    .await?
+    .as_ref()
+    .map(postgres_notation)
+    .transpose()
+}
+
 /// Resolve a notation by id.
 ///
 /// # Errors
@@ -461,7 +513,7 @@ pub async fn unfinished_run(
     Ok(sqlx::query_scalar(
         "SELECT n.id FROM notation n
          WHERE n.project_id=$1 AND n.template_id=$2 AND n.state NOT IN ('END', $4)
-           AND ($3::uuid IS NULL OR n.person_id=$3)
+           AND n.superseded_at IS NULL AND ($3::uuid IS NULL OR n.person_id=$3)
          ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
     )
     .bind(project)

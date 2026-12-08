@@ -15,7 +15,8 @@ use crate::{
 
 /// Projects whose onboarding letter is executed, from verified PostgreSQL evidence.
 ///
-/// A completed DocuSign request on an Onboarding Notation or a server-verified
+/// A completed DocuSign request on an Onboarding Notation that is not
+/// superseded, or a server-verified
 /// DocuSign upload counts. A manually exported Dropbox Sign retainer counts
 /// when a lawyer records verification against its current document revision.
 pub async fn official_projects(
@@ -39,7 +40,7 @@ pub async fn verified_providers(
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         "SELECT n.project_id, s.provider, s.provider_id FROM signature s
          JOIN notation n ON n.id=s.notation_id JOIN template t ON t.id=n.template_id
-         WHERE n.project_id=ANY($1) AND t.kind='onboarding'
+         WHERE n.project_id=ANY($1) AND t.kind='onboarding' AND n.superseded_at IS NULL
            AND s.provider='docusign' AND s.state='completed' AND s.signed_at IS NOT NULL
          UNION
          SELECT project_id, 'docusign', metadata->>'docusign_envelope_id' FROM asset

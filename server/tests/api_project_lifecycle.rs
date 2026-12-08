@@ -686,6 +686,73 @@ async fn postgres_status_reports_repository_remotes_and_requested_envelopes() {
     assert_eq!(notation["signers"][0]["signed"], true);
 }
 
+/// LAW-559: a void supersedes the onboarding notation; status names the live
+/// envelope and marks the voided one, and only a participant reaches the
+/// supersede door, which refuses an envelope still out.
+#[tokio::test]
+async fn status_names_the_reissued_onboarding_envelope_and_supersede_is_scoped() {
+    let Some(fx) = Fixture::new(None).await else {
+        return;
+    };
+    let pool = fx.pg.pool();
+    let template = Uuid::now_v7();
+    let (voided_run, live_run) = (Uuid::now_v7(), Uuid::now_v7());
+    let (voided, live) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
+    sqlx::query("INSERT INTO template(id,code,title,respondent_type,is_current,kind,inserted_at,updated_at) VALUES ($1,'onboarding','Synthetic engagement','person',true,'onboarding',now(),now())")
+        .bind(template).execute(pool).await.unwrap();
+    for run in [voided_run, live_run] {
+        sqlx::query("INSERT INTO notation(id,template_id,person_id,project_id,state) VALUES ($1,$2,$3,$4,'begin')")
+            .bind(run).bind(template).bind(fx.client).bind(fx.project).execute(pool).await.unwrap();
+    }
+    PostgresDb::with_test_db(fx.pg.clone(), async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let provider = store::signatures::SignatureProvider::DocuSign;
+        for (run, envelope) in [(voided_run, &voided), (live_run, &live)] {
+            store::signatures::record_request(&db, run, provider, envelope)
+                .await
+                .unwrap();
+        }
+        store::signatures::stamp_voided(&db, provider, &voided)
+            .await
+            .unwrap();
+    })
+    .await;
+    let supersede = |envelope: &str, lawyer: Uuid| {
+        let path = format!("/app/api/envelopes/{envelope}/supersede");
+        let fx = &fx;
+        async move { fx.post(&path, lawyer, serde_json::json!({})).await }
+    };
+    assert_eq!(
+        supersede(&voided, fx.lawyer).await.status(),
+        StatusCode::NOT_FOUND,
+        "a lawyer off the matter never learns the envelope exists"
+    );
+
+    fx.participate().await;
+    let body = fx.status().await;
+    assert_eq!(body["onboarding"]["envelope"], live.as_str());
+    let superseded = |envelope: &str| {
+        body["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["envelope"]["envelopeId"] == envelope)
+            .map(|entry| entry["superseded"].clone())
+    };
+    assert_eq!(superseded(&voided), Some(serde_json::json!(true)));
+    assert_eq!(superseded(&live), Some(serde_json::json!(false)));
+
+    let response = supersede(&voided, fx.lawyer).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json(response).await["notation_id"], voided_run.to_string());
+    let response = supersede(&live, fx.lawyer).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json(response).await["error"], "envelope_open");
+    let response = supersede(&Uuid::now_v7().to_string(), fx.lawyer).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(response).await["error"], "envelope_not_recorded");
+}
+
 #[tokio::test]
 async fn agreements_list_existing_runs_and_filings_only_on_participating_projects() {
     let Some(fx) = Fixture::new(None).await else {

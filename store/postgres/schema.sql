@@ -7942,3 +7942,17 @@ END $$;
 -- A person's own choice, from their profile: invitations to every event on every matter they work, timed and
 -- all-day, including tasks, so the events land on their own calendar. Off by default.
 ALTER TABLE person ADD COLUMN calendar_matter_invites BOOLEAN NOT NULL DEFAULT false;
+
+-- Migration: 20261207180000_notation_superseded.sql
+-- An onboarding notation whose envelope was voided, or completed without the client's signature, is superseded: it
+-- stays readable, frees the matter for a new onboarding notation, and never counts toward Official.
+ALTER TABLE notation ADD COLUMN superseded_at TIMESTAMPTZ;
+
+-- Envelopes voided before this column existed supersede their onboarding notations.
+DO $$
+BEGIN
+UPDATE notation n SET superseded_at = s.updated_at
+FROM signature s, template t
+WHERE s.notation_id = n.id AND t.id = n.template_id AND t.kind = 'onboarding' AND s.state = 'voided'
+  AND n.superseded_at IS NULL;
+END $$;
