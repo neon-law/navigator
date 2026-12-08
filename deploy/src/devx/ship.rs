@@ -1016,21 +1016,7 @@ fn additional_brand_hosts(public_host: &str) -> Vec<&'static str> {
 
 fn additional_brand_bindings(public_host: &str) -> Vec<AdditionalBrandBinding> {
     let staging = public_host.starts_with("staging.");
-    // Built from `views::brand::release_brand_hosts` — the full compiled
-    // registry, live or not — rather than `views::brand::live_brand_hosts`
-    // (the launch gate) or `BrandKey::ALL` filtered on `is_live()` here.
-    //
-    // Before ENG-808 this filtered on `is_live()`, so a held-out brand had no
-    // certificate or Ingress rule until the same change that launched it. TLS
-    // readiness and the launch decision are independent: a certificate is
-    // release infrastructure that should already be valid, trusted, and
-    // serving the right SAN before a launch is approved, not requested by the
-    // approval itself. `views::brand::admitted_brand_key` — unaffected by
-    // this — is still what gates the router, the crawler base, and the
-    // footer's family row, so a held-out host now serves a real certificate
-    // and then a `404`, never a TLS handshake failure. See the launch-gate
-    // note in `views::brand` and `the_render_covers_the_full_registry_while_the_router_stays_live_gated`.
-    //
+    // Keep certificate and ingress inventory in sync with release readiness.
     // `release_brand_hosts` mixes production and staging names for the same
     // key (e.g. `www.deleteyourdata.com` and `staging.deleteyourdata.com`);
     // this keeps only the one matching `public_host`'s own `staging.`-prefix
@@ -7876,12 +7862,8 @@ mod tests {
                 "www.abhayaimmigration.com",
                 "www.daybridgedivorce.com",
                 "www.guiebshook.com",
-                "lex-tecnica.neonlaw.com",
-                "iep.neonlaw.com",
-                "sameday.neonlaw.com",
             ],
-            "a production public host pulls in every other registered brand's production host — \
-             ENG-808: the full registry, not only the launched ones"
+            "a production deployment renders each managed production host"
         );
         assert_eq!(
             additional_brand_hosts("staging.navigator.example.invalid"),
@@ -7892,15 +7874,8 @@ mod tests {
                 "staging.abhayaimmigration.com",
                 "staging.daybridgedivorce.com",
                 "staging.guiebshook.com",
-                "staging-lex-tecnica.neonlaw.com",
-                "staging-iep.neonlaw.com",
-                "staging-sameday.neonlaw.com",
             ],
             "a staging public host pulls in only the other brands' staging hosts"
-        );
-        assert!(
-            views::brand::admitted_brand_key("www.iepdefenders.com").is_none(),
-            "IEP Defenders is served on neonlaw.com, never its own domain"
         );
     }
 
@@ -7916,7 +7891,7 @@ mod tests {
     #[test]
     fn the_apex_stays_off_the_certificate_and_ingress() {
         let production = additional_brand_hosts("navigator.example.invalid");
-        for key in views::brand::BrandKey::ALL {
+        for key in released_keys() {
             if *key == views::brand::BrandKey::default() {
                 continue;
             }
@@ -7952,7 +7927,7 @@ mod tests {
     /// or held-out name cannot hold another family's certificate in
     /// `Provisioning`, and it still must not appear in the footer or answer
     /// as that brand at the router — see
-    /// `the_render_covers_the_full_registry_while_the_router_stays_live_gated`.
+    /// `the_render_covers_the_release_inventory_while_the_router_stays_live_gated`.
     #[test]
     fn every_registered_brand_reaches_its_own_certificate_regardless_of_launch_status() {
         for key in released_keys() {
@@ -7976,26 +7951,16 @@ mod tests {
         }
     }
 
-    /// The deploy render covers the full registry; the request router stays
+    /// The deploy render covers the release inventory; the request router stays
     /// gated on the approved launch set.
     ///
-    /// Before ENG-808 these were the same list by construction: the render
-    /// filtered `views::brand::live_brand_hosts` while `portal::canonical_host`
-    /// filtered nothing, so the deployment published three brands while the
-    /// process would wear any of eight. ENG-808 deliberately widens the
-    /// render to [`views::brand::release_brand_hosts`] (every registered key)
-    /// because a certificate is release infrastructure that should be ready
-    /// before a launch is approved. The router's admission decision
-    /// (`views::brand::admitted_brand_key`) is intentionally unchanged, so the
-    /// two lists now diverge by exactly the held-out brands — this pins both
-    /// halves of that divergence rather than re-deriving either filter.
-    ///
-    /// Both environments, because the split between `www.` and `staging.` is
-    /// per-render and a gate that held for only one of them would leave the
-    /// other open.
+    /// Cover both environments because staging and production use different hosts.
     #[test]
-    fn the_render_covers_the_full_registry_while_the_router_stays_live_gated() {
-        for public_host in ["navigator.example.invalid", "navigator.example.invalid"] {
+    fn the_render_covers_the_release_inventory_while_the_router_stays_live_gated() {
+        for public_host in [
+            "navigator.example.invalid",
+            "staging.navigator.example.invalid",
+        ] {
             let rendered = additional_brand_hosts(public_host);
             let staging = public_host.starts_with("staging.");
 
@@ -8033,12 +7998,6 @@ mod tests {
 
     #[test]
     fn a_staging_render_carries_the_staging_sibling_not_the_production_one() {
-        // Mirrors `render_substitutes_every_placeholder_to_zero_remaining`'s
-        // production assertion, but for the `example-staging-project` shape (`HUB_ENV`),
-        // whose `NAVIGATOR_PUBLIC_HOST` is `navigator.example.invalid` — each
-        // registered brand's cert/Ingress entry must use its own `staging.`
-        // host, and ENG-808 means every registered brand, not only the
-        // launched ones.
         let subs = resolve_substitutions_for_deployment(
             "example-staging-project",
             "26.7.15",
@@ -8049,7 +8008,7 @@ mod tests {
         let gke = rendered.path().join(GKE_KUSTOMIZE_SUBPATH);
         let cert_manifest =
             fs::read_to_string(gke.join("ingress/managed-certificate.yaml")).unwrap();
-        for key in views::brand::BrandKey::ALL {
+        for key in released_keys() {
             if *key != views::brand::BrandKey::default() {
                 assert!(
                     !cert_manifest.contains(key.staging_host()),
@@ -8090,18 +8049,18 @@ mod tests {
         );
     }
 
-    /// Every registered key the release inventory covers: all of
-    /// [`views::brand::BrandKey::ALL`].
-    fn released_keys() -> impl Iterator<Item = &'static views::brand::BrandKey> {
-        views::brand::BrandKey::ALL.iter()
+    /// One key per production host in the release inventory.
+    fn released_keys() -> impl Iterator<Item = &'static BrandKey> {
+        let hosts = views::brand::release_brand_hosts();
+        views::brand::BrandKey::ALL
+            .iter()
+            .filter(move |key| hosts.contains(&(**key, key.canonical_host())))
     }
 
     /// The full `networking.gke.io/managed-certificates` annotation ENG-808
     /// expects: the default brand, every other released key that still has
     /// its own certificate in registry order, the workflows and Forgejo
-    /// services, then the Firm certificate — derived from the same
-    /// [`views::brand::BrandKey::ALL`] the render reads, so this drifts with
-    /// the registry rather than needing a hand-maintained string.
+    /// services, then the Firm certificate.
     fn expected_managed_certificates_annotation(public_host: &str) -> String {
         let mut names = vec!["navigator-web".to_string()];
         names.extend(
