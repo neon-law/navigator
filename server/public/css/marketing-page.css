@@ -1093,12 +1093,17 @@
   width: min(100%, 88rem);
 }
 
-.fm-page--practice:has(.fm-hero__artwork) .fm-band--steps .fm-band__inner {
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) :is(.fm-band__inner, .fm-steps) {
   max-width: none;
 }
 
-.fm-page--practice:has(.fm-hero__artwork) .stage-graph__svg {
-  width: min(100%, 60rem);
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .fm-band__heading {
+  align-items: center;
+  text-align: center;
+}
+
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .stage-graph__svg {
+  width: 100%;
 }
 
 @media (min-width: 48rem) {
