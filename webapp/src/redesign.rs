@@ -454,18 +454,22 @@ pub struct AppShellData {
     /// The host's Firm name, which a client's frame shows beside the logo.
     #[serde(default)]
     firm_name: String,
+    /// The request carried a client's role, not the default for a missing one.
+    #[serde(default)]
+    client: bool,
 }
 
 /// The shell's data for this request. Each part that fails to load is left empty rather than failing the page.
 #[server]
 async fn get_app_shell() -> Result<AppShellData, ServerFnError> {
-    let role = dioxus_fullstack_core::FullstackContext::extract::<
+    let injected = dioxus_fullstack_core::FullstackContext::extract::<
         axum::Extension<crate::people::ViewerRole>,
         _,
     >()
     .await
     .map(|axum::Extension(role)| role)
-    .unwrap_or_default();
+    .ok();
+    let role = injected.unwrap_or_default();
     let shell = crate::server_store::with_request_store(async move {
         Ok::<_, ServerFnError>(crate::inbox::inbox_shell(role).await)
     })
@@ -476,6 +480,7 @@ async fn get_app_shell() -> Result<AppShellData, ServerFnError> {
         shell,
         logo: crate::app_chrome::app_logo_from_context().await,
         firm_name: crate::app_chrome::firm_name_from_context().await,
+        client: injected == Some(crate::people::ViewerRole::Client),
     })
 }
 
@@ -502,7 +507,7 @@ pub fn AppShell(
         .and_then(Result::ok)
         .unwrap_or_default();
     // A client's page wears the client's own frame, whatever page it is.
-    if data.role == crate::people::ViewerRole::Client {
+    if data.client {
         use crate::client_workspace::{ClientPage, ClientShell};
         let page = match active.as_str() {
             "Assistant Chat" | "Chat" => ClientPage::Chat,

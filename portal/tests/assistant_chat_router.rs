@@ -92,8 +92,8 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         assert!(html.contains("What is a Matter?"));
         assert!(html.contains("A Matter is a legal engagement."));
         assert!(html.contains("Your Assistant Chats"));
-        // The workspace sidebar stays on screen beside the chat list.
-        assert!(html.contains(r#"aria-label="Application""#), "{html}");
+        // The client's own sidebar stays on screen beside the chat list.
+        assert!(html.contains(r#"aria-label="Client view""#), "{html}");
         assert_retention(&pg, &owner, &href, &html).await;
 
         let response = send(&router, &sessions, &outsider, &href, None).await;

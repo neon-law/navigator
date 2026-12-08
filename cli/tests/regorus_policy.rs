@@ -565,9 +565,11 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // requires the lawyer tier.
     // Billing's own pages (Matters, Expenses, Invoices, Reports, Settings, Rates) admit every lawyer, not only
     // Owners and Admins through the bypass; clerks and clients stay out (three new decision tests).
+    // The client workspace's GET pages admit every authenticated tier, and nothing deeper or posted (five new
+    // decision tests).
     assert_eq!(
         test_names.len(),
-        765,
+        770,
         "the policy decision inventory changed; review every new or removed rule"
     );
 
