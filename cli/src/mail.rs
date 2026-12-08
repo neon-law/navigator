@@ -4376,7 +4376,7 @@ enum DispositionFiling {
 }
 
 impl DispositionFiling {
-    fn as_str(&self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Filed => "filed",
             Self::Refused => "refused",
@@ -4581,10 +4581,14 @@ fn disposition_report_path(notes: &Path, date: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    (2..)
-        .map(|suffix| notes.join(format!("inbox-triage-{date}-{suffix}.csv")))
-        .find(|path| !path.exists())
-        .unwrap_or(first)
+    let mut suffix = 2_u32;
+    loop {
+        let path = notes.join(format!("inbox-triage-{date}-{suffix}.csv"));
+        if !path.exists() {
+            return path;
+        }
+        suffix += 1;
+    }
 }
 
 /// Write the run's disposition report, replacing a retry's unfinished row in
