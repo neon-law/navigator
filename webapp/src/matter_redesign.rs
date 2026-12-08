@@ -1451,7 +1451,7 @@ mod tests {
             participations: vec![
                 person("Casey Client", "client", "client", false, true),
                 person("Nora Lead", "lawyer", "lawyer", true, false),
-                person("Pat Paralegal", "clerk", "clerk", false, false),
+                person("Pat Roe", "clerk", "clerk", false, false),
             ],
             deadlines: vec![
                 late,

@@ -649,7 +649,7 @@ mod tests {
             name: "Eighth Judicial District Court".into(),
             role: "Court".into(),
             side: "court".into(),
-            phone: Some("+44 20 7946 0000".into()),
+            phone: Some("+44 20 555 0100".into()),
             matter: "sample-litigation".into(),
             ..ContactCard::default()
         };
@@ -689,7 +689,7 @@ mod tests {
             "Matter 3",
             r#"href="/app/projects/matter-0/contacts""#,
             "Eighth Judicial District Court",
-            "+44 20 7946 0000",
+            "+44 20 555 0100",
             "Primary",
             "—",
             r#"name="firm""#,
