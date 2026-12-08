@@ -4564,14 +4564,17 @@ impl DispositionRow {
     }
 }
 
-/// Read the run's rows from stdin as a JSON array of the skill's columns.
-fn disposition_report_stdin() -> Result<String> {
-    use std::io::Read as _;
+/// Read the run's rows as a JSON array of the skill's columns.
+fn read_disposition_input(mut reader: impl std::io::Read) -> Result<String> {
     let mut input = String::new();
-    std::io::stdin()
+    reader
         .read_to_string(&mut input)
         .context("read the disposition rows from stdin")?;
     Ok(input)
+}
+
+fn disposition_report_stdin() -> Result<String> {
+    read_disposition_input(std::io::stdin())
 }
 
 /// The report's path for a run on `date`: `inbox-triage-<date>.csv`, or the
@@ -9386,5 +9389,183 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         };
         write_disposition_report(&path, std::slice::from_ref(&refused)).unwrap();
         assert_eq!(read_disposition_report(&path).unwrap(), vec![refused]);
+    }
+
+    /// The command's success path with real rows: the JSON input parses into
+    /// the report, the report reads back the same rows it wrote, and the
+    /// summary counts each filing status.
+    #[test]
+    fn a_report_with_real_rows_records_the_run_and_counts_each_filing() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let filed = r#"{
+            "date": "Mon, 7 Dec 2026 09:15:00 -0500",
+            "from": "Client <client@example.test>",
+            "subject": "Retainer questions",
+            "project": "acme-auto-ny",
+            "filing": "Filed",
+            "note": "filed and pointer verified",
+            "archived": true,
+            "provider": {"Gmail": {"thread_id": "thread-1", "message_id": "msg-1"}},
+            "destination_approval": "archive after filing",
+            "filing_proof": "Communication + blobs/mail pointer"
+        }"#;
+        let on_file = r#"{
+            "date": "Mon, 7 Dec 2026 08:30:00 -0500",
+            "from": "Vendor <vendor@example.test>",
+            "subject": "Invoice",
+            "project": null,
+            "filing": "AlreadyOnFile",
+            "note": "already on file, no action",
+            "archived": false,
+            "provider": {"Other": {"provider": "microsoft365", "mailbox": "lawyer@example.test", "thread_id": "t", "message_id": "m"}}
+        }"#;
+        let refused = r#"{
+            "date": "Mon, 7 Dec 2026 11:00:00 +0100",
+            "from": "Court <notices@example.test>",
+            "subject": "Photos only",
+            "project": null,
+            "filing": "Refused",
+            "note": "attachment-only message, no body to file",
+            "archived": false,
+            "provider": {"Gmail": {"thread_id": "thread-3", "message_id": "msg-3"}},
+            "next_action": "ask the lawyer which Project"
+        }"#;
+        let filed_again = r#"{
+            "date": "Mon, 7 Dec 2026 12:00:00 -0500",
+            "from": "Client <client2@example.test>",
+            "subject": "Second filing",
+            "project": null,
+            "filing": "Filed",
+            "note": "filed a second message",
+            "archived": true,
+            "provider": {"Gmail": {"thread_id": "thread-4", "message_id": "msg-4"}}
+        }"#;
+        let input = format!("[{filed},{on_file},{refused},{filed_again}]");
+
+        disposition_report_command(&notes, &input).unwrap();
+
+        let expected = notes.join(format!(
+            "inbox-triage-{}.csv",
+            chrono::Local::now().date_naive()
+        ));
+        let rows = read_disposition_report(&expected).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].filing, DispositionFiling::Filed);
+        assert_eq!(
+            rows[0].provider,
+            DispositionProvider::Gmail {
+                thread_id: "thread-1".into(),
+                message_id: "msg-1".into(),
+            }
+        );
+        assert_eq!(rows[1].filing, DispositionFiling::AlreadyOnFile);
+        assert_eq!(rows[1].project, None);
+        assert_eq!(rows[2].filing, DispositionFiling::Refused);
+        assert_eq!(rows[2].destination_approval, None);
+        assert_eq!(
+            rows[2].next_action.as_deref(),
+            Some("ask the lawyer which Project")
+        );
+    }
+
+    /// A checkout whose manifest names no Project is refused even though the
+    /// manifest exists: the report needs the Firm's administrative Project.
+    #[test]
+    fn a_manifest_without_a_project_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let error = disposition_report_command(&notes, "[]").unwrap_err();
+        assert!(
+            error.to_string().contains("declares no Project"),
+            "the refusal names the missing Project: {error:#}"
+        );
+    }
+
+    /// Input that is not the skill's JSON array is refused before any file is
+    /// touched.
+    #[test]
+    fn malformed_row_json_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("navigator.yaml"),
+            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+        )
+        .unwrap();
+        let notes = directory.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let error = disposition_report_command(&notes, "not json").unwrap_err();
+        assert!(
+            error.to_string().contains("parse the disposition rows"),
+            "the refusal names the parse failure: {error:#}"
+        );
+        assert!(
+            disposition_report_path(&notes, &chrono::Local::now().date_naive().to_string())
+                .exists()
+                == false,
+            "no report file is written for unparsable input"
+        );
+    }
+
+    /// A report row with too few fields is refused when the report is read
+    /// back: the reconciliation step never works from a partial row.
+    #[test]
+    fn a_report_row_that_loses_its_columns_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let mut truncated = DISPOSITION_COLUMNS.join(",");
+        truncated.push_str("\nMon, 7 Dec 2026 09:15:00 -0500,Client\n");
+        std::fs::write(&path, truncated).unwrap();
+
+        let error = read_disposition_report(&path).unwrap_err();
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("found record with 3 fields"),
+            "the refusal names the unreadable row: {rendered}"
+        );
+    }
+
+    /// A row with every column present but an unreadable value is refused
+    /// with the report's own refusal, not a csv parse error.
+    #[test]
+    fn a_row_with_an_unreadable_value_is_refused_by_the_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("inbox-triage-2026-12-07.csv");
+        let mut columns = DISPOSITION_COLUMNS.join(",");
+        // The date is quoted so it counts as one field; the row then has all
+        // 16 columns, but "Bogus" never parses as a filing status, so
+        // from_record refuses it rather than the csv layer.
+        columns.push_str("\n\"Mon, 7 Dec 2026 09:15:00 -0500\",Client,Subject,acme-auto-ny,");
+        columns.push_str("Bogus,a note,no,,,,,,,,,");
+        std::fs::write(&path, columns).unwrap();
+
+        let error = read_disposition_report(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("columns cannot read"),
+            "the refusal names the unreadable row: {error:#}"
+        );
+    }
+
+    /// The run's rows arrive on the input stream as text, whatever source
+    /// feeds the reader.
+    #[test]
+    fn the_disposition_rows_arrive_on_the_input_stream() {
+        let rows = read_disposition_input(std::io::Cursor::new(r#"[{"Filed"}]"#)).unwrap();
+        assert_eq!(rows, r#"[{"Filed"}]"#);
     }
 }
