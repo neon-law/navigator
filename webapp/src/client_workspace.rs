@@ -676,6 +676,7 @@ async fn fill_people_and_files(
     Ok(())
 }
 
+#[cfg(feature = "server")]
 /// `attorney` → `Attorney`.
 fn sentence(word: &str) -> String {
     let mut chars = word.chars();
