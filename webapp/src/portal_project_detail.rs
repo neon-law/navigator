@@ -741,7 +741,9 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
                 booking_url: project.booking_url.clone(),
             }
             .for_firm(crate::project_resources::firm_integrations(project.firm_id).await),
-            role,
+            // This page is the client's surface, so a firm member previewing it
+            // sees only what the client sees: the shared resources.
+            ViewerRole::Client,
         ),
         // A client never configures a resource; the affordance is a lawyer's.
         can_configure: false,

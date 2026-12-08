@@ -143,13 +143,33 @@ pub(crate) fn flag(name: &str, depth: usize) -> Option<&'static str> {
     }
 }
 
-/// One matter's section of the page.
+/// One matter's section of the page. `docs` holds only the files the page renders: none for a closed matter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct MatterDocs {
     code: String,
     name: String,
+    /// Every file the matter holds, rendered or not.
+    count: usize,
+    /// Whether the matter's tree renders: it is the selected matter, or a search is running.
+    open: bool,
     docs: Vec<DocRow>,
 }
+
+/// The four counts above the list, across every matter in scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DocStats {
+    files: usize,
+    added: usize,
+    drafts: usize,
+    client: usize,
+}
+
+/// The newest files the Recent and Drafts views list.
+#[cfg(any(feature = "server", test))]
+const LISTED: usize = 60;
+/// The most matching files a search across every matter renders.
+#[cfg(any(feature = "server", test))]
+const SEARCHED: usize = 500;
 
 /// The page's filters, from the query string.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,9 +220,103 @@ pub struct DocumentsPage {
     shell: crate::inbox::InboxShell,
     role: crate::people::ViewerRole,
     logo: Option<crate::components::AppLogo>,
-    today: NaiveDate,
     filters: DocFilters,
+    stats: DocStats,
+    /// Every file type in scope, for the type filter.
+    kinds: Vec<String>,
     matters: Vec<MatterDocs>,
+    /// The Recent or Drafts rows, newest first, at most [`LISTED`].
+    listed: Vec<DocRow>,
+    /// How many files the view or search matched, rendered or not.
+    matched: usize,
+}
+
+/// What the page renders from every matter's documents.
+///
+/// The page is rendered whole and buffered under a size cap, so it carries only the rows it shows rather than every
+/// file in the firm: a closed matter is one row with its count, a search renders its first [`SEARCHED`] matches, and
+/// the Recent and Drafts views their newest [`LISTED`].
+#[cfg(any(feature = "server", test))]
+fn page_content(
+    all: Vec<(String, String, Vec<DocRow>)>,
+    filters: &DocFilters,
+    today: NaiveDate,
+) -> (DocStats, Vec<String>, Vec<MatterDocs>, Vec<DocRow>, usize) {
+    let week_ago = today - chrono::Days::new(7);
+    let docs = || all.iter().flat_map(|(_, _, docs)| docs.iter());
+    let stats = DocStats {
+        files: docs().count(),
+        added: docs()
+            .filter(|d| d.date.is_some_and(|x| x >= week_ago))
+            .count(),
+        drafts: docs().filter(|d| d.is_draft()).count(),
+        client: docs().filter(|d| d.client).count(),
+    };
+    let mut kinds: Vec<String> = docs()
+        .map(|d| d.ext.clone())
+        .filter(|e| !e.is_empty())
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let term = filters.term.to_lowercase();
+    let named = |d: &DocRow| term.is_empty() || d.name.to_lowercase().contains(&term);
+    if filters.view != "matter" {
+        let drafts = filters.view == "drafts";
+        let mut list: Vec<DocRow> = docs()
+            .filter(|d| !drafts || d.is_draft())
+            .filter(|d| filters.matter.is_empty() || d.matter == filters.matter)
+            .filter(|d| {
+                filters.folder.is_empty()
+                    || d.folder.split('/').next() == Some(filters.folder.as_str())
+            })
+            .filter(|d| filters.kind.is_empty() || d.ext == filters.kind)
+            .filter(|d| filters.vis.is_empty() || (filters.vis == "client") == d.client)
+            .filter(|d| named(d))
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| (b.date, &a.name).cmp(&(a.date, &b.name)));
+        let matched = list.len();
+        list.truncate(LISTED);
+        let matters = all
+            .into_iter()
+            .map(|(code, name, docs)| MatterDocs {
+                code,
+                name,
+                count: docs.len(),
+                open: false,
+                docs: Vec::new(),
+            })
+            .collect();
+        return (stats, kinds, matters, list, matched);
+    }
+    let mut matched = 0;
+    let mut room = SEARCHED;
+    let matters = all
+        .into_iter()
+        .map(|(code, name, docs)| {
+            let count = docs.len();
+            let open = filters.matter == code || !term.is_empty();
+            let docs: Vec<DocRow> = if !open {
+                Vec::new()
+            } else if term.is_empty() {
+                docs
+            } else {
+                let hits: Vec<DocRow> = docs.into_iter().filter(|d| named(d)).collect();
+                matched += hits.len();
+                let kept: Vec<DocRow> = hits.into_iter().take(room).collect();
+                room -= kept.len();
+                kept
+            };
+            MatterDocs {
+                code,
+                name,
+                count,
+                open,
+                docs,
+            }
+        })
+        .collect();
+    (stats, kinds, matters, Vec::new(), matched)
 }
 
 #[server]
@@ -284,30 +398,36 @@ async fn load_documents_page_data() -> Result<DocumentsPage, ServerFnError> {
         .filter(|p| p.status != "closed")
         .collect();
     projects.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
-    let mut matters = Vec::new();
+    let mut all = Vec::new();
     for project in projects {
-        matters.push(MatterDocs {
-            code: project.code.clone(),
-            name: project.name.clone(),
-            docs: matter_docs(&db, project.id, &project.code).await?,
-        });
+        all.push((
+            project.code.clone(),
+            project.name.clone(),
+            matter_docs(&db, project.id, &project.code).await?,
+        ));
     }
+    let filters = DocFilters {
+        view: view.into(),
+        term: query.term.unwrap_or_default().trim().to_string(),
+        matter: query.matter.or(query.project).unwrap_or_default(),
+        folder: query.folder.unwrap_or_default(),
+        kind: query.kind.unwrap_or_default(),
+        vis: query.vis.unwrap_or_default(),
+        expand: query.expand.as_deref().map(|e| e == "1"),
+        firm: scope.firm,
+    };
+    let (stats, kinds, matters, listed, matched) =
+        page_content(all, &filters, chrono::Utc::now().date_naive());
     Ok(DocumentsPage {
         shell: crate::inbox::inbox_shell(scope.role).await,
         role: scope.role,
         logo: crate::app_chrome::app_logo_from_context().await,
-        today: chrono::Utc::now().date_naive(),
-        filters: DocFilters {
-            view: view.into(),
-            term: query.term.unwrap_or_default().trim().to_string(),
-            matter: query.matter.or(query.project).unwrap_or_default(),
-            folder: query.folder.unwrap_or_default(),
-            kind: query.kind.unwrap_or_default(),
-            vis: query.vis.unwrap_or_default(),
-            expand: query.expand.as_deref().map(|e| e == "1"),
-            firm: scope.firm,
-        },
+        filters,
+        stats,
+        kinds,
         matters,
+        listed,
+        matched,
     })
 }
 
@@ -411,12 +531,14 @@ fn search_box(term: &str) -> Element {
 
 fn by_matter(page: &DocumentsPage) -> Element {
     let filters = &page.filters;
-    let term = filters.term.to_lowercase();
-    let total: usize = page.matters.iter().map(|m| m.docs.len()).sum();
+    let searching = !filters.term.is_empty();
+    let total: usize = page.matters.iter().map(|m| m.count).sum();
+    let shown: usize = page.matters.iter().map(|m| m.docs.len()).sum();
     let expand_all = filters.href(|f| f.expand = Some(true));
     let collapse_all = filters.href(|f| {
         f.expand = Some(false);
         f.term.clear();
+        f.matter.clear();
     });
     rsx! {
         div { class: "card dt",
@@ -426,14 +548,17 @@ fn by_matter(page: &DocumentsPage) -> Element {
                 {search_box(&filters.term)}
                 a { class: "btn sm", href: "{expand_all}", "Expand all" }
                 a { class: "btn sm", href: "{collapse_all}", "Collapse all" }
-                span { class: "grow small muted", "{page.matters.len()} matters · {total} files" }
+                span { class: "grow small muted",
+                    if searching { "{page.matched} matching files" } else { "{page.matters.len()} matters · {total} files" }
+                    if page.matched > shown { " · first {shown} shown" }
+                }
             }
             div { class: "dt-head", span { "Name" } span { class: "hide-sm", "Date" } span { class: "hide-sm", "Visibility" } span { "Status" } span {} }
             div { class: "dt-body",
-                for matter in page.matters.iter().filter(|m| filters.matter.is_empty() || m.code == filters.matter).filter(|m| term.is_empty() || m.docs.iter().any(|d| d.name.to_lowercase().contains(&term))) {
+                for matter in page.matters.iter().filter(|m| filters.matter.is_empty() || m.code == filters.matter).filter(|m| !searching || !m.docs.is_empty()) {
                     {matter_fold(matter, filters)}
                 }
-                if !term.is_empty() && !page.matters.iter().any(|m| m.docs.iter().any(|d| d.name.to_lowercase().contains(&term))) {
+                if searching && page.matched == 0 {
                     div { class: "empty", "No files match." }
                 }
             }
@@ -442,11 +567,29 @@ fn by_matter(page: &DocumentsPage) -> Element {
 }
 
 fn matter_fold(matter: &MatterDocs, filters: &DocFilters) -> Element {
+    if !matter.open {
+        // A closed matter is one row; opening it loads that matter's tree.
+        let open_href = filters.href(|f| f.matter.clone_from(&matter.code));
+        return rsx! {
+            div { class: "dt-row dt-folder dt-matter", style: "--d:0", "data-href": "{open_href}",
+                span { class: "dt-name",
+                    span { class: "dt-chev", {ic("right")} }
+                    span { class: "dt-fi dt-bi", dangerous_inner_html: BRIEF_SVG }
+                    a { href: "{open_href}", b { "{matter.name}" } }
+                    span { class: "code", "{matter.code}" }
+                    span { class: "dt-n", "{matter.count}" }
+                }
+                span { class: "dt-c hide-sm" }
+                span { class: "dt-c hide-sm" }
+                span { class: "dt-c" }
+                a { class: "icon-btn dt-more", href: "/app/projects/{matter.code}/documents", title: "Open the matter’s Documents tab",
+                    "aria-label": "Open {matter.code} documents", {ic("arrow")} }
+            }
+        };
+    }
     let root = tree(&matter.docs);
-    let open =
-        !filters.term.is_empty() || filters.expand == Some(true) || filters.matter == matter.code;
     rsx! {
-        details { class: "dt-fold", open,
+        details { class: "dt-fold", open: true,
             summary { class: "dt-row dt-folder dt-matter", style: "--d:0",
                 span { class: "dt-name",
                     span { class: "dt-chev", {ic("right")} }
@@ -497,30 +640,10 @@ pub(crate) fn matter_tree(
     }
 }
 
-fn listing(page: &DocumentsPage, drafts: bool) -> Element {
+fn listing(page: &DocumentsPage) -> Element {
     let f = &page.filters;
-    let term = f.term.to_lowercase();
-    let mut list: Vec<&DocRow> = page
-        .matters
-        .iter()
-        .flat_map(|m| m.docs.iter())
-        .filter(|d| !drafts || d.is_draft())
-        .filter(|d| f.matter.is_empty() || d.matter == f.matter)
-        .filter(|d| f.folder.is_empty() || d.folder.split('/').next() == Some(f.folder.as_str()))
-        .filter(|d| f.kind.is_empty() || d.ext == f.kind)
-        .filter(|d| f.vis.is_empty() || (f.vis == "client") == d.client)
-        .filter(|d| term.is_empty() || d.name.to_lowercase().contains(&term))
-        .collect();
-    list.sort_by(|a, b| (b.date, &a.name).cmp(&(a.date, &b.name)));
-    let shown = list.len().min(60);
-    let mut kinds: Vec<&str> = page
-        .matters
-        .iter()
-        .flat_map(|m| m.docs.iter().map(|d| d.ext.as_str()))
-        .filter(|e| !e.is_empty())
-        .collect();
-    kinds.sort_unstable();
-    kinds.dedup();
+    let list = &page.listed;
+    let (matched, shown) = (page.matched, page.listed.len());
     rsx! {
         form { class: "filters", method: "get", action: DOCUMENTS, role: "search",
             input { r#type: "hidden", name: "view", value: "{f.view}" }
@@ -536,7 +659,7 @@ fn listing(page: &DocumentsPage, drafts: bool) -> Element {
             }
             select { class: "field", name: "type", "aria-label": "File type", "data-auto-submit": "true",
                 option { value: "", "All file types" }
-                for k in kinds { option { value: "{k}", selected: f.kind == k, "{k.to_uppercase()}" } }
+                for k in &page.kinds { option { value: "{k}", selected: &f.kind == k, "{k.to_uppercase()}" } }
             }
             select { class: "field", name: "vis", "aria-label": "Visibility", "data-auto-submit": "true",
                 option { value: "", "Any visibility" }
@@ -546,15 +669,15 @@ fn listing(page: &DocumentsPage, drafts: bool) -> Element {
             button { class: "btn sm", "Apply" }
             span { class: "grow" }
             span { class: "small muted",
-                if list.len() == 1 { "1 file" } else { "{list.len()} files" }
-                if list.len() > shown { " · newest {shown} shown" }
+                if matched == 1 { "1 file" } else { "{matched} files" }
+                if matched > shown { " · newest {shown} shown" }
             }
         }
         div { class: "card table-wrap",
             table { class: "table",
                 thead { tr { th { "Document" } th { "Matter" } th { class: "hide-sm", "Folder" } th { "Date" } th { class: "hide-sm", "Visibility" } } }
                 tbody {
-                    for doc in list.iter().take(shown) {
+                    for doc in list {
                         tr { "data-href": "{doc.href()}",
                             td { a { class: "dt-inline", href: "{doc.href()}",
                                 span { class: "ft {doc.ext}", "{doc.ext.to_uppercase().chars().take(4).collect::<String>()}" }
@@ -575,14 +698,12 @@ fn listing(page: &DocumentsPage, drafts: bool) -> Element {
 
 pub(crate) fn documents_body(page: &DocumentsPage) -> Element {
     let f = &page.filters;
-    let all: Vec<&DocRow> = page.matters.iter().flat_map(|m| m.docs.iter()).collect();
-    let week_ago = page.today - chrono::Days::new(7);
-    let added = all
-        .iter()
-        .filter(|d| d.date.is_some_and(|x| x >= week_ago))
-        .count();
-    let drafts = all.iter().filter(|d| d.is_draft()).count();
-    let client = all.iter().filter(|d| d.client).count();
+    let DocStats {
+        files,
+        added,
+        drafts,
+        client,
+    } = page.stats;
     let seg = |view: &str| {
         f.href(|n| {
             n.view = view.into();
@@ -605,14 +726,13 @@ pub(crate) fn documents_body(page: &DocumentsPage) -> Element {
             }
         }
         div { class: "dt-stats",
-            div { class: "card dt-stat", b { "{all.len()}" } span { "Files" } }
+            div { class: "card dt-stat", b { "{files}" } span { "Files" } }
             div { class: "card dt-stat", b { "{added}" } span { "Added this week" } }
             a { class: "card dt-stat", href: "{drafts_href}", b { "{drafts}" } span { "Drafts" } }
             div { class: "card dt-stat", b { "{client}" } span { "Client can see" } }
         }
         match f.view.as_str() {
-            "recent" => listing(page, false),
-            "drafts" => listing(page, true),
+            "recent" | "drafts" => listing(page),
             _ => by_matter(page),
         }
     }
@@ -688,6 +808,67 @@ mod tests {
             dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default(), &no_end));
         assert!(html.contains("Top folder nested inside another"), "{html}");
         assert!(html.contains("Loose at the top level"), "{html}");
+    }
+
+    fn firm(matters: usize, files: usize) -> Vec<(String, String, Vec<DocRow>)> {
+        (0..matters)
+            .map(|m| {
+                let code = format!("m{m}");
+                let docs = (0..files)
+                    .map(|i| DocRow {
+                        matter: code.clone(),
+                        ..doc("Docket Filings", &format!("filing-{i}.pdf"))
+                    })
+                    .collect();
+                (code.clone(), code, docs)
+            })
+            .collect()
+    }
+
+    fn filters(view: &str) -> DocFilters {
+        DocFilters {
+            view: view.into(),
+            ..DocFilters::default()
+        }
+    }
+
+    #[test]
+    fn closed_matters_carry_counts_not_files() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let (stats, _, matters, listed, _) = page_content(firm(60, 200), &filters("matter"), today);
+        assert_eq!(stats.files, 12_000);
+        assert!(listed.is_empty());
+        assert!(matters
+            .iter()
+            .all(|m| !m.open && m.docs.is_empty() && m.count == 200));
+
+        let one = DocFilters {
+            matter: "m7".into(),
+            ..filters("matter")
+        };
+        let (_, _, matters, _, _) = page_content(firm(60, 200), &one, today);
+        let open: Vec<_> = matters.iter().filter(|m| m.open).collect();
+        assert_eq!(open.len(), 1);
+        assert_eq!((open[0].code.as_str(), open[0].docs.len()), ("m7", 200));
+    }
+
+    #[test]
+    fn a_search_and_the_recent_view_render_a_bounded_slice() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let search = DocFilters {
+            term: "FILING".into(),
+            ..filters("matter")
+        };
+        let (_, _, matters, _, matched) = page_content(firm(60, 200), &search, today);
+        assert_eq!(matched, 12_000);
+        assert_eq!(
+            matters.iter().map(|m| m.docs.len()).sum::<usize>(),
+            SEARCHED
+        );
+
+        let (_, kinds, _, listed, matched) = page_content(firm(60, 200), &filters("recent"), today);
+        assert_eq!((matched, listed.len()), (12_000, LISTED));
+        assert_eq!(kinds, vec!["pdf".to_string()]);
     }
 
     #[test]

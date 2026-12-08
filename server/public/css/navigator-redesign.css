@@ -149,7 +149,7 @@ kbd {
 .timer-chip.on .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 
-.content { padding: 24px 28px 48px; max-width: 1360px; width: 100%; }
+.content { padding: 24px 28px 48px; width: 100%; }
 .page-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
 .page-head p { margin: 4px 0 0; color: var(--ink-2); }
