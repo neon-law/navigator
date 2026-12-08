@@ -224,7 +224,7 @@ fn refused(site: &LiveSite, args: &[&str], reason: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // one matter's invoices, drafted, sent, paid, and closed in order
-async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons() {
+async fn invoices_are_drafted_into_their_account_sent_on_review_and_closed_with_reasons() {
     store::test_support::with_postgres(async {
         let stripe = FakeStripe::default();
         let server = MockServer::start().await;
@@ -289,7 +289,7 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         // A credited invoice: the write-off and discounts show as reasoned
         // lines, and the client's Stripe Customer is reused.
         let credited = site.json(&[
-            "invoice", "create", "--line", "Consultation=500", "--line", "Prep=100x2",
+            "invoice", "create", "--account", "trust", "--line", "Consultation=500", "--line", "Prep=100x2",
             "--write-off", "2:Courtesy", "--discount", "10%", "--discount-reason", "Referral",
             "--credit", "100", "--credit-reason", "Deposit received", "--credit-payment", payment_id,
         ]);
@@ -310,7 +310,7 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
 
         // A zero-balance invoice finalizes as a record and is never sent.
         let zero = site.json(&[
-            "invoice", "create", "--line", "Advice=200", "--credit", "200", "--credit-reason",
+            "invoice", "create", "--account", "trust", "--line", "Advice=200", "--credit", "200", "--credit-reason",
             "Paid at the consultation", "--credit-payment", payment_id,
         ]);
         assert_eq!(zero["amount_cents"], 0);
@@ -320,14 +320,14 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
 
         refused(
             &site,
-            &["invoice", "create", "--line", "Work=100", "--credit", "1", "--credit-reason",
+            &["invoice", "create", "--account", "trust", "--line", "Work=100", "--credit", "1", "--credit-reason",
               "Additional work", "--credit-payment", payment_id],
             "enough unapplied funds",
         );
 
         // A coupon is applied by Stripe from its promotion code.
         let request = Uuid::now_v7().to_string();
-        let coupon = ["invoice", "create", "--line", "Review=300", "--coupon", "SPRING", "--request-id", &request];
+        let coupon = ["invoice", "create", "--account", "trust", "--line", "Review=300", "--coupon", "SPRING", "--request-id", &request];
         let couponed = site.json(&coupon);
         let last = writes(&server, "invoices").await.pop().unwrap();
         assert!(last.1.contains("discounts%5B0%5D%5Bpromotion_code%5D=promo_spring"), "{}", last.1);
@@ -359,21 +359,19 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         let listed = site.json(&["invoice", "list"]);
         assert_eq!(listed.as_array().unwrap().len(), 5, "{listed:#}");
 
-        // A matter with no trust route is refused, never sent to Operating.
+        // A trust invoice on a matter with no trust route is refused, never sent to Operating.
         let bare = LiveSite::start(Some(bare_firm), None, true).await;
         with_client(&bare).await;
-        refused(&bare, &["invoice", "create", "--line", "Work=100"], "no trust account");
-        // Operating needs the responsible lawyer, and never takes an advance.
+        refused(&bare, &["invoice", "create", "--account", "trust", "--line", "Work=100"], "no trust account");
+        // Billed work is earned, so any firm lawyer's draft collects into
+        // Operating unasked; an advance never does.
         let colleague = LiveSite::start(Some(bare_firm), None, false).await;
         with_client(&colleague).await;
-        refused(
-            &colleague,
-            &["invoice", "create", "--line", "Work=100", "--account", "operating", "--reason", "Earned"],
-            "responsible lawyer",
-        );
+        let earned = colleague.json(&["invoice", "create", "--line", "Work=100"]);
+        assert_eq!(earned["destination"], "operating", "{earned:#}");
         refused(
             &bare,
-            &["invoice", "create", "--line", "Deposit=100", "--advance", "--account", "operating", "--reason", "Earned"],
+            &["invoice", "create", "--line", "Deposit=100", "--advance", "--account", "operating"],
             "never Operating",
         );
 
