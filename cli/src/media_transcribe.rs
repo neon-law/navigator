@@ -352,4 +352,85 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt"
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
         assert!(transcribe(&source, &model, &output, &shim).is_err());
     }
+
+    #[test]
+    fn known_format_names_the_container_from_the_extension() {
+        for (name, format) in [
+            ("a.wav", "wav"),
+            ("a.MP3", "mp3"),
+            ("a.m4a", "mov"),
+            ("a.mp4", "mov"),
+            ("a.MOV", "mov"),
+            ("a.mkv", "matroska"),
+            ("a.webm", "matroska"),
+            ("a.aif", "aiff"),
+            ("a.aiff", "aiff"),
+            ("a.flac", "flac"),
+            ("a.ogg", "ogg"),
+            ("a.opus", "ogg"),
+        ] {
+            assert_eq!(known_format(Path::new(name)), Some(format), "{name}");
+        }
+        assert_eq!(known_format(Path::new("notes.md")), None);
+        assert_eq!(known_format(Path::new("recording")), None);
+    }
+
+    #[test]
+    fn render_draft_escapes_table_cells_and_keeps_an_empty_recording_row() {
+        let srt = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello | <world>\r\n\r\nnot-a-cue\n\n2\n00:00:03,000 --> 00:00:04,000\n\n";
+        let draft = render_draft(srt, "abc", 1.5);
+        assert!(draft.contains(UNVERIFIED));
+        assert!(draft.contains("Source SHA-256: `abc`"));
+        assert!(draft.contains("Duration: 1.500 seconds"));
+        assert!(draft.contains("| 00:00:01,000 --> 00:00:02,000 | Hello \\| &lt;world&gt; |"));
+        assert!(!draft.contains("not-a-cue"));
+        let empty = render_draft("garbage", "abc", 0.0);
+        assert!(empty.contains("No speech was recognized"));
+    }
+
+    #[test]
+    fn snapshot_hashes_a_regular_file_and_refuses_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("take.wav");
+        let target = dir.path().join("copy");
+        std::fs::write(&source, b"abc").unwrap();
+        let hex = snapshot(&source, &target).unwrap();
+        assert_eq!(hex, model::documents::sha256_hex(b"abc"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+        std::fs::write(&source, b"").unwrap();
+        assert!(snapshot(&source, &target)
+            .unwrap_err()
+            .to_string()
+            .contains("empty"));
+    }
+
+    #[test]
+    fn new_draft_path_requires_markdown_and_a_free_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(new_draft_path(&dir.path().join("notes.txt"))
+            .unwrap_err()
+            .to_string()
+            .contains(".md"));
+        let draft = dir.path().join("review.md");
+        let resolved = new_draft_path(&draft).unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "review.md");
+        std::fs::write(&resolved, b"taken").unwrap();
+        assert!(new_draft_path(&draft)
+            .unwrap_err()
+            .to_string()
+            .contains("new draft"));
+    }
+
+    #[test]
+    fn verify_review_keeps_the_source_hash_and_drops_the_unverified_banner() {
+        let hash = "a".repeat(64);
+        let draft = render_draft("1\n00:00:00,000 --> 00:00:01,000\nHi\n", &hash, 1.0);
+        assert!(verify_review(&draft, &hash).is_err());
+        let reviewed = draft.replace(
+            &format!("> {UNVERIFIED}. Check every line, including short answers and speakers, against the recording."),
+            "Reviewed against the recording.",
+        );
+        verify_review(&reviewed, &hash).unwrap();
+        assert!(verify_review(&reviewed, &"b".repeat(64)).is_err());
+    }
 }
