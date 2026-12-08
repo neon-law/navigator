@@ -963,6 +963,167 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn expenses_are_listed_described_and_deleted_on_the_matter() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let (receipt, cost) = (Uuid::now_v7(), Uuid::now_v7());
+        let _login = test_login::signed_in(&server.uri()).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": PROJECT}
+            ])))
+            .mount(&server)
+            .await;
+        let costs = format!("/app/api/projects/{project_id}/costs");
+        Mock::given(method("GET"))
+            .and(path(costs.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"costs": [{
+                "id": cost, "occurred_on": "2026-01-15", "payee": "Synthetic Court", "description": "Filing fee",
+                "amount_cents": 40970, "currency": "USD", "amount_status": "confirmed", "billing_status": "unbilled",
+            }]})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{costs}/{cost}/delete")))
+            .and(body_json(serde_json::json!({})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": cost})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/receipts/{receipt}/details"
+            )))
+            .and(body_json(serde_json::json!({
+                "amount_cents": 40970, "payee": "Synthetic Court", "category": "court_filing_fee",
+                "currency": "USD", "description": "Filing fee",
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        let target = || {
+            (
+                HostOpt {
+                    host: Some(host.clone()),
+                },
+                Some(PROJECT.to_owned()),
+            )
+        };
+
+        assert_eq!(
+            list(Some(&host), Some(PROJECT)).await.unwrap(),
+            format!("{cost} · 2026-01-15 · USD 409.70 · Synthetic Court · Filing fee · confirmed · unbilled\n")
+        );
+        assert_eq!(render_list(&[]), "No expenses on this matter.\n");
+        let (host_opt, project) = target();
+        assert_eq!(
+            run(CostCmd::List {
+                host: host_opt,
+                project
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+        let (host_opt, project) = target();
+        assert_eq!(
+            run(CostCmd::Delete {
+                host: host_opt,
+                project,
+                cost_id: cost
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+        let details = || ReceiptDetails {
+            amount: Some("$409.70".into()),
+            payee: Some(" Synthetic Court ".into()),
+            category: Some("court-filing-fee".into()),
+            currency: None,
+            description: Some("Filing fee".into()),
+        };
+        let (host_opt, project) = target();
+        assert_eq!(
+            run(CostCmd::Describe {
+                host: host_opt,
+                project,
+                receipt,
+                details: details(),
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+        // Describing needs the details, and a category the firm knows.
+        for details in [
+            ReceiptDetails::default(),
+            ReceiptDetails {
+                category: Some("snacks".into()),
+                ..details()
+            },
+        ] {
+            let (host_opt, project) = target();
+            assert_eq!(
+                run(CostCmd::Describe {
+                    host: host_opt,
+                    project,
+                    receipt,
+                    details,
+                })
+                .await,
+                ExitCode::FAILURE
+            );
+        }
+        // A refused delete or an unreadable listing fails the command.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": PROJECT}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{costs}/{cost}/delete")))
+            .respond_with(
+                ResponseTemplate::new(409).set_body_json(
+                    serde_json::json!({"error": "invoiced_expense_is_never_deleted"}),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(costs.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not a listing"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (host_opt, project) = target();
+        assert_eq!(
+            run(CostCmd::Delete {
+                host: host_opt,
+                project,
+                cost_id: cost
+            })
+            .await,
+            ExitCode::FAILURE
+        );
+        let (host_opt, project) = target();
+        assert_eq!(
+            run(CostCmd::List {
+                host: host_opt,
+                project
+            })
+            .await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
     async fn preview_and_candidate_selection_send_distinct_requests() {
         let server = MockServer::start().await;
         let project = Uuid::now_v7();
