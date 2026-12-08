@@ -292,4 +292,104 @@ mod tests {
         }
         assert!(draft("ARAG", Some("4900000-001"), &flags(Some("  "), &[], true)).is_err());
     }
+
+    #[test]
+    fn drafting_is_the_outcome_or_obligation_flags() {
+        assert!(!flags(None, &[], false).drafting());
+        assert!(flags(Some("Done."), &[], false).drafting());
+        assert!(flags(None, &["Pay the fee."], false).drafting());
+        assert!(flags(None, &[], true).drafting());
+    }
+
+    #[test]
+    fn a_plan_without_arag_or_legalease_in_its_name_still_names_its_case_number() {
+        let letter = draft(
+            "Statewide Legal",
+            Some("CASE-9"),
+            &flags(Some("Closed."), &[], true),
+        )
+        .unwrap();
+        assert!(letter.contains(
+            "Statewide Legal pays the Firm for the covered services on this matter under Plan Case Number CASE-9"
+        ));
+        let spaced = draft(
+            "Legal Ease Family",
+            Some("LE-1"),
+            &flags(Some("Closed."), &[], true),
+        )
+        .unwrap();
+        assert!(spaced.contains("member case LE-1"));
+    }
+
+    #[test]
+    fn sent_copy_files_are_named_by_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content_type) in [
+            ("letter.pdf", "application/pdf"),
+            ("scan.png", "image/png"),
+            ("scan.jpg", "image/jpeg"),
+            ("scan.jpeg", "image/jpeg"),
+            ("sent.eml", "message/rfc822"),
+            ("page.html", "text/html"),
+            ("page.htm", "text/html"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"synthetic").unwrap();
+            let encoded = file(&path).unwrap();
+            assert_eq!(encoded["filename"], name);
+            assert_eq!(encoded["content_type"], content_type);
+            assert!(encoded["content_base64"].as_str().unwrap().len() > 4);
+        }
+        let refused = dir.path().join("notes.txt");
+        std::fs::write(&refused, b"synthetic").unwrap();
+        assert!(file(&refused).unwrap_err().to_string().contains(".pdf"));
+    }
+
+    #[tokio::test]
+    async fn filing_the_sent_letter_needs_every_delivery_flag() {
+        let error = file_sent(None, "sample-matter", &Disengagement::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--sent-letter"));
+        assert!(error.contains("--delivered-on"));
+    }
+
+    #[tokio::test]
+    async fn send_returns_json_and_names_http_errors() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/ok"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"plan_case_number": "4900000-001"})),
+            )
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/no"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error": "not admitted"})),
+            )
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let body = send(
+            client.get(format!("{}/ok", server.uri())),
+            "read the Legal Plan",
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["plan_case_number"], "4900000-001");
+        let error = send(
+            client.get(format!("{}/no", server.uri())),
+            "read the Legal Plan",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("HTTP 403"));
+        assert!(error.contains("not admitted"));
+    }
 }

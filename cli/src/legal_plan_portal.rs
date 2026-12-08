@@ -630,4 +630,113 @@ mod tests {
         assert_eq!(replaced["replaced"], true);
         assert_eq!(vault.0.borrow().values().next().unwrap(), "synthetic-2");
     }
+
+    #[test]
+    fn the_provider_follows_the_plan_name() {
+        assert_eq!(provider("ARAG Advantage"), "arag");
+        assert_eq!(provider("LegalEASE"), "legal_ease");
+        assert_eq!(provider("Legal Ease Family"), "legal_ease");
+        assert_eq!(provider("Statewide Legal"), "other");
+    }
+
+    #[test]
+    fn an_https_origin_rejects_credentials_and_http() {
+        assert_eq!(
+            origin("https://portal.example.test/account").unwrap(),
+            (
+                "https://portal.example.test".into(),
+                "portal.example.test".into()
+            )
+        );
+        for value in [
+            "http://portal.example.test",
+            "https://user@portal.example.test",
+            "https://user:secret@portal.example.test",
+            "not-a-url",
+        ] {
+            assert!(origin(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn status_without_enrollment_and_open_without_a_binding_name_the_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let bindings = Bindings {
+            path: dir.path().join("portals.json"),
+        };
+        let vault = Memory::default();
+        let mut prompt = Script(Vec::new(), false);
+        let open = |_: &str| {};
+        let status = run(
+            Uuid::nil(),
+            &plan(),
+            Action::Status,
+            &bindings,
+            &vault,
+            &mut prompt,
+            &open,
+        )
+        .unwrap();
+        assert_eq!(status["enrolled"], false);
+        let opened = run(
+            Uuid::nil(),
+            &plan(),
+            Action::Open { account: None },
+            &bindings,
+            &vault,
+            &mut prompt,
+            &open,
+        );
+        assert!(opened.unwrap_err().to_string().contains("portal enroll"));
+        let empty = run(
+            Uuid::nil(),
+            &plan(),
+            enroll("  ", false),
+            &bindings,
+            &vault,
+            &mut prompt,
+            &open,
+        );
+        assert!(empty.unwrap_err().to_string().contains("username"));
+        let no_portal = Plan {
+            portal: None,
+            ..plan()
+        };
+        let missing_origin = run(
+            Uuid::nil(),
+            &no_portal,
+            enroll("synthetic-user", false),
+            &bindings,
+            &vault,
+            &mut prompt,
+            &open,
+        );
+        assert!(missing_origin
+            .unwrap_err()
+            .to_string()
+            .contains("pass --origin"));
+    }
+
+    #[test]
+    fn default_location_is_the_home_plan_portals_file() {
+        let path = Bindings::default_location().path;
+        assert!(
+            path.ends_with(".navigator-plan-portals.json"),
+            "{}",
+            path.display()
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn provider_portal_sign_in_is_macos_only() {
+        let error = Keychain
+            .exists("portal.example.test", "synthetic-user")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("macOS"));
+        assert!(Keychain
+            .save("portal.example.test", "synthetic-user", "synthetic")
+            .is_err());
+    }
 }

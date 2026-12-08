@@ -265,5 +265,16 @@ mod tests {
                 expected || merchant == "EXAMPLE MAILBOX"
             );
         }
+        let debit = serde_json::from_str(
+            &serde_json::json!({
+                "id": Uuid::now_v7(), "accountId": Uuid::now_v7(),
+                "amount": -10, "status": "sent", "counterpartyName": "EXAMPLE MAIL",
+                "createdAt": "2026-10-01T12:00:00Z", "kind": "debitCardTransaction"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(match_charge(&debit, Some("Example Mail"), 1000, date).is_some());
+        assert!(match_charge(&debit, Some("   "), 1000, date).is_none());
     }
 }

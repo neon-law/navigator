@@ -275,4 +275,24 @@ sample_divorce_retainer@2:
         assert_eq!(usage[0].source, "sample_divorce_retainer@4");
         assert_eq!(usage[0].effective, None);
     }
+
+    #[test]
+    fn a_pin_without_a_revision_is_skipped_and_projects_sort() {
+        let usage = report(
+            &[],
+            vec![
+                pin("unversioned-source", "later-matter"),
+                pin("sample_divorce_retainer@4", "zeta-matter"),
+                pin("sample_divorce_retainer@4", "alpha-matter"),
+            ],
+        );
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].source, "sample_divorce_retainer@4");
+        let projects: Vec<_> = usage[0]
+            .projects
+            .iter()
+            .map(|project| project.project.as_str())
+            .collect();
+        assert_eq!(projects, ["alpha-matter", "zeta-matter"]);
+    }
 }

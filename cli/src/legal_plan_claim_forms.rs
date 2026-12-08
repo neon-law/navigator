@@ -125,3 +125,178 @@ pub(super) async fn run(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{bearer_token, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn plan() -> Uuid {
+        Uuid::from_u128(7)
+    }
+
+    fn route(server: &MockServer) -> String {
+        format!("{}/app/api/legal-plans", server.uri())
+    }
+
+    #[test]
+    fn a_blank_or_oversized_file_is_refused_before_the_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.pdf");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_limited(&empty, 16)
+            .unwrap_err()
+            .to_string()
+            .contains("empty or too large"));
+        let huge = dir.path().join("huge.pdf");
+        std::fs::write(&huge, vec![0; 17]).unwrap();
+        assert!(read_limited(&huge, 16)
+            .unwrap_err()
+            .to_string()
+            .contains("empty or too large"));
+        std::fs::write(&huge, b"%PDF-ok").unwrap();
+        assert_eq!(read_limited(&huge, 16).unwrap(), b"%PDF-ok");
+    }
+
+    #[tokio::test]
+    async fn list_and_register_post_the_reviewed_blank() {
+        let server = MockServer::start().await;
+        let plan = plan();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/legal-plans/{plan}/claim-forms")))
+            .and(bearer_token("tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions":[]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/legal-plans/{plan}/claim-forms")))
+            .and(bearer_token("tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": plan})))
+            .mount(&server)
+            .await;
+        let listed = run(&server.uri(), "tok", &route(&server), plan, Action::List)
+            .await
+            .unwrap();
+        assert_eq!(listed["versions"], json!([]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("blank.pdf");
+        let mapping = dir.path().join("fields.json");
+        std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+        std::fs::write(&mapping, b"{\"member\":\"1\"}").unwrap();
+        let registered = run(
+            &server.uri(),
+            "tok",
+            &route(&server),
+            plan,
+            Action::Register {
+                version: "2026.12".into(),
+                pdf,
+                mapping,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(registered["id"], json!(plan));
+
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, b"not-json").unwrap();
+        let pdf = dir.path().join("blank.pdf");
+        assert!(run(
+            &server.uri(),
+            "tok",
+            &route(&server),
+            plan,
+            Action::Register {
+                version: "2026.12".into(),
+                pdf,
+                mapping: bad,
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("field mapping"));
+    }
+
+    #[tokio::test]
+    async fn download_saves_the_registered_pdf_and_refuses_a_non_pdf() {
+        let server = MockServer::start().await;
+        let plan = plan();
+        let version = Uuid::from_u128(9);
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/legal-plans/{plan}/claim-forms/{version}"
+            )))
+            .and(bearer_token("tok"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/pdf")
+                    .set_body_bytes(b"%PDF-1.4 synthetic"),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("saved.pdf");
+        let saved = run(
+            &server.uri(),
+            "tok",
+            &route(&server),
+            plan,
+            Action::Download {
+                version,
+                out: out.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["bytes"], 18);
+        assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-1.4 synthetic");
+
+        let pdf = |body: &'static [u8], kind: &str| {
+            ResponseTemplate::new(200)
+                .insert_header("content-type", kind)
+                .set_body_bytes(body)
+        };
+        for (n, response, said) in [
+            (11, ResponseTemplate::new(403), "refused"),
+            (13, pdf(b"not a pdf", "application/pdf"), "no PDF"),
+            (15, pdf(b"%PDF-1.4", "text/html"), "no PDF"),
+        ] {
+            let error =
+                refused_download(&server, plan, Uuid::from_u128(n), response, dir.path()).await;
+            assert!(error.contains(said), "{n}: {error}");
+        }
+    }
+
+    /// A download the CLI refuses: the error it reports for `response`.
+    async fn refused_download(
+        server: &MockServer,
+        plan: Uuid,
+        version: Uuid,
+        response: ResponseTemplate,
+        dir: &std::path::Path,
+    ) -> String {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/legal-plans/{plan}/claim-forms/{version}"
+            )))
+            .respond_with(response)
+            .mount(server)
+            .await;
+        run(
+            &server.uri(),
+            "tok",
+            &route(server),
+            plan,
+            Action::Download {
+                version,
+                out: dir.join(format!("{version}.pdf")),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+    }
+}

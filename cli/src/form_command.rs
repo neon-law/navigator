@@ -346,3 +346,242 @@ fn review_copy(blank: &[u8], answers: &BTreeMap<String, String>) -> Result<Vec<u
     }
     Ok(page)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::counsel::{CounselIdentity, CounselOffice, CredentialEdit};
+    use uuid::Uuid;
+    use word::matter::Party;
+
+    fn counsel(
+        status: CredentialStatus,
+        office: Option<CounselOffice>,
+        name: &str,
+    ) -> CounselBlock {
+        CounselBlock {
+            identity: CounselIdentity {
+                person_id: Uuid::nil(),
+                name: name.into(),
+                email: "pat@example.test".into(),
+                firm: "Sample Firm".into(),
+                brand: "Neon Law".into(),
+            },
+            jurisdiction: "CA".into(),
+            admission: Some(CredentialEdit {
+                number: "123456".into(),
+                status,
+                license_url: None,
+            }),
+            office,
+        }
+    }
+
+    fn office() -> CounselOffice {
+        CounselOffice {
+            state: "CA".into(),
+            address: vec!["100 Main St".into(), "Sampleton, CA 90000".into()],
+            phone: "(000) 555-0100".into(),
+            fallback: false,
+        }
+    }
+
+    fn form_matter(
+        role: &str,
+        former: FormerRepresentation,
+        former_attorney: Option<&str>,
+        consents: bool,
+    ) -> FormMatter {
+        FormMatter {
+            matter: Matter {
+                case_number: "00CV1".into(),
+                parties: vec![Party {
+                    name: "Ada Client".into(),
+                    role: role.into(),
+                }],
+                ..Matter::default()
+            },
+            court_record: CourtRecord {
+                county: "Sample".into(),
+                branch: "Downtown".into(),
+                street: "1 Court Way".into(),
+                mailing_address: "PO Box 1".into(),
+                city_zip: "Sampleton 90000".into(),
+            },
+            representation: Representation {
+                party: "Ada Client".into(),
+                case_name: "Client v. Other".into(),
+                former,
+                former_attorney: former_attorney.map(str::to_owned),
+                former_counsel_consents: consents,
+            },
+        }
+    }
+
+    #[test]
+    fn required_answers_name_the_incoming_attorney_and_the_former_representation() {
+        let self_rep = required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false,
+            ),
+            &counsel(CredentialStatus::Active, Some(office()), "Pat Sample"),
+        )
+        .unwrap();
+        assert_eq!(
+            self_rep["custom_text__attorney_caption"],
+            "Pat Sample, SBN 123456"
+        );
+        assert_eq!(self_rep["custom_single_choice__party_role"], "petitioner");
+        assert_eq!(self_rep[FORMER], "self");
+        assert!(!self_rep.contains_key("person__former_attorney.name"));
+
+        let attorney = required_answers(
+            &form_matter(
+                "Defendant",
+                FormerRepresentation::Attorney,
+                Some("Lee Prior"),
+                true,
+            ),
+            &counsel(CredentialStatus::Active, Some(office()), "Pat Sample"),
+        )
+        .unwrap();
+        assert_eq!(attorney["custom_single_choice__party_role"], "defendant");
+        assert_eq!(attorney[FORMER], "attorney");
+        assert_eq!(attorney["person__former_attorney.name"], "Lee Prior");
+        assert_eq!(
+            attorney["custom_single_choice__former_counsel_consents"],
+            "1"
+        );
+
+        let other = required_answers(
+            &form_matter(
+                "Guardian",
+                FormerRepresentation::Attorney,
+                Some("Lee Prior"),
+                false,
+            ),
+            &counsel(CredentialStatus::Active, Some(office()), "Pat Sample"),
+        )
+        .unwrap();
+        assert_eq!(other["custom_single_choice__party_role"], "other");
+        assert_eq!(other["custom_text__other_role"], "Guardian");
+        assert!(!other.contains_key("custom_single_choice__former_counsel_consents"));
+    }
+
+    #[test]
+    fn required_answers_refuse_a_missing_party_inactive_bar_or_empty_office() {
+        let active = counsel(CredentialStatus::Active, Some(office()), "Pat Sample");
+        let mut unknown_party = form_matter(
+            "Petitioner",
+            FormerRepresentation::SelfRepresented,
+            None,
+            false,
+        );
+        unknown_party.representation.party = "Nobody".into();
+        assert!(required_answers(&unknown_party, &active)
+            .unwrap_err()
+            .to_string()
+            .contains("representation.party"));
+
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Inactive, Some(office()), "Pat Sample"),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("active California bar"));
+
+        let mut empty_office = office();
+        empty_office.address.clear();
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Active, Some(empty_office), "Pat Sample"),
+        )
+        .is_err());
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Active, None, "Pat Sample"),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Counsel office"));
+        assert!(required_answers(
+            &form_matter("Petitioner", FormerRepresentation::Attorney, None, false),
+            &active,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("former_attorney"));
+        assert!(required("", "counsel.name").is_err());
+        assert_eq!(required("  Pat  ", "counsel.name").unwrap(), "Pat");
+    }
+
+    #[test]
+    fn write_review_copy_persists_bytes_to_the_named_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("mc-050.pdf");
+        let path = write_review_copy(Some(&out), b"%PDF-review").unwrap();
+        assert_eq!(path, out);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-review");
+        let scratch = write_review_copy(None, b"%PDF-temp").unwrap();
+        assert!(scratch.extension().is_some_and(|ext| ext == "pdf"));
+        assert_eq!(std::fs::read(&scratch).unwrap(), b"%PDF-temp");
+        let _ = std::fs::remove_file(scratch);
+    }
+
+    #[test]
+    fn project_context_needs_a_lowercase_project_code() {
+        let empty = match project_context("") {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("empty Project code"),
+        };
+        assert!(empty.contains("Project code"), "{empty}");
+        let mixed = match project_context("Sample Matter") {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("uppercase Project code"),
+        };
+        assert!(mixed.contains("Project code"), "{mixed}");
+    }
+
+    #[tokio::test]
+    async fn fill_and_run_refuse_a_form_without_a_project_backed_renderer() {
+        let error = fill("fl-100", "sample-matter", None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no Project-backed fill"));
+        let code = run(FormCmd::Fill {
+            form: "fl-100".into(),
+            project: "sample-matter".into(),
+            out: None,
+        })
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        let check = run(FormCmd::Check {
+            form: "not-a-form".into(),
+            answers_file: PathBuf::from("missing.yaml"),
+            pdf: PathBuf::from("missing.pdf"),
+            new_case: true,
+        })
+        .await;
+        assert_eq!(check, ExitCode::FAILURE);
+    }
+}
