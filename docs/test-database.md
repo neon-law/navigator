@@ -66,7 +66,7 @@ successful fixture or local startup is not retained-work handover or recovery ac
 
 ## Native browser gates
 
-Pull requests that change rendered surfaces or their fixtures run the browser suites against the PR merge commit in an
+Pull requests that change rendered surfaces run the browser suites against the PR merge commit in an
 owned quickstart tier. The required CI result includes the browser result. The JUnit report and retry log are available
 as PR artifacts.
 

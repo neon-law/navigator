@@ -54,10 +54,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       # The suites run only when a PR changes what a browser renders: pages,
-      # components, styles, copy, sample fixtures, or this gate's own harness.
+      # components, styles, copy, or this gate's own harness.
       # Otherwise every step below is skipped and the job passes in seconds.
-      # API handlers, policy, store accessors, schema, dependencies and infra
-      # stay with the Rust suite here; release integration runs these same
+      # API handlers, policy, store accessors and seeds, schema, dependencies
+      # and infra stay with the Rust suite here; release integration runs these same
       # browser suites against the built image before anything ships.
       - name: check browser scope
         id: scope
@@ -65,7 +65,7 @@ jobs:
         run: |
           run=true
           if changed="$(git diff --no-renames --name-only HEAD^1 HEAD)" && [ -n "$changed" ]; then
-            rendered="$(grep -E '^(neon/|portal/|views/|webapp/|server/(public|sites|content|src)/|server/tests/((browser_e2e|accessibility_e2e|notation_preview_layout)\.rs$|common/)|store/seeds/|deploy/src/devx/(browser_e2e|e2e|quickstart)\.rs$|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$)' <<< "$changed" \
+            rendered="$(grep -E '^(neon/|portal/|views/|webapp/|server/(public|sites|content|src)/|server/tests/((browser_e2e|accessibility_e2e|notation_preview_layout)\.rs$|common/)|deploy/src/devx/(browser_e2e|e2e|quickstart)\.rs$|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$)' <<< "$changed" \
               | grep -vE '^portal/(policy/|src/(api|openapi)\.rs$|src/[a-z_]+_api\.rs$)' || true)"
             if [ -z "$rendered" ]; then
               run=false
