@@ -688,10 +688,11 @@ repository goes red — which is exactly the kind of failure worth stating in pr
 repository. Compiling `portal` runs out of memory on both standard runners, so the Linux `hudson` archive runs on
 `blacksmith-8vcpu-ubuntu-2404` and the macOS `hudson` archive on `blacksmith-6vcpu-macos-latest` (arm64 M4, 24 GB).
 
-**The macOS `hudson` archive ships weekly.** `release-hudson-schedule` reads the tag's date: a release dated on a Sunday
-builds and attaches the macOS `hudson` archive and tells the tap to move all three formulas. Every other release skips
-that build and tells the tap to move only `navigator` and `scorpio`, so `brew` serves the last Sunday's `hudson` until
-the next one. Build a weekday `hudson` from source with `cargo run -p hudson`.
+**The macOS `hudson` archive and the `scorpio` archives ship weekly.** `release-hudson-schedule` reads the tag's date: a
+release dated on a Sunday builds and attaches the macOS `hudson` archive and both `scorpio` archives, and tells the tap
+to move all three formulas. Every other release skips those builds and tells the tap to move only `navigator`, so `brew`
+serves the last Sunday's `hudson` and `scorpio` until the next one. Build a weekday one from source with `cargo run -p
+hudson` or `cargo run -p scorpio`.
 
 ### The Homebrew tap
 
