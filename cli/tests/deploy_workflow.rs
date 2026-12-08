@@ -1914,6 +1914,48 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     }
 }
 
+/// `gate-cli` has exactly one writer: the release KIND gate on `main`, whose
+/// caches every pull request can read. Every other user only reads it, so a
+/// pull-request or `kind-ci/**` run never replaces the shared entry.
+#[test]
+fn only_the_release_gate_on_main_saves_the_gate_cli_cache() {
+    let mut writers = Vec::new();
+    for file in [
+        "ci.yml",
+        "deploy.yml",
+        "quickstart.yml",
+        "forgejo-postgres.yml",
+    ] {
+        let workflow: serde_yaml::Value =
+            serde_yaml::from_str(&repo_file(&format!(".github/workflows/{file}")))
+                .expect("workflow parses");
+        for (job, body) in workflow["jobs"].as_mapping().unwrap() {
+            for step in body["steps"].as_sequence().into_iter().flatten() {
+                if step["with"]["shared-key"].as_str() != Some("gate-cli") {
+                    continue;
+                }
+                let save_if = step["with"]["save-if"].as_str().map(str::to_string);
+                let save_if = save_if.or_else(|| {
+                    step["with"]["save-if"]
+                        .as_bool()
+                        .map(|flag| flag.to_string())
+                });
+                if save_if.as_deref() != Some("false") {
+                    writers.push((file, job.as_str().unwrap().to_string(), save_if));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        writers,
+        [(
+            "deploy.yml",
+            "integration".to_string(),
+            Some("${{ github.ref == 'refs/heads/main' }}".to_string())
+        )]
+    );
+}
+
 #[test]
 fn the_browser_gate_refuses_a_failed_control_and_missing_sample_project() {
     let directory = tempfile::tempdir().unwrap();
