@@ -51,6 +51,9 @@ fn icon_paths(name: &str) -> &'static str {
             r#"<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/>"#
         }
         "flag" => r#"<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>"#,
+        "chat" => {
+            r#"<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4.5 3.5V16.5h-1a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/>"#
+        }
         "check" => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
         "filter" => r#"<path d="M4 6.5h16M7 12h10M10 17.5h4"/>"#,
         "tasks" => {
@@ -134,6 +137,7 @@ pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
         "Deadlines" => ("flag", "Deadlines"),
         "Tasks" => ("tasks", "Tasks"),
         "Projects" => ("brief", "Matters"),
+        "Chat" => ("chat", "Chat"),
         "Inbox" => ("inbox", "Inbox"),
         "Contacts" => ("users", "Contacts"),
         "Documents" => ("folder", "Documents"),
@@ -309,8 +313,9 @@ pub fn Shell(
             .find(|link| link.label == label)
             .map(|link| link.href.clone())
     };
-    // New and the reminders bell are a lawyer's (matters, deadlines, time); a client or clerk has no Deadlines page.
-    let lawyer = find("Deadlines").is_some();
+    // New, the timer and the reminders bell are a lawyer's (matters, deadlines, time); only a lawyer-tier sidebar
+    // lists Billing.
+    let lawyer = find("Billing").is_some();
     let deadlines = find("Deadlines").unwrap_or_else(|| "/app/deadlines".into());
     let overdue = workspace
         .iter()
@@ -446,6 +451,9 @@ pub struct AppShellData {
     role: crate::people::ViewerRole,
     shell: crate::inbox::InboxShell,
     logo: Option<AppLogo>,
+    /// The host's Firm name, which a client's frame shows beside the logo.
+    #[serde(default)]
+    firm_name: String,
 }
 
 /// The shell's data for this request. Each part that fails to load is left empty rather than failing the page.
@@ -467,6 +475,7 @@ async fn get_app_shell() -> Result<AppShellData, ServerFnError> {
         role,
         shell,
         logo: crate::app_chrome::app_logo_from_context().await,
+        firm_name: crate::app_chrome::firm_name_from_context().await,
     })
 }
 
@@ -492,6 +501,19 @@ pub fn AppShell(
         .clone()
         .and_then(Result::ok)
         .unwrap_or_default();
+    // A client's page wears the client's own frame, whatever page it is.
+    if data.role == crate::people::ViewerRole::Client {
+        use crate::client_workspace::{ClientPage, ClientShell};
+        let page = match active.as_str() {
+            "Assistant Chat" | "Chat" => ClientPage::Chat,
+            "Contacts" => ClientPage::Contacts,
+            "Home" => ClientPage::Home,
+            _ => ClientPage::Matters,
+        };
+        return rsx! {
+            ClientShell { preview: None, of: String::new(), here: path, active: page, logo: data.logo, firm_name: data.firm_name, {children} }
+        };
+    }
     rsx! {
         Shell {
             destinations: data.shell.counts.destinations(data.role, None, true),

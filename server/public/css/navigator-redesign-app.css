@@ -578,39 +578,47 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
   .week.one-day .col .ev { font-size: 12px; }
 }
 
-/* The client preview (webapp::client_preview::PreviewShell): the client's sidebar in Guieb & Shook's navy and ivory,
-   from the brand's own tokens, whatever the matter's Brand. */
-.shell.client-preview {
-  --canvas: var(--nav-color-bg, #f7f3e8); --surface: var(--nav-color-surface-raised, #fffcf5);
-  --surface-2: var(--nav-color-surface-subtle, #f4f1e8); --ink: var(--nav-color-text, #1b2e48);
-  --ink-2: var(--nav-color-text-muted, #506079); --ink-3: var(--nav-color-text-muted, #506079);
-  --rule: var(--nav-color-border, #c7c9c4); --accent: var(--nav-color-primary, #1f3a5f);
-  --accent-2: var(--nav-color-primary-hover, #182e4c); --accent-ink: var(--nav-color-primary, #1f3a5f);
-  --accent-soft: var(--nav-color-surface-subtle, #f4f1e8);
-  background: var(--canvas); color: var(--ink);
+/* The client's frame (webapp::client_workspace::ClientShell): the Firm's static mark, the nine client destinations,
+   and no lawyer actions, in Navigator's own colors and set in GORP Serif. A preview of it says so in the same colors. */
+.client-shell, .client-shell :not(code, kbd, pre, .mono) {
+  font-variant-numeric: lining-nums;
+  --nav-font-family: "GORP Serif", Georgia, serif !important; font-family: "GORP Serif", Georgia, serif;
 }
-.client-preview .sidebar { background: var(--accent); color: var(--nav-color-on-primary, #f7f3e8); border-right: 0; }
-.client-preview .logo b { font-size: 17px; letter-spacing: 0; }
-.client-preview .preview-as {
+.client-shell .firm-mark img { width: 28px; height: 28px; border-radius: 6px; flex: none; object-fit: contain; }
+.client-shell .logo b { font-size: 17px; letter-spacing: 0; }
+.client-shell .preview-as {
   display: flex; flex-direction: column; gap: 2px; margin: 0 8px 14px; padding: 10px 12px; border-radius: 9px;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--rule);
 }
-.client-preview .preview-as .label { color: inherit; opacity: .8; }
-.client-preview .preview-as b { font-size: 14px; }
-.client-preview .preview-as a, .client-preview .preview-exit { text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; }
-.client-preview .nav a, .client-preview .nav .inert {
+.client-shell .preview-as .label { color: inherit; opacity: .8; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.client-shell .preview-as b { font-size: 14px; }
+.client-shell .preview-as a, .client-shell .preview-exit { text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; }
+.client-shell .nav a {
   display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 8px; color: inherit; font-size: 13.5px;
 }
-.client-preview .nav a svg, .client-preview .nav .inert svg { width: 18px; height: 18px; flex: none; color: inherit; }
-.client-preview .nav a.active { background: var(--canvas); color: var(--accent); font-weight: 600; }
-.client-preview .nav a.active svg { color: var(--accent); }
-.client-preview .nav .inert { opacity: .72; cursor: default; }
-.client-preview .preview-exit { display: block; padding: 8px 10px; color: inherit; }
-.client-preview .preview-banner {
-  margin: 0; padding: 10px 24px; background: var(--surface-2); border-bottom: 1px solid var(--rule);
-  color: var(--ink); font-size: 13px; font-weight: 500;
+.client-shell .nav a svg { width: 18px; height: 18px; flex: none; color: inherit; }
+.client-shell .nav a.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.client-shell .nav a.active svg { color: var(--accent); }
+.client-shell .preview-exit { display: block; padding: 8px 10px; color: inherit; margin-top: auto; }
+.client-shell .client-account { margin-top: auto; display: flex; gap: 14px; padding: 8px 10px; font-size: 12.5px; }
+.client-shell .client-account a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.client-shell .preview-banner {
+  margin: 0; padding: 10px 24px; background: var(--accent-soft); border-bottom: 1px solid var(--rule);
+  color: var(--accent-ink); font-size: 13px; font-weight: 600;
 }
+.client-shell .content > .card { padding: 14px 16px; margin-bottom: 14px; }
+.client-shell .content .card h2 { margin: 0 0 10px; font-size: 14.5px; font-weight: 650; }
+.client-shell .lede { font-size: 15px; color: var(--ink-2); margin: 0 0 14px; }
+.client-shell .empty { color: var(--ink-3); }
+.client-home { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+.client-home > .card { padding: 14px 16px; }
+.client-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.client-rows li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.client-rows .meta { color: var(--ink-3); font-size: 12.5px; }
+.client-rows li.overdue .meta, .client-rows li.unread b { color: var(--accent); font-weight: 650; }
+.client-booking .btn { display: inline-flex; }
 @media (max-width: 860px) {
-  .shell.client-preview { grid-template-columns: minmax(0, 1fr); }
-  .client-preview .sidebar { position: static; height: auto; transform: none; width: auto; }
+  .shell.client-shell { grid-template-columns: minmax(0, 1fr); }
+  .client-shell .sidebar { position: static; height: auto; transform: none; width: auto; }
+}
 }

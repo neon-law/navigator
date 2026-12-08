@@ -2303,6 +2303,22 @@ pub async fn unread_count_for_projects(projects: &[Uuid]) -> Result<i64, InboxEr
     crate::postgres::inbox::unread_count_for_projects_on(&pg, projects).await
 }
 
+/// The conversations attributed to `person` on the already scoped `projects`,
+/// newest first, leaving out the trash: a client's own correspondence with
+/// the firm. No authorization here: the caller resolves the client lens (or
+/// a firm-side participant's preview of it) before reaching this.
+///
+/// # Errors
+///
+/// Propagates any database error.
+pub async fn for_person_on_projects(
+    person: Uuid,
+    projects: &[Uuid],
+) -> Result<Vec<Conversation>, InboxError> {
+    let pg = inbox_authority().await?;
+    crate::postgres::inbox::for_person_on_projects_on(&pg, person, projects).await
+}
+
 /// Whether a participating Lawyer or Clerk may relay this email thread now.
 ///
 /// The check reads the person row and the current participation, so a

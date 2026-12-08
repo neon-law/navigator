@@ -2366,6 +2366,27 @@ pub(crate) async fn unread_count_for_projects_on(
         .map_err(db_error)
 }
 
+pub(crate) async fn for_person_on_projects_on(
+    pg: &PostgresDb,
+    person: Uuid,
+    projects: &[Uuid],
+) -> Result<Vec<Conversation>, InboxError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation \
+         WHERE person_id = $1 AND project_id = ANY($2) AND trashed_at IS NULL \
+         ORDER BY updated_at DESC"
+    )))
+    .bind(person)
+    .bind(projects)
+    .fetch_all(&pg.0)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(conversation)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)
+}
+
 pub(crate) async fn project_thread_on(
     pg: &PostgresDb,
     db: &ApplicationStore,

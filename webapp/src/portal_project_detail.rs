@@ -814,7 +814,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
 /// project row carries a closed compiled key, while the store row supplies an
 /// uploaded logo or a firm-specific legal entity when either has changed.
 #[cfg(feature = "server")]
-async fn project_brand_chrome(
+pub(crate) async fn project_brand_chrome(
     application_store: &store::application_store::ApplicationStore,
     project_brand: &str,
 ) -> (Option<crate::components::AppLogo>, String, String) {
@@ -1297,7 +1297,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         if view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code),
+        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code), client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(),
         div { id: "portal-project", class: "nav-theme portal-detail",
             nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
             {portal_head(&view)}

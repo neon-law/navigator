@@ -1106,9 +1106,9 @@ async fn check_two_brand_portal() {
     );
     let detail = response_text(previewed).await;
     assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
-    // The preview wears Guieb & Shook and the client's sidebar, not the
-    // matter's Brand or the lawyer's workbench.
-    assert!(detail.contains("brand-guieb-shook-tokens.css"));
+    // The preview wears the client's frame, not the matter's Brand or the
+    // lawyer's workbench.
+    assert!(detail.contains("client-shell client-preview"));
     assert!(!detail.contains("brand-delete-your-data-tokens.css"));
     assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
     assert!(!detail.contains("internal-review.pdf") && !detail.contains("forge.example"));
@@ -1124,6 +1124,57 @@ async fn check_two_brand_portal() {
             .status(),
         StatusCode::NOT_FOUND
     );
+    // The preview's sidebar opens the client's own workspace pages, each
+    // reading the same client through the same lens and logged as a preview.
+    assert!(
+        detail.contains(&format!(
+            r#"href="/app/client/documents?as=client-dri&#38;of={}""#,
+            sibling.code
+        )),
+        "{detail}"
+    );
+    let workspace = format!("/app/client/documents?as=client-dri&of={}", sibling.code);
+    let audit = AuditCapture::default();
+    let shared = {
+        let _guard = tracing::subscriber::set_default(audit.subscriber());
+        request("www.neonlaw.com", &workspace, &lawyer)
+            .await
+            .unwrap()
+    };
+    assert_eq!(shared.status(), StatusCode::OK);
+    let logged = audit.text();
+    assert!(
+        logged.contains("project visited")
+            && logged.contains("/app/client/documents")
+            && logged.contains(r#"preview="client-dri""#),
+        "{logged}"
+    );
+    let shared = response_text(shared).await;
+    assert!(shared.contains("released-welcome.pdf"), "{shared}");
+    assert!(!shared.contains("internal-review.pdf") && !shared.contains("new-menu"));
+    // Only a firm-side participant previews; a lawyer who asks for no
+    // preview has no client workspace of their own.
+    for (path, reader) in [
+        (workspace.as_str(), &clerk),
+        (workspace.as_str(), &login(&fx.outsider)),
+        ("/app/client/home", &lawyer),
+    ] {
+        assert_eq!(
+            request("www.neonlaw.com", path, reader)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let own = request(invited_host, "/app/client/documents", &client)
+        .await
+        .unwrap();
+    assert_eq!(own.status(), StatusCode::OK);
+    let own = response_text(own).await;
+    assert!(own.contains("released-welcome.pdf") && !own.contains("internal-review.pdf"));
+    assert!(own.contains("Sign out") && !own.contains("Viewing as"));
     {
         let path = url.path();
         let signed_out = fx
