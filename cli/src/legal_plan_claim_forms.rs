@@ -254,81 +254,49 @@ mod tests {
         assert_eq!(saved["bytes"], 18);
         assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-1.4 synthetic");
 
-        let refused = Uuid::from_u128(11);
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/app/api/legal-plans/{plan}/claim-forms/{refused}"
-            )))
-            .respond_with(ResponseTemplate::new(403))
-            .mount(&server)
-            .await;
-        assert!(run(
-            &server.uri(),
-            "tok",
-            &route(&server),
-            plan,
-            Action::Download {
-                version: refused,
-                out: dir.path().join("no.pdf"),
-            },
-        )
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("refused"));
+        let pdf = |body: &'static [u8], kind: &str| {
+            ResponseTemplate::new(200)
+                .insert_header("content-type", kind)
+                .set_body_bytes(body)
+        };
+        for (n, response, said) in [
+            (11, ResponseTemplate::new(403), "refused"),
+            (13, pdf(b"not a pdf", "application/pdf"), "no PDF"),
+            (15, pdf(b"%PDF-1.4", "text/html"), "no PDF"),
+        ] {
+            let error =
+                refused_download(&server, plan, Uuid::from_u128(n), response, dir.path()).await;
+            assert!(error.contains(said), "{n}: {error}");
+        }
+    }
 
-        let not_pdf = Uuid::from_u128(13);
+    /// A download the CLI refuses: the error it reports for `response`.
+    async fn refused_download(
+        server: &MockServer,
+        plan: Uuid,
+        version: Uuid,
+        response: ResponseTemplate,
+        dir: &std::path::Path,
+    ) -> String {
         Mock::given(method("GET"))
             .and(path(format!(
-                "/app/api/legal-plans/{plan}/claim-forms/{not_pdf}"
+                "/app/api/legal-plans/{plan}/claim-forms/{version}"
             )))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "application/pdf")
-                    .set_body_bytes(b"not a pdf"),
-            )
-            .mount(&server)
+            .respond_with(response)
+            .mount(server)
             .await;
-        assert!(run(
+        run(
             &server.uri(),
             "tok",
-            &route(&server),
+            &route(server),
             plan,
             Action::Download {
-                version: not_pdf,
-                out: dir.path().join("bad.pdf"),
+                version,
+                out: dir.join(format!("{version}.pdf")),
             },
         )
         .await
         .unwrap_err()
         .to_string()
-        .contains("no PDF"));
-
-        let html = Uuid::from_u128(15);
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/app/api/legal-plans/{plan}/claim-forms/{html}"
-            )))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/html")
-                    .set_body_bytes(b"%PDF-1.4"),
-            )
-            .mount(&server)
-            .await;
-        assert!(run(
-            &server.uri(),
-            "tok",
-            &route(&server),
-            plan,
-            Action::Download {
-                version: html,
-                out: dir.path().join("html.pdf"),
-            },
-        )
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("no PDF"));
     }
 }

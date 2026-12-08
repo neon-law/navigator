@@ -252,6 +252,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One matter carries every visibility case the download refuses.
     async fn a_client_downloads_the_shared_issued_pdf_and_everyone_else_gets_not_found() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
