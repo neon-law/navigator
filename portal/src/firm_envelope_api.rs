@@ -430,6 +430,13 @@ pub(super) struct PacketDraft {
     project_id: Option<Uuid>,
     #[serde(default)]
     filing: bool,
+    /// `onboarding` when the PDF is an engagement letter, so its completed
+    /// copies are filed as one rather than unclassified.
+    #[serde(default)]
+    kind: Option<String>,
+    /// The retainer revision the engagement letter was generated from.
+    #[serde(default)]
+    retainer: Option<String>,
     subject: String,
     document_name: String,
     document_base64: String,
@@ -463,6 +470,35 @@ const SUBJECT_MAX: usize = 100;
 pub(super) const PACKET_REQUEST_BYTES: usize = 36 * 1024 * 1024;
 
 impl PacketDraft {
+    /// The engagement kind and retainer recorded on the Project envelope.
+    fn pin(&self) -> Result<store::project_envelopes::PacketPin, &'static str> {
+        let kind = self
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty());
+        let retainer = self
+            .retainer
+            .as_deref()
+            .map(str::trim)
+            .filter(|retainer| !retainer.is_empty());
+        if kind.is_some_and(|kind| kind != "onboarding") {
+            return Err("Only an `onboarding` packet records a kind.");
+        }
+        if (kind.is_some() || retainer.is_some()) && (self.filing || self.project_id.is_none()) {
+            return Err("An onboarding packet is a Project PDF draft and not a filing.");
+        }
+        if retainer.is_some_and(|pin| {
+            pin.len() > 200 || !pin.contains('@') || pin.chars().any(char::is_control)
+        }) {
+            return Err("A retainer is recorded as `<key>@<n>`.");
+        }
+        Ok(store::project_envelopes::PacketPin {
+            kind: (kind.is_some() || retainer.is_some()).then(|| "onboarding".to_string()),
+            retainer: retainer.map(ToOwned::to_owned),
+        })
+    }
+
     /// The DocuSign envelope body, held as an unsent draft, or the reason
     /// the packet is refused.
     fn envelope_body(&self) -> Result<serde_json::Value, String> {
@@ -566,6 +602,13 @@ pub(super) async fn create_packet_draft(
     headers: axum::http::HeaderMap,
     Json(mut input): Json<PacketDraft>,
 ) -> Result<Response, ApiError> {
+    if let Err(message) = input.pin() {
+        return Ok(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_packet_kind",
+            message,
+        ));
+    }
     if input.filing && input.project_id.is_none() {
         return Ok(refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -683,6 +726,19 @@ pub(super) async fn create_packet_draft(
                 "The draft could not be linked to this Project in the owning account",
             ));
         }
+        let pin = input.pin().unwrap_or_default();
+        if pin != store::project_envelopes::PacketPin::default() {
+            store::project_envelopes::record_packet_pin(
+                &pg,
+                firm,
+                account,
+                project.id,
+                envelope_id,
+                &pin,
+            )
+            .await
+            .map_err(internal)?;
+        }
     }
     let sender_view_url = provider.packet_sender_view(envelope_id, &return_url).await;
     let sender_view_url = match sender_view_url {
@@ -745,6 +801,37 @@ async fn packet_project(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_project_engagement_packet_records_onboarding_and_its_retainer() {
+        let draft = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "project_id": uuid::Uuid::nil(), "subject": "s", "document_name": "d.pdf",
+                "document_base64": "", "signers": [], "tabs": []
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<super::PacketDraft>(body).unwrap()
+        };
+        let pin = draft(serde_json::json!({"retainer": "sample_divorce_retainer@2"}))
+            .pin()
+            .unwrap();
+        assert_eq!(pin.kind.as_deref(), Some("onboarding"));
+        assert_eq!(pin.retainer.as_deref(), Some("sample_divorce_retainer@2"));
+        assert_eq!(
+            draft(serde_json::json!({})).pin().unwrap(),
+            store::project_envelopes::PacketPin::default()
+        );
+        for refused in [
+            serde_json::json!({"kind": "agreement"}),
+            serde_json::json!({"kind": "onboarding", "filing": true}),
+            serde_json::json!({"kind": "onboarding", "project_id": null}),
+            serde_json::json!({"retainer": "no version"}),
+        ] {
+            assert!(draft(refused).pin().is_err());
+        }
+    }
+
     #[test]
     fn connect_health_endpoint_uses_only_the_canonical_origin_and_owning_firm() {
         let firm = uuid::Uuid::now_v7();

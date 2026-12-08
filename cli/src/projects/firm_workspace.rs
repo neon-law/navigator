@@ -82,21 +82,30 @@ pub(super) fn project_clauses(project: &Path) -> Result<Vec<rules::clauses::Libr
     let Some(firm_dir) = clause_checkout(workspace, firm) else {
         return Ok(Vec::new());
     };
-    let path = firm_dir.join(CLAUSES);
+    let clauses = library_file(&firm_dir, CLAUSES)?;
+    let retainers = library_file(&firm_dir, rules::retainers::LIBRARY_FILE)?;
+    rules::retainers::firm_library(clauses.as_deref(), retainers.as_deref())
+        .map_err(anyhow::Error::msg)
+}
+
+/// One file of the synced Firm Library checkout, or `None` when absent.
+fn library_file(firm_dir: &Path, name: &str) -> Result<Option<String>> {
+    let path = firm_dir.join(name);
     match path.symlink_metadata() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         result => ensure!(
             result?.is_file(),
-            "Firm Clause library must be a regular file"
+            "Firm Library `{name}` must be a regular file"
         ),
     }
     let canonical = path.canonicalize()?;
     ensure!(
         canonical.starts_with(firm_dir),
-        "Firm Clause library must stay in the synced Firm checkout"
+        "Firm Library `{name}` must stay in the synced Firm checkout"
     );
-    let source = fs::read_to_string(canonical).context("read the synced Firm Clause library")?;
-    rules::clauses::parse_library(&source).map_err(anyhow::Error::msg)
+    fs::read_to_string(canonical)
+        .map(Some)
+        .with_context(|| format!("read the synced Firm Library `{name}`"))
 }
 
 fn clause_checkout(workspace: &Path, firm: &str) -> Option<std::path::PathBuf> {

@@ -641,6 +641,7 @@ async fn sync_authority_capture(
         // An Authority capture is never a signed engagement letter or an
         // invoice — those two keys are always absent here.
         docusign_envelope_id: None,
+        retainer: None,
         stripe_invoice_id: None,
         source: None,
         external_id: None,
@@ -1167,6 +1168,14 @@ fn project_sync_plans_scoped(
                 .and_then(|local| local.docusign_envelope_id)
                 .or_else(|| {
                     model::document_pointers::envelope_id_from_asset_metadata(
+                        current.metadata.as_ref(),
+                    )
+                }),
+            retainer: local
+                .as_ref()
+                .and_then(|local| local.retainer.clone())
+                .or_else(|| {
+                    model::document_pointers::retainer_from_asset_metadata(
                         current.metadata.as_ref(),
                     )
                 }),
@@ -3539,6 +3548,7 @@ mod tests {
             previous_version: None,
             authority_id: None,
             docusign_envelope_id,
+            retainer: None,
             stripe_invoice_id: None,
             source: None,
             external_id: None,
@@ -3600,6 +3610,7 @@ mod tests {
             previous_version: None,
             authority_id: None,
             docusign_envelope_id: None,
+            retainer: None,
             stripe_invoice_id: stripe_invoice_id.map(str::to_owned),
             source: None,
             external_id: None,
@@ -5465,6 +5476,7 @@ mod folder_pointer_rule_tests {
             previous_version: None,
             authority_id: None,
             docusign_envelope_id: envelope,
+            retainer: None,
             stripe_invoice_id: None,
             source: None,
             external_id: None,
@@ -5525,6 +5537,7 @@ mod folder_pointer_rule_tests {
             previous_version: None,
             authority_id: None,
             docusign_envelope_id: None,
+            retainer: None,
             stripe_invoice_id: None,
             source: None,
             external_id: None,

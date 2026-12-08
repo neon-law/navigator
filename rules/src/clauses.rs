@@ -59,6 +59,8 @@ pub struct LibraryClause {
     pub heading: Option<String>,
     /// Further captions that reserve the same Clause.
     pub aliases: Vec<String>,
+    /// The retainer revision this Clause renders, for a Firm's retainer library.
+    pub retainer: Option<Box<crate::retainers::Revision>>,
 }
 
 const LIBRARY: &str = include_str!("../clauses/library.yaml");
@@ -95,6 +97,7 @@ pub fn parse_library(source: &str) -> Result<Vec<LibraryClause>, String> {
                 body: clause.body,
                 heading: clause.heading,
                 aliases: clause.aliases,
+                retainer: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -341,9 +344,22 @@ pub fn compile_for_firm(markdown: &str, firm_library: &[LibraryClause]) -> Resul
         };
     };
     let mut doc: Value = serde_yaml::from_str(yaml).map_err(|error| error.to_string())?;
-    if doc.get("clauses").is_none() && !body.contains("{{>") {
+    if doc.get("clauses").is_none() && doc.get("retainer").is_none() && !body.contains("{{>") {
         return Ok(markdown.to_string());
     }
+    let override_clause = crate::retainers::desugar(&mut doc, firm_library)?;
+    let extended;
+    let firm_library = match override_clause {
+        Some(clause) => {
+            extended = firm_library
+                .iter()
+                .cloned()
+                .chain(std::iter::once(clause))
+                .collect::<Vec<_>>();
+            extended.as_slice()
+        }
+        None => firm_library,
+    };
     if !firm_library.is_empty() {
         if let Some(error) = reserved_heading_violations(markdown, firm_library)
             .into_iter()
@@ -1311,6 +1327,7 @@ mod tests {
             body: "Body.".into(),
             heading: Some(caption.into()),
             aliases: Vec::new(),
+            retainer: None,
         };
         assert!(super::check_reserved_headings(&[
             clause("dispute_resolution", "Governing law"),

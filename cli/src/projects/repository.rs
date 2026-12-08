@@ -1968,6 +1968,8 @@ fn validate_templates(
 
     let rules = templates_rule_set(executed_onboarding.is_some());
     let legal_plan = super::manifest::read(root).and_then(|manifest| manifest.legal_plan);
+    // An unsynced or unlinked workspace has no Firm Library to compare with.
+    let firm_library = super::firm_workspace::project_clauses(root).unwrap_or_default();
     let mut declared_codes = BTreeMap::new();
     for path in &paths {
         lint_project_template(
@@ -1985,6 +1987,11 @@ fn validate_templates(
         } else if let Ok(contents) = fs::read_to_string(path) {
             warnings.extend(
                 rules::clauses::onboarding_clause_advisories(&contents, legal_plan.as_deref())
+                    .into_iter()
+                    .map(|message| Finding::at(path, format!("N132: {message}"))),
+            );
+            warnings.extend(
+                rules::retainers::advisories(&contents, &firm_library)
                     .into_iter()
                     .map(|message| Finding::at(path, format!("N132: {message}"))),
             );
@@ -2045,7 +2052,7 @@ fn templates_rule_set(engagement_executed: bool) -> Vec<Box<dyn rules::Rule>> {
 /// A pointer that fails to parse counts as no evidence: the unwaived
 /// requirement stands, and the parse fault surfaces through the pointer
 /// checks that already judge `blobs/`.
-fn executed_onboarding(root: &Path) -> Option<PathBuf> {
+pub(super) fn executed_onboarding(root: &Path) -> Option<PathBuf> {
     let mut entries = walkdir(&root.join(POINTER_DIRECTORY)).ok()?;
     entries.sort();
     entries
@@ -6507,6 +6514,7 @@ jobs:
             previous_version: None,
             authority_id: None,
             docusign_envelope_id: Some(uuid::Uuid::now_v7()),
+            retainer: None,
             stripe_invoice_id: None,
             source: None,
             external_id: None,

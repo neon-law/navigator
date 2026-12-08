@@ -10,6 +10,8 @@ mod firm_assumptions_api;
 mod firm_envelope_api;
 #[path = "onboarding_reconciliation_api.rs"]
 mod onboarding_reconciliation_api;
+#[path = "retainer_usage_api.rs"]
+pub(crate) mod retainer_usage_api;
 
 #[path = "firm_journal_api.rs"]
 mod firm_journal_api;
@@ -656,6 +658,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         ("GET", "/app/api/onboarding-agreements", get(onboarding_agreements)),
         ("GET", "/app/api/clauses/{code}/usage", get(clause_usage_door)),
+        (
+            "GET",
+            "/app/api/retainers",
+            get(retainer_usage_api::retainer_usage),
+        ),
         (
             "GET",
             "/app/api/lawyer/deadline-projects",
@@ -9483,6 +9490,7 @@ async fn document_pointer(
         docusign_envelope_id: store::document_pointers::envelope_id_from_asset_metadata(
             current.metadata.as_ref(),
         ),
+        retainer: store::document_pointers::retainer_from_asset_metadata(current.metadata.as_ref()),
         stripe_invoice_id: None,
         source: None,
         external_id: None,

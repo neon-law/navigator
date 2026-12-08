@@ -81,6 +81,12 @@ pub struct DocumentPointer {
     /// `DocuSign` and confirms the envelope is complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docusign_envelope_id: Option<Uuid>,
+    /// The retainer revision an executed engagement was generated from and
+    /// signed under, `<key>@<n>` with any variant or override label
+    /// (LAW-666). Recovered from the asset metadata the completion filing
+    /// stamps; absent on every other pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retainer: Option<String>,
     /// The Stripe invoice (`in_…`) this pointer's bytes are (LAW-507). A
     /// `blobs/invoices/**` pointer names it, or the `source` and
     /// `external_id` of money collected outside Stripe.
@@ -467,6 +473,23 @@ pub fn envelope_id_from_asset_metadata(metadata: Option<&serde_json::Value>) -> 
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
+/// The asset-metadata key naming the retainer revision a filed signed copy
+/// was generated from (LAW-666). The completion filing stamps it beside
+/// [`DOCUSIGN_ENVELOPE_METADATA_KEY`]; the pointer composers recover it into
+/// the pointer's `retainer`.
+pub const RETAINER_METADATA_KEY: &str = "retainer";
+
+/// The retainer revision stamped in an asset row's metadata, if any.
+#[must_use]
+pub fn retainer_from_asset_metadata(metadata: Option<&serde_json::Value>) -> Option<String> {
+    metadata?
+        .get(RETAINER_METADATA_KEY)?
+        .as_str()
+        .map(str::trim)
+        .filter(|pin| !pin.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 /// The immutable facts copied from the current `assets` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -682,6 +705,7 @@ mod tests {
             previous_version: None,
             authority_id: None,
             docusign_envelope_id: None,
+            retainer: None,
             stripe_invoice_id: None,
             source: None,
             external_id: None,

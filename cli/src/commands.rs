@@ -457,6 +457,11 @@ pub enum NotationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// The Firm's versioned retainer revisions and the engagements pinned to each.
+    Retainer {
+        #[command(subcommand)]
+        action: RetainerCmd,
+    },
     /// List existing onboarding agreements across your participating Projects.
     Onboarding {
         /// Navigator site whose session to use.
@@ -476,6 +481,26 @@ pub enum NotationCmd {
         host: Option<String>,
         #[command(subcommand)]
         action: EnvelopeCmd,
+    },
+}
+
+/// Retainer revision verbs.
+#[derive(Subcommand)]
+pub enum RetainerCmd {
+    /// List each retainer revision with its effective date and flat fee, and the open
+    /// Projects whose engagement pins it.
+    List {
+        /// Emit the report as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Re-pin an unsigned onboarding draft to the current revision of the retainer it pins.
+    /// An executed engagement stays on the revision the client signed.
+    Repin {
+        /// The onboarding draft, `drafts/<code>.md` in a Project checkout.
+        draft: PathBuf,
     },
 }
 
@@ -781,6 +806,12 @@ fn run_notation(action: NotationCmd) -> ExitCode {
         NotationCmd::ClauseUsage { code, host } => {
             runtime().block_on(crate::clause_usage::run(&code, host.host.as_deref()))
         }
+        NotationCmd::Retainer { action } => match action {
+            RetainerCmd::List { json, host } => {
+                runtime().block_on(projects::retainer::list(host.host.as_deref(), json))
+            }
+            RetainerCmd::Repin { draft } => projects::retainer::repin(&draft),
+        },
         NotationCmd::Onboarding { host, json } => {
             runtime().block_on(remote::onboarding_agreements(host.as_deref(), json))
         }
@@ -1970,6 +2001,12 @@ pub enum ProjectEnvelopeCmd {
         /// File the completed PDF and certificate as internal Filings.
         #[arg(long)]
         filing: bool,
+        /// The PDF is the engagement letter: file its completed copies as
+        /// `onboarding` and record the retainer it was generated from, named
+        /// as `<key>@<n>` or read from its onboarding draft. Pass it bare
+        /// for a letter that pins no retainer.
+        #[arg(long, value_name = "RETAINER|DRAFT", num_args = 0..=1, default_missing_value = "", conflicts_with = "filing")]
+        onboarding: Option<String>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -3351,6 +3388,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 anchor,
                 open,
                 filing,
+                onboarding,
                 host,
             } => {
                 projects::signature_packet::prepare_pdf(
@@ -3361,6 +3399,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     &anchor,
                     open,
                     filing,
+                    onboarding.as_deref(),
                 )
                 .await
             }

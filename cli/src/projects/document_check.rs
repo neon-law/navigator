@@ -1106,6 +1106,11 @@ fn desired_pointer(
         previous_version,
         authority_id,
         docusign_envelope_id,
+        // The retainer an executed engagement records is kept while the
+        // committed pointer still names the operative revision.
+        retainer: local
+            .filter(|pointer| pointer.current_version.asset_id == operative.asset_id)
+            .and_then(|pointer| pointer.retainer.clone()),
         stripe_invoice_id: invoice.0,
         source: invoice.1,
         external_id: invoice.2,

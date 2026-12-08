@@ -434,7 +434,8 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
             project,
             &envelope,
             docs,
-            binding.filing,
+            binding.kind(),
+            binding.retainer.as_deref(),
         )
         .await?;
         return Ok(Outcome::Filed(project));
@@ -497,7 +498,8 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
                 project.id,
                 &envelope,
                 docs,
-                false,
+                "unclassified",
+                None,
             )
             .await?;
         }

@@ -1,7 +1,8 @@
 //! LAW-586 against PostgreSQL and object storage: a rendered onboarding
 //! letter files as a dated PDF, a completed envelope files one canonical
 //! signed copy and certificate however often it is delivered, and a missing
-//! signed copy is flagged.
+//! signed copy is flagged. LAW-666: the completed copies record the
+//! retainer revision the letter pinned, and a later revision leaves them on it.
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -201,7 +202,8 @@ async fn external_completion_files_two_classifiable_document_pointers_on_replay(
                     signed_pdf: pdf::render("Synthetic signed document").unwrap(),
                     certificate_pdf: pdf::render("Synthetic certificate").unwrap(),
                 },
-                false,
+                "unclassified",
+                None,
             )
             .await
             .unwrap();
@@ -218,6 +220,210 @@ async fn external_completion_files_two_classifiable_document_pointers_on_replay(
             assert_eq!(
                 store::document_pointers::envelope_id_from_asset_metadata(asset.metadata.as_ref()),
                 Some(id)
+            );
+        }
+    })
+    .await;
+}
+
+/// A synthetic Brand retainer library with revisions `@1` and `@2`.
+const RETAINERS: &str = r"
+sample_divorce_retainer@1:
+  effective: 2026-01-01
+  flat_fee_usd: 1500
+  installments: [{amount_usd: 1500, due: on signing}]
+  scope: An uncontested dissolution.
+  refund: Any unearned part of the fee is refunded if the engagement ends early.
+  body: |
+    The flat fee for this engagement is {{flat_fee}}, payable:
+
+    {{installments}}
+
+    {{refund}}
+sample_divorce_retainer@2:
+  effective: 2026-06-01
+  flat_fee_usd: 2500
+  installments: [{amount_usd: 1250, due: on signing}, {amount_usd: 1250, due: 30 days after signing}]
+  scope: An uncontested dissolution.
+  refund: Any unearned part of the fee is refunded if the engagement ends early.
+  body: |
+    The flat fee for this engagement is {{flat_fee}}, payable:
+
+    {{installments}}
+
+    {{refund}}
+";
+
+const THIRD: &str = r"
+sample_divorce_retainer@3:
+  effective: 2027-01-01
+  flat_fee_usd: 3000
+  installments: [{amount_usd: 3000, due: on signing}]
+  scope: An uncontested dissolution.
+  refund: Any unearned part of the fee is refunded if the engagement ends early.
+  body: |
+    The flat fee for this engagement is {{flat_fee}}, payable:
+
+    {{installments}}
+
+    {{refund}}
+";
+
+/// The shared onboarding letter, pinning `retainer` and placing its slot.
+fn sample_letter(retainer: &str) -> String {
+    include_str!("../../../templates/notations/neon_law/onboarding__letter.md").replacen(
+        "kind: onboarding\n",
+        &format!("kind: onboarding\nretainer: {retainer}\n"),
+        1,
+    ) + "\n## Retainer\n\n{{> retainer}}\n"
+}
+
+/// LAW-666's synthetic acceptance check: `@1` then `@2` are published, a
+/// sample letter pins and renders `@2`, the completed envelope's copies record
+/// `@2` as `onboarding`, and publishing `@3` leaves the executed letter on `@2`.
+#[tokio::test]
+async fn an_executed_engagement_stays_on_the_retainer_revision_it_was_signed_under() {
+    store::test_support::with_postgres(async {
+        let (db, storage, seeded, project, _root) = onboarding_matter().await;
+        let first = RETAINERS
+            .split("sample_divorce_retainer@2:")
+            .next()
+            .unwrap();
+        let first = rules::retainers::library_clauses(first).unwrap();
+        assert!(rules::clauses::compile_for_firm(
+            &sample_letter("sample_divorce_retainer@2"),
+            &first
+        )
+        .unwrap_err()
+        .contains("unknown retainer"));
+
+        let second = rules::retainers::library_clauses(RETAINERS).unwrap();
+        let template = store::template_source::persist_with_clauses(
+            &db,
+            &storage,
+            store::templates::Scope::Project(project),
+            "sample_onboarding",
+            sample_letter("sample_divorce_retainer@2"),
+            "a".repeat(40),
+            &second,
+        )
+        .await
+        .unwrap()
+        .template;
+        assert_eq!(template.kind.as_deref(), Some("onboarding"));
+        let person = store::notations::find_by_id(&db, seeded)
+            .await
+            .unwrap()
+            .unwrap()
+            .person_id;
+        let notation = store::notations::create(
+            &db,
+            &store::notations::NewNotation::new(template.id, person, project, "BEGIN"),
+        )
+        .await
+        .unwrap()
+        .id;
+
+        let envelope = Uuid::now_v7().to_string();
+        super::file_completed_documents(
+            &db,
+            &storage,
+            &envelope,
+            notation,
+            chrono::NaiveDate::from_ymd_opt(2026, 6, 2).unwrap(),
+            None,
+            CompletedDocuments {
+                signed_pdf: pdf::render("Synthetic signed engagement letter").unwrap(),
+                certificate_pdf: pdf::render("Synthetic certificate of completion").unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        let filed = store::assets::for_project(&db, project).await.unwrap();
+        assert_eq!(filed.len(), 2);
+        for asset in &filed {
+            assert_eq!(asset.kind.as_deref(), Some("onboarding"));
+            assert_eq!(
+                store::document_pointers::retainer_from_asset_metadata(asset.metadata.as_ref())
+                    .as_deref(),
+                Some("sample_divorce_retainer@2")
+            );
+        }
+
+        let third = rules::retainers::parse_library(&format!("{RETAINERS}{THIRD}")).unwrap();
+        let body = store::templates::body(&db, &storage, &template)
+            .await
+            .unwrap();
+        assert!(body.contains("The flat fee for this engagement is $2,500"));
+        let pin = rules::retainers::pinned(&body).unwrap();
+        assert_eq!(pin.source, "sample_divorce_retainer@2");
+        assert!(body.contains("$2,500") && !body.contains("$3,000"));
+        let library3 = third
+            .iter()
+            .map(rules::retainers::Revision::to_clause)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(rules::retainers::advisories(&body, &library3).is_empty());
+        let usage = crate::api::retainer_usage_api::report(
+            &third,
+            vec![(
+                pin.clone(),
+                crate::api::retainer_usage_api::ProjectPin {
+                    project: "sample-matter".into(),
+                    pin: pin.label(),
+                    notation: notation.to_string(),
+                },
+            )],
+        );
+        let second_revision = usage
+            .iter()
+            .find(|revision| revision.source == "sample_divorce_retainer@2")
+            .unwrap();
+        assert_eq!(second_revision.projects[0].project, "sample-matter");
+        assert!(usage
+            .iter()
+            .find(|revision| revision.source == "sample_divorce_retainer@3")
+            .is_some_and(|revision| revision.current && revision.projects.is_empty()));
+    })
+    .await;
+}
+
+/// A prepared engagement-letter packet files its completed copies as
+/// `onboarding` with the retainer it recorded, never `unclassified`.
+#[tokio::test]
+async fn a_prepared_onboarding_packet_files_as_onboarding_with_its_retainer() {
+    store::test_support::with_postgres(async {
+        let (db, storage, _, project, _root) = onboarding_matter().await;
+        let id = Uuid::now_v7();
+        let envelope = serde_json::from_value(serde_json::json!({
+            "envelopeId": id,
+            "status": "completed",
+            "completedDateTime": "2026-06-02T18:00:00Z",
+            "envelopeDocuments": [{"name": "Limited Scope Letter.pdf"}]
+        }))
+        .unwrap();
+        super::file_external_completion(
+            &db,
+            &storage,
+            project,
+            &envelope,
+            CompletedDocuments {
+                signed_pdf: pdf::render("Synthetic signed letter").unwrap(),
+                certificate_pdf: pdf::render("Synthetic certificate").unwrap(),
+            },
+            "onboarding",
+            Some("sample_divorce_retainer@2 negotiation"),
+        )
+        .await
+        .unwrap();
+        let filed = store::assets::for_project(&db, project).await.unwrap();
+        assert_eq!(filed.len(), 2);
+        for asset in filed {
+            assert_eq!(asset.kind.as_deref(), Some("onboarding"));
+            assert_eq!(
+                store::document_pointers::retainer_from_asset_metadata(asset.metadata.as_ref())
+                    .as_deref(),
+                Some("sample_divorce_retainer@2 negotiation")
             );
         }
     })

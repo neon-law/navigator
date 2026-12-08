@@ -69,8 +69,10 @@ pub async fn observe(
            evidence=excluded.evidence || CASE
              WHEN project_envelope.project_id=excluded.project_id
              AND project_envelope.evidence @> jsonb_build_object('navigatorPacket',true)
-             THEN jsonb_build_object('navigatorPacket',true,'navigatorFiling',
-                coalesce(project_envelope.evidence->'navigatorFiling','false'::jsonb))
+             THEN jsonb_strip_nulls(jsonb_build_object('navigatorPacket',true,'navigatorFiling',
+                coalesce(project_envelope.evidence->'navigatorFiling','false'::jsonb),
+                'navigatorKind',project_envelope.evidence->'navigatorKind',
+                'navigatorRetainer',project_envelope.evidence->'navigatorRetainer'))
              ELSE '{}'::jsonb END
          WHERE project_envelope.observed_at<=excluded.observed_at AND
            (project_envelope.project_id=excluded.project_id OR EXISTS (
@@ -107,11 +109,65 @@ pub async fn record_packet_draft(
     Ok(result.rows_affected() == 1)
 }
 
+/// What a prepared Project PDF is, recorded when the draft is prepared so its
+/// completion files under the right kind (LAW-666): `filing`, or an
+/// engagement `onboarding` and the retainer revision it was generated from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PacketPin {
+    /// Only `onboarding` is recorded; any other packet stays unclassified.
+    pub kind: Option<String>,
+    /// `<key>@<n>`, with any variant or override label.
+    pub retainer: Option<String>,
+}
+
+/// Record what a prepared packet is on its Project envelope row. Returns
+/// whether the row was the caller's prepared packet.
+pub async fn record_packet_pin(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    project: Uuid,
+    envelope: Uuid,
+    pin: &PacketPin,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE project_envelope SET evidence=evidence || jsonb_strip_nulls(jsonb_build_object(
+             'navigatorKind',$5::text,'navigatorRetainer',$6::text))
+         WHERE firm_id=$1 AND account_id=$2 AND project_id=$3 AND envelope_id=$4
+           AND evidence @> jsonb_build_object('navigatorPacket',true)",
+    )
+    .bind(firm)
+    .bind(account)
+    .bind(project)
+    .bind(envelope)
+    .bind(pin.kind.as_deref())
+    .bind(pin.retainer.as_deref())
+    .execute(db.pool())
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// The Project and requested completion classification for a prepared PDF.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PacketBinding {
     pub project_id: Uuid,
     pub filing: bool,
+    /// The engagement kind recorded when the packet was prepared.
+    pub kind: Option<String>,
+    /// The retainer revision recorded when the packet was prepared.
+    pub retainer: Option<String>,
+}
+
+impl PacketBinding {
+    /// The kind its completed copies are filed as.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        if self.filing {
+            "filing"
+        } else {
+            self.kind.as_deref().unwrap_or("unclassified")
+        }
+    }
 }
 
 /// A provider envelope prepared directly on a Project in the owning account.
@@ -121,8 +177,9 @@ pub async fn packet_binding(
     account: Uuid,
     envelope: Uuid,
 ) -> Result<Option<PacketBinding>, sqlx::Error> {
-    let row: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT e.project_id, e.evidence @> jsonb_build_object('navigatorFiling',true) AS filing
+    let row: Option<(Uuid, bool, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT e.project_id, e.evidence @> jsonb_build_object('navigatorFiling',true) AS filing,
+                e.evidence->>'navigatorKind', e.evidence->>'navigatorRetainer'
          FROM project_envelope e JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
          WHERE e.firm_id=$1 AND e.account_id=$2 AND e.envelope_id=$3
          AND e.evidence @> jsonb_build_object('navigatorPacket',true)",
@@ -132,7 +189,14 @@ pub async fn packet_binding(
     .bind(envelope)
     .fetch_optional(db.pool())
     .await?;
-    Ok(row.map(|(project_id, filing)| PacketBinding { project_id, filing }))
+    Ok(
+        row.map(|(project_id, filing, kind, retainer)| PacketBinding {
+            project_id,
+            filing,
+            kind,
+            retainer,
+        }),
+    )
 }
 
 pub async fn for_project(
@@ -203,6 +267,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(for_project(&pg, other).await.unwrap(), [envelope]);
+        pg.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn a_prepared_onboarding_packet_keeps_its_kind_and_retainer_through_provider_reads() {
+        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+            return;
+        };
+        let pg = crate::postgres::fixtures::connect(&options, &database).await;
+        let (_, notation, _) = workflow_fixture(&pg).await;
+        let (firm, project) = firm_for_notation(&pg, notation).await;
+        let (account, id) = (Uuid::new_v4(), Uuid::new_v4());
+        let pin = PacketPin {
+            kind: Some("onboarding".into()),
+            retainer: Some("sample_divorce_retainer@2".into()),
+        };
+        assert!(!record_packet_pin(&pg, firm, account, project, id, &pin)
+            .await
+            .unwrap());
+        assert!(record_packet_draft(&pg, firm, account, project, id, false)
+            .await
+            .unwrap());
+        assert!(record_packet_pin(&pg, firm, account, project, id, &pin)
+            .await
+            .unwrap());
+        let envelope: ExternalEnvelope = serde_json::from_value(serde_json::json!({
+            "envelopeId": id, "status": "completed", "signers": []
+        }))
+        .unwrap();
+        observe(&pg, firm, account, project, Utc::now(), &envelope)
+            .await
+            .unwrap();
+        let binding = packet_binding(&pg, firm, account, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.kind(), "onboarding");
+        assert_eq!(
+            binding.retainer.as_deref(),
+            Some("sample_divorce_retainer@2")
+        );
         pg.pool().close().await;
     }
 }

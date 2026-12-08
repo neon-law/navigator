@@ -396,6 +396,7 @@ async fn run_inner(
 }
 
 /// Prepare a reviewed Project PDF, with anchor roles or absolute field positions.
+#[allow(clippy::too_many_arguments)] // Each flag of `project envelope prepare-pdf`.
 pub async fn prepare_pdf(
     host: Option<&str>,
     project: &str,
@@ -404,6 +405,7 @@ pub async fn prepare_pdf(
     anchors: &[String],
     open: bool,
     filing: bool,
+    onboarding: Option<&str>,
 ) -> ExitCode {
     let result = async {
         let name = path
@@ -416,6 +418,10 @@ pub async fn prepare_pdf(
         if filing {
             request["filing"] = serde_json::json!(true);
         }
+        if let Some(retainer) = onboarding {
+            request["kind"] = serde_json::json!("onboarding");
+            request["retainer"] = serde_json::json!(onboarding_retainer(retainer)?);
+        }
         submit_draft(host, Some(project), request, open).await
     }
     .await;
@@ -426,6 +432,23 @@ pub async fn prepare_pdf(
             ExitCode::FAILURE
         }
     }
+}
+
+/// The retainer an engagement letter's PDF was generated from: named
+/// directly as `<key>@<n>`, or read from the onboarding draft (or compiled
+/// snapshot) the PDF was rendered from. Empty means no retainer.
+fn onboarding_retainer(source: &str) -> Result<Option<String>> {
+    if source.is_empty() {
+        return Ok(None);
+    }
+    let path = Path::new(source);
+    if !path.is_file() {
+        return Ok(Some(source.to_string()));
+    }
+    let contents = std::fs::read_to_string(path).with_context(|| format!("read {source}"))?;
+    let pin = rules::retainers::pinned(&contents)
+        .ok_or_else(|| anyhow!("{source} pins no retainer; name it as <key>@<n>"))?;
+    Ok(Some(pin.label()))
 }
 
 #[allow(clippy::too_many_lines)] // Coordinate and anchored placement validate the same PDF and signer set.

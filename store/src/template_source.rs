@@ -383,7 +383,13 @@ pub async fn persist_contents_in(
     .await
 }
 
-pub(crate) async fn persist_with_clauses(
+/// [`persist_contents_in`] with the Firm Library already read: validate the
+/// authored Draft, compose it with `clauses` (the Firm's Clauses and retainer
+/// revisions), and persist the compiled snapshot.
+///
+/// # Errors
+/// As [`persist_contents`].
+pub async fn persist_with_clauses(
     application_store: &crate::application_store::ApplicationStore,
     storage: &Arc<dyn StorageService>,
     scope: crate::templates::Scope,
