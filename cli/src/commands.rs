@@ -1614,6 +1614,9 @@ pub enum ProjectsCmd {
         /// Close and file the repository snapshot while leaving the forges writable.
         #[arg(long)]
         no_archive: bool,
+        /// Resolve every open Deadline the same way. Required when the close is not interactive.
+        #[arg(long, value_enum)]
+        deadlines: Option<DeadlineCloseArg>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -3320,6 +3323,24 @@ pub enum ReopenReasonArg {
     NewMatterEvent,
 }
 
+/// One choice applied to every open Deadline during `project close`.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum DeadlineCloseArg {
+    Complete,
+    Cancel,
+    Keep,
+}
+
+impl DeadlineCloseArg {
+    const fn into_choice(self) -> crate::projects::deadline::DeadlineChoice {
+        match self {
+            Self::Complete => crate::projects::deadline::DeadlineChoice::Complete,
+            Self::Cancel => crate::projects::deadline::DeadlineChoice::Cancel,
+            Self::Keep => crate::projects::deadline::DeadlineChoice::Keep,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum ClosureReasonArg {
@@ -4494,6 +4515,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             dry_run,
             no_archive,
+            deadlines,
             host,
         } => {
             projects::archive::close(
@@ -4505,6 +4527,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     effective_at,
                     no_archive,
                     dry_run,
+                    deadlines: deadlines.map(DeadlineCloseArg::into_choice),
                 },
             )
             .await

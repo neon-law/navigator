@@ -262,6 +262,7 @@ pub(crate) struct CloseOptions {
     pub effective_at: Option<DateTime<Utc>>,
     pub no_archive: bool,
     pub dry_run: bool,
+    pub deadlines: Option<super::deadline::DeadlineChoice>,
 }
 
 pub(crate) async fn close(
@@ -281,12 +282,28 @@ pub(crate) async fn close(
         let forges = Forges::connect(root, code, project.repository_remotes).await?;
         let states = forges.states().await?;
         states.verify(&commit)?;
+        let manifest = manifest::read(root).context("missing Project manifest")?;
+        let host = host.or(manifest.host.as_deref());
+        if project.status != "closed" {
+            let open = super::deadline::fetch_open_deadlines(host, code).await?;
+            let plan = match options.deadlines {
+                Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
+                None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
+                    super::deadline::prompt_deadline_plan(&open)?
+                }
+                None => super::deadline::scripted_deadline_plan(&open, None)?,
+            };
+            if !options.dry_run {
+                super::deadline::apply_deadline_plan(host, code, &plan).await?;
+            }
+            for (id, choice) in &plan {
+                println!("Deadline {id}: {}", choice.as_str());
+            }
+        }
         if options.dry_run {
             println!("{}", serde_json::to_string(&states)?);
             return Ok(());
         }
-        let manifest = manifest::read(root).context("missing Project manifest")?;
-        let host = host.or(manifest.host.as_deref());
         let client = DocumentClient::connect(host, code).await?;
         let filed = filed_archive(&client).await?;
         let already_closed = project.status == "closed";
