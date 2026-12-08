@@ -27,8 +27,9 @@ once. Use the matter's Finances tab to link unbilled time to the issued invoice.
 
 Stripe notifications at `/webhook/stripe/{firm}/{account}` refresh the Firm's invoices from their authenticated provider
 account. Point each account's Stripe webhook destination there for the `invoice.*` events, then store its signing secret
-with `navigator site firm secret set --kind webhook`. A lawyer can also use **Refresh from Stripe** in Finances to
-recover a missed delivery.
+with `navigator site firm secret set --kind webhook`. A draft deleted in Stripe before it was sent becomes void in
+Navigator, and its Time Entries and Project Costs return to unbilled. A lawyer can also use **Refresh from Stripe** in
+Finances to recover a missed delivery.
 
 Enable the nightly missed-event check with `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=true`. It checks
 provider-bound open invoices and recently updated invoices.

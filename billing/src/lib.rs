@@ -135,6 +135,9 @@ pub struct ContactRequest {
 pub enum BillingError {
     #[error("provider error: {0}")]
     Provider(String),
+    /// The provider has no such record, as when a draft was deleted there.
+    #[error("provider has no such record")]
+    Missing,
 }
 
 #[async_trait]

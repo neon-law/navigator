@@ -668,10 +668,15 @@ impl<'a> StripeInvoiceClient<'a> {
         } else if !fields.is_empty() {
             request = request.query(fields);
         }
-        request
+        let response = request
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| provider_error("Stripe request failed"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(BillingError::Missing);
+        }
+        response
+            .error_for_status()
             .map_err(|_| provider_error("Stripe request failed"))?
             .json()
             .await
@@ -1976,5 +1981,30 @@ mod one_off_tests {
             .invoice_state("in_other", 10_000)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_invoice_reads_as_missing_and_other_failures_stay_provider_errors() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_deleted"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "error": {"code": "resource_missing", "type": "invalid_request_error"}})))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_unavailable"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let stripe = client(&server);
+        assert!(matches!(
+            stripe.invoice_snapshot("in_deleted").await,
+            Err(BillingError::Missing)
+        ));
+        assert!(matches!(
+            stripe.invoice_snapshot("in_unavailable").await,
+            Err(BillingError::Provider(_))
+        ));
     }
 }

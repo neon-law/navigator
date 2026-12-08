@@ -806,7 +806,7 @@ pub(crate) fn error(error: &InvoiceGenerationError, project_id: Uuid) -> Respons
             | billing_batches::BillingBatchError::Time(time_entries::TimeEntryError::Conflict)
             | billing_batches::BillingBatchError::Cost(costs::ProjectCostError::Conflict),
         ) => (StatusCode::CONFLICT, "work_moved_under_another_invoice"),
-        InvoiceGenerationError::Billing(billing::BillingError::Provider(_)) => {
+        InvoiceGenerationError::Billing(_) => {
             // Stripe refused: the caller retries the same command. The
             // failure names the upstream in the log, never in the response.
             tracing::warn!(

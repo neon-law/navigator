@@ -693,6 +693,58 @@ pub async fn reconcile_stripe_status(
     Ok(())
 }
 
+/// Void a Navigator draft whose Stripe invoice was deleted before it was
+/// sent, and return its Time Entries and Project Costs to unbilled. The
+/// release is attributed to whoever created the draft. Only a draft moves,
+/// so a repeat, or a row that has since been sent, changes nothing.
+///
+/// # Errors
+/// [`MatterInvoiceError::Postgres`] if the write fails.
+pub async fn void_deleted_stripe_draft(invoice: &MatterInvoice) -> Result<(), MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let write = async {
+        let mut tx = pg.0.begin().await?;
+        let actor: Option<Option<Uuid>> = sqlx::query_scalar(
+            "UPDATE matter_invoice SET status='void', client_visible=false, updated_at=now(),
+                    status_reason='Deleted in Stripe before it was sent'
+             WHERE id=$1 AND project_id=$2 AND source='stripe' AND status='draft'
+             RETURNING created_by",
+        )
+        .bind(invoice.id)
+        .bind(invoice.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(actor) = actor.flatten().map(|actor| actor.to_string()) {
+            sqlx::query(
+                "SELECT set_config('navigator.time_entry_actor', $1, true),
+                        set_config('navigator.time_entry_event_kind', 'unreserved', true),
+                        set_config('navigator.project_cost_actor', $1, true),
+                        set_config('navigator.project_cost_event_kind', 'unreserved', true),
+                        set_config('navigator.project_cost_event_detail', 'Stripe draft deleted', true)",
+            )
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+            for release in [
+                "UPDATE time_entry SET billing_status='unbilled', matter_invoice_id=NULL, updated_at=now()
+                 WHERE project_id=$1 AND matter_invoice_id=$2 AND billing_status='invoiced'",
+                "UPDATE project_costs SET billing_status='unbilled', matter_invoice_id=NULL, updated_at=now()
+                 WHERE project_id=$1 AND matter_invoice_id=$2 AND billing_status='invoiced'",
+            ] {
+                sqlx::query(release)
+                .bind(invoice.project_id)
+                .bind(invoice.id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await
+    };
+    write
+        .await
+        .map_err(|error| authority::AccountingAuthorityError::from(error).into())
+}
+
 /// A payment received against an invoice.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

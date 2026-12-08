@@ -155,10 +155,17 @@ pub(crate) async fn webhook(
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    if result.is_ok() {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(error) => {
+            tracing::warn!(
+                event = "stripe_invoice_refresh_failed",
+                firm_id = %firm,
+                stripe_invoice_id = id,
+                error = %error
+            );
+            StatusCode::SERVICE_UNAVAILABLE
+        }
     }
 }
 
@@ -175,7 +182,14 @@ pub(crate) async fn refresh(
     let stripe =
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
-    let snapshot = stripe.invoice_snapshot(id).await?;
+    let snapshot = match stripe.invoice_snapshot(id).await {
+        // Stripe deletes only drafts; the work goes back to unbilled.
+        Err(billing::BillingError::Missing) if invoice.status == Status::Draft => {
+            matter_invoices::void_deleted_stripe_draft(invoice).await?;
+            return Ok(());
+        }
+        snapshot => snapshot?,
+    };
     // Look up delivery on the frozen account for both notification and recovery.
     let delivery = match &invoice.stripe_account_id {
         Some(account) if can_publish(invoice, &snapshot) => {
