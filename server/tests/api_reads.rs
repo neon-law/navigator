@@ -3045,3 +3045,44 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for AuditCapture {
         self.clone()
     }
 }
+
+/// Status, cache header and JSON body of a retainer usage read.
+async fn retainers(
+    fx: &Fixture,
+    auth: Option<&str>,
+) -> (StatusCode, Option<String>, Option<serde_json::Value>) {
+    let resp = get(fx, "/app/api/retainers", auth).await;
+    let status = resp.status();
+    let cache = resp
+        .headers()
+        .get("cache-control")
+        .map(|value| value.to_str().unwrap().to_string());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, cache, serde_json::from_slice(&bytes).ok())
+}
+
+#[tokio::test]
+async fn retainer_usage_reads_only_the_callers_open_matters() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+
+        // The fixture's Template pins no retainer, so the lawyer's matter is read and nothing is listed.
+        let (status, cache, body) = retainers(&fx, Some(&fx.lawyer)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("private, no-store"));
+        let body = body.expect("a JSON report");
+        assert_eq!(body["revisions"], serde_json::json!([]));
+        assert!(body["unreadable_templates"].is_u64());
+
+        // A lawyer on no matter reads an empty report; a client and an anonymous caller read none.
+        let (status, _, body) = retainers(&fx, Some(&fx.outsider)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body.unwrap(),
+            serde_json::json!({"revisions": [], "unreadable_templates": 0})
+        );
+        assert!(retainers(&fx, Some(&fx.client)).await.0.is_client_error());
+        assert_eq!(retainers(&fx, None).await.0, StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}

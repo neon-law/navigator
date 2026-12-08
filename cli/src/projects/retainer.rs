@@ -139,8 +139,9 @@ pub fn repin(draft: &Path) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{read, repin_draft, table};
+    use super::{list, read, repin, repin_draft, table};
     use serde_json::json;
+    use std::process::ExitCode;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -170,6 +171,30 @@ mod tests {
              sample_divorce_retainer@2  effective 2026-06-01  $2500  current\n  \
              sample-matter  sample_divorce_retainer@2  notation n-1\n"
         );
+        assert_eq!(
+            table(&json!({"revisions": []})),
+            "No retainer revisions are published or pinned.\n"
+        );
+        assert_eq!(
+            table(&json!({"revisions": [{"source": "a_b_retainer@1", "retired": true}]})),
+            "a_b_retainer@1  effective -  -  retired\n"
+        );
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/retainers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&report))
+            .expect(2)
+            .mount(&server)
+            .await;
+        assert_eq!(list(Some(&base), false).await, ExitCode::SUCCESS);
+        assert_eq!(list(Some(&base), true).await, ExitCode::SUCCESS);
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/retainers"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        assert_eq!(list(Some(&base), false).await, ExitCode::FAILURE);
     }
 
     #[test]
@@ -185,6 +210,8 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not inside a Project"));
+        assert_eq!(repin(&draft), ExitCode::FAILURE);
+        assert_eq!(repin(&dir.path().join("missing.md")), ExitCode::FAILURE);
 
         std::fs::write(
             dir.path().join(super::super::manifest::FILE),
