@@ -335,64 +335,223 @@ async fn stage_changes(
     if changes.is_empty() {
         return Ok(());
     }
-    let manifest = manifest::read(dir).context("missing Project manifest")?;
-    let host = manifest.host.context("missing Project host")?;
-    let project = manifest.project.context("missing Project code")?;
-    let crate::remote::MatchingSession::Valid(base, token) =
-        crate::remote::matching_stored_session(&host)?
-    else {
-        anyhow::bail!("sign in to the host in navigator.yaml before staging time")
-    };
-    let email = crate::login::fetch_whoami(&base, &token)
-        .await?
-        .email
-        .context("the signed-in timekeeper needs a session email")?;
+    let session = Session::open(dir).await?;
     if let Some((hours, date)) = time {
         let [selected] = changes.as_mut_slice() else {
             anyhow::bail!("select exactly one Jujutsu change");
         };
         ensure!(
-            selected.author.eq_ignore_ascii_case(&email),
+            selected.author.eq_ignore_ascii_case(&session.email),
             "the signed-in timekeeper must match the change author"
         );
         *selected = annotate(dir, selected, hours, date)?;
     }
-    let annotations = annotations(&changes, &email, explicit, &|commit| {
+    let annotations = annotations(&changes, &session.email, explicit, &|commit| {
         changed_files(dir, commit)
     })?;
-    if annotations.is_empty() {
-        return Ok(());
+    session.post(annotations, explicit).await
+}
+
+/// The Project and the signed-in timekeeper a checkout stages time for.
+struct Session {
+    base: String,
+    token: String,
+    project: String,
+    email: String,
+}
+
+impl Session {
+    async fn open(dir: &Path) -> Result<Self> {
+        let manifest = manifest::read(dir).context("missing Project manifest")?;
+        let host = manifest.host.context("missing Project host")?;
+        let project = manifest.project.context("missing Project code")?;
+        let crate::remote::MatchingSession::Valid(base, token) =
+            crate::remote::matching_stored_session(&host)?
+        else {
+            anyhow::bail!("sign in to the host in navigator.yaml before staging time")
+        };
+        let email = crate::login::fetch_whoami(&base, &token)
+            .await?
+            .email
+            .context("the signed-in timekeeper needs a session email")?;
+        Ok(Self {
+            base,
+            token,
+            project,
+            email,
+        })
     }
-    let project_id = surfaces::resolve_project_id(&base, &token, &project).await?;
-    let http = crate::remote::authenticated_client_builder(&base)?
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let endpoint = format!("{base}/app/api/projects/{project_id}/billing-annotations");
-    for annotation in annotations {
-        let response = http
-            .post(&endpoint)
-            .bearer_auth(&token)
-            .json(&annotation)
-            .send()
-            .await?;
-        ensure!(
-            response.status().is_success(),
-            "staging change {} refused ({})",
-            annotation.change_id,
-            response.status()
-        );
-        let entered = response
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|body| body["entered"].as_bool())
-            .unwrap_or(false);
-        if entered {
-            println!("billing: entered time for change {}", annotation.change_id);
-        } else if !explicit || annotation.narrative.is_some() {
-            println!("billing: staged change {} for review", annotation.change_id);
+
+    /// Send each annotation to Project Billing. A repeated annotation id is recorded once.
+    async fn post(&self, annotations: Vec<Annotation<'_>>, explicit: bool) -> Result<()> {
+        if annotations.is_empty() {
+            return Ok(());
         }
+        let Self {
+            base,
+            token,
+            project,
+            ..
+        } = self;
+        let project_id = surfaces::resolve_project_id(base, token, project).await?;
+        let http = crate::remote::authenticated_client_builder(base)?
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let endpoint = format!("{base}/app/api/projects/{project_id}/billing-annotations");
+        for annotation in annotations {
+            let response = http
+                .post(&endpoint)
+                .bearer_auth(token)
+                .json(&annotation)
+                .send()
+                .await?;
+            ensure!(
+                response.status().is_success(),
+                "staging change {} refused ({})",
+                annotation.change_id,
+                response.status()
+            );
+            let entered = response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|body| body["entered"].as_bool())
+                .unwrap_or(false);
+            if entered {
+                println!("billing: entered time for change {}", annotation.change_id);
+            } else if !explicit || annotation.narrative.is_some() {
+                println!("billing: staged change {} for review", annotation.change_id);
+            }
+        }
+        Ok(())
     }
+}
+
+/// The work days a backfill reads, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub since: NaiveDate,
+    pub until: NaiveDate,
+}
+
+impl Span {
+    /// `since` is a date (YYYY-MM-DD), `today`, `yesterday`, `this-week`, `last-week` (Monday to Sunday), or a
+    /// count of days or weeks ending today (`7d`, `2w`). `until` defaults to today, or to the Sunday of `last-week`.
+    pub fn parse(since: &str, until: Option<NaiveDate>, today: NaiveDate) -> Result<Self> {
+        use chrono::{Datelike as _, Days};
+        let back = |days: u64| {
+            today
+                .checked_sub_days(Days::new(days))
+                .context("the span starts too long ago")
+        };
+        let monday = back(u64::from(today.weekday().num_days_from_monday()))?;
+        let (start, end) = match since {
+            "today" => (today, today),
+            "yesterday" => (back(1)?, back(1)?),
+            "this-week" => (monday, today),
+            "last-week" => {
+                ensure!(until.is_none(), "last-week already ends on its Sunday; drop --until");
+                let sunday = monday.pred_opt().context("the span starts too long ago")?;
+                (sunday - Days::new(6), sunday)
+            }
+            relative if relative.ends_with(['d', 'w']) => {
+                let (count, unit) = relative.split_at(relative.len() - 1);
+                let count: u64 = count
+                    .parse()
+                    .ok()
+                    .filter(|count| *count > 0)
+                    .with_context(|| format!("use a positive count such as 7d or 2w, not {relative}"))?;
+                let days = if unit == "w" { count * 7 } else { count };
+                (back(days - 1)?, today)
+            }
+            date => (
+                date.parse().with_context(|| {
+                    format!("--since takes YYYY-MM-DD, today, yesterday, this-week, last-week, 7d or 2w, not {date}")
+                })?,
+                today,
+            ),
+        };
+        let until = until.unwrap_or(end);
+        ensure!(start <= until, "the span starts after it ends");
+        Ok(Self {
+            since: start,
+            until,
+        })
+    }
+
+    /// The changes authored on these days, as a Jujutsu revset.
+    fn revset(self) -> String {
+        let after = self.until.succ_opt().unwrap_or(self.until);
+        format!(
+            r#"author_date(after:"{}") & ~author_date(after:"{after}") & ~root()"#,
+            self.since
+        )
+    }
+}
+
+/// A backfill's changes by what can be staged: only the timekeeper's own changes with a message count.
+#[derive(Default)]
+struct Selection {
+    timed: Vec<JujutsuChange>,
+    untimed: Vec<JujutsuChange>,
+    unresolved: Vec<JujutsuChange>,
+}
+
+fn select(changes: Vec<JujutsuChange>, email: &str) -> Selection {
+    let mut selection = Selection::default();
+    for change in changes {
+        if !change.author.eq_ignore_ascii_case(email) || change.description.trim().is_empty() {
+            continue;
+        }
+        let bucket = if change.conflict || change.divergent {
+            &mut selection.unresolved
+        } else if trailer_lines(&change.description).next().is_some() {
+            &mut selection.timed
+        } else {
+            &mut selection.untimed
+        };
+        bucket.push(change);
+    }
+    selection
+}
+
+/// Stage every Billing Annotation the signed-in timekeeper wrote in `span`, and list their changes without one.
+/// Re-running a span is safe: Project Billing records each annotation id once.
+pub async fn backfill(dir: &Path, span: Span) -> Result<()> {
+    let changes = changes(dir, &span.revset())?;
+    let session = Session::open(dir).await?;
+    let Selection {
+        timed,
+        untimed,
+        unresolved,
+    } = select(changes, &session.email);
+    for change in &unresolved {
+        eprintln!(
+            "billing: resolve change {} before staging its time",
+            change.change_id
+        );
+    }
+    for change in &untimed {
+        let subject = change.description.lines().next().unwrap_or_default();
+        println!(
+            "billing: no hours on change {}: {subject}",
+            change.change_id
+        );
+    }
+    if !untimed.is_empty() {
+        println!("billing: add hours with navigator jj stage-time --revision <change> --hours <h> --date <YYYY-MM-DD>");
+    }
+    let annotations = annotations(&timed, &session.email, false, &|commit| {
+        changed_files(dir, commit)
+    })?;
+    let staged = annotations.len();
+    session.post(annotations, false).await?;
+    println!(
+        "billing: {} to {}: {staged} with hours, {} without",
+        span.since,
+        span.until,
+        untimed.len()
+    );
     Ok(())
 }
 
@@ -648,5 +807,153 @@ mod tests {
         ] {
             assert!(trailer(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn a_backfill_span_reads_dates_relative_counts_and_weeks() {
+        let day = |text: &str| -> NaiveDate { text.parse().unwrap() };
+        // Wednesday, 9 December 2026.
+        let today = day("2026-12-09");
+        let span = |since: &str, until: Option<&str>| {
+            Span::parse(since, until.map(day), today)
+                .map(|span| (span.since.to_string(), span.until.to_string()))
+                .map_err(|error| error.to_string())
+        };
+        let ok = |since: &str, until: &str| Ok((since.to_owned(), until.to_owned()));
+        assert_eq!(span("2026-12-01", None), ok("2026-12-01", "2026-12-09"));
+        assert_eq!(
+            span("2026-11-01", Some("2026-11-30")),
+            ok("2026-11-01", "2026-11-30")
+        );
+        assert_eq!(span("today", None), ok("2026-12-09", "2026-12-09"));
+        assert_eq!(span("yesterday", None), ok("2026-12-08", "2026-12-08"));
+        assert_eq!(span("this-week", None), ok("2026-12-07", "2026-12-09"));
+        assert_eq!(span("last-week", None), ok("2026-11-30", "2026-12-06"));
+        assert_eq!(span("7d", None), ok("2026-12-03", "2026-12-09"));
+        assert_eq!(span("1d", None), ok("2026-12-09", "2026-12-09"));
+        assert_eq!(span("2w", None), ok("2026-11-26", "2026-12-09"));
+        assert!(span("last-week", Some("2026-12-06"))
+            .unwrap_err()
+            .contains("drop --until"));
+        assert!(span("0d", None).unwrap_err().contains("positive count"));
+        assert!(span("soon", None).unwrap_err().contains("--since takes"));
+        assert!(span("2026-12-10", None)
+            .unwrap_err()
+            .contains("starts after it ends"));
+        assert_eq!(
+            Span::parse("last-week", None, today).unwrap().revset(),
+            r#"author_date(after:"2026-11-30") & ~author_date(after:"2026-12-07") & ~root()"#
+        );
+    }
+
+    #[test]
+    fn a_backfill_selects_only_the_timekeepers_described_changes() {
+        let timed = format!("Draft the motion\n\n{ROW}");
+        let changes = vec![
+            authored("Lawyer@example.com", &timed),
+            authored("lawyer@example.com", "Research the statute\n"),
+            authored("lawyer@example.com", "  \n"),
+            authored("other@example.com", &timed),
+            JujutsuChange {
+                conflict: true,
+                ..authored("lawyer@example.com", &timed)
+            },
+            JujutsuChange {
+                divergent: true,
+                ..authored("lawyer@example.com", "Untimed and divergent")
+            },
+        ];
+        let Selection {
+            timed,
+            untimed,
+            unresolved,
+        } = select(changes, "lawyer@example.com");
+        assert_eq!(timed.len(), 1);
+        assert!(timed[0].description.starts_with("Draft the motion"));
+        assert_eq!(untimed.len(), 1);
+        assert!(untimed[0].description.starts_with("Research the statute"));
+        assert_eq!(unresolved.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_backfill_stages_the_spans_timed_changes_once_each() {
+        use wiremock::matchers::{method, path};
+        let _jj = crate::projects::test_login::jj_stand_in();
+        let id = Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let span = Span::parse("last-week", None, "2026-12-09".parse().unwrap()).unwrap();
+        let error = backfill(dir.path(), span).await.unwrap_err();
+        assert_eq!(error.to_string(), "run from a Jujutsu checkout root");
+
+        let store = dir.path().join(".jj");
+        std::fs::create_dir(&store).unwrap();
+        let record = |change: &str, author: &str, description: String| {
+            json!({
+                "commit_id": format!("commit-{change}"), "change_id": change, "description": description,
+                "author": author, "signed": true, "conflict": false, "divergent": false,
+            })
+        };
+        let second = ROW.replace("000000000001", "000000000002");
+        let log = [
+            record(
+                "one",
+                "lawyer@example.com",
+                format!("Draft the motion\n\n{ROW}"),
+            ),
+            record(
+                "two",
+                "lawyer@example.com",
+                format!("Revise the motion\n\n{second}"),
+            ),
+            record(
+                "three",
+                "lawyer@example.com",
+                "Call with the client\n".into(),
+            ),
+            record("four", "other@example.com", format!("Their work\n\n{ROW}")),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat();
+        std::fs::write(store.join("log"), log).unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!(
+                "project:\n  name: sample-matter\n  host: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        let lawyer =
+            json!({"email": "lawyer@example.com", "role": "lawyer", "exp": 4_102_444_800_i64});
+        answer(&server, "GET", "/auth/cli/whoami", 200, lawyer).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{id}/billing-annotations")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(json!({"entered": true})),
+            )
+            .expect(4)
+            .mount(&server)
+            .await;
+        // Running the same span twice sends the same annotation ids; the server keeps one of each.
+        backfill(dir.path(), span).await.unwrap();
+        backfill(dir.path(), span).await.unwrap();
+        let calls = std::fs::read_to_string(store.join("calls")).unwrap();
+        assert!(
+            calls.contains(r#"author_date(after:"2026-11-30") & ~author_date(after:"2026-12-07")"#),
+            "{calls}"
+        );
+        let posted: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| {
+                serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()["change_id"]
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(posted, [r#""one""#, r#""two""#, r#""one""#, r#""two""#]);
     }
 }

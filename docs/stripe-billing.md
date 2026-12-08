@@ -126,6 +126,13 @@ date, timekeeper, or change identity requires review. `navigator jj stage-time` 
 `navigator jj push` stages the signed-in author's outgoing Billing Annotations for review. Changes with no annotation,
 including routine filing on a flat-fee matter, create no Time Entry.
 
+To catch up a span of work, run `navigator jj stage-time --since last-week` in the Project checkout. It stages every
+Billing Annotation you authored in the span and lists your changes that have no hours, so you can add them with
+`--revision`, `--hours`, and `--date`. `--since` takes a date, `today`, `yesterday`, `this-week`, `last-week` (Monday to
+Sunday), or a count such as `7d` or `2w`; `--until` ends the span on another day. From the folder that holds your
+Project checkouts, add `--all` to stage every Jujutsu checkout there. Re-running a span is safe: each annotation's UUID
+is recorded once.
+
 On the Project's Finances tab, review the time against the engagement and check for overlap with manual or timer
 entries. Enter the client-facing description and approve the time, record it at no charge, or deny it with an internal
 reason. An active contingency term permits hourly approval only at its agreed hybrid rate. Record eligible court fees as
