@@ -5853,10 +5853,11 @@ async fn close_project_calendar(
 }
 
 /// `DELETE /app/api/projects/{id}` — delete a matter. Lawyer-tier only. A matter
-/// opened the normal way carries dependents (DRI participations, notations),
+/// opened the normal way carries dependents (notations, documents, invoices),
 /// whose foreign keys block the delete — surfaced as
 /// 409 with the database's own detail naming the referencing table, a conflict
-/// the caller resolves by detaching those first, not a server fault. The rules
+/// the caller resolves by detaching those first, not a server fault. The
+/// matter's participation rows, Lawyer DRI included, go with it. The rules
 /// live in `store::projects::delete_project`, which the `/app/projects` door
 /// calls too. Returns the removed matter.
 async fn delete_project(
