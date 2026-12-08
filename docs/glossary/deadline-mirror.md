@@ -18,9 +18,13 @@ before, plus any distinct internal lead. Google reminder settings are personal t
 
 The mirror records the Deadline ID, a hash of its source fields, and a fingerprint of the event Google returned after
 the last write. Before updating or deleting the event, Navigator checks that fingerprint and sends Google the version it
-just read. A direct edit or a concurrent change leaves the event in place and appears in the sync report for review. An
-older event without a fingerprint also needs review when its Deadline or guest list changes. The mirror reconciles
-upcoming invitations against the [Project Calendar](project-calendar.md) setting and explicit event guest choices.
+just read. The sync runs both ways: when the event changed in Google, the later change stands. A date, time, title or
+note changed in Google after the Deadline last changed is applied to the Deadline; otherwise Navigator's version is
+written over the event. An older event without a fingerprint gives up only its date, since its description cannot be
+told apart from a lawyer's notes. An event deleted in Google cancels its Deadline with a note, unless the Deadline
+changed afterward or is a trial day; see [Project Calendar Event Link](project-calendar-event-link.md). An event
+carrying someone else's meeting material is never written. The mirror reconciles upcoming invitations against the
+[Project Calendar](project-calendar.md) setting and explicit event guest choices.
 
 For a verified event, completing its Deadline marks the title as complete and clears its guests and reminders.
 Cancelling or removing the Deadline clears its event. A sync with no changes leaves the event alone.

@@ -32,6 +32,7 @@ pub mod brand_letterheads;
 pub mod brand_phone_numbers;
 pub mod brands;
 /// The Deadline mirror onto a Project's shared Google Calendar.
+pub mod calendar_links;
 pub mod calendar_watch;
 pub mod cap_table_holdings;
 /// Firm-authored Case Stage vocabulary and audited per-matter transitions.

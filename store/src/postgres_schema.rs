@@ -1610,6 +1610,7 @@ mod tests {
             ("20261207200000_project_cost_deleted.sql", include_str!("../postgres/migrations/20261207200000_project_cost_deleted.sql")),
             ("20261207210000_pinned_tab_answers.sql", include_str!("../postgres/migrations/20261207210000_pinned_tab_answers.sql")),
             ("20261207220000_release_deleted_draft_work.sql", include_str!("../postgres/migrations/20261207220000_release_deleted_draft_work.sql")),
+            ("20261208120000_project_calendar_event_links.sql", include_str!("../postgres/migrations/20261208120000_project_calendar_event_links.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

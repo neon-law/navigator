@@ -7,11 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use chrono::{FixedOffset, TimeZone as _};
-use cloud::calendar::{CalendarEvent, CalendarService, EventTiming};
+use cloud::calendar::{CalendarEvent, CalendarService, EventTiming, StoredEvent, SyncState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::calendar_links::{self, LinkedItem};
 use crate::deadline_calendar::{ItemKind, BODY_SHA_KEY, MARKER_KEY};
 use crate::tasks::{ProjectTask, TaskState};
 
@@ -129,6 +130,8 @@ pub type TaskGuests<'a> = (
 pub struct TaskTarget<'a> {
     pub calendar_id: &'a str,
     pub guests: Option<TaskGuests<'a>>,
+    /// The matter's calendar zone, for dating a deletion made in Google.
+    pub zone: chrono_tz::Tz,
 }
 
 /// The same guests as the matter's other events: anyone who asked for every event on their matters, the matter's own
@@ -157,6 +160,8 @@ fn invite(
 ///
 /// # Errors
 /// The task read or the calendar listing fails.
+// One pass in reading order: settle Google's side, then reminders, writes and removals, as the deadline mirror does.
+#[allow(clippy::too_many_lines)]
 pub async fn reconcile(
     pg: &crate::postgres::PostgresDb,
     calendar: &dyn CalendarService,
@@ -186,12 +191,31 @@ pub async fn reconcile(
         .await
         .map_err(|error| error.to_string())?;
     let mut tasks = tasks;
-    if !dry_run
-        && adopt_google_edits(pg, project_id, project_code, &tasks, &mut stored, failures).await
-    {
-        tasks = crate::tasks::list_for_project(pg, project_id)
-            .await
-            .map_err(|error| error.to_string())?;
+    // Both ways, the later edit winning, as for deadlines (Waleed, 2026-12-08).
+    if !dry_run {
+        let changed =
+            settle_google_changes(pg, project_id, project_code, &tasks, &mut stored, failures)
+                .await;
+        let deleted = !off
+            && apply_google_deletions(pg, calendar, target, project_id, &tasks, &stored, failures)
+                .await;
+        if changed || deleted {
+            tasks = crate::tasks::list_for_project(pg, project_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        for event in &stored {
+            let Some(id) = task_id(event).filter(|id| tasks.iter().any(|task| task.id == *id))
+            else {
+                continue;
+            };
+            if let Err(error) =
+                calendar_links::record(pg, project_id, calendar_id, &event.id, LinkedItem::Task(id))
+                    .await
+            {
+                failures.push(format!("task event {}: {error}", event.id));
+            }
+        }
     }
     let mut by_task: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for event in &stored {
@@ -239,9 +263,24 @@ pub async fn reconcile(
                 Some(stored) => calendar.patch_event(calendar_id, stored, &event).await,
                 None => calendar.insert_event(calendar_id, &event).await,
             };
-            if let Err(error) = result {
-                failures.push(format!("task {id}: {error}"));
-                continue;
+            match result {
+                Ok(written) => {
+                    if let Err(error) = calendar_links::record(
+                        pg,
+                        project_id,
+                        calendar_id,
+                        &written.id,
+                        LinkedItem::Task(task.id),
+                    )
+                    .await
+                    {
+                        failures.push(format!("task event {}: {error}", written.id));
+                    }
+                }
+                Err(error) => {
+                    failures.push(format!("task {id}: {error}"));
+                    continue;
+                }
             }
         }
         counts.upserted += 1;
@@ -258,69 +297,161 @@ pub async fn reconcile(
                 failures.push(format!("task event {}: {error}", event.id));
                 continue;
             }
+            // Navigator removed it; a later pass must not read its absence as a deletion in Google.
+            if let Err(error) = calendar_links::forget(pg, calendar_id, &event.id).await {
+                failures.push(format!("task event {}: {error}", event.id));
+            }
         }
         counts.deleted += 1;
     }
     Ok(counts)
 }
 
-/// Apply a date or title a lawyer changed on a task's event in Google Calendar, and let the pass take the event over
-/// (Waleed, 2026-12-05: Google edits are applied, not queued). Returns whether any applied.
-async fn adopt_google_edits(
+fn task_id(event: &StoredEvent) -> Option<Uuid> {
+    event.private_properties.get(TASK_ID_KEY)?.parse().ok()
+}
+
+/// Settle each task event that changed in Google Calendar, or that Navigator wrote before it recorded its writes:
+/// the later edit wins (Waleed, 2026-12-08). When Google's is later, its date, title and description (the task's
+/// body) are applied to the task; an event from before Navigator recorded its writes gives up only its date. Either
+/// way the pass then writes Navigator's rendering over the event. Returns whether any task changed.
+async fn settle_google_changes(
     pg: &crate::postgres::PostgresDb,
     project_id: Uuid,
     project_code: &str,
     tasks: &[ProjectTask],
-    stored: &mut [cloud::calendar::StoredEvent],
+    stored: &mut [StoredEvent],
     failures: &mut Vec<String>,
 ) -> bool {
     use cloud::calendar::EventStart;
     let mut applied = false;
     for event in stored.iter_mut() {
-        let Some(edit) = event.google_edit().cloned() else {
+        let state = event.sync_state();
+        if state == SyncState::Untouched {
             continue;
-        };
-        let Some(task) = event
-            .private_properties
-            .get(TASK_ID_KEY)
-            .and_then(|id| tasks.iter().find(|task| task.id.to_string() == *id))
+        }
+        let Some(task) = task_id(event).and_then(|id| tasks.iter().find(|task| task.id == id))
         else {
             continue;
         };
         if task.state == TaskState::Done {
             continue;
         }
-        let day = match edit.start {
-            EventStart::Date(day) => day,
-            EventStart::Time(at) => at.date_naive(),
+        let Some(current) = event.in_google().cloned() else {
+            continue;
         };
-        let rendered = format!("{project_code}: TASK – {}", task.title.trim());
-        let title = (edit.summary.trim() != rendered).then(|| {
-            let summary = edit.summary.trim();
-            let summary = summary
-                .strip_prefix(&format!("{project_code}: TASK – "))
-                .or_else(|| summary.strip_prefix(&format!("{project_code}:")))
-                .unwrap_or(summary);
-            summary.trim().to_string()
-        });
-        let patch = crate::tasks::TaskUpdate {
-            title: title.filter(|t| !t.is_empty() && *t != task.title),
-            body: None,
-            due_on: (task.due_on != Some(day)).then_some(day),
-        };
-        if patch.title.is_some() || patch.due_on.is_some() {
-            if let Err(error) =
-                crate::tasks::update_from_google(pg, project_id, task.id, &patch).await
-            {
-                failures.push(format!(
-                    "task {}: change from Google Calendar: {error}",
-                    task.id
-                ));
-                continue;
+        if calendar_links::google_is_newer(event.updated(), Some(task.updated_at)) {
+            let day = match current.start {
+                EventStart::Date(day) => day,
+                EventStart::Time(at) => at.date_naive(),
+            };
+            let full = state == SyncState::ChangedInGoogle;
+            let rendered = format!("{project_code}: TASK – {}", task.title.trim());
+            let title = (full && current.summary.trim() != rendered).then(|| {
+                let summary = current.summary.trim();
+                let summary = summary
+                    .strip_prefix(&format!("{project_code}: TASK – "))
+                    .or_else(|| summary.strip_prefix(&format!("{project_code}:")))
+                    .unwrap_or(summary);
+                summary.trim().to_string()
+            });
+            let body = full
+                .then(|| {
+                    let google = event
+                        .google_description()
+                        .map(calendar_links::plain_text)
+                        .unwrap_or_default();
+                    google.trim().to_string()
+                })
+                .filter(|body| {
+                    Some(body.as_str()) != task.body.as_deref().map(str::trim).or(Some(""))
+                });
+            let patch = crate::tasks::TaskUpdate {
+                title: title.filter(|t| !t.is_empty() && *t != task.title),
+                body,
+                due_on: (task.due_on != Some(day)).then_some(day),
+            };
+            if patch.title.is_some() || patch.body.is_some() || patch.due_on.is_some() {
+                if let Err(error) =
+                    crate::tasks::update_from_google(pg, project_id, task.id, &patch).await
+                {
+                    failures.push(format!(
+                        "task {}: change from Google Calendar: {error}",
+                        task.id
+                    ));
+                    continue;
+                }
+                applied = true;
             }
         }
-        *event = event.taken_over();
-        applied = true;
+        *event = event.claimed();
+    }
+    applied
+}
+
+/// Check off each open task whose event a lawyer deleted in Google Calendar, with a note saying so (Waleed,
+/// 2026-12-08: a task has no cancelled state). A task changed in Navigator after the deletion is newer and keeps its
+/// place: the pass writes a new event. Returns whether any changed.
+async fn apply_google_deletions(
+    pg: &crate::postgres::PostgresDb,
+    calendar: &dyn CalendarService,
+    target: TaskTarget<'_>,
+    project_id: Uuid,
+    tasks: &[ProjectTask],
+    stored: &[StoredEvent],
+    failures: &mut Vec<String>,
+) -> bool {
+    let calendar_id = target.calendar_id;
+    let links = match calendar_links::for_calendar(pg, calendar_id, false).await {
+        Ok(links) => links,
+        Err(error) => {
+            failures.push(format!("task calendar links: {error}"));
+            return false;
+        }
+    };
+    let mut applied = false;
+    for link in links {
+        if stored.iter().any(|event| event.id == link.event_id) {
+            continue;
+        }
+        let LinkedItem::Task(id) = link.item else {
+            continue;
+        };
+        if let Some(task) = tasks
+            .iter()
+            .find(|task| task.id == id && task.state != TaskState::Done)
+        {
+            let deleted_at = match calendar.event(calendar_id, &link.event_id).await {
+                Err(error) => {
+                    failures.push(format!("task event {}: {error}", link.event_id));
+                    continue;
+                }
+                Ok(Some(event)) if !event.is_cancelled() => None,
+                Ok(event) => Some(
+                    event
+                        .and_then(|event| event.updated())
+                        .unwrap_or_else(chrono::Utc::now),
+                ),
+            };
+            if let Some(at) = deleted_at
+                .filter(|at| calendar_links::google_is_newer(Some(*at), Some(task.updated_at)))
+            {
+                let note = calendar_links::deleted_note(at, target.zone);
+                if let Err(error) =
+                    crate::tasks::complete_from_google(pg, project_id, task.id, &note).await
+                {
+                    failures.push(format!(
+                        "task {}: deletion in Google Calendar: {error}",
+                        task.id
+                    ));
+                    continue;
+                }
+                applied = true;
+            }
+        }
+        if let Err(error) = calendar_links::forget(pg, calendar_id, &link.event_id).await {
+            failures.push(format!("task event {}: {error}", link.event_id));
+        }
     }
     applied
 }
@@ -403,7 +534,7 @@ mod tests {
             let calendar_id = calendar.create_calendar("calendar-test", "America/Los_Angeles").await.unwrap().id;
             let mut failures = Vec::new();
             let pass = async |failures: &mut Vec<String>| {
-                reconcile(&pg, &calendar, TaskTarget { calendar_id: &calendar_id, guests: None }, project_id, "calendar-test", false, failures)
+                reconcile(&pg, &calendar, TaskTarget { calendar_id: &calendar_id, guests: None, zone: chrono_tz::America::Los_Angeles }, project_id, "calendar-test", false, failures)
                     .await
                     .unwrap()
             };
@@ -430,6 +561,92 @@ mod tests {
             assert!(event.can_write() && event.google_edit().is_none());
             let again = pass(&mut failures).await;
             assert_eq!((again.upserted, failures.len()), (0, 0));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn notes_and_deletion_in_google_reach_the_task_and_navigators_own_removal_does_not() {
+        use cloud::calendar::{CalendarService, FakeCalendar};
+        crate::test_support::with_postgres(async {
+            let (project_id, _) = crate::test_support::seed_calendar_project().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let lawyer = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Lawyer',$2,'lawyer')")
+                .bind(lawyer)
+                .bind(format!("{lawyer}@example.com"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
+                .bind(lawyer)
+                .bind(project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let due = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+            let new_task = |title: &str| crate::tasks::NewProjectTask {
+                title: title.into(),
+                body: Some("Two pages.".into()),
+                assignee_id: None,
+                due_on: Some(due),
+            };
+            let deleted = crate::tasks::create(&pg, project_id, lawyer, &new_task("Draft the reply outline"))
+                .await
+                .unwrap();
+            let finished = crate::tasks::create(&pg, project_id, lawyer, &new_task("Pull the docket"))
+                .await
+                .unwrap();
+            let calendar = FakeCalendar::default();
+            let calendar_id = calendar.create_calendar("calendar-test", "America/Los_Angeles").await.unwrap().id;
+            let mut failures = Vec::new();
+            let pass = async |failures: &mut Vec<String>| {
+                reconcile(
+                    &pg,
+                    &calendar,
+                    TaskTarget { calendar_id: &calendar_id, guests: None, zone: chrono_tz::America::Los_Angeles },
+                    project_id,
+                    "calendar-test",
+                    false,
+                    failures,
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(pass(&mut failures).await.upserted, 2);
+            let event_of = |id: Uuid| {
+                calendar
+                    .events(&calendar_id)
+                    .into_iter()
+                    .find(|event| event.private_properties[TASK_ID_KEY] == id.to_string())
+                    .unwrap()
+            };
+            // Notes edited in Google become the task's body.
+            calendar.set_event_description(&calendar_id, &event_of(deleted.id).id, "Two pages.<br>Cite the order.");
+            pass(&mut failures).await;
+            assert!(failures.is_empty(), "{failures:?}");
+            let saved = crate::tasks::find_by_id(&pg, deleted.id).await.unwrap();
+            assert_eq!(saved.body.as_deref(), Some("Two pages.\nCite the order."));
+            assert!(event_of(deleted.id).can_write());
+            // Checked off in Navigator: Navigator removes the event itself, and nothing reads that as a deletion.
+            let actor = lawyer;
+            crate::tasks::transition(&pg, finished.id, actor, TaskState::InProgress).await.unwrap();
+            crate::tasks::transition(&pg, finished.id, actor, TaskState::Done).await.unwrap();
+            assert_eq!(pass(&mut failures).await.deleted, 1);
+            // Deleted in Google: the task is checked off with a note.
+            calendar.remove_event(&calendar_id, &event_of(deleted.id).id);
+            let counts = pass(&mut failures).await;
+            assert!(failures.is_empty(), "{failures:?}");
+            assert_eq!(counts.upserted, 0, "the event is not recreated");
+            let saved = crate::tasks::find_by_id(&pg, deleted.id).await.unwrap();
+            assert_eq!(saved.state, TaskState::Done);
+            assert!(saved.body.as_deref().is_some_and(|body| body.starts_with("Two pages.\nCite the order.\n\nDeleted in Google Calendar on ")), "{:?}", saved.body);
+            let history = crate::tasks::list_events(&pg, deleted.id).await.unwrap();
+            assert_eq!(history.last().unwrap().source.as_deref(), Some("google"));
+            let finished = crate::tasks::find_by_id(&pg, finished.id).await.unwrap();
+            assert_eq!(finished.body.as_deref(), Some("Two pages."));
+            let again = pass(&mut failures).await;
+            assert_eq!((again.upserted, again.deleted, failures.len()), (0, 0, 0));
         })
         .await;
     }
