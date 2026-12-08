@@ -7772,9 +7772,10 @@ records:
                 .await
                 .expect("reseed");
             for person_id in outsiders {
-                let memberships = crate::firms::memberships_for_person(&application_store, person_id)
-                    .await
-                    .unwrap();
+                let memberships =
+                    crate::firms::memberships_for_person(&application_store, person_id)
+                        .await
+                        .unwrap();
                 assert!(memberships.is_empty(), "{memberships:?}");
             }
         })
