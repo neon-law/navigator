@@ -197,8 +197,8 @@ reconcile that never converges is a reconcile whose drift report means nothing.
 
 #### One required check, named `ci` everywhere
 
-Every administered repository reports the required check as `ci`. Navigator runs the checks as steps in that job. Other
-repositories may aggregate several jobs into the same required check.
+Every administered repository reports the required check as `ci`. Navigator's `ci` job aggregates the Rust suite and the
+browser gate, which run in parallel. Other repositories may aggregate several jobs into the same required check.
 
 The indirection exists because the alternative fails silently. A required status check is matched by string, so renaming
 the job renames its check run while the ruleset goes on waiting for the old spelling. Nothing turns red; pull requests
@@ -949,7 +949,7 @@ job in `deploy.yml` can mutate a cluster. `cli/tests/deploy_workflow.rs` asserts
 the two publish jobs exchange a credential.
 
 Every roll target is a directory in this repository's `deployments/` tree: `<deployment>` and `<deployment>`, each a
-`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `ci` job runs Run
+`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `rust` job runs
 `scripts/validate-sops-inventory.sh` and `hudson ops deployments` against the external tree before each pull request;
 both read key names only.
 

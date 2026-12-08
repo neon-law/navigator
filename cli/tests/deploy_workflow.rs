@@ -1807,24 +1807,47 @@ fn the_release_browser_gate_reports_every_failure_in_one_run() {
 }
 
 #[test]
-fn pull_request_ci_requires_the_scoped_browser_gate_and_retains_its_report() {
+fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
         .expect("ci.yml parses as YAML");
     let jobs = &workflow["jobs"];
-    assert_eq!(jobs["ci"]["needs"].as_str(), Some("browser-gate"));
+    // The required `ci` check waits on both jobs, and neither waits on the
+    // other, so the Rust suite runs alongside the browser gate.
+    let needs: Vec<&str> = jobs["ci"]["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect();
+    assert_eq!(needs, ["browser-gate", "rust"]);
+    assert!(jobs["rust"]["needs"].is_null());
+    assert!(jobs["browser-gate"]["needs"].is_null());
+    assert_eq!(jobs["ci"]["if"].as_str(), Some("${{ !cancelled() }}"));
     let required_step = &jobs["ci"]["steps"][0];
     assert_eq!(
         required_step["env"]["BROWSER_GATE_RESULT"].as_str(),
         Some("${{ needs.browser-gate.result }}")
     );
+    assert_eq!(
+        required_step["env"]["RUST_RESULT"].as_str(),
+        Some("${{ needs.rust.result }}")
+    );
     let required_script = required_step["run"].as_str().unwrap();
-    for result in ["success", "failure", "cancelled", "skipped"] {
-        let output = Command::new("bash")
-            .args(["-c", required_script])
-            .env("BROWSER_GATE_RESULT", result)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.success(), result == "success", "{result}");
+    let results = ["success", "failure", "cancelled", "skipped"];
+    for gate in results {
+        for rust in results {
+            let output = Command::new("bash")
+                .args(["-c", required_script])
+                .env("BROWSER_GATE_RESULT", gate)
+                .env("RUST_RESULT", rust)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                gate == "success" && rust == "success",
+                "browser-gate={gate} rust={rust}"
+            );
+        }
     }
 
     let gate = &jobs["browser-gate"];
