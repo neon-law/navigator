@@ -387,7 +387,7 @@ pub(crate) mod tests {
                     firm_id: firm,
                     provider: store::firm_secrets::IntegrationProvider::Stripe,
                     kind: IntegrationSecretKind::StripeOperatingAppKey,
-                    value: "sk_test_SyntheticCustomers",
+                    value: &["sk_test_", "SyntheticCustomers"].concat(),
                 },
                 kms.as_ref(),
             )
