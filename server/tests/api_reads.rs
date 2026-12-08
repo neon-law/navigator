@@ -1050,6 +1050,23 @@ async fn check_two_brand_portal() {
     .await
     .unwrap();
     seed_confirmed_plan_project(&fx, &sibling).await;
+    // A firm-only resource on the matter, which the client's preview must omit.
+    let sibling_firm = sibling.firm_id.unwrap();
+    let firm_admin = store::firms::memberships_for_firm(&fx.application_store, sibling_firm)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|membership| membership.is_dri)
+        .unwrap()
+        .person_id;
+    connect_collaboration_providers(&fx.application_store, sibling_firm, firm_admin).await;
+    store::projects::set_internal_slack_channel_url(
+        &fx.application_store,
+        sibling.id,
+        "https://example.slack.com/archives/C0FIRMONLY",
+    )
+    .await
+    .unwrap();
 
     let request = |host: &str, path: &str, session: &portal::SessionData| {
         let cookie = format!(
@@ -1112,6 +1129,9 @@ async fn check_two_brand_portal() {
     assert!(!detail.contains("brand-delete-your-data-tokens.css"));
     assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
     assert!(!detail.contains("internal-review.pdf") && !detail.contains("forge.example"));
+    // The preview reads resources through the client's lens, not the lawyer's.
+    assert!(source.contains("C0FIRMONLY"), "{source}");
+    assert!(!detail.contains("C0FIRMONLY"), "{detail}");
     // Only a firm-side participant may ask: a clerk keeps the clerk page and a
     // stranger still finds no matter.
     let clerk_page = request(invited_host, &preview_path, &clerk).await.unwrap();
