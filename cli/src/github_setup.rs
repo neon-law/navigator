@@ -3905,14 +3905,12 @@ mod tests {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(workflow).expect("ci.yml parses as YAML");
-        let steps = parsed["jobs"][REQUIRED_CHECK]["steps"]
-            .as_sequence()
-            .unwrap();
+        let steps = parsed["jobs"]["rust"]["steps"].as_sequence().unwrap();
         let scope = steps
             .iter()
             .find(|step| step["id"] == "scope")
             .and_then(|step| step["run"].as_str())
-            .expect("the required CI job classifies the Rust scope");
+            .expect("the Rust job classifies the Rust scope");
         let probe = format!(
             r#"git() {{ printf '%s\n' "$CHANGED_FILE"; }}
 {scope}"#

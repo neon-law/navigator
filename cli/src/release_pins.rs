@@ -783,20 +783,28 @@ mod tests {
         );
     }
 
-    /// The required CI job runs on every non-canceled pull request. The pin
-    /// command runs after the browser prerequisite passes and stays independent
-    /// of the Rust scope, including when a PR edits only a composite action.
+    /// The required `ci` job runs on every non-canceled pull request and
+    /// requires the `rust` job, which has no job-level condition. The pin
+    /// command runs there independent of the Rust scope, including when a PR
+    /// edits only a composite action.
     #[test]
     fn the_always_run_ci_gate_runs_the_same_command() {
         let workflow: serde_yaml::Value =
             serde_yaml::from_str(&read(".github/workflows/ci.yml")).expect("ci.yml parses as YAML");
-        let gate = &workflow["jobs"]["ci"];
-
+        let required = &workflow["jobs"]["ci"];
         assert_eq!(
-            gate["if"].as_str(),
+            required["if"].as_str(),
             Some("${{ !cancelled() }}"),
             "the required CI job must run on every non-canceled pull request"
         );
+        assert!(
+            required["needs"]
+                .as_sequence()
+                .is_some_and(|needs| needs.iter().any(|job| job.as_str() == Some("rust"))),
+            "the required CI job must carry the rust job's result"
+        );
+        let gate = &workflow["jobs"]["rust"];
+        assert!(gate.get("if").is_none(), "the rust job must always run");
 
         let runs_it = gate["steps"]
             .as_sequence()
