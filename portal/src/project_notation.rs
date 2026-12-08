@@ -223,19 +223,28 @@ async fn scoped_project(
     Ok(project)
 }
 
-async fn unfinished_run(
+pub(crate) async fn unfinished_run(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
     template: &store::templates::Template,
     email: &str,
 ) -> Result<Option<Uuid>, CreateProjectNotationError> {
-    // A matter has at most one live onboarding notation, finished or not;
-    // only a superseded one frees it for another (LAW-559).
+    // Once a live onboarding notation has an envelope, it holds the matter
+    // until superseded (LAW-559); an unsent one yields to a revised Draft.
     if template.kind.as_deref() == Some("onboarding") {
-        return store::notations::live_onboarding(application_store, project_id)
+        let db = |error: String| CreateProjectNotationError::Db(error);
+        if let Some(live) = store::notations::live_onboarding(application_store, project_id)
             .await
-            .map(|live| live.map(|notation| notation.id))
-            .map_err(|error| CreateProjectNotationError::Db(error.to_string()));
+            .map_err(|error| db(error.to_string()))?
+        {
+            if store::signatures::latest_for_notation(application_store, live.id)
+                .await
+                .map_err(|error| db(error.to_string()))?
+                .is_some()
+            {
+                return Ok(Some(live.id));
+            }
+        }
     }
     let person = if store::projects::template_opens_a_matter(template.kind.as_deref()) {
         None

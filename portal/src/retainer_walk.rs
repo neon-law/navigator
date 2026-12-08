@@ -5413,6 +5413,57 @@ workflow:
         .await;
     }
 
+    /// LAW-559: a revised onboarding Draft opens a new notation while the
+    /// live one is unsent; once an envelope goes out, that notation holds the
+    /// matter until a void supersedes it.
+    #[tokio::test]
+    async fn a_sent_onboarding_holds_the_matter_until_superseded() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, _lawyer) = onboarding_matter(&state, &db).await;
+            let held = || async {
+                let template = store::templates::resolve(&db, Some(project), "onboarding")
+                    .await
+                    .unwrap()
+                    .expect("onboarding template");
+                crate::project_notation::unfinished_run(
+                    &db,
+                    project,
+                    &template,
+                    "client@example.com",
+                )
+                .await
+                .unwrap()
+            };
+            let first = open_notation(&state, &db, "onboarding", client, project).await;
+            assert_eq!(held().await, Some(first));
+            publish_firm_only_onboarding(&state, &db, project).await;
+            assert_eq!(
+                held().await,
+                None,
+                "a revised Draft opens beside an unsent one"
+            );
+
+            let revised = open_notation(&state, &db, "onboarding", client, project).await;
+            let envelope = Uuid::now_v7().to_string();
+            let docusign = store::signatures::SignatureProvider::DocuSign;
+            store::signatures::record_request(&db, revised, docusign, &envelope)
+                .await
+                .unwrap();
+            publish_firm_only_onboarding(&state, &db, project).await;
+            assert_eq!(
+                held().await,
+                Some(revised),
+                "a sent notation holds the matter"
+            );
+            store::signatures::stamp_voided(&db, docusign, &envelope)
+                .await
+                .unwrap();
+            assert_eq!(held().await, None, "a void frees the matter");
+        })
+        .await;
+    }
+
     /// LAW-465: the bundled catalog onboarding letter reaches lawyer review
     /// when its last, lawyer-audience answer is filed through the walker.
     #[tokio::test]

@@ -513,7 +513,7 @@ pub async fn unfinished_run(
     Ok(sqlx::query_scalar(
         "SELECT n.id FROM notation n
          WHERE n.project_id=$1 AND n.template_id=$2 AND n.state NOT IN ('END', $4)
-           AND ($3::uuid IS NULL OR n.person_id=$3)
+           AND n.superseded_at IS NULL AND ($3::uuid IS NULL OR n.person_id=$3)
          ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
     )
     .bind(project)
