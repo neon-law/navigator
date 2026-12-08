@@ -96,6 +96,7 @@ async fn former_firm_sites_and_redirects_are_not_published() {
                 "/contact",
                 "/auth/signup",
                 "/app",
+                "/app/",
                 "/sitemap.xml",
                 "/llms.txt",
             ] {
