@@ -90,6 +90,8 @@ pub struct ChromeMembership {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct PublicChrome {
     pub brand_name: String,
+    #[serde(default)]
+    pub sticky_header: bool,
     pub home_href: String,
     pub logo_href: String,
     /// The absolute URL of the brand's raster mark, for `og:image` — scrapers
@@ -215,6 +217,7 @@ pub fn PublicHeader(
             destinations: links(&chrome.destinations),
             utility: links(&chrome.utility),
             menu_id,
+            sticky: chrome.sticky_header,
             phone: chrome.firm_phone.clone(),
             star_repo: chrome.star_repo.then_some(chrome.github_stars),
         }
@@ -400,6 +403,10 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
 
     PublicChrome {
         brand_name: brand.site_name.to_string(),
+        sticky_header: matches!(
+            views::brand::brand_key(),
+            views::brand::BrandKey::Daybridge | views::brand::BrandKey::Vesta
+        ),
         home_href: brand.home_href.to_string(),
         logo_href: brand.logo_href.to_string(),
         social_image: social_image_url(brand),

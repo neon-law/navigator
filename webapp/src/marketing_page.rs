@@ -401,6 +401,9 @@ pub struct PageContent {
     /// The first-party line mark above the title. Practice and product pages
     /// use the same SVGs as the four-card slide; audience pages omit it.
     pub hero_mark: Option<PracticeMark>,
+    /// Optional decorative artwork beside the hero statement.
+    #[serde(default)]
+    pub hero_artwork: Option<String>,
     /// The line under the title.
     pub tagline: String,
     /// The `<h1>` as lines of words: the outer `Vec` is the line breaks the
@@ -792,6 +795,9 @@ pub fn MarketingPage(
                             }
                         }
                     }
+                    if let Some(artwork) = &content.hero_artwork {
+                        img { class: "fm-hero__artwork", src: "{artwork}", alt: "" }
+                    }
                 }
                 Bands {
                     items: content.bands.clone(),
@@ -1013,62 +1019,79 @@ pub(crate) fn Bands(
                         }
                     }
                 },
-                Band::Steps { anchor, overline, heading, description, items } => rsx! {
-                    section { class: "fm-band fm-band--steps", id: "{anchor}",
-                        div { class: "fm-band__inner",
-                            BandHeading {
-                                overline: overline.clone(),
-                                heading: heading.clone(),
-                                description: description.clone(),
-                            }
-                            if items.iter().any(|step| !step.after.is_empty()) {
-                                StageGraph {
-                                    id_prefix: anchor.clone(),
-                                    nodes: items
-                                        .iter()
-                                        .filter_map(|step| {
-                                            step.id.as_ref().map(|id| StageNode {
-                                                id: id.clone(),
-                                                title: step.title.clone(),
-                                                price: step.price.clone(),
-                                                cadence: step.cadence.clone(),
-                                                after: step.after.clone(),
-                                            })
-                                        })
-                                        .collect::<Vec<_>>(),
+                Band::Steps { anchor, overline, heading, description, items } => {
+                    let has_graph = items.iter().any(|step| !step.after.is_empty());
+                    rsx! {
+                        section { class: "fm-band fm-band--steps", id: "{anchor}",
+                            div { class: "fm-band__inner",
+                                BandHeading {
+                                    overline: overline.clone(),
+                                    heading: heading.clone(),
+                                    description: description.clone(),
                                 }
-                            }
-                            ol {
-                                class: if items.iter().any(|step| step.price.is_some()) {
-                                    "fm-steps fm-steps--path"
-                                } else {
-                                    "fm-steps"
-                                },
-                                for step in items.iter() {
-                                    li { class: "fm-step",
-                                        h3 { class: "fm-step__title", "{step.title}" }
-                                        if let Some(price) = step.price.as_ref() {
-                                            p { class: "fm-step__price",
-                                                span { class: "fm-step__amount", "{price}" }
-                                                if let Some(cadence) = step.cadence.as_ref() {
-                                                    " "
-                                                    span { class: "fm-step__cadence", "{cadence}" }
+                                if has_graph {
+                                    StageGraph {
+                                        id_prefix: anchor.clone(),
+                                        nodes: items
+                                            .iter()
+                                            .filter_map(|step| {
+                                                step.id.as_ref().map(|id| StageNode {
+                                                    id: id.clone(),
+                                                    title: step.title.clone(),
+                                                    price: step.price.clone(),
+                                                    cadence: step.cadence.clone(),
+                                                    after: step.after.clone(),
+                                                })
+                                            })
+                                            .collect::<Vec<_>>(),
+                                    }
+                                }
+                                ol {
+                                    class: if items.iter().any(|step| step.price.is_some()) {
+                                        "fm-steps fm-steps--path"
+                                    } else {
+                                        "fm-steps"
+                                    },
+                                    for step in items.iter() {
+                                        li {
+                                            class: "fm-step",
+                                            id: step.id.as_ref().filter(|_| has_graph).map(|id| format!("{anchor}-{id}")),
+                                            tabindex: (has_graph && step.id.is_some()).then_some("-1"),
+                                            h3 { class: "fm-step__title", "{step.title}" }
+                                            if let Some(price) = step.price.as_ref() {
+                                                p { class: "fm-step__price",
+                                                    span { class: "fm-step__amount", "{price}" }
+                                                    if let Some(cadence) = step.cadence.as_ref() {
+                                                        " "
+                                                        span { class: "fm-step__cadence", "{cadence}" }
+                                                    }
                                                 }
                                             }
-                                        }
-                                        div { class: "fm-step__body",
-                                            for paragraph in step.body.iter() {
-                                                Prose { runs: paragraph.clone() }
+                                            div { class: "fm-step__body",
+                                                for paragraph in step.body.iter() {
+                                                    Prose { runs: paragraph.clone() }
+                                                }
                                             }
-                                        }
-                                        if let Some(image) = step.image.as_ref() {
-                                            figure { class: "fm-step__figure",
-                                                img {
-                                                    src: "{image.src}",
-                                                    alt: "{image.alt}",
-                                                    loading: "lazy",
-                                                    width: "1440",
-                                                    height: "920",
+                                            if let Some(id) = step.id.as_ref().filter(|_| has_graph) {
+                                                for next in items.iter().filter(|next| next.after.contains(id)) {
+                                                    if let Some(next_id) = &next.id {
+                                                        a {
+                                                            class: "fm-step__next",
+                                                            href: "#{anchor}-{next_id}",
+                                                            "Next: {next.title}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if let Some(image) = step.image.as_ref() {
+                                                figure { class: "fm-step__figure",
+                                                    img {
+                                                        src: "{image.src}",
+                                                        alt: "{image.alt}",
+                                                        loading: "lazy",
+                                                        width: "1440",
+                                                        height: "920",
+                                                    }
                                                 }
                                             }
                                         }
@@ -2371,6 +2394,15 @@ mod tests {
         assert!(out.contains("flat fee"), "{out}");
         assert!(out.contains(r#"class="stage-graph""#), "graph: {out}");
         assert!(out.contains("url(#prices-arrow)"), "edge: {out}");
+        assert!(
+            out.contains(r##"href="#prices-agree""##),
+            "graph link: {out}"
+        );
+        assert!(out.contains(r#"id="prices-agree""#), "stage target: {out}");
+        assert!(
+            out.contains(r##"href="#prices-judgment""##),
+            "next stage: {out}"
+        );
     }
 
     #[test]
@@ -2404,6 +2436,7 @@ mod tests {
                 og_description: None,
                 title: "Navigator".to_string(),
                 hero_mark: None,
+                hero_artwork: None,
                 tagline: "Tagline".to_string(),
                 bands: vec![],
                 skin: PageSkin::Marketing,
@@ -2452,6 +2485,7 @@ mod tests {
                 og_description: None,
                 title: "Sample Practice".to_string(),
                 hero_mark: Some(PracticeMark::Technology),
+                hero_artwork: None,
                 tagline: "We run the technology function for law firms.".to_string(),
                 bands: vec![],
                 skin,
@@ -2533,6 +2567,7 @@ mod tests {
                 og_description: None,
                 title: "Fractional General Counsel".to_string(),
                 hero_mark: None,
+                hero_artwork: None,
                 tagline: "Work that arrives scoped.".to_string(),
                 bands: vec![Band::Cta {
                     heading: "Tell us about the company.".to_string(),

@@ -3,8 +3,8 @@
 //! A matter does not run down one line. An agreed divorce can turn contested,
 //! a contested case can settle at mediation or go to trial, and every path ends
 //! at a judgment. Each node names a stage and its price; each edge says which
-//! stage can follow which. The graph is decoration over the ordered list that
-//! carries the same stages in full, so it is hidden from assistive technology.
+//! stage can follow which. Stage links open the corresponding pricing details
+//! in the list below.
 //!
 //! Layout is computed here, server-side, so the SVG needs no script: a node's
 //! row is the length of the longest path that reaches it, and a row's nodes keep
@@ -109,13 +109,25 @@ fn edge_path(from: (f64, f64), to: (f64, f64), skip: Option<(bool, usize)>, widt
     let start = if left { fx } else { fx + NODE_W };
     let end = if left { tx } else { tx + NODE_W };
     let (sy, ey) = (fy + NODE_H / 2.0, ty + NODE_H / 2.0);
+    if runs_left(tx, width, left) != left {
+        // Approach an opposite-side stage through the gap above its row.
+        // A direct horizontal run would pass behind the stage beside it.
+        let above_row = ty - GAP_Y / 4.0;
+        let beside_stage = end + if left { -GAP_X / 2.0 } else { GAP_X / 2.0 };
+        return format!("M{start},{sy} H{side} V{above_row} H{beside_stage} V{ey} H{end}");
+    }
     format!("M{start},{sy} H{side} V{ey} H{end}")
 }
 
 /// Every edge's SVG path. An edge that skips a row runs down a side margin;
 /// on each side the shorter skips take the inner lanes, so a longer one runs
 /// outside them and no two cross.
-fn edges(nodes: &[StageNode], rank: &[usize], positions: &[(f64, f64)], width: f64) -> Vec<String> {
+fn outgoing_edges(
+    nodes: &[StageNode],
+    rank: &[usize],
+    positions: &[(f64, f64)],
+    width: f64,
+) -> Vec<Vec<String>> {
     let (mut lefts, mut rights) = (0usize, 0usize);
     let mut links = Vec::new();
     for (child, node) in nodes.iter().enumerate() {
@@ -133,22 +145,20 @@ fn edges(nodes: &[StageNode], rank: &[usize], positions: &[(f64, f64)], width: f
         }
     }
     let span = |(parent, child): (usize, usize)| rank[child] - rank[parent];
-    links
-        .iter()
-        .enumerate()
-        .map(|(i, &(parent, child, side))| {
-            let skip = side.map(|left| {
-                let mine = (span((parent, child)), i);
-                let lane = links
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, (p, c, s))| *s == Some(left) && (span((*p, *c)), *j) < mine)
-                    .count();
-                (left, lane)
-            });
-            edge_path(positions[parent], positions[child], skip, width)
-        })
-        .collect()
+    let mut paths = vec![Vec::new(); nodes.len()];
+    for (i, &(parent, child, side)) in links.iter().enumerate() {
+        let skip = side.map(|left| {
+            let mine = (span((parent, child)), i);
+            let lane = links
+                .iter()
+                .enumerate()
+                .filter(|(j, (p, c, s))| *s == Some(left) && (span((*p, *c)), *j) < mine)
+                .count();
+            (left, lane)
+        });
+        paths[parent].push(edge_path(positions[parent], positions[child], skip, width));
+    }
+    paths
 }
 
 /// The stage graph. `id_prefix` keeps the arrowhead marker's id unique when a
@@ -157,9 +167,9 @@ fn edges(nodes: &[StageNode], rank: &[usize], positions: &[(f64, f64)], width: f
 pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
     let (width, height, positions, rank) = layout(&nodes);
     let marker = format!("{id_prefix}-arrow");
-    let edges = edges(&nodes, &rank, &positions, width);
+    let outgoing = outgoing_edges(&nodes, &rank, &positions, width);
     rsx! {
-        div { class: "stage-graph", "aria-hidden": "true",
+        div { class: "stage-graph",
             svg {
                 xmlns: "http://www.w3.org/2000/svg",
                 "viewBox": "0 0 {width} {height}",
@@ -178,29 +188,31 @@ pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
                         path { d: "M0,0 L10,5 L0,10 z", class: "stage-graph__arrow" }
                     }
                 }
-                for d in edges.iter() {
-                    path { d: "{d}", class: "stage-graph__edge", "marker-end": "url(#{marker})" }
-                }
-                for (node, (x, y)) in nodes.iter().zip(positions.iter()) {
-                    g {
-                        rect {
-                            x: "{x}",
-                            y: "{y}",
-                            width: "{NODE_W}",
-                            height: "{NODE_H}",
-                            rx: "12",
-                            class: "stage-graph__node",
+                for ((node, (x, y)), paths) in nodes.iter().zip(&positions).zip(&outgoing) {
+                    g { class: "stage-graph__stage",
+                        for d in paths {
+                            path { d: "{d}", class: "stage-graph__edge", "marker-end": "url(#{marker})", "aria-hidden": "true" }
                         }
-                        if let Some(price) = node.price.as_ref() {
-                            text { x: "{x + 14.0}", y: "{y + 26.0}", class: "stage-graph__title", "{node.title}" }
-                            text { x: "{x + 14.0}", y: "{y + 50.0}", class: "stage-graph__price",
-                                "{price}"
-                                if let Some(cadence) = node.cadence.as_ref() {
-                                    tspan { class: "stage-graph__cadence", " {cadence}" }
-                                }
+                        a { class: "stage-graph__link", href: "#{id_prefix}-{node.id}",
+                            rect {
+                                x: "{x}",
+                                y: "{y}",
+                                width: "{NODE_W}",
+                                height: "{NODE_H}",
+                                rx: "12",
+                                class: "stage-graph__node",
                             }
-                        } else {
-                            text { x: "{x + 14.0}", y: "{y + 38.0}", class: "stage-graph__title", "{node.title}" }
+                            if let Some(price) = node.price.as_ref() {
+                                text { x: "{x + 14.0}", y: "{y + 26.0}", class: "stage-graph__title", "{node.title}" }
+                                text { x: "{x + 14.0}", y: "{y + 50.0}", class: "stage-graph__price",
+                                    "{price}"
+                                    if let Some(cadence) = node.cadence.as_ref() {
+                                        tspan { class: "stage-graph__cadence", " {cadence}" }
+                                    }
+                                }
+                            } else {
+                                text { x: "{x + 14.0}", y: "{y + 38.0}", class: "stage-graph__title", "{node.title}" }
+                            }
                         }
                     }
                 }
@@ -244,6 +256,21 @@ mod tests {
         let rank = ranks(&nodes);
         assert!(rank.iter().all(|&r| r < nodes.len()), "{rank:?}");
         assert_eq!(rank[2], 0);
+    }
+
+    #[test]
+    fn a_skipping_edge_approaches_an_opposite_side_stage_above_its_neighbor() {
+        let from = (MARGIN + NODE_W + GAP_X, PAD);
+        let to = (MARGIN, PAD + 2.0 * (NODE_H + GAP_Y));
+        let width = 2.0 * MARGIN + 2.0 * NODE_W + GAP_X;
+        let edge = edge_path(from, to, Some((false, 0)), width);
+
+        let above_row = to.1 - GAP_Y / 4.0;
+        let between_stages = to.0 + NODE_W + GAP_X / 2.0;
+        assert!(
+            edge.contains(&format!("V{above_row} H{between_stages}")),
+            "{edge}"
+        );
     }
 
     #[test]

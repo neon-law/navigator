@@ -1285,10 +1285,10 @@ fn BandShowcase() -> Element {
                     heading: "Each stage, priced".to_string(),
                     description: None,
                     items: vec![
-                        priced_step("agree", &[], "If you agree", Some("$500"), "Papers and filing steps."),
-                        priced_step("contested", &["agree"], "If you do not agree", Some("$10,000"), "Through the final judgment."),
+                        priced_step("uncontested", &[], "Uncontested", Some("$500"), "Papers and filing steps."),
+                        priced_step("contested", &[], "Contested", Some("$10,000"), "Through the final judgment."),
                         priced_step("trial", &["contested"], "Trial", Some("$2,500"), "Each day in the courtroom."),
-                        priced_step("judgment", &["agree", "contested", "trial"], "Final judgment", None, "Where every path ends."),
+                        priced_step("judgment", &["uncontested", "contested", "trial"], "Final judgment", None, "Where every path ends."),
                     ],
                 }],
             }

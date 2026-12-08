@@ -23,9 +23,9 @@ service details, such as identifying a person who may accept an individual trust
 
 Daybridge and Vesta publish their prices as a path of stages: a `kind: steps` band whose items carry `price` and
 `cadence`. Any priced step renders the band as one connected path with a price tag on each stage. A step may also carry
-an `id` and the `after` ids it can follow; then the band draws those stages as a graph above the list, so a reader sees
-the branches a matter can take. Daybridge's graph runs from an agreed or contested divorce through mediation or trial to
-the judgment and the work after it.
+an `id` and the `after` ids it can follow. The band draws those stages as a graph above the list on wide screens. Hover
+or focus highlights the available next stages. Narrow screens show links to those stages in the price list. Daybridge
+shows Uncontested and Contested as separate starting points that lead to final judgment.
 
 Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
 also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income

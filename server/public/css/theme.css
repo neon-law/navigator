@@ -857,7 +857,8 @@ a.nav-pagination__link:hover {
  * on an ancestor of `main` (the public shell) and on `main` itself (the
  * back-office pages), so `.nav-theme main` silently misses half the surface.
  * The chrome opts back out below instead. */
-.nav-theme :is(p, li) > a:not([class]) {
+.nav-theme :is(p, li) > a:not([class]),
+.nav-theme a.fm-step__next {
   text-decoration: underline;
   text-decoration-thickness: 0.08em;
   text-underline-offset: 0.14em;
@@ -1076,6 +1077,22 @@ a.nav-pagination__link:hover {
 .site-header {
   border-bottom: 1px solid var(--nav-color-border);
   background: var(--nav-color-surface);
+}
+
+.site-header--sticky {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 20;
+  box-shadow: 0 1px var(--nav-color-border);
+}
+
+html:has(.site-header--sticky) {
+  scroll-padding-block-start: 5rem;
+}
+
+.site-header--sticky .site-header__nav:has(.site-header__toggle:checked) {
+  max-height: 100dvh;
+  overflow-y: auto;
 }
 
 .site-header__nav {
