@@ -906,55 +906,73 @@ mod tests {
     }
 
     fn page(view: &str, filters: DocFilters) -> DocumentsPage {
+        page_with(fixture(), view, filters)
+    }
+
+    fn fixture() -> Vec<(String, String, Vec<DocRow>)> {
+        vec![
+            (
+                "sample-estate".to_owned(),
+                "Estate of Bigfoot".to_owned(),
+                vec![
+                    row(
+                        "sample-estate",
+                        "Work Product",
+                        "will-draft.docx",
+                        Some((2026, 12, 6)),
+                        false,
+                    ),
+                    row(
+                        "sample-estate",
+                        "Engagement",
+                        "engagement.pdf",
+                        Some((2026, 11, 1)),
+                        true,
+                    ),
+                    row(
+                        "sample-estate",
+                        "Docket Filings/pleadings",
+                        "petition.pdf",
+                        None,
+                        true,
+                    ),
+                ],
+            ),
+            (
+                "sample-divorce".to_owned(),
+                "Tansy v. Tansy".to_owned(),
+                vec![row(
+                    "sample-divorce",
+                    "Correspondence (Served)",
+                    "letter.txt",
+                    Some((2026, 12, 7)),
+                    false,
+                )],
+            ),
+        ]
+    }
+
+    fn page_with(
+        all: Vec<(String, String, Vec<DocRow>)>,
+        view: &str,
+        filters: DocFilters,
+    ) -> DocumentsPage {
+        let filters = DocFilters {
+            view: view.into(),
+            ..filters
+        };
+        let (stats, kinds, matters, listed, matched) =
+            page_content(all, &filters, NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
         DocumentsPage {
             shell: crate::inbox::InboxShell::default(),
             role: crate::people::ViewerRole::Lawyer,
             logo: None,
-            today: NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
-            filters: DocFilters {
-                view: view.into(),
-                ..filters
-            },
-            matters: vec![
-                MatterDocs {
-                    code: "sample-estate".into(),
-                    name: "Estate of Bigfoot".into(),
-                    docs: vec![
-                        row(
-                            "sample-estate",
-                            "Work Product",
-                            "will-draft.docx",
-                            Some((2026, 12, 6)),
-                            false,
-                        ),
-                        row(
-                            "sample-estate",
-                            "Engagement",
-                            "engagement.pdf",
-                            Some((2026, 11, 1)),
-                            true,
-                        ),
-                        row(
-                            "sample-estate",
-                            "Docket Filings/pleadings",
-                            "petition.pdf",
-                            None,
-                            true,
-                        ),
-                    ],
-                },
-                MatterDocs {
-                    code: "sample-divorce".into(),
-                    name: "Tansy v. Tansy".into(),
-                    docs: vec![row(
-                        "sample-divorce",
-                        "Correspondence (Served)",
-                        "letter.txt",
-                        Some((2026, 12, 7)),
-                        false,
-                    )],
-                },
-            ],
+            filters,
+            stats,
+            kinds,
+            matters,
+            listed,
+            matched,
         }
     }
 
@@ -965,6 +983,7 @@ mod tests {
         let html = dioxus_ssr::render_element(documents_body(&page(
             "matter",
             DocFilters {
+                matter: "sample-estate".into(),
                 folder: "Docket Filings/pleadings".into(),
                 firm: Some(firm),
                 ..DocFilters::default()
@@ -1077,8 +1096,8 @@ mod tests {
             "{html}"
         );
 
-        let mut long = page("recent", DocFilters::default());
-        long.matters[0].docs = (0..61)
+        let mut all = fixture();
+        all[0].2 = (0..61)
             .map(|n| {
                 row(
                     "sample-estate",
@@ -1089,6 +1108,7 @@ mod tests {
                 )
             })
             .collect();
+        let long = page_with(all, "recent", DocFilters::default());
         let html = dioxus_ssr::render_element(documents_body(&long));
         assert!(
             html.contains("62 files") && html.contains("newest 60 shown"),
@@ -1098,9 +1118,7 @@ mod tests {
 
     #[test]
     fn a_matter_tab_shows_its_own_tree_with_upload_and_search() {
-        let docs = page("matter", DocFilters::default()).matters[0]
-            .docs
-            .clone();
+        let docs = fixture().swap_remove(0).2;
         let end = |d: &DocRow| rsx! { span { "Menu for {d.name}" } };
         let html = dioxus_ssr::render_element(matter_tree(
             "sample-estate",
