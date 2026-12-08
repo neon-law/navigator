@@ -2828,23 +2828,20 @@ mod tests {
                 today: "2026-11-04".to_owned(), entry: Some(entry),
             }
         });
-        assert!(html.contains("data-new-entry"), "{html}");
+        assert!(html.contains("data-new-entry"), "missing [data-new-entry]");
         assert!(
             html.contains(r#"id="f-hours""#) && html.contains("Tenths of an hour"),
-            "{html}"
+            "missing the hours field"
         );
         assert!(
             html.contains(r#"<option value="acme" data-rate="25000" selected"#),
-            "the matter is chosen: {html}"
+            "the matter is chosen"
         );
         assert!(
             html.contains(r#"name="return_to" value="/app/projects/acme/billing""#),
-            "{html}"
+            "missing the return_to field"
         );
-        assert!(
-            !html.contains(r#"name="minutes""#),
-            "no minutes field: {html}"
-        );
+        assert!(!html.contains(r#"name="minutes""#), "no minutes field");
     }
 
     #[test]
@@ -3220,7 +3217,10 @@ mod tests {
             },
             true,
         );
-        assert!(html.contains("A sent invoice is still open"), "{html}");
+        assert!(
+            html.contains("A sent invoice is still open"),
+            "missing the open-invoice warning"
+        );
         assert!(html.contains("WE7DEXVW-0001 ($850.85, $850.85 due)"));
         assert!(
             html.contains("Drafted the motion to compel — 2026-11-03"),
@@ -3252,9 +3252,12 @@ mod tests {
         // Earned work collects into Operating with no reason to type.
         assert!(
             html.contains("Operating account: it bills earned work"),
-            "{html}"
+            "missing the Operating explanation"
         );
-        assert!(!html.contains("name=\"operating_reason\""), "{html}");
+        assert!(
+            !html.contains("name=\"operating_reason\""),
+            "an Operating reason field is shown"
+        );
     }
 
     // ---- the server-side reads, against PostgreSQL ----
