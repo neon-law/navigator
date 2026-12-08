@@ -455,12 +455,12 @@ pub fn template_stub(kind: &str) -> String {
     // the two questions it binds; an offboarding letter has none.
     let (clauses, placement, signing) = if kind == ONBOARDING {
         (
-            "questionnaire:\n  BEGIN:\n    _: jurisdiction__governing_law\n  jurisdiction__governing_law:\n    _: jurisdiction__arbitration_seat\n  jurisdiction__arbitration_seat:\n    _: END\nclauses:\n  arbitration:\n    source: engagement_arbitration@1\n    inputs:\n      law: jurisdiction__governing_law\n      seat: jurisdiction__arbitration_seat\nworkflow:\n  BEGIN:\n    created: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n",
+            "questionnaire:\n  BEGIN:\n    _: jurisdiction__governing_law\n  jurisdiction__governing_law:\n    _: jurisdiction__arbitration_seat\n  jurisdiction__arbitration_seat:\n    _: END\nclauses:\n  arbitration:\n    source: engagement_arbitration@1\n    inputs:\n      law: jurisdiction__governing_law\n      seat: jurisdiction__arbitration_seat\nworkflow:\n  BEGIN:\n    created: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n    signature_declined: END\n",
             "{{> arbitration}}\n\n",
-            // The client signs the engagement through the Firm's DocuSign
-            // (N136); without this block the envelope's only signer is the
-            // Firm.
-            "\nBy: {{client.signature}}\\\nDate: {{client.date}}\n",
+            // The Firm countersigns and the client signs the engagement
+            // through the Firm's DocuSign (N136); without the client block
+            // the envelope's only signer is the Firm.
+            "\nBy: {{firm.signature}}\\\nDate: {{firm.date}}\n\nBy: {{client.signature}}\\\nDate: {{client.date}}\n",
         )
     } else {
         ("", "", "")
@@ -715,6 +715,13 @@ mod tests {
     fn the_onboarding_stub_collects_the_clients_signature() {
         let onboarding = template_stub(ONBOARDING);
         assert_eq!(rules::onboarding_client_signature_gap(&onboarding), None);
+        for block in [
+            "By: {{firm.signature}}\\\nDate: {{firm.date}}\n",
+            "By: {{client.signature}}\\\nDate: {{client.date}}\n",
+            "    signature_received: END\n    signature_declined: END\n",
+        ] {
+            assert!(onboarding.contains(block), "{block:?} missing");
+        }
         assert!(is_unedited_stub(&onboarding));
     }
 }
