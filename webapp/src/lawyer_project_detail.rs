@@ -1742,22 +1742,20 @@ fn overview_extras(view: &LawyerDetailView, is_admin: bool, has_stage: bool) -> 
         if is_admin && !view.client_dris.is_empty() {
             {admin_testimonial_card(&view.code, &csrf, view.testimonial.as_ref())}
         }
-        // Closing a matter is bespoke: it is asked for by email and opened by the lawyer DRI, never fired from a
-        // button here. Every firm participant reads where to ask.
-        if matches!(view.status.as_str(), "active" | "pitch") {
+        // A matter always has at least one lawyer DRI; an empty set is a gap to fill.
+        if matches!(view.status.as_str(), "active" | "pitch")
+            && view.lawyer_dris.is_empty()
+            && view.role.is_lawyer_tier()
+        {
             section { class: "lawyer-detail__section project-close",
-                p { class: "nav-muted", "To close this matter, email the lead attorney or support@neonlaw.com." }
-                // A matter always has at least one lawyer DRI; an empty set is a gap to fill.
-                if view.lawyer_dris.is_empty() && view.role.is_lawyer_tier() {
-                    p { class: "nav-form-error", role: "alert",
-                        "This matter has no lead attorney. "
-                        if is_admin {
-                            a { class: "nav-link", href: "/app/projects/{view.code}/people/new", "Designate the accountable lawyer" }
-                        } else {
-                            "Use Make lead attorney on an attorney already on this matter"
-                        }
-                        "."
+                p { class: "nav-form-error", role: "alert",
+                    "This matter has no lead attorney. "
+                    if is_admin {
+                        a { class: "nav-link", href: "/app/projects/{view.code}/people/new", "Designate the accountable lawyer" }
+                    } else {
+                        "Use Make lead attorney on an attorney already on this matter"
                     }
+                    "."
                 }
             }
         }
