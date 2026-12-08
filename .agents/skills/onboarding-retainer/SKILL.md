@@ -1,11 +1,52 @@
 ---
 name: onboarding-retainer
 description: >-
-  Prepare or resume a Navigator onboarding retainer. Verify the exact signing copy, pinned clauses, signer, and live
-  Brand. Compare a replacement with the last approved agreement before a lawyer decides how to proceed.
+  Write, send, or resume a Navigator onboarding retainer (engagement letter). Follow the one standard sequence from
+  legal plan to sent envelope. Verify the exact signing copy, pinned clauses, signer, and live Brand. Compare a
+  replacement with the last approved agreement before a lawyer decides how to proceed.
 ---
 
 # Onboarding retainer
+
+## Onboard every Project the same way
+
+Every engagement letter is the Project's `drafts/onboarding__letter.md`, a `kind: onboarding` Draft. Write it in these
+sections, in this order:
+
+1. Jurisdiction and the responsible lawyer.
+2. Scope, with what the engagement excludes.
+3. Who the Firm represents, and who it does not.
+4. Fee. For a legal-plan matter, quote the plan's terms verbatim from the verified authorization.
+5. Costs.
+6. The client's options, including other counsel and not engaging.
+7. Each side's duties.
+8. The client file.
+9. Confidentiality and the Firm's use of technology, including AI.
+10. Arbitration, through the `engagement_arbitration` Clause the scaffold binds (`{{> arbitration}}`).
+11. Ending the engagement.
+12. Signatures: `By: {{firm.signature}}` / `Date: {{firm.date}}`, then `By: {{client.signature}}` /
+    `Date: {{client.date}}`.
+
+The workflow ends `generate_pdf__engagement_pdf` → `pdf_persisted: sent_for_signature__pending`, and that state ends
+`signature_received: END` and `signature_declined: END`. A freshly scaffolded letter already carries both; keep them.
+The gate refuses an onboarding Draft without `{{client.signature}}` or without the signing state (`N136`). Never replace
+a signature placeholder with a blank underscore line: the envelope then has no client signer.
+
+Run these steps in order, and stop at the first one that fails:
+
+1. For a legal-plan matter, record the plan terms: `navigator project legal-plan set` with the verified authorization.
+2. Write the letter from the sections above.
+3. `navigator project gate`. Fix every error before going on.
+4. Push the Project repository (the push-changes skill).
+5. `navigator project onboard --delivery emailed`.
+6. `navigator site notation fill <notation-id>` with the remaining answers.
+7. `navigator site notation approve <notation-id>` once the lawyer has reviewed the rendered letter.
+8. `navigator notation envelope prepare <notation-id>`. This creates an unsent DocuSign draft.
+9. `navigator notation envelope status <notation-id>`. Confirm it lists the client signer at the client's verified
+   address ([signer identity](../signer-identity/SKILL.md)). Stop if it does not.
+10. The lawyer approves the document, recipients, and signing fields, using the sender view.
+11. `navigator notation envelope send <notation-id>`.
+12. `navigator notation envelope status <notation-id>`. Record the envelope ID and status.
 
 ## Verify the source and review copy
 
