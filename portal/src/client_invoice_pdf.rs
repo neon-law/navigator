@@ -194,3 +194,191 @@ async fn stripe_pdf(
         bytes,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header;
+    use store::persons::{NewPerson, Role};
+
+    fn session(person_id: Uuid, role: Role) -> Extension<SessionData> {
+        let mut session = SessionData::fresh("invoice-pdf", role);
+        session.person_id = Some(person_id);
+        Extension(session)
+    }
+
+    async fn admin_state(
+        application_store: store::application_store::ApplicationStore,
+    ) -> AdminState {
+        let crate::AppState {
+            application_store,
+            workflow_runtime,
+            signature_provider,
+            questionnaire_runtime,
+            storage,
+            assets_storage,
+            forms_registry,
+            email,
+            billing_provider,
+            contract_reviewer,
+            bootstrap_owner_email,
+            on_call_lawyer_email,
+            sessions,
+            attachment_scanner,
+            runtime_kms,
+            ..
+        } = crate::test_support::app_state(application_store).await;
+        AdminState {
+            application_store,
+            workflow_runtime,
+            signature_provider,
+            retainer_intake_questionnaire: workflows::retainer_intake_questionnaire(),
+            questionnaire_runtime,
+            storage,
+            assets_storage,
+            forms_registry,
+            email,
+            billing_provider,
+            contract_reviewer,
+            bootstrap_owner_email,
+            on_call_lawyer_email,
+            bootstrap_company: "Test Firm".into(),
+            sessions,
+            secure_cookies: false,
+            attachment_scanner,
+            runtime_kms,
+            twilio_registry: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_downloads_the_shared_issued_pdf_and_everyone_else_gets_not_found() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "invoice-pdf").await;
+            let client = store::persons::create(
+                &db,
+                &NewPerson::with_role("Client", "invoice-pdf-client@example.test", Role::Client),
+            )
+            .await
+            .unwrap();
+            let lawyer = store::persons::create(
+                &db,
+                &NewPerson::with_role("Lawyer", "invoice-pdf-lawyer@example.test", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(&db, project.id, client.id, "client")
+                .await
+                .unwrap();
+            let state = admin_state(db).await;
+            let paid = matter_invoices::record(
+                project.id,
+                Some(lawyer.id),
+                &serde_json::from_value(serde_json::json!({
+                    "source": "check", "external_id": "check-pdf", "amount_cents": 12500,
+                    "currency": "CAD", "status": "paid", "client_visible": true,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let draft = matter_invoices::record(
+                project.id,
+                Some(lawyer.id),
+                &serde_json::from_value(serde_json::json!({
+                    "source": "check", "external_id": "check-draft", "amount_cents": 500,
+                    "status": "draft", "client_visible": true,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let stripe = matter_invoices::record(
+                project.id,
+                Some(lawyer.id),
+                &serde_json::from_value(serde_json::json!({
+                    "source": "stripe", "external_id": "in_missing_account", "amount_cents": 9900,
+                    "status": "sent", "client_visible": true,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let pdf = store::documents::ingest_bytes(
+                &state.application_store,
+                &state.storage,
+                &store::documents::IngestArgs {
+                    project_id: project.id,
+                    kind: "invoice",
+                    visibility: "client",
+                    source: "upload",
+                    filename: "INV 42.pdf",
+                    content_type: "application/pdf",
+                    description: None,
+                    secondary_storage_key: None,
+                },
+                b"%PDF-1.7\nInvoice INV 42\nCAD 125.00",
+            )
+            .await
+            .unwrap();
+            matter_invoices::attach_invoice_pdf(
+                project.id,
+                paid.id,
+                &matter_invoices::AttachInvoicePdf {
+                    document_id: pdf.asset_id,
+                    invoice_number: "INV 42/CAD".into(),
+                    amount_cents: 12500,
+                    currency: "CAD".into(),
+                },
+            )
+            .await
+            .unwrap();
+
+            let get = |code: &str, invoice: Uuid, person: Uuid, role: Role| {
+                download(
+                    State(state.clone()),
+                    Path((code.into(), invoice)),
+                    session(person, role),
+                )
+            };
+            let missing = get("not-a-matter", paid.id, client.id, Role::Client).await;
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+            let lawyer_view = get(&project.code, paid.id, lawyer.id, Role::Lawyer).await;
+            assert_eq!(lawyer_view.status(), StatusCode::NOT_FOUND);
+            let hidden_draft = get(&project.code, draft.id, client.id, Role::Client).await;
+            assert_eq!(hidden_draft.status(), StatusCode::NOT_FOUND);
+            let stripe_blank = get(&project.code, stripe.id, client.id, Role::Client).await;
+            assert_eq!(stripe_blank.status(), StatusCode::NOT_FOUND);
+
+            let ok = get(&project.code, paid.id, client.id, Role::Client).await;
+            assert_eq!(ok.status(), StatusCode::OK);
+            assert_eq!(
+                ok.headers().get(header::CACHE_CONTROL).unwrap(),
+                "private, no-store"
+            );
+            assert!(ok
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("Invoice-INV-42-CAD.pdf"));
+            let body = axum::body::to_bytes(ok.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(body.starts_with(b"%PDF-"));
+
+            let paid = matter_invoices::find(project.id, paid.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let InvoicePdfLookup(resolve) = lookup(state.clone());
+            assert_eq!(resolve(paid.clone()).await.as_deref(), Some("INV 42/CAD"));
+            assert!(resolve(draft).await.is_none());
+            assert!(resolve(stripe).await.is_none());
+        })
+        .await;
+    }
+}
