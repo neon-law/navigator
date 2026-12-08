@@ -141,6 +141,9 @@ Write for this judge, this record, and this hearing. Before filing, the draft st
 - **The record that has to exist.** Name the declaration, exhibit, or transcript page the argument stands on before
   the hearing. An argument rests on the record actually filed, not the record the draft assumes.
 
+Run every pleading, motion, brief, and letter-motion through [[adversarial-review]]. It red-teams the draft, consults
+the Legal Council, and rewrites it in the house style for court papers.
+
 ## Correspondence is terse
 
 We are the experts, so we say less. Applies to email and letters to opposing counsel, vendors, and the court clerk.

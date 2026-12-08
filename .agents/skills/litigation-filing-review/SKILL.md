@@ -32,7 +32,8 @@ Do not approve the package until the attorney of record can answer each item fro
    service representation. Mark an inapplicable component explicitly and explain why it is absent.
 7. **Shortest plausible denial.** Draft the shortest plausible order or bench ruling that denies the request. Identify
    the missing element, authority, proof, procedure, notice, or proposed-order term that supports it. Close the gap, or
-   have the attorney of record expressly accept it, before filing.
+   have the attorney of record expressly accept it, before filing. [[adversarial-review]] runs this red team with the
+   Legal Council and rewrites the paper before this gate.
 
 End with a clear attorney-of-record decision: approved for filing, changes required, or do not file. Preserve the review
 record in the matter workspace. Keep client names, contact details, matter facts, source PDFs, and legal work product

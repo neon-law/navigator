@@ -17,8 +17,10 @@ cost. Skip councils for mechanical, trivial, or decided work.
 
 Read first, then convene: every voice reacts to evidence.
 
-Filed litigation papers do not go through the Legal Council. They use the separate [Litigation Filing
-Review](#litigation-filing-review), an attorney-of-record gate rather than a fourth council.
+Litigation papers reach the Legal Council through the
+[`adversarial-review`](../.agents/skills/adversarial-review/SKILL.md) skill, which argues the other side, drafts the
+shortest denial, convenes a pleading bench, and rewrites the paper in the house style. Filing then goes through the
+separate [Litigation Filing Review](#litigation-filing-review), an attorney-of-record gate rather than a fourth council.
 
 ## How to run a council
 
