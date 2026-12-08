@@ -1031,6 +1031,9 @@ jobs:
     # the ruleset forbids it, and `git push --force` is not what this does.
     permissions:
       contents: write
+    # Hoisted so the mint step's `if` can read it: `secrets` is unavailable there.
+    env:
+      AUTOMERGE_APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
     steps:
       # The local `slack-progress` composite action lives in this tree, so it
       # cannot be used before a checkout.
@@ -1043,10 +1046,22 @@ jobs:
           tag: ${{ needs.release-version.outputs.tag }}
           stage: "release-tag"
           step: "create the release tag"
+      # Every release commit bumps the action pins under `.github/workflows/`,
+      # and GitHub refuses to create a ref at such a commit for a token without
+      # the `workflows` permission, which `GITHUB_TOKEN` cannot hold (26.12.8
+      # died on that 403). The App installation token carries it.
+      - name: mint app token
+        id: app-token
+        if: env.AUTOMERGE_APP_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        timeout-minutes: 5
+        with:
+          app-id: ${{ secrets.AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
       - name: create the release tag
         timeout-minutes: 90
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release-version.outputs.tag }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
@@ -2621,20 +2636,21 @@ jobs:
           if-no-files-found: error
 
   release-hudson-schedule:
-    name: is this a macOS hudson release?
-    # The macOS `hudson` archive ships once a week, for a release whose tag is
-    # dated on a Sunday, to keep its paid runner off the daily bill. Every
-    # other release still attaches the Linux `hudson` archive, and tells the
-    # Homebrew tap to move only `navigator` and `scorpio`, so `brew` keeps
-    # serving the last Sunday's `hudson`. The date comes from the tag, not the
-    # clock, so a re-run decides the same way the first run did.
+    name: is this the weekly (Sunday) release?
+    # The macOS `hudson` archive and both `scorpio` archives ship once a week,
+    # for a release whose tag is dated on a Sunday, to keep their runners off
+    # the daily bill. Every other release still attaches the Linux `hudson`
+    # archive, and tells the Homebrew tap to move only `navigator`, so `brew`
+    # keeps serving the last Sunday's `hudson` and `scorpio`. The date comes
+    # from the tag, not the clock, so a re-run decides the same way the first
+    # run did.
     needs: [release-version]
     if: needs.release-version.outputs.publishable == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     outputs:
-      macos: ${{ steps.day.outputs.macos }}
+      sunday: ${{ steps.day.outputs.sunday }}
       formulas: ${{ steps.day.outputs.formulas }}
     steps:
       - name: read the weekday off the release tag
@@ -2646,19 +2662,19 @@ jobs:
           IFS=. read -r yy mm dd <<< "${TAG%%-*}"
           weekday="$(date -u -d "20${yy}-${mm}-${dd}" +%u)"
           if [ "${weekday}" = 7 ]; then
-              echo "macos=true" >> "$GITHUB_OUTPUT"
+              echo "sunday=true" >> "$GITHUB_OUTPUT"
               echo "formulas=navigator hudson scorpio" >> "$GITHUB_OUTPUT"
-              echo "${TAG} is dated on a Sunday: building and publishing the macOS hudson archive"
+              echo "${TAG} is dated on a Sunday: building and publishing the macOS hudson and scorpio archives"
           else
-              echo "macos=false" >> "$GITHUB_OUTPUT"
-              echo "formulas=navigator scorpio" >> "$GITHUB_OUTPUT"
-              echo "${TAG} is not dated on a Sunday: the macOS hudson archive waits for Sunday's release"
+              echo "sunday=false" >> "$GITHUB_OUTPUT"
+              echo "formulas=navigator" >> "$GITHUB_OUTPUT"
+              echo "${TAG} is not dated on a Sunday: the macOS hudson and scorpio archives wait for Sunday's release"
           fi
 
   release-deploy-cli-build-macos:
     name: build macOS hudson release archive
     needs: [integration, release-version, release-tag, release-hudson-schedule]
-    if: needs.release-version.outputs.publishable == 'true' && needs.release-hudson-schedule.outputs.macos == 'true'
+    if: needs.release-version.outputs.publishable == 'true' && needs.release-hudson-schedule.outputs.sunday == 'true'
     # `hudson`: the operator CLI (`dev`, `ops`, site, mail,
     # notation, firm). It links the web client, the cloud SDKs, and the KIND
     # tooling, which is why it builds apart from the lean `navigator`. The
@@ -2740,8 +2756,9 @@ jobs:
 
   release-scorpio-build-linux:
     name: build Linux scorpio release archive
-    needs: [integration, release-version, release-tag]
-    if: needs.release-version.outputs.publishable == 'true'
+    needs: [integration, release-version, release-tag, release-hudson-schedule]
+    # Sundays only (`release-hudson-schedule`), like the macOS `hudson` archive.
+    if: needs.release-version.outputs.publishable == 'true' && needs.release-hudson-schedule.outputs.sunday == 'true'
     runs-on: ubuntu-24.04
     # `scorpio`: the Ephemeris CLI (Arrow, Parquet, Iceberg), built apart so
     # that stack never reaches the lean `navigator`.
@@ -2818,8 +2835,9 @@ jobs:
 
   release-scorpio-build-macos:
     name: build macOS scorpio release archive
-    needs: [integration, release-version, release-tag]
-    if: needs.release-version.outputs.publishable == 'true'
+    needs: [integration, release-version, release-tag, release-hudson-schedule]
+    # Sundays only (`release-hudson-schedule`), like the macOS `hudson` archive.
+    if: needs.release-version.outputs.publishable == 'true' && needs.release-hudson-schedule.outputs.sunday == 'true'
     runs-on: macos-latest
     # The Apple silicon `scorpio` archive the Homebrew tap installs on a Mac,
     # on the standard `macos-latest` runner, free for this public repository.
@@ -3213,21 +3231,24 @@ jobs:
         release-version,
         release-hudson-schedule,
       ]
-    # The macOS `hudson` build is skipped on every release not dated on a
-    # Sunday, and a skipped `need` skips this job unless the gate names each
-    # result itself. So it does: every build must succeed, except that the
-    # macOS `hudson` build may be skipped when the schedule skipped it.
+    # The macOS `hudson` and both `scorpio` builds are skipped on every release
+    # not dated on a Sunday, and a skipped `need` skips this job unless the gate
+    # names each result itself. So it does: on a Sunday every build must
+    # succeed; on any other day the weekly builds must have been skipped.
     if: >-
       !cancelled()
       && needs.release-version.outputs.publishable == 'true'
       && needs.release-cli-publish.result == 'success'
       && needs.release-deploy-cli-build-linux.result == 'success'
-      && needs.release-scorpio-build-linux.result == 'success'
-      && needs.release-scorpio-build-macos.result == 'success'
       && needs.release-hudson-schedule.result == 'success'
-      && (needs.release-deploy-cli-build-macos.result == 'success'
-        || (needs.release-deploy-cli-build-macos.result == 'skipped'
-          && needs.release-hudson-schedule.outputs.macos == 'false'))
+      && ((needs.release-hudson-schedule.outputs.sunday == 'true'
+          && needs.release-deploy-cli-build-macos.result == 'success'
+          && needs.release-scorpio-build-linux.result == 'success'
+          && needs.release-scorpio-build-macos.result == 'success')
+        || (needs.release-hudson-schedule.outputs.sunday == 'false'
+          && needs.release-deploy-cli-build-macos.result == 'skipped'
+          && needs.release-scorpio-build-linux.result == 'skipped'
+          && needs.release-scorpio-build-macos.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -3245,21 +3266,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-version.outputs.tag }}
-          HUDSON_MACOS: ${{ needs.release-hudson-schedule.outputs.macos }}
+          SUNDAY: ${{ needs.release-hudson-schedule.outputs.sunday }}
         run: |
           set -euo pipefail
           GH_HOST="${GITHUB_SERVER_URL#https://}"
           export GH_HOST
           gh release upload "${TAG}" dist/hudson-${TAG}-linux.tar.gz \
               dist/hudson-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
-          if [ "${HUDSON_MACOS}" = true ]; then
+          if [ "${SUNDAY}" = true ]; then
               gh release upload "${TAG}" dist/hudson-${TAG}-macos.tar.gz \
-                  dist/hudson-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+                  dist/hudson-${TAG}-macos.tar.gz.sha256 \
+                  dist/scorpio-${TAG}-linux.tar.gz \
+                  dist/scorpio-${TAG}-linux.tar.gz.sha256 \
+                  dist/scorpio-${TAG}-macos.tar.gz \
+                  dist/scorpio-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
           fi
-          gh release upload "${TAG}" dist/scorpio-${TAG}-linux.tar.gz \
-              dist/scorpio-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
-          gh release upload "${TAG}" dist/scorpio-${TAG}-macos.tar.gz \
-              dist/scorpio-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
 
   release-homebrew-tap:
     name: hand the release to the Homebrew tap

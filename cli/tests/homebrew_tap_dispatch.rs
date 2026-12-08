@@ -29,13 +29,13 @@ const JOB: &str = "release-homebrew-tap";
 const TAP_REPO: &str = "neon-law/homebrew-navigator";
 
 /// The formulas a release moves, as `release-hudson-schedule` lists them. The
-/// macOS `hudson` archive ships only for a release dated on a Sunday, so every
-/// other release moves `navigator` and `scorpio` and leaves `hudson` on the last
-/// Sunday's release.
+/// macOS `hudson` archive and both `scorpio` archives ship only for a release
+/// dated on a Sunday, so every other release moves `navigator` alone and leaves
+/// `hudson` and `scorpio` on the last Sunday's release.
 const SUNDAY_FORMULAS: &str = "navigator hudson scorpio";
-const WEEKDAY_FORMULAS: &str = "navigator scorpio";
+const WEEKDAY_FORMULAS: &str = "navigator";
 
-/// The job that decides whether this release ships the macOS `hudson` archive.
+/// The job that decides whether this release is the weekly (Sunday) one.
 const SCHEDULE_JOB: &str = "release-hudson-schedule";
 
 /// The CEILING on how long the release waits for the tap to publish the
@@ -500,16 +500,15 @@ fn only_the_formula_proves_the_bump_landed() {
     );
 }
 
-/// The macOS `hudson` archive ships once a week, and the tap is told which
-/// formulas this release moves.
+/// The macOS `hudson` archive and the `scorpio` archives ship once a week, and
+/// the tap is told which formulas this release moves.
 ///
-/// Its build is the costliest job in the release (a paid macOS runner, over an
-/// hour). A release dated on a Sunday builds and attaches it and moves all three
-/// formulas; every other release skips it and moves only `navigator` and
-/// `scorpio`. The tap bump digests every archive it names, so dispatching
-/// `hudson` on a weekday would fail on a 404 for an archive nothing built.
+/// A release dated on a Sunday builds and attaches them and moves all three
+/// formulas; every other release skips them and moves only `navigator`. The tap
+/// bump digests every archive it names, so dispatching `hudson` or `scorpio` on
+/// a weekday would fail on a 404 for an archive nothing built.
 #[test]
-fn the_macos_hudson_archive_ships_on_sundays_and_the_tap_is_told_which_formulas_move() {
+fn the_weekly_archives_ship_on_sundays_and_the_tap_is_told_which_formulas_move() {
     let schedule = serde_yaml::to_string(&deploy_job(SCHEDULE_JOB)).expect("the job serializes");
     for required in [
         "TAG%%-*",
@@ -524,14 +523,20 @@ fn the_macos_hudson_archive_ships_on_sundays_and_the_tap_is_told_which_formulas_
         );
     }
 
-    let build_gate = deploy_job("release-deploy-cli-build-macos")["if"]
-        .as_str()
-        .expect("the macOS hudson build declares an `if:` gate")
-        .to_string();
-    assert!(
-        build_gate.contains("needs.release-hudson-schedule.outputs.macos == 'true'"),
-        "the macOS hudson build must run only when the schedule says so, got: {build_gate:?}"
-    );
+    for build in [
+        "release-deploy-cli-build-macos",
+        "release-scorpio-build-linux",
+        "release-scorpio-build-macos",
+    ] {
+        let build_gate = deploy_job(build)["if"]
+            .as_str()
+            .unwrap_or_else(|| panic!("`{build}` declares an `if:` gate"))
+            .to_string();
+        assert!(
+            build_gate.contains("needs.release-hudson-schedule.outputs.sunday == 'true'"),
+            "`{build}` must run only when the schedule says so, got: {build_gate:?}"
+        );
+    }
 
     let workflow = deploy_workflow();
     assert!(
@@ -547,7 +552,7 @@ fn the_macos_hudson_archive_ships_on_sundays_and_the_tap_is_told_which_formulas_
             .to_string();
         assert!(
             gate.contains("!cancelled()"),
-            "`{job}` must name its needs' results: a skipped macOS hudson build would \
+            "`{job}` must name its needs' results: a skipped weekly build would \
              otherwise skip it silently, got: {gate:?}"
         );
     }

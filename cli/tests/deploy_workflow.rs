@@ -2238,3 +2238,36 @@ fn startup_failure_exports_private_safe_logs_even_when_secondary_cleanup_fails()
         .expect("run the owned shell-child cleanup regression");
     assert!(status.success());
 }
+
+/// The release tag is created under the GitHub App when it is configured. A
+/// release commit bumps the action pins in `.github/workflows/`, and GitHub
+/// refuses to create a ref at such a commit for a token without the
+/// `workflows` permission, which `GITHUB_TOKEN` can never hold (26.12.8).
+#[test]
+fn the_release_tag_is_created_under_the_app_token_when_configured() {
+    let workflow: serde_yaml::Value =
+        serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
+    let job = &workflow["jobs"]["release-tag"];
+    assert_eq!(
+        job["env"]["AUTOMERGE_APP_ID"].as_str(),
+        Some("${{ secrets.AUTOMERGE_APP_ID }}"),
+        "the App id must be hoisted to job env so a step `if` can read it"
+    );
+    let steps = job["steps"].as_sequence().expect("release-tag has steps");
+    let step = |name: &str| {
+        steps
+            .iter()
+            .find(|step| step["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("release-tag must keep its `{name}` step"))
+    };
+    assert_eq!(
+        step("mint app token")["if"].as_str(),
+        Some("env.AUTOMERGE_APP_ID != ''")
+    );
+    assert_eq!(
+        step("create the release tag")["env"]["GH_TOKEN"].as_str(),
+        Some("${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}"),
+        "the tag must be created under the App token, falling back to GITHUB_TOKEN only \
+         when no App is configured"
+    );
+}
