@@ -22,7 +22,9 @@ For staging, use a separate connection to `https://staging.neonlaw.com/app/mcp` 
 
 ## Practice with a Mutual NDA using Bloom’s taxonomy
 
-Use ChatGPT to find the template and review fictional answers.
+The six steps climb [Bloom’s taxonomy](https://en.wikipedia.org/wiki/Bloom%27s_taxonomy), in the Anderson and Krathwohl
+revision. Use ChatGPT to find the template and review fictional answers. [Use Navigator in
+Claude](connect-navigator-to-claude.md) runs the same exercise in Claude.
 
 Enter the answers in the [Mutual NDA preview](https://www.neonlaw.com/notations/mutual-nda). Practice answers stay in
 the browser. For a guided example, open the [Mutual NDA workshop](https://www.neonlaw.com/workshops/mutual-nda).

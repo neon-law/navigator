@@ -69,6 +69,22 @@ pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     use crate::workspace_agenda::Surface;
     let mut destinations = Vec::new();
+    // A client's sidebar is the client workspace: the same destinations a
+    // lawyer's lists first, each scoped to the client alone.
+    if role == ViewerRole::Client {
+        use crate::client_workspace::ClientPage;
+        destinations.extend(ClientPage::ALL.map(|page| {
+            let label = if page == ClientPage::Matters {
+                "Projects"
+            } else {
+                page.label()
+            };
+            AppNavLink::new(label, page.path())
+        }));
+        destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
+        destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
+        return destinations;
+    }
     if role.is_lawyer_tier() {
         destinations.extend(
             [
@@ -83,10 +99,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
         destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
     }
     destinations.push(AppNavLink::new("Projects", APP_PROJECTS_HREF));
-    destinations.push(AppNavLink::new(
-        "Assistant Chat",
-        crate::assistant_chat::PATH,
-    ));
+    destinations.push(AppNavLink::new("Chat", crate::assistant_chat::PATH));
     if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
@@ -436,7 +449,6 @@ mod tests {
     #[test]
     fn matters_and_notations_are_available_to_clients_and_firm_work_requires_the_right_tier() {
         for role in [
-            ViewerRole::Client,
             ViewerRole::Clerk,
             ViewerRole::Lawyer,
             ViewerRole::Admin,
@@ -458,9 +470,15 @@ mod tests {
         assert_eq!(
             labels(ViewerRole::Client),
             [
+                "Home",
+                "Calendar",
+                "Deadlines",
+                "Tasks",
                 "Projects",
-                "Assistant Chat",
-                "Notations",
+                "Chat",
+                "Inbox",
+                "Contacts",
+                "Documents",
                 "Profile",
                 "Sign out"
             ]
@@ -470,7 +488,7 @@ mod tests {
             [
                 "Home",
                 "Projects",
-                "Assistant Chat",
+                "Chat",
                 "Inbox",
                 "Notations",
                 "Profile",
@@ -485,7 +503,7 @@ mod tests {
                 "Deadlines",
                 "Tasks",
                 "Projects",
-                "Assistant Chat",
+                "Chat",
                 "Inbox",
                 "Contacts",
                 "Documents",
@@ -569,7 +587,7 @@ mod tests {
 
         let client = render(ViewerRole::Client);
         assert!(!client.contains(r#"href="/app/team""#), "{client}");
-        assert!(client.contains(r#"href="/app/projects""#), "{client}");
+        assert!(client.contains(r#"href="/app/client/matters""#), "{client}");
         assert!(client.contains(r#"href="/app/profile""#), "{client}");
     }
 
@@ -632,13 +650,11 @@ mod tests {
             .collect();
         assert_eq!(
             hrefs,
-            [
-                APP_PROJECTS_HREF,
-                crate::assistant_chat::PATH,
-                "/notations",
-                "/purchases",
-                APP_PROFILE_HREF
-            ]
+            crate::client_workspace::ClientPage::ALL
+                .map(crate::client_workspace::ClientPage::path)
+                .into_iter()
+                .chain(["/purchases", APP_PROFILE_HREF])
+                .collect::<Vec<_>>()
         );
     }
 

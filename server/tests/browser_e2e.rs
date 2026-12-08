@@ -3770,9 +3770,15 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(
         state["rows"],
         serde_json::json!([
-            "/app/projects",
-            webapp::assistant_chat::PATH,
-            "/notations",
+            "/app/client/home",
+            "/app/client/calendar",
+            "/app/client/deadlines",
+            "/app/client/tasks",
+            "/app/client/matters",
+            "/app/client/chat",
+            "/app/client/inbox",
+            "/app/client/contacts",
+            "/app/client/documents",
             "/purchases",
             "/app/profile"
         ]),
@@ -3781,19 +3787,32 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
 
     capture_keyboard_screenshot(&c, "palette-portal-open.png").await;
 
-    type_text(&c, "Notations").await;
+    type_text(&c, "Documents").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/notations"),
+        serde_json::json!("/app/client/documents"),
         "the filter did not narrow on the portal page: {state}"
     );
     press_enter(&c).await;
-    wait_url_ends(&c, "/notations").await;
-    c.wait()
-        .for_element(Locator::Css("#template-results"))
+    wait_url_ends(&c, "/app/client/documents").await;
+    if c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "#shell.client-shell a[aria-current='page'][href='/app/client/documents']",
+        ))
         .await
-        .expect("Notations opens the browsable catalog");
+        .is_err()
+    {
+        let page = c
+            .execute(
+                "return [location.href, document.title, document.body.innerText.slice(0, 1500)];",
+                vec![],
+            )
+            .await
+            .unwrap_or_default();
+        panic!("Documents did not open the client's own documents page: {page}");
+    }
 
     c.goto(&format!("{}/app/projects", base_url()))
         .await
@@ -6416,12 +6435,15 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         return;
     };
     login_as_client(&c).await;
-    let open_menu = open_profile_menu(&c).await;
 
-    let profile_link = open_menu
-        .find(Locator::Css("a[href='/app/profile']"))
+    let profile_link = c
+        .wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "#shell .client-account a[href='/app/profile']",
+        ))
         .await
-        .expect("a client also sees Profile in the menu");
+        .expect("a client also sees Profile in the client frame");
     assert_eq!(profile_link.text().await.unwrap(), "Profile");
     assert!(
         c.find(Locator::Css("#shell a[href='/app/owner']"))

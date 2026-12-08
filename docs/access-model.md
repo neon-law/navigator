@@ -188,10 +188,20 @@ On an assigned matter, a firm-side participant (Lawyer or Lawyer DRI) can read t
 DRI. Each preview has its own address, the matter's address with `?as=client` or `?as=client-dri`, and opens in a new
 tab. There is no impersonation: the reader's session, host, and identity stay their own, and every write still answers
 to them. The preview renders the client's page through that lens's ordinary read permissions, in its own frame: the
-client's sidebar in Guieb & Shook's navy and ivory, and a banner saying the page is read-only and logged. The portal's
-`project visited` audit event records `preview=client`, `preview=client-dri`, or `preview=none` on every render, and
-counts a preview only when the reader's participation let it render. A Clerk or client asking for a preview keeps their
-own page.
+client's sidebar in Navigator's colors and GORP Serif, and a banner saying the page is read-only and logged. The
+portal's `project visited` audit event records `preview=client`, `preview=client-dri`, or `preview=none` on every
+render, and counts a preview only when the reader's participation let it render. A Clerk or client asking for a preview
+keeps their own page.
+
+The preview's sidebar is the client's own: Home, Calendar, Deadlines, Tasks, Matters, Chat, Inbox, Contacts, and
+Documents at `/app/client/…`, each carrying `?as=…&of=<matter code>`. Those pages read as the previewed matter's client
+— its client DRI, or for `as=client` its first other client-side participant — and show only that Person's client-side
+matters in the previewed matter's Firm that the reader already sees as a lawyer. They show what the client lens shows on
+a matter page: Deadlines with a client lead, documents shared with the client, the client's own conversations and
+assigned tasks, the firm-side people on their matters, and each matter's booking page named for its lawyer DRI. A
+Person's Assistant Chats stay private to them and never appear in a preview. Each honoured preview logs the same
+`project visited` audit event, with the client page as its route. A signed-in client reads the same pages for their own
+matters on the serving host's Brand.
 
 A lawyer already participating in the matter controls this directly, by adding or removing the Clerk's participation row
 through `POST` / `DELETE /app/api/projects/{id}/participants[/{role_id}]` — see [Participation](#participation) below.

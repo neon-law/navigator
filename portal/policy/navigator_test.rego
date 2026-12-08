@@ -3019,6 +3019,31 @@ test_anonymous_denied_app_profile if {
 	not authz.allow with input as {"path": ["app", "profile"], "method": "GET", "session": null}
 }
 
+# ---------- /app/client/{page} ----------
+# The client workspace. Every authenticated tier reaches the GET route — the
+# handler scopes it to the client, or to a firm-side preview — and nothing
+# else is admitted.
+
+test_client_reaches_client_workspace if {
+	authz.allow with input as {"path": ["app", "client", "documents"], "method": "GET", "session": client_session}
+}
+
+test_lawyer_reaches_client_workspace_preview if {
+	authz.allow with input as {"path": ["app", "client", "home"], "method": "GET", "session": lawyer_session}
+}
+
+test_anonymous_denied_client_workspace if {
+	not authz.allow with input as {"path": ["app", "client", "home"], "method": "GET", "session": null}
+}
+
+test_client_workspace_admits_no_post if {
+	not authz.allow with input as {"path": ["app", "client", "home"], "method": "POST", "session": client_session}
+}
+
+test_client_workspace_admits_nothing_deeper if {
+	not authz.allow with input as {"path": ["app", "client", "home", "x"], "method": "GET", "session": client_session}
+}
+
 # ---------- /app/api/ssh-keys ----------
 # A Firm user's own SSH public keys (ENG-1219). Every Firm tier reaches the
 # doors; a client and an anonymous caller are denied, and nothing deeper than

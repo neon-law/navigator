@@ -1106,9 +1106,9 @@ async fn check_two_brand_portal() {
     );
     let detail = response_text(previewed).await;
     assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
-    // The preview wears Guieb & Shook and the client's sidebar, not the
-    // matter's Brand or the lawyer's workbench.
-    assert!(detail.contains("brand-guieb-shook-tokens.css"));
+    // The preview wears the client's frame, not the matter's Brand or the
+    // lawyer's workbench.
+    assert!(detail.contains("client-shell client-preview"));
     assert!(!detail.contains("brand-delete-your-data-tokens.css"));
     assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
     assert!(!detail.contains("internal-review.pdf") && !detail.contains("forge.example"));
@@ -1123,6 +1123,130 @@ async fn check_two_brand_portal() {
             .unwrap()
             .status(),
         StatusCode::NOT_FOUND
+    );
+    // The preview's sidebar opens the client's own workspace pages, each
+    // reading the same client through the same lens and logged as a preview.
+    assert!(
+        detail.contains(&format!(
+            r#"href="/app/client/documents?as=client-dri&#38;of={}""#,
+            sibling.code
+        )),
+        "{detail}"
+    );
+    let workspace = format!("/app/client/documents?as=client-dri&of={}", sibling.code);
+    let audit = AuditCapture::default();
+    let shared = {
+        let _guard = tracing::subscriber::set_default(audit.subscriber());
+        request("www.neonlaw.com", &workspace, &lawyer)
+            .await
+            .unwrap()
+    };
+    assert_eq!(shared.status(), StatusCode::OK);
+    let logged = audit.text();
+    assert!(
+        logged.contains("project visited")
+            && logged.contains("/app/client/documents")
+            && logged.contains(r#"preview="client-dri""#),
+        "{logged}"
+    );
+    let shared = response_text(shared).await;
+    assert!(shared.contains("released-welcome.pdf"), "{shared}");
+    assert!(!shared.contains("internal-review.pdf") && !shared.contains("new-menu"));
+    // Only a firm-side participant previews; a lawyer who asks for no
+    // preview has no client workspace of their own.
+    for (path, reader) in [
+        (workspace.as_str(), &clerk),
+        (workspace.as_str(), &login(&fx.outsider)),
+        ("/app/client/home", &lawyer),
+    ] {
+        assert_eq!(
+            request("www.neonlaw.com", path, reader)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    // The client's own task, conversation and chat; the firm's task for the lawyer stays out.
+    let pg = PostgresDb::application().await.unwrap();
+    let client_id = client.person_id.unwrap();
+    for (title, assignee) in [
+        ("Upload the signed lease", client_id),
+        ("Review the lease", lawyer.person_id.unwrap()),
+    ] {
+        store::tasks::create(
+            &pg,
+            sibling.id,
+            lawyer.person_id.unwrap(),
+            &store::tasks::NewProjectTask {
+                title: title.into(),
+                body: None,
+                assignee_id: Some(assignee),
+                due_on: chrono::NaiveDate::from_ymd_opt(2020, 1, 2),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO inbox_conversation (id, firm_id, project_id, person_id, channel, external_address, \
+         provider_account, subject, unread, inserted_at, updated_at) \
+         VALUES ($1, $2, $3, $4, 'email', 'client@example.com', 'firm@example.com', '', TRUE, now(), now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(sibling.firm_id)
+    .bind(sibling.id)
+    .bind(client_id)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    store::assistant_chat::create(&pg, client_id).await.unwrap();
+    for (page, shown, hidden) in [
+        ("tasks", "Upload the signed lease", "Review the lease"),
+        ("inbox", "(no subject)", "No messages"),
+        ("chat", "Untitled chat", "You have no chats yet."),
+    ] {
+        let response = request(invited_host, &format!("/app/client/{page}"), &client)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{page}");
+        let html = response_text(response).await;
+        assert!(
+            html.contains(shown) && !html.contains(hidden),
+            "{page}: {html}"
+        );
+    }
+    // The lawyer's retainer report reads every open matter they reach; a client is refused.
+    let retainers = request("www.neonlaw.com", "/app/api/retainers", &lawyer)
+        .await
+        .unwrap();
+    assert_eq!(retainers.status(), StatusCode::OK);
+    assert_eq!(retainers.headers()["cache-control"], "private, no-store");
+    let retainers: serde_json::Value =
+        serde_json::from_str(&response_text(retainers).await).unwrap();
+    assert!(retainers["revisions"].is_array(), "{retainers}");
+    assert!(retainers["unreadable_templates"].is_u64(), "{retainers}");
+    let refused = request("www.neonlaw.com", "/app/api/retainers", &client)
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let own = request(invited_host, "/app/client/documents", &client)
+        .await
+        .unwrap();
+    assert_eq!(own.status(), StatusCode::OK);
+    let own = response_text(own).await;
+    assert!(own.contains("released-welcome.pdf") && !own.contains("internal-review.pdf"));
+    assert!(own.contains("Sign out") && !own.contains("Viewing as"));
+    // A host with none of the client's matters still opens the client's frame, empty.
+    let elsewhere = request("www.neonlaw.com", "/app/client/documents", &client)
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), StatusCode::OK);
+    let elsewhere = response_text(elsewhere).await;
+    assert!(
+        elsewhere.contains(r#"id="shell""#) && !elsewhere.contains("released-welcome.pdf"),
+        "{elsewhere}"
     );
     {
         let path = url.path();

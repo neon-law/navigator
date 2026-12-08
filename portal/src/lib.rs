@@ -2007,6 +2007,25 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    // The client workspace: one page component, mounted at each of its nine
+    // addresses; the address picks the page.
+    let client_workspace: Vec<Router> = webapp::client_workspace::ClientPage::ALL
+        .into_iter()
+        .map(|page| {
+            dioxus_app::csrf_page_router(
+                page.path(),
+                webapp::client_workspace::ClientWorkspacePage,
+                state.application_store.clone(),
+                state.sessions.clone(),
+                state.policy.clone(),
+                state.auth.clone(),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.application_store.clone(),
+                project_visit::log_project_visit,
+            ))
+        })
+        .collect();
     let workspace_home = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Home.path(),
         webapp::workspace_agenda::WorkspaceHome,
@@ -2644,6 +2663,13 @@ pub fn bootstrap_with_forgejo_oidc(
                     dioxus_app::private_page_response,
                 )),
         );
+    for page in client_workspace {
+        router = router.merge(
+            session_boundary(page, &boundary_sessions, &boundary_auth).route_layer(
+                axum::middleware::map_response(dioxus_app::private_page_response),
+            ),
+        );
+    }
     for chat in dioxus_assistant_chat {
         router = router.merge(
             session_boundary(chat, &boundary_sessions, &boundary_auth).route_layer(

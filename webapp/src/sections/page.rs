@@ -1241,7 +1241,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() && view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(), client: view.lens == PageLens::Client, code: view.code.clone(), logo: view.logo.clone(),
         div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",

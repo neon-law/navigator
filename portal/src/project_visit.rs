@@ -1,5 +1,6 @@
 //! Access telemetry for successful Project page renders, including each
-//! client preview a firm-side participant opens.
+//! client preview a firm-side participant opens, on the matter page or on a
+//! client workspace page that previews it.
 
 use axum::extract::Request;
 use axum::{
@@ -32,10 +33,19 @@ pub(crate) async fn log_project_visit(
         .get::<MatchedPath>()
         .map(|matched| matched.as_str().to_owned());
     let session = request.extensions().get::<SessionData>().cloned();
+    // A client workspace page names its previewed matter in `of`; without one
+    // it is the client's own page, not a visit to any one matter.
     let project_code = route
         .as_deref()
         .filter(|route| is_project_page_route(route))
         .and_then(|_| project_code_from_path(request.uri().path()))
+        .or_else(|| {
+            route
+                .as_deref()
+                .and_then(webapp::client_workspace::ClientPage::from_path)
+                .and(request.uri().query())
+                .and_then(webapp::client_workspace::matter_of)
+        })
         .map(str::to_owned);
     let requested = request
         .uri()

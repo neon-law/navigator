@@ -9,9 +9,10 @@
 //! reader the matter already shows the firm workbench, whose page is a superset
 //! of either client page. The portal's visit log records each honoured preview.
 //!
-//! A preview wears [`PreviewShell`], not the reader's own workbench shell: the
-//! client's sidebar, in Guieb & Shook's navy and ivory, under a banner that
-//! says the page is read-only and logged.
+//! A preview wears the client's own frame,
+//! [`crate::client_workspace::ClientShell`], not the reader's workbench shell:
+//! every destination of the client's sidebar, each reading the same client,
+//! under a banner that says the page is read-only and logged.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,13 @@ impl ClientPreview {
     pub fn href(self, href: &str) -> String {
         let join = if href.contains('?') { '&' } else { '?' };
         format!("{href}{join}as={}", self.slug())
+    }
+
+    /// `href` with this preview's `as` and the previewed matter `of`
+    /// appended, so a client workspace page knows whose lens it reads.
+    #[must_use]
+    pub fn href_of(self, href: &str, of: &str) -> String {
+        format!("{}&of={of}", self.href(href))
     }
 
     /// The matter viewer this preview renders as.
@@ -97,7 +105,9 @@ impl ClientPreview {
         }
     }
 
-    fn other(self) -> Self {
+    /// The other client rendering.
+    #[must_use]
+    pub fn other(self) -> Self {
         match self {
             Self::Client => Self::ClientDri,
             Self::ClientDri => Self::Client,
@@ -121,65 +131,33 @@ pub fn ClientPreviewToggle(path: String) -> Element {
     }
 }
 
-/// Guieb & Shook's tokens, which every preview wears whatever the matter's
-/// Brand.
-pub const PREVIEW_TOKENS_HREF: &str = "/public/css/brand-guieb-shook-tokens.css";
-
-/// The frame of a matter page: the client preview's own shell when `preview`
-/// is set, the reader's workbench shell otherwise. `path` is the page's
-/// address without the preview's `as`.
+/// The frame of a matter page. A client's page, and a firm-side reader's
+/// preview of it, wear the client's own frame,
+/// [`crate::client_workspace::ClientShell`]; the reader's own workbench page
+/// wears the workbench shell. `path` is the page's address without the
+/// preview's query; `code` is the matter's.
 #[component]
-pub fn MatterFrame(preview: Option<ClientPreview>, path: String, children: Element) -> Element {
-    match preview {
-        Some(preview) => rsx! { PreviewShell { preview, path, {children} } },
-        None => rsx! { crate::redesign::AppShell { active: "Projects", path, {children} } },
+pub fn MatterFrame(
+    preview: Option<ClientPreview>,
+    path: String,
+    #[props(default)] client: bool,
+    #[props(default)] code: String,
+    #[props(default)] logo: Option<crate::components::AppLogo>,
+    #[props(default)] firm_name: String,
+    children: Element,
+) -> Element {
+    if preview.is_none() && !client {
+        return rsx! { crate::redesign::AppShell { active: "Projects", path, {children} } };
     }
-}
-
-/// A preview's frame. The sidebar lists what the client's own sidebar lists,
-/// with only Matters live: the others would open the reader's own pages, not
-/// the client's. `path` is the page's address without the preview's `as`.
-#[component]
-pub fn PreviewShell(preview: ClientPreview, path: String, children: Element) -> Element {
-    let other = preview.other();
-    let entries: Vec<(&'static str, String)> =
-        crate::app_chrome::app_destinations(crate::people::ViewerRole::Client)
-            .iter()
-            .filter_map(|link| crate::redesign::sidebar_entry(&link.label))
-            .map(|(icon, label)| (icon, label.to_string()))
-            .collect();
     rsx! {
-        document::Stylesheet { href: crate::redesign::STYLESHEET_HREF }
-        document::Stylesheet { href: crate::redesign::APP_STYLESHEET_HREF }
-        document::Stylesheet { href: PREVIEW_TOKENS_HREF }
-        a { class: "workspace-skip", href: "#workspace-main", "Skip to main content" }
-        div { class: "shell client-preview", "data-preview": preview.slug(),
-            aside { class: "sidebar", "aria-label": "Client view",
-                div { class: "logo", b { "Guieb & Shook" } }
-                div { class: "preview-as",
-                    span { class: "label", "Viewing as" }
-                    b { "{preview.label()}" }
-                    a { href: "{other.href(&path)}", "Switch to {other.label()}" }
-                }
-                nav { class: "nav", "aria-label": "Client sidebar",
-                    for (icon, label) in entries {
-                        if label == "Matters" {
-                            a { class: "active", href: "{preview.href(&path)}", "aria-current": "page",
-                                {crate::redesign::ic(icon)} "{label}"
-                            }
-                        } else {
-                            span { class: "inert", "aria-disabled": "true", {crate::redesign::ic(icon)} "{label}" }
-                        }
-                    }
-                }
-                a { class: "preview-exit", href: "{path}", "Back to lawyer view" }
-            }
-            div { class: "main",
-                p { class: "preview-banner", role: "status",
-                    "Viewing as the {preview.label()} — read-only. This visit is logged."
-                }
-                main { class: "content", id: "workspace-main", tabindex: "-1", {children} }
-            }
+        crate::client_workspace::ClientShell {
+            preview,
+            of: code,
+            here: path,
+            active: crate::client_workspace::ClientPage::Matters,
+            logo,
+            firm_name,
+            {children}
         }
     }
 }
@@ -234,43 +212,33 @@ mod tests {
         }
     }
 
-    /// The preview shows the client's sidebar, not the reader's: no lawyer
-    /// destination, Matters the only live link, and a way back.
+    /// A matter preview wears the client's frame: every destination keeps
+    /// the lens, Matters is current, and there is a way back.
     #[test]
-    fn a_preview_wears_the_clients_sidebar_and_says_it_is_logged() {
+    fn a_matter_preview_wears_the_clients_frame_and_says_it_is_logged() {
         let html = dioxus_ssr::render_element(rsx! {
-            PreviewShell { preview: ClientPreview::ClientDri, path: "/app/projects/m/documents".to_string(), p { "page" } }
+            MatterFrame { preview: Some(ClientPreview::ClientDri), path: "/app/projects/m/documents".to_string(), code: "m".to_string(), firm_name: "Example Firm".to_string(), p { "page" } }
         });
         assert!(
             html.contains("Viewing as the Client DRI — read-only. This visit is logged."),
             "{html}"
         );
         assert!(
-            html.contains(r#"href="/app/projects/m/documents?as=client-dri" aria-current="page""#),
+            html.contains(
+                r#"href="/app/client/matters?as=client-dri&#38;of=m" aria-current="page""#
+            ),
             "{html}"
         );
         assert!(
-            html.contains(r#"href="/app/projects/m/documents?as=client""#),
+            html.contains(r#"href="/app/projects/m/documents?as=client&#38;of=m""#),
             "{html}"
         );
         assert!(
-            html.contains(r#"class="preview-exit" href="/app/projects/m/documents""#),
+            html.contains(r#"class="preview-exit" href="/app/projects/m""#),
             "{html}"
         );
-        for lawyer_only in [
-            "Calendar",
-            "Deadlines",
-            "Inbox",
-            "Contacts",
-            "Billing",
-            "Reports",
-            "new-menu",
-        ] {
+        for lawyer_only in ["Billing", "Reports", "new-menu", "ws-menu"] {
             assert!(!html.contains(lawyer_only), "{lawyer_only}: {html}");
         }
-        assert!(
-            html.contains(r#"<span class="inert" aria-disabled="true""#),
-            "{html}"
-        );
     }
 }
