@@ -41,7 +41,7 @@ pub(crate) async fn credential(
 pub(crate) fn client(key: &ResolvedCredential) -> Result<StripeInvoiceClient<'_>, BillingError> {
     let mode = store::firm_secrets::stripe_mode().map_err(|_| refused())?;
     StripeInvoiceClient::new(
-        key.expose_for_provider_call(),
+        key.expose_for_provider_call().map_err(|_| refused())?,
         mode == store::firm_secrets::Mode::Live,
     )
 }

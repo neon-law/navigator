@@ -145,7 +145,11 @@ impl FirmDocuSign {
         )
         .await
         .map_err(|error| unavailable(&error.to_string()))?;
-        parse_connection(credential.expose_for_provider_call())
+        parse_connection(
+            credential
+                .expose_for_provider_call()
+                .map_err(|error| unavailable(&error.to_string()))?,
+        )
     }
 }
 
