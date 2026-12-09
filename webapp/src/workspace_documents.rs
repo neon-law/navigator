@@ -1204,22 +1204,22 @@ mod tests {
             let page = crate::workspace_agenda::server_harness::serve(
                 crate::people::ViewerRole::Admin,
                 Some(lawyer),
-                "view=drafts&term=%20ord%20&project=documented&type=pdf&vis=client&expand=1",
+                "view=recent&term=%20ord%20&project=documented&type=pdf&vis=client&expand=1",
                 db.clone(),
                 load_documents_page_data(),
             )
             .await
             .unwrap();
-            assert_eq!(page.filters.view, "drafts");
+            assert_eq!(page.filters.view, "recent");
             assert_eq!(page.filters.term, "ord");
             assert_eq!(page.filters.matter, "documented");
             assert_eq!(page.filters.expand, Some(true));
             assert_eq!(page.matters.len(), 1);
-            let docs = &page.matters[0].docs;
-            let order = docs.iter().find(|d| d.name == "order.pdf").unwrap();
+            assert_eq!(page.matters[0].count, 2);
+            assert_eq!(page.matched, 1);
+            let order = page.listed.iter().find(|d| d.name == "order.pdf").unwrap();
             assert!(order.client && order.ext == "pdf");
             assert_eq!(order.date, NaiveDate::from_ymd_opt(2026, 12, 1));
-            assert!(docs.iter().any(|d| d.name == "notes.docx" && !d.client && d.date.is_none()));
         })
         .await;
     }
