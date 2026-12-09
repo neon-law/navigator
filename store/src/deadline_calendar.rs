@@ -13,13 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use chrono::DateTime;
-use cloud::calendar::{CalendarError, CalendarEvent, CalendarService, StoredEvent};
+use cloud::calendar::{CalendarError, CalendarEvent, CalendarService, StoredEvent, SyncState};
 use model::project_deadlines::{is_appearance, SchedulingPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::application_store::ApplicationStore;
+use crate::calendar_links::{self, LinkedItem};
 use crate::project_calendar::{self, CalendarOutcome, ProjectCalendarError};
 use crate::project_deadlines::{self, Deadline};
 use crate::projects::{self, Project};
@@ -240,22 +241,63 @@ async fn reconcile_rows(
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
-    // A date, time or title a lawyer changed in Google Calendar is applied to the deadline first, then the pass writes
-    // Navigator's rendering back over it (Waleed, 2026-12-05: Google edits are applied, not queued).
-    if !dry_run
-        && adopt_google_edits(
+    let db = crate::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| MirrorError::Db(e.to_string()))?;
+    let zone = projects::calendar_timezone(application_store, project)
+        .await
+        .unwrap_or(chrono_tz::America::New_York);
+    // The sync runs both ways (Waleed, 2026-12-08). Where an event and its deadline differ, the later edit wins: a
+    // date, time, title or note changed in Google is applied to the deadline, then the pass writes Navigator's
+    // rendering back over the event. An event deleted in Google cancels its deadline, with a note saying so.
+    // A dry run settles the same way without changing any deadline, so it plans the writes an applied pass makes.
+    let changed = settle_google_changes(
+        application_store,
+        project,
+        &rows,
+        &mut stored,
+        policy,
+        &mut report,
+    )
+    .await;
+    if !dry_run {
+        let target = Mirror {
+            calendar,
+            calendar_id,
+            db: &db,
+            zone,
+        };
+        let deleted = apply_google_deletions(
             application_store,
+            &target,
             project,
             &rows,
-            &mut stored,
-            policy,
+            &stored,
             &mut report,
         )
-        .await
-    {
-        rows = project_deadlines::list(application_store, project.id)
+        .await;
+        if changed || deleted {
+            rows = project_deadlines::list(application_store, project.id)
+                .await
+                .map_err(|error| MirrorError::Db(error.to_string()))?;
+        }
+        for event in &stored {
+            let Some(id) = source_id(event).filter(|id| rows.iter().any(|row| row.id == *id))
+            else {
+                continue;
+            };
+            if let Err(error) = calendar_links::record(
+                &db,
+                project.id,
+                calendar_id,
+                &event.id,
+                LinkedItem::Deadline(id),
+            )
             .await
-            .map_err(|error| MirrorError::Db(error.to_string()))?;
+            {
+                report.failures.push(format!("event {}: {error}", event.id));
+            }
+        }
     }
     let mut by_deadline: BTreeMap<Uuid, Vec<&StoredEvent>> = BTreeMap::new();
     for event in &stored {
@@ -302,9 +344,6 @@ async fn reconcile_rows(
     }
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
-    let db = crate::postgres::PostgresDb::application()
-        .await
-        .map_err(|e| MirrorError::Db(e.to_string()))?;
     let invitations = project_calendar::invitation_policy(&db, project)
         .await
         .map_err(|e| MirrorError::Db(e.to_string()))?;
@@ -409,7 +448,7 @@ async fn reconcile_rows(
             None
         };
         let existing = existing.or(adopted.as_ref());
-        reconcile_event(
+        if let Some(written) = reconcile_event(
             calendar,
             calendar_id,
             deadline.id,
@@ -417,7 +456,22 @@ async fn reconcile_rows(
             existing,
             &mut report,
         )
-        .await;
+        .await
+        {
+            if let Err(error) = calendar_links::record(
+                &db,
+                project.id,
+                calendar_id,
+                &written.id,
+                LinkedItem::Deadline(deadline.id),
+            )
+            .await
+            {
+                report
+                    .failures
+                    .push(format!("event {}: {error}", written.id));
+            }
+        }
     }
     let retired_internal: BTreeSet<_> = rows
         .iter()
@@ -435,6 +489,7 @@ async fn reconcile_rows(
         .collect();
     remove_stale_events(
         calendar,
+        &db,
         calendar_id,
         stored,
         &live,
@@ -458,31 +513,41 @@ async fn reconcile_rows(
         });
     }
     // Tasks share the matter's calendar: open, dated tasks as Free all-day events, the rest removed.
-    match crate::postgres::PostgresDb::application().await {
-        Ok(pg) => match crate::task_calendar::reconcile(
-            &pg,
-            calendar,
-            crate::task_calendar::TaskTarget {
-                calendar_id,
-                guests: roster.as_ref().ok().map(|roster| (&invitations, roster)),
-            },
-            project.id,
-            &project.code,
-            dry_run,
-            &mut report.failures,
-        )
-        .await
-        {
-            Ok(counts) => report.tasks = counts,
-            Err(error) => report.failures.push(format!("tasks: {error}")),
+    match crate::task_calendar::reconcile(
+        &db,
+        calendar,
+        crate::task_calendar::TaskTarget {
+            calendar_id,
+            guests: roster.as_ref().ok().map(|roster| (&invitations, roster)),
+            zone,
         },
+        project.id,
+        &project.code,
+        dry_run,
+        &mut report.failures,
+    )
+    .await
+    {
+        Ok(counts) => report.tasks = counts,
         Err(error) => report.failures.push(format!("tasks: {error}")),
     }
     Ok(report)
 }
 
-/// Apply each Google Calendar edit to its deadline and let the pass take its event over. Returns whether any applied.
-async fn adopt_google_edits(
+/// The matter calendar a pass writes to.
+struct Mirror<'a> {
+    calendar: &'a dyn CalendarService,
+    calendar_id: &'a str,
+    db: &'a crate::postgres::PostgresDb,
+    zone: chrono_tz::Tz,
+}
+
+/// Settle each event that changed in Google Calendar, or that Navigator wrote before it recorded its writes, against
+/// its deadline: the later edit wins (Waleed, 2026-12-08). When Google's is later, its date, time, title and notes
+/// are applied to the deadline; either way the pass then writes Navigator's rendering over the event. An event Navigator
+/// wrote before it recorded its writes gives up only its date, since no one can tell its old description from a
+/// lawyer's notes. Someone else's meeting material is never written. Returns whether any deadline changed.
+async fn settle_google_changes(
     application_store: &ApplicationStore,
     project: &Project,
     rows: &[Deadline],
@@ -492,51 +557,111 @@ async fn adopt_google_edits(
 ) -> bool {
     let mut applied = false;
     for event in stored.iter_mut() {
-        let Some(edit) = event.google_edit().cloned() else {
+        let state = event.sync_state();
+        if state == SyncState::Untouched {
             continue;
-        };
+        }
         let Some(row) = source_id(event).and_then(|id| rows.iter().find(|row| row.id == id)) else {
             continue;
         };
-        if row.status != project_deadlines::STATUS_OPEN
-            || row.calendar_review_pending
-            || event.has_project_guests()
-        {
+        if row.status != project_deadlines::STATUS_OPEN || row.calendar_review_pending {
             continue;
         }
-        match apply_google_edit(application_store, project, row, &edit, policy).await {
-            Ok(()) => {
-                *event = event.taken_over();
-                applied = true;
+        let Some(current) = event.in_google().cloned() else {
+            continue;
+        };
+        let navigator = DateTime::parse_from_rfc3339(row.updated_at.trim())
+            .ok()
+            .map(|at| at.to_utc());
+        if !report.dry_run && calendar_links::google_is_newer(event.updated(), navigator) {
+            let change = GoogleChange {
+                edit: &current,
+                read_notes: state == SyncState::ChangedInGoogle,
+                notes: event.google_description().and_then(deadline_notes),
+                date_only: state == SyncState::Unknown,
+            };
+            match apply_google_edit(application_store, project, row, &change, policy).await {
+                Ok(changed) => applied |= changed,
+                Err(error) => {
+                    report.failures.push(format!(
+                        "deadline {}: change from Google Calendar: {error}",
+                        row.id
+                    ));
+                    continue;
+                }
             }
-            Err(error) => report.failures.push(format!(
-                "deadline {}: change from Google Calendar: {error}",
-                row.id
-            )),
         }
+        *event = event.claimed();
     }
     applied
 }
 
-/// Apply a date, time or title changed in Google Calendar. A timed event keeps the offset between its start and the
-/// deadline's own time (a hearing's travel buffer); a hearing moved to another day keeps its time of day.
+/// What changed on an event in Google Calendar.
+struct GoogleChange<'a> {
+    edit: &'a cloud::calendar::GoogleEdit,
+    /// Whether Google's notes can be read apart from Navigator's own lines, so [`Self::notes`] counts.
+    read_notes: bool,
+    /// The notes Google holds.
+    notes: Option<String>,
+    /// Only the date can be trusted: Navigator wrote the event before it recorded its writes.
+    date_only: bool,
+}
+
+/// The lawyer's notes in a deadline event's description: every line but the ones Navigator writes itself.
+fn deadline_notes(description: &str) -> Option<String> {
+    let text = calendar_links::plain_text(description);
+    let notes = text
+        .lines()
+        .filter(|line| !navigator_line(line.trim_start()))
+        .map(|line| line.strip_prefix("Notes: ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let notes = notes.trim();
+    (!notes.is_empty()).then(|| notes.to_string())
+}
+
+/// A line of a deadline event's description that Navigator writes itself.
+fn navigator_line(line: &str) -> bool {
+    const OWN: [&str; 8] = [
+        "What: ",
+        "Binds: ",
+        "Context: ",
+        "Due: ",
+        "Source document: ",
+        "Matter page: ",
+        "Deadline: ",
+        "Catch up (paste into Claude):",
+    ];
+    if OWN.iter().any(|own| line.starts_with(own)) {
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("Submit by ") {
+        return rest.starts_with(|c: char| c.is_ascii_digit());
+    }
+    line.starts_with("Starts ") && line.contains(". Busy from ")
+}
+
+/// Apply a date, time, title or notes changed in Google Calendar. A timed event keeps the offset between its start and
+/// the deadline's own time (a hearing's travel buffer); a hearing moved to another day keeps its time of day. Returns
+/// whether the deadline changed.
 async fn apply_google_edit(
     application_store: &ApplicationStore,
     project: &Project,
     row: &Deadline,
-    edit: &cloud::calendar::GoogleEdit,
+    change: &GoogleChange<'_>,
     policy: SchedulingPolicy,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use chrono::TimeZone as _;
     use cloud::calendar::{EventStart, EventTiming};
     use project_deadlines::{DeadlineIdentity, DeadlinePatch};
 
+    let edit = change.edit;
     let rendered =
         event_with_policy(row, &project.code, None, policy, None).map_err(|e| e.to_string())?;
     let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(|e| e.to_string())?;
     let category = row.category.as_deref().and_then(|value| value.parse().ok());
     let mut patch = DeadlinePatch::default();
-    if edit.summary.trim() != rendered.summary.trim() {
+    if !change.date_only && edit.summary.trim() != rendered.summary.trim() {
         let prefix = format!("{}:", project.code);
         let title = edit.summary.trim();
         let title = title.strip_prefix(&prefix).unwrap_or(title).trim();
@@ -545,34 +670,49 @@ async fn apply_google_edit(
             patch.title = Some(Some(title.to_string()));
         }
     }
-    let due = match &edit.start {
-        EventStart::Date(day) if rendered.timing != EventTiming::AllDay(*day) => {
-            if is_appearance(&row.calendar_role, category) {
-                let zone = projects::calendar_timezone(application_store, project)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let time = due_at.with_timezone(&zone).time();
-                let at = zone
-                    .from_local_datetime(&day.and_time(time))
-                    .earliest()
-                    .ok_or("that time does not exist on the new day")?;
-                Some((Some(at.to_rfc3339()), None))
-            } else {
-                Some((
-                    None,
-                    Some(model::project_deadlines::DueOnInput {
-                        date: *day,
-                        timezone: row.due_on.as_ref().map(|on| on.timezone),
-                        cutoff: row.due_on.as_ref().and_then(|on| on.cutoff),
-                    }),
-                ))
-            }
+    if change.read_notes {
+        let notes = &change.notes;
+        let saved = row
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|notes| !notes.is_empty());
+        if notes.as_deref() != saved {
+            patch.description = Some(notes.clone());
         }
-        EventStart::Time(start) if *start != rendered.start => Some((
-            Some((*start + (due_at - rendered.start)).to_rfc3339()),
-            None,
-        )),
-        _ => None,
+    }
+    let zone = projects::calendar_timezone(application_store, project)
+        .await
+        .map_err(|e| e.to_string())?;
+    let due = if change.date_only {
+        moved_day(row, &rendered, edit.start, due_at, zone)?
+    } else {
+        match &edit.start {
+            EventStart::Date(day) if rendered.timing != EventTiming::AllDay(*day) => {
+                if is_appearance(&row.calendar_role, category) {
+                    let time = due_at.with_timezone(&zone).time();
+                    let at = zone
+                        .from_local_datetime(&day.and_time(time))
+                        .earliest()
+                        .ok_or("that time does not exist on the new day")?;
+                    Some((Some(at.to_rfc3339()), None))
+                } else {
+                    Some((
+                        None,
+                        Some(model::project_deadlines::DueOnInput {
+                            date: *day,
+                            timezone: row.due_on.as_ref().map(|on| on.timezone),
+                            cutoff: row.due_on.as_ref().and_then(|on| on.cutoff),
+                        }),
+                    ))
+                }
+            }
+            EventStart::Time(start) if *start != rendered.start => Some((
+                Some((*start + (due_at - rendered.start)).to_rfc3339()),
+                None,
+            )),
+            _ => None,
+        }
     };
     if let Some((at, on)) = due {
         let (at, on) = project_deadlines::resolve_due(
@@ -587,8 +727,8 @@ async fn apply_google_edit(
         patch.due_at = Some(at);
         patch.due_on = on;
     }
-    if patch.title.is_none() && patch.due_at.is_none() {
-        return Ok(());
+    if patch.title.is_none() && patch.due_at.is_none() && patch.description.is_none() {
+        return Ok(false);
     }
     project_deadlines::update_by_lawyer(application_store, project.id, row.id, &patch)
         .await
@@ -596,7 +736,167 @@ async fn apply_google_edit(
     if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
         tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
     }
+    Ok(true)
+}
+
+/// Cancel each open deadline whose event a lawyer deleted in Google Calendar, with a note saying so (Waleed,
+/// 2026-12-08). An event Navigator removed itself was forgotten when it did, so only a deletion made in Google is
+/// found here. A deadline changed in Navigator after the deletion is newer and keeps its place: the pass writes a new
+/// event. A trial day changes only through a Deadline Proposal, so its event comes back. Returns whether any changed.
+async fn apply_google_deletions(
+    application_store: &ApplicationStore,
+    target: &Mirror<'_>,
+    project: &Project,
+    rows: &[Deadline],
+    stored: &[StoredEvent],
+    report: &mut MirrorReport,
+) -> bool {
+    let links = match calendar_links::for_calendar(target.db, target.calendar_id, true).await {
+        Ok(links) => links,
+        Err(error) => {
+            report.failures.push(format!("calendar links: {error}"));
+            return false;
+        }
+    };
+    let mut applied = false;
+    for link in links {
+        if stored.iter().any(|event| event.id == link.event_id) {
+            continue;
+        }
+        let LinkedItem::Deadline(id) = link.item else {
+            continue;
+        };
+        let row = rows.iter().find(|row| row.id == id);
+        let Some(row) = row.filter(|row| {
+            row.status == project_deadlines::STATUS_OPEN && !row.calendar_review_pending
+        }) else {
+            forget_link(target, &link.event_id, report).await;
+            continue;
+        };
+        let deleted_at = match target
+            .calendar
+            .event(target.calendar_id, &link.event_id)
+            .await
+        {
+            Err(error) => {
+                report
+                    .failures
+                    .push(format!("event {}: {error}", link.event_id));
+                continue;
+            }
+            // Still there, but no longer marked as this mirror's: it is the lawyer's own event now.
+            Ok(Some(event)) if !event.is_cancelled() => None,
+            Ok(event) => Some(
+                event
+                    .and_then(|event| event.updated())
+                    .unwrap_or_else(chrono::Utc::now),
+            ),
+        };
+        let navigator = DateTime::parse_from_rfc3339(row.updated_at.trim())
+            .ok()
+            .map(|at| at.to_utc());
+        if let Some(at) =
+            deleted_at.filter(|at| calendar_links::google_is_newer(Some(*at), navigator))
+        {
+            if row.category.as_deref() == Some("trial_day") {
+                report.failures.push(format!(
+                    "deadline {}: its event was deleted in Google Calendar; a trial day changes only through a \
+                     Deadline Proposal, so the event is restored",
+                    row.id
+                ));
+            } else if let Err(error) =
+                cancel_from_google(application_store, project, row, at, target.zone).await
+            {
+                report.failures.push(format!(
+                    "deadline {}: deletion in Google Calendar: {error}",
+                    row.id
+                ));
+                continue;
+            } else {
+                applied = true;
+            }
+        }
+        forget_link(target, &link.event_id, report).await;
+    }
+    applied
+}
+
+async fn cancel_from_google(
+    application_store: &ApplicationStore,
+    project: &Project,
+    row: &Deadline,
+    at: DateTime<chrono::Utc>,
+    zone: chrono_tz::Tz,
+) -> Result<(), String> {
+    let note = calendar_links::deleted_note(at, zone);
+    let patch = project_deadlines::DeadlinePatch {
+        description: Some(Some(calendar_links::with_note(
+            row.description.as_deref(),
+            &note,
+        ))),
+        ..project_deadlines::DeadlinePatch::default()
+    };
+    project_deadlines::update_by_lawyer(application_store, project.id, row.id, &patch)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
+        tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
+    }
+    project_deadlines::cancel(application_store, project.id, row.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
+        tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
+    }
     Ok(())
+}
+
+async fn forget_link(target: &Mirror<'_>, event_id: &str, report: &mut MirrorReport) {
+    if let Err(error) = calendar_links::forget(target.db, target.calendar_id, event_id).await {
+        report.failures.push(format!("event {event_id}: {error}"));
+    }
+}
+
+/// A new due date to move only the day: the deadline keeps its own time and form.
+type NewDue = Option<(Option<String>, Option<model::project_deadlines::DueOnInput>)>;
+
+fn moved_day(
+    row: &Deadline,
+    rendered: &CalendarEvent,
+    start: cloud::calendar::EventStart,
+    due_at: DateTime<chrono::FixedOffset>,
+    zone: chrono_tz::Tz,
+) -> Result<NewDue, String> {
+    use chrono::TimeZone as _;
+    use cloud::calendar::{EventStart, EventTiming};
+    let rendered_day = match rendered.timing {
+        EventTiming::AllDay(day) => day,
+        _ => rendered.start.date_naive(),
+    };
+    let google_day = match start {
+        EventStart::Date(day) => day,
+        EventStart::Time(start) => start.with_timezone(rendered.start.offset()).date_naive(),
+    };
+    let shift = google_day - rendered_day;
+    if shift.is_zero() {
+        return Ok(None);
+    }
+    if let Some(on) = &row.due_on {
+        return Ok(Some((
+            None,
+            Some(model::project_deadlines::DueOnInput {
+                date: on.date + shift,
+                timezone: Some(on.timezone),
+                cutoff: on.cutoff,
+            }),
+        )));
+    }
+    let local = due_at.with_timezone(&zone).naive_local() + shift;
+    let at = zone
+        .from_local_datetime(&local)
+        .earliest()
+        .ok_or("that time does not exist on the new day")?;
+    Ok(Some((Some(at.to_rfc3339()), None)))
 }
 
 fn source_id(event: &StoredEvent) -> Option<Uuid> {
@@ -644,6 +944,7 @@ fn describe_copies(
 
 async fn remove_stale_events(
     calendar: &dyn CalendarService,
+    db: &crate::postgres::PostgresDb,
     calendar_id: &str,
     stored: Vec<StoredEvent>,
     live: &BTreeSet<String>,
@@ -672,11 +973,16 @@ async fn remove_stale_events(
         } else if let Err(error) = calendar.delete_event(calendar_id, &event).await {
             report.failures.push(format!("event {}: {error}", event.id));
         } else {
+            // Navigator removed it; a later pass must not read its absence as a deletion in Google.
+            if let Err(error) = calendar_links::forget(db, calendar_id, &event.id).await {
+                report.failures.push(format!("event {}: {error}", event.id));
+            }
             report.deleted.push(event.id.clone());
         }
     }
 }
 
+/// Write one deadline's event. Returns the event written, when the pass wrote one.
 async fn reconcile_event(
     calendar: &dyn CalendarService,
     calendar_id: &str,
@@ -684,14 +990,14 @@ async fn reconcile_event(
     event: &CalendarEvent,
     existing: Option<&StoredEvent>,
     report: &mut MirrorReport,
-) {
+) -> Option<StoredEvent> {
     if let Some(stored) = existing {
         let unchanged = matches_source(stored, event) && stored.matches_project_guests(event);
         if unchanged
             && (stored.can_write() || (!stored.has_baseline() && !stored.has_project_guests()))
         {
             report.in_sync += 1;
-            return;
+            return None;
         }
         if !stored.can_write() {
             report.failures.push(format!(
@@ -699,22 +1005,28 @@ async fn reconcile_event(
                 stored.id,
                 CalendarError::UnverifiedEvent
             ));
-            return;
+            return None;
         }
     }
-    if !report.dry_run {
+    let written = if report.dry_run {
+        None
+    } else {
         let result = match existing {
             Some(stored) => calendar.patch_event(calendar_id, stored, event).await,
             None => calendar.insert_event(calendar_id, event).await,
         };
-        if let Err(error) = result {
-            report
-                .failures
-                .push(format!("deadline {deadline_id}: {error}"));
-            return;
+        match result {
+            Ok(written) => Some(written),
+            Err(error) => {
+                report
+                    .failures
+                    .push(format!("deadline {deadline_id}: {error}"));
+                return None;
+            }
         }
-    }
+    };
     report.upserted.push(deadline_id);
+    written
 }
 
 fn matches_source(stored: &StoredEvent, event: &CalendarEvent) -> bool {
@@ -1920,6 +2232,200 @@ mod tests {
         .await;
     }
 
+    /// The matter's calendar id and its one event, after a first pass.
+    async fn first_pass(
+        db: &ApplicationStore,
+        calendar: &FakeCalendar,
+        project_id: Uuid,
+    ) -> (String, String, cloud::calendar::StoredEvent) {
+        reconcile(db, calendar, project_id, None, false)
+            .await
+            .unwrap();
+        let project = crate::projects::find_by_id(db, project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let calendar_id = project.calendar_id.clone().unwrap();
+        let event = calendar.events(&calendar_id).remove(0);
+        (project.code, calendar_id, event)
+    }
+
+    #[tokio::test]
+    async fn notes_edited_in_google_become_the_deadlines_notes() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (code, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            let mut description = event.google_description().unwrap().to_string();
+            description.push_str("\nNotes: Call the clerk<br>about the hearing");
+            calendar.set_event_description(&calendar_id, &event.id, &description);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                row.description.as_deref(),
+                Some("Call the clerk\nabout the hearing")
+            );
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event.can_write());
+            assert!(event
+                .google_description()
+                .unwrap()
+                .contains("Notes: Call the clerk\nabout the hearing"));
+            assert!(event.in_google().unwrap().summary.starts_with(&code));
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(
+                again.upserted.is_empty() && again.failures.is_empty(),
+                "{again:?}"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_event_written_before_the_baseline_follows_a_later_navigator_change() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            calendar.forget_baseline(&calendar_id, &event.id);
+            project_deadlines::update(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    title: Some(Some("Reply brief due".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(report.upserted, vec![deadline.id]);
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event.can_write());
+            assert!(event
+                .in_google()
+                .unwrap()
+                .summary
+                .ends_with("Reply brief due"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_event_written_before_the_baseline_gives_up_only_its_date() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (code, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            calendar.forget_baseline(&calendar_id, &event.id);
+            let moved = chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+            calendar.edit_event(
+                &calendar_id,
+                &event.id,
+                cloud::calendar::EventStart::Date(moved),
+                Some(&format!("{code}: Something else")),
+            );
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.due_on.as_ref().map(|on| on.date), Some(moved));
+            assert_eq!(
+                row.title, deadline.title,
+                "an old event's title is not trusted"
+            );
+            assert!(calendar.events(&calendar_id).remove(0).can_write());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_event_deleted_in_google_cancels_its_deadline_with_a_note() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            calendar.remove_event(&calendar_id, &event.id);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert!(report.upserted.is_empty(), "the event is not recreated");
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, project_deadlines::STATUS_CANCELLED);
+            assert!(
+                row.description
+                    .as_deref()
+                    .is_some_and(|notes| notes.contains("Deleted in Google Calendar on ")),
+                "{:?}",
+                row.description
+            );
+            let history = project_deadlines::history(db, deadline.id).await.unwrap();
+            assert_eq!(
+                history.last().and_then(|e| e.source.as_deref()),
+                Some("google")
+            );
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(again.failures.is_empty(), "{again:?}");
+            assert!(calendar.events(&calendar_id).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_deadline_changed_after_its_event_was_deleted_gets_a_new_event() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            calendar.remove_event(&calendar_id, &event.id);
+            project_deadlines::update(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    title: Some(Some("Opening brief due".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(report.upserted, vec![deadline.id]);
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, project_deadlines::STATUS_OPEN);
+            assert_eq!(calendar.events(&calendar_id).len(), 1);
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_deadline_saved_before_all_day_dates_becomes_all_day_on_the_next_pass() {
         with_project(async |db, project_id| {
@@ -2231,7 +2737,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_calendar_edits_and_manual_meetings_survive_source_updates_and_cancellation() {
+    async fn a_navigator_change_after_a_google_edit_wins_and_manual_meetings_survive() {
         with_project(async |db, project_id| {
             let row = project_deadlines::create(db, &internal_task(project_id))
                 .await
@@ -2253,6 +2759,7 @@ mod tests {
             direct.private_properties.clear();
             direct.summary = "calendar-test: Client call".into();
             calendar.put_event(calendar_id, "manual-call", direct);
+            // The lawyer then moves the deadline in Navigator: the later edit, so it wins.
             project_deadlines::update(
                 db,
                 project_id,
@@ -2264,30 +2771,53 @@ mod tests {
             )
             .await
             .unwrap();
-            for cancelled in [false, true] {
-                if cancelled {
-                    project_deadlines::cancel(db, project_id, row.id)
-                        .await
-                        .unwrap();
-                }
-                for dry_run in [true, false] {
-                    let report = reconcile(db, &calendar, project_id, None, dry_run)
-                        .await
-                        .unwrap();
-                    assert!(report.upserted.is_empty() && report.deleted.is_empty());
-                    assert_eq!(report.failures.len(), 1);
-                    assert!(report.failures[0].contains(&stored.id));
-                    assert_eq!(
-                        report.event_review[0].verification,
-                        super::MirrorVerification::Edited
-                    );
-                }
-                assert_eq!(calendar.events(calendar_id).len(), 2);
-                assert!(calendar
-                    .events(calendar_id)
-                    .iter()
-                    .any(|event| event.id == "manual-call"));
+            for dry_run in [true, false] {
+                let report = reconcile(db, &calendar, project_id, None, dry_run)
+                    .await
+                    .unwrap();
+                assert!(report.failures.is_empty(), "{:?}", report.failures);
+                assert_eq!(report.upserted, vec![row.id]);
             }
+            let saved = project_deadlines::find(db, project_id, row.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                saved.description, row.description,
+                "Google's older notes are not applied"
+            );
+            let event = calendar
+                .events(calendar_id)
+                .into_iter()
+                .find(|event| event.id == stored.id)
+                .unwrap();
+            assert!(event.can_write());
+            assert_ne!(
+                event.google_description(),
+                Some("Recording and attorney notes")
+            );
+            // Cancelled in Navigator: the internal task's event goes, and the lawyer's own meeting stays.
+            project_deadlines::cancel(db, project_id, row.id)
+                .await
+                .unwrap();
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(report.deleted, vec![stored.id.clone()]);
+            let left = calendar.events(calendar_id);
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].id, "manual-call");
+            // Navigator removed that event itself, so the next pass does not read it as deleted in Google.
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(again.failures.is_empty(), "{:?}", again.failures);
+            let saved = project_deadlines::find(db, project_id, row.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.description, row.description);
         })
         .await;
     }

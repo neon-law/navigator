@@ -2033,6 +2033,14 @@ erDiagram
         uuid project_id
         string resource_href
     }
+    project_calendar_event_link {
+        string calendar_id
+        string event_id
+        uuid item_id
+        string item_kind
+        uuid project_id
+        datetime seen_at
+    }
     project_calendar_grant {
         string calendar_id
         string email
@@ -2946,6 +2954,7 @@ erDiagram
     project }o--|| project_billing_cycle : references
     firm }o--|| project_calendar_event_backup : references
     project }o--|| project_calendar_event_backup : references
+    project }o--|| project_calendar_event_link : references
     firm }o--|| project_calendar_grant : references
     project }o--|| project_calendar_grant : references
     project }o--|| project_calendar_guest_override : references

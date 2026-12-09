@@ -229,6 +229,30 @@ pub struct StoredEvent {
     /// The event's version when it carries a [`GoogleEdit`], so the mirror can write its own rendering back once the
     /// edit is applied.
     edited_etag: Option<String>,
+    /// The event's current version, whoever wrote it last. The two-way sync claims the event at this version once it
+    /// has decided which side's change stands (Waleed, 2026-12-08).
+    etag: Option<String>,
+    /// When the event last changed in Google, by anyone.
+    updated: Option<DateTime<chrono::Utc>>,
+    /// The event's date, time and title as Google holds them now.
+    current: Option<GoogleEdit>,
+    /// The event's description as Google holds it now.
+    description: Option<String>,
+    /// Someone else's meeting material (a conference link, attachments, outside guests): never written over.
+    meeting_material: bool,
+    /// Google reports the event deleted.
+    cancelled: bool,
+}
+
+/// Whether an event still holds what Navigator last wrote to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncState {
+    /// Unchanged since Navigator's last write.
+    Untouched,
+    /// Changed in Google since Navigator's last write.
+    ChangedInGoogle,
+    /// Written before Navigator recorded what it wrote, so no one can say who changed it last.
+    Unknown,
 }
 
 /// When an event starts, as Google holds it.
@@ -248,6 +272,55 @@ pub struct GoogleEdit {
 }
 
 impl StoredEvent {
+    /// Whether the event still holds Navigator's last write.
+    #[must_use]
+    pub fn sync_state(&self) -> SyncState {
+        if self.writable_etag.is_some() {
+            SyncState::Untouched
+        } else if self.has_baseline() {
+            SyncState::ChangedInGoogle
+        } else {
+            SyncState::Unknown
+        }
+    }
+
+    /// The event's date, time and title as Google holds them now.
+    #[must_use]
+    pub fn in_google(&self) -> Option<&GoogleEdit> {
+        self.current.as_ref()
+    }
+
+    /// The event's description as Google holds it now.
+    #[must_use]
+    pub fn google_description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// When the event last changed in Google.
+    #[must_use]
+    pub fn updated(&self) -> Option<DateTime<chrono::Utc>> {
+        self.updated
+    }
+
+    /// Google reports the event deleted.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    /// The event as Navigator may write it once the sync has settled which side's change stands: writable at its
+    /// current version, so a change made in Google meanwhile still refuses the write. Someone else's meeting material
+    /// stays unwritable.
+    #[must_use]
+    pub fn claimed(&self) -> Self {
+        let mut event = self.clone();
+        if event.writable_etag.is_none() && !event.meeting_material && !event.cancelled {
+            event.writable_etag.clone_from(&event.etag);
+        }
+        event.google_edit = None;
+        event
+    }
+
     /// A date, time or title change made in Google Calendar, and nothing else.
     #[must_use]
     pub fn google_edit(&self) -> Option<&GoogleEdit> {
@@ -650,6 +723,13 @@ pub trait CalendarService: Send + Sync {
         key: &str,
         value: &str,
     ) -> Result<Vec<StoredEvent>, CalendarError>;
+
+    /// One event by its id, including one Google reports deleted. `None` when Google no longer has it at all.
+    async fn event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<Option<StoredEvent>, CalendarError>;
 
     /// Ask Google to post to `address` whenever an event on the calendar changes, naming `channel_id` and `token`.
     async fn watch_events(
@@ -1872,6 +1952,33 @@ impl CalendarService for GoogleCalendar {
         .collect()
     }
 
+    async fn event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        let action = "reading an event";
+        let token = self.token().await?;
+        let response = self
+            .http
+            .get(self.url(&["calendars", calendar_id, "events", event_id]))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|source| CalendarError::Request { action, source })?;
+        match response.status().as_u16() {
+            404 | 410 => Ok(None),
+            status if (200..300).contains(&status) => {
+                let resource = response
+                    .json::<serde_json::Value>()
+                    .await
+                    .map_err(|source| CalendarError::Response { action, source })?;
+                stored_event(&resource).map(Some)
+            }
+            status => Err(CalendarError::Api { action, status }),
+        }
+    }
+
     async fn watch_events(
         &self,
         calendar_id: &str,
@@ -2537,7 +2644,7 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         && private_properties.contains_key(BASELINE)
         && private_properties.get(CONTENT_BASELINE) == Some(&content_fingerprint(resource))
     {
-        google_edit(resource)
+        google_edit_of(resource)
     } else {
         None
     };
@@ -2552,6 +2659,15 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         reminders: event_reminders(resource),
         google_edit,
         edited_etag,
+        etag: event_etag(resource).map(str::to_owned),
+        updated: resource["updated"]
+            .as_str()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.to_utc()),
+        current: google_edit_of(resource),
+        description: resource["description"].as_str().map(str::to_owned),
+        meeting_material: contains_meeting_material(resource),
+        cancelled: resource["status"] == "cancelled",
         attendees: resource["attendees"]
             .as_array()
             .cloned()
@@ -2560,7 +2676,7 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
 }
 
 /// The start and title of an event, read as a [`GoogleEdit`].
-fn google_edit(resource: &serde_json::Value) -> Option<GoogleEdit> {
+fn google_edit_of(resource: &serde_json::Value) -> Option<GoogleEdit> {
     let start = if let Some(day) = resource["start"]["date"].as_str() {
         EventStart::Date(day.parse().ok()?)
     } else {
@@ -2696,6 +2812,27 @@ struct FakeCalendarState {
     next_id: usize,
     created: usize,
     channels: BTreeMap<String, FakeChannel>,
+    /// When each event last changed, by event id, as Google's `updated`.
+    touched: BTreeMap<String, DateTime<chrono::Utc>>,
+    /// Events deleted outside Navigator, by calendar and id, with when.
+    deleted: BTreeMap<(String, String), (CalendarEvent, DateTime<chrono::Utc>)>,
+}
+
+/// The fixture's clock for `updated`: strictly increasing, so the latest edit is always later.
+fn fake_now(state: &FakeCalendarState) -> DateTime<chrono::Utc> {
+    let latest = state.touched.values().max().copied();
+    let now = chrono::Utc::now();
+    latest.map_or(now, |latest| {
+        now.max(latest + chrono::Duration::milliseconds(1))
+    })
+}
+
+fn fake_stored(state: &FakeCalendarState, id: &str, event: &CalendarEvent) -> StoredEvent {
+    let mut resource = fake_event_resource(id, event);
+    if let Some(at) = state.touched.get(id) {
+        resource["updated"] = at.to_rfc3339().into();
+    }
+    stored_event(&resource).expect("fixture event has ID")
 }
 
 /// A push channel open on a [`FakeCalendar`] calendar.
@@ -2801,9 +2938,7 @@ impl FakeCalendar {
             .map(|events| {
                 events
                     .iter()
-                    .map(|(id, event)| {
-                        stored_event(&fake_event_resource(id, event)).expect("fixture event has ID")
-                    })
+                    .map(|(id, event)| fake_stored(&state, id, event))
                     .collect()
             })
             .unwrap_or_default()
@@ -2812,8 +2947,45 @@ impl FakeCalendar {
     /// Delete an event outside Navigator, as a person could in Google.
     pub fn remove_event(&self, calendar_id: &str, event_id: &str) {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if let Some(events) = state.events.get_mut(calendar_id) {
-            events.remove(event_id);
+        let now = fake_now(&state);
+        let removed = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.remove(event_id));
+        if let Some(event) = removed {
+            state.touched.insert(event_id.to_string(), now);
+            state.deleted.insert(
+                (calendar_id.to_string(), event_id.to_string()),
+                (event, now),
+            );
+        }
+    }
+
+    /// Change an event's description outside Navigator, as a lawyer could in Google Calendar.
+    pub fn set_event_description(&self, calendar_id: &str, event_id: &str, description: &str) {
+        let mut guard = self.state.lock().expect("fake calendar mutex poisoned");
+        let state = &mut *guard;
+        let now = fake_now(state);
+        if let Some(event) = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.get_mut(event_id))
+        {
+            event.description = Some(description.to_string());
+            state.touched.insert(event_id.to_string(), now);
+        }
+    }
+
+    /// Strip the stamp Navigator writes, as on an event written before Navigator recorded what it wrote.
+    pub fn forget_baseline(&self, calendar_id: &str, event_id: &str) {
+        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        if let Some(event) = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.get_mut(event_id))
+        {
+            event.private_properties.remove(BASELINE);
+            event.private_properties.remove(CONTENT_BASELINE);
         }
     }
 
@@ -2825,12 +2997,15 @@ impl FakeCalendar {
         start: EventStart,
         summary: Option<&str>,
     ) {
-        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        let mut guard = self.state.lock().expect("fake calendar mutex poisoned");
+        let state = &mut *guard;
+        let now = fake_now(state);
         if let Some(event) = state
             .events
             .get_mut(calendar_id)
             .and_then(|events| events.get_mut(event_id))
         {
+            state.touched.insert(event_id.to_string(), now);
             match start {
                 EventStart::Date(day) => {
                     event.timing = EventTiming::AllDay(day);
@@ -2853,12 +3028,15 @@ impl FakeCalendar {
 
     /// Change an event's reminders outside Navigator, as a lawyer could in Google Calendar.
     pub fn set_event_reminders(&self, calendar_id: &str, event_id: &str, minutes: Vec<i64>) {
-        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        let mut guard = self.state.lock().expect("fake calendar mutex poisoned");
+        let state = &mut *guard;
+        let now = fake_now(state);
         if let Some(event) = state
             .events
             .get_mut(calendar_id)
             .and_then(|events| events.get_mut(event_id))
         {
+            state.touched.insert(event_id.to_string(), now);
             event.reminder_minutes = minutes;
         }
     }
@@ -2867,6 +3045,8 @@ impl FakeCalendar {
     pub fn put_event(&self, calendar_id: &str, event_id: &str, event: CalendarEvent) {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
         if calendar_id == "primary" || state.calendars.contains_key(calendar_id) {
+            let now = fake_now(&state);
+            state.touched.insert(event_id.to_string(), now);
             state
                 .events
                 .entry(calendar_id.to_string())
@@ -3196,7 +3376,10 @@ impl CalendarService for FakeCalendar {
         }
         state.next_id += 1;
         let id = format!("e_{}", state.next_id);
-        let (event, stored) = fake_mirror_write(&id, event.clone());
+        let (event, mut stored) = fake_mirror_write(&id, event.clone());
+        let now = fake_now(&state);
+        state.touched.insert(id.clone(), now);
+        stored.updated = Some(now);
         state
             .events
             .entry(calendar_id.to_string())
@@ -3221,8 +3404,11 @@ impl CalendarService for FakeCalendar {
                 status: 404,
             })?;
         verify_fake_version(previous, existing)?;
-        let (updated, stored) = fake_mirror_write(&previous.id, event.clone());
+        let (updated, mut stored) = fake_mirror_write(&previous.id, event.clone());
         *existing = updated;
+        let now = fake_now(&state);
+        state.touched.insert(previous.id.clone(), now);
+        stored.updated = Some(now);
         Ok(stored)
     }
 
@@ -3257,6 +3443,30 @@ impl CalendarService for FakeCalendar {
                     .is_some_and(|v| v == value)
             })
             .collect())
+    }
+
+    async fn event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        let state = self.state.lock().expect("fake calendar mutex poisoned");
+        if let Some(event) = state
+            .events
+            .get(calendar_id)
+            .and_then(|events| events.get(event_id))
+        {
+            return Ok(Some(fake_stored(&state, event_id, event)));
+        }
+        Ok(state
+            .deleted
+            .get(&(calendar_id.to_string(), event_id.to_string()))
+            .map(|(event, at)| {
+                let mut resource = fake_event_resource(event_id, event);
+                resource["status"] = "cancelled".into();
+                resource["updated"] = at.to_rfc3339().into();
+                stored_event(&resource).expect("fixture event has ID")
+            }))
     }
 
     async fn watch_events(
@@ -4815,6 +5025,12 @@ mod tests {
             reminders: None,
             google_edit: None,
             edited_etag: None,
+            etag: Some("original".into()),
+            updated: None,
+            current: None,
+            description: None,
+            meeting_material: false,
+            cancelled: false,
         }
     }
 

@@ -321,8 +321,24 @@ pub async fn transition(
     actor_id: Uuid,
     next: TaskState,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    transition_from(pg, id, actor_id, next, None).await
+}
+
+async fn transition_from(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+    next: TaskState,
+    source: Option<&str>,
+) -> Result<ProjectTask, ProjectTaskError> {
     let now = Utc::now();
     let mut tx = pg.0.begin().await?;
+    if let Some(source) = source {
+        sqlx::query("SELECT set_config('navigator.project_task_source',$1,true)")
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+    }
     let before = fetch_for_update(&mut tx, id).await?;
     if !before.state.can_transition_to(next) {
         return Err(ProjectTaskError::Transition {
@@ -425,17 +441,57 @@ pub async fn update_from_google(
     patch: &TaskUpdate,
 ) -> Result<ProjectTask, ProjectTaskError> {
     let task = find_by_id(pg, id).await?;
+    let actor = google_actor(pg, &task).await?;
+    update_from(pg, project_id, id, actor, patch, Some("google")).await
+}
+
+/// Who stands behind a change made in Google Calendar: the task's assignee, or else whoever created it.
+async fn google_actor(pg: &PostgresDb, task: &ProjectTask) -> Result<Uuid, ProjectTaskError> {
     let creator: Option<Uuid> = sqlx::query_scalar(
         "SELECT actor_person_id FROM project_task_events WHERE project_task_id=$1 AND event_kind='created' LIMIT 1",
     )
-    .bind(id)
+    .bind(task.id)
     .fetch_optional(&pg.0)
     .await?;
-    let actor = task
-        .assignee_id
+    task.assignee_id
         .or(creator)
-        .ok_or(ProjectTaskError::NotFound)?;
-    update_from(pg, project_id, id, actor, patch, Some("google")).await
+        .ok_or(ProjectTaskError::NotFound)
+}
+
+/// A task whose event a lawyer deleted in Google Calendar: `note` is added to its body and it is checked off, since a
+/// task has no cancelled state (Waleed, 2026-12-08). The history says both changes came from Google.
+///
+/// # Errors
+/// As [`update`] and [`transition`].
+pub async fn complete_from_google(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    note: &str,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let task = find_by_id(pg, id).await?;
+    let body = match task
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+    {
+        Some(body) => format!("{body}\n\n{note}"),
+        None => note.to_string(),
+    };
+    let patch = TaskUpdate {
+        title: None,
+        body: Some(body),
+        due_on: None,
+    };
+    let mut task = update_from_google(pg, project_id, id, &patch).await?;
+    let actor = google_actor(pg, &task).await?;
+    for next in [TaskState::InProgress, TaskState::Done] {
+        if task.state.can_transition_to(next) {
+            task = transition_from(pg, id, actor, next, Some("google")).await?;
+        }
+    }
+    Ok(task)
 }
 
 async fn update_from(
