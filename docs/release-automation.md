@@ -128,6 +128,20 @@ stop every run at once, including manual dispatches:
 gh workflow disable release-deploy.yml --repo <owner>/<repository>
 ```
 
+## Empty repositories in the fleet bump
+
+`navigator sync --bump` reports a Project whose repository has no tracked files on any branch as
+`needs scaffold resume` instead of a generic hold, and the rest of the fleet keeps going. The row
+carries the reason (`no tracked files on any branch`) and the one command that finishes the
+Project's scaffold — the command that also makes `navigator project gate` pass, so the next bump
+lands it:
+
+```bash
+navigator project scaffold --resume <code>
+```
+
+The bump never resumes a scaffold on its own; a person runs the resume.
+
 ## Identities and settings
 
 Each ship job uses its environment's configured service account for Workload Identity.

@@ -574,6 +574,80 @@ async fn probe_forgejo_audience(base: &str) -> Result<()> {
     }
 }
 
+/// ENG-1416: a Project opened with an empty source has no tracked files on
+/// any branch, so no release can be prepared or reviewed. The row is a
+/// distinct attention status that names the one command which finishes the
+/// Project's scaffold — the command that also lets `navigator project gate`
+/// pass, so the next bump lands the Project. The bump never resumes a
+/// scaffold on its own.
+fn needs_scaffold_resume_row(dir: &Path) -> Value {
+    let code = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("<project-code>");
+    json!({
+        "status": "needs scaffold resume",
+        "reason": "no tracked files on any branch",
+        "resume": format!("navigator project scaffold --resume {code}"),
+    })
+}
+
+/// The Forgejo audience hold row. A verified canonical staging host adds the
+/// rename proposal the operator applies by hand; an unverified one leaves the
+/// row a plain per-repository hold (ENG-1464).
+fn audience_hold_row(error: &anyhow::Error, proposed_host: Option<String>) -> Value {
+    let mut row =
+        json!({"status":"held","reason":"Forgejo Actions audience","error":format!("{error:#}")});
+    if let Some(proposed_host) = proposed_host {
+        row["proposed_host"] = json!(proposed_host);
+    }
+    row
+}
+
+/// ENG-1464: a staging Project whose manifest host is a brand staging alias
+/// only passes the audience probe when the deployment was configured with the
+/// alias. Propose the rename to the brand's registered staging host — the
+/// registry the bump preflight already resolves — but only after that host
+/// verifies: its audience probe must confirm it is the configured Forgejo
+/// Actions deployment the Project's source repository publishes through (the
+/// Project and source-repository identity of the signed topic is already
+/// enforced before the probe runs). An unverified canonical host proposes
+/// nothing, and the manifest rename stays with the operator.
+async fn canonical_staging_proposal(dir: &Path) -> Result<Option<String>> {
+    let manifest = manifest::read(dir).context("missing checkout manifest")?;
+    canonical_staging_proposal_with(&manifest, |host| async move {
+        probe_forgejo_audience(&host).await
+    })
+    .await
+}
+
+async fn canonical_staging_proposal_with<F, Fut>(
+    manifest: &manifest::Manifest,
+    probe: F,
+) -> Result<Option<String>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let (Some(host), Some(brand)) = (manifest.host.as_deref(), manifest.brand.as_deref()) else {
+        return Ok(None);
+    };
+    let host = crate::credentials::base_url(host);
+    if !staging_host(&host) {
+        return Ok(None);
+    }
+    let brand = views::brand::BrandKey::parse(brand)
+        .with_context(|| format!("unregistered Project brand {brand}"))?;
+    let canonical = crate::credentials::base_url(brand.staging_host());
+    if canonical == host {
+        return Ok(None);
+    }
+    if probe(canonical.clone()).await.is_err() {
+        return Ok(None);
+    }
+    Ok(Some(canonical))
+}
+
 fn pin_at(dir: &Path, sha: &str) -> Result<String> {
     let yaml = git_text(dir, &["show", &format!("{sha}:navigator.yaml")])?;
     rules::project_manifest::pinned_version(&yaml)
@@ -888,7 +962,7 @@ async fn review(
                 "reference default branch is missing while a destination has branches"
             );
         }
-        return Ok(json!({"status":"empty"}));
+        return Ok(needs_scaffold_resume_row(dir));
     };
     let branch = format!("release/{tag}");
     let topic = format!("refs/heads/{branch}");
@@ -987,9 +1061,8 @@ async fn review(
         }
         if github_origin(dir, &targets.primary).await.is_none() {
             if let Err(error) = verify_forgejo_review_audience(dir, &head).await {
-                return Ok(
-                    json!({"status":"held","reason":"Forgejo Actions audience","error":format!("{error:#}")}),
-                );
+                let proposed_host = canonical_staging_proposal(dir).await?;
+                return Ok(audience_hold_row(&error, proposed_host));
             }
         }
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
@@ -1132,6 +1205,114 @@ mod tests {
                 assert!(error.contains("does not match") && error.contains(&base));
             }
             server.verify().await;
+            server.reset().await;
+        }
+        Ok(())
+    }
+
+    /// ENG-1416 (A1): a fleet repository with an empty source reports a
+    /// distinct attention row carrying the exact resume command.
+    #[tokio::test]
+    async fn an_empty_repository_names_its_scaffold_resume_command() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("sample");
+        let reference = root.path().join("reference.git");
+        let mirror = root.path().join("mirror.git");
+        git_text(
+            root.path(),
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "-b",
+                "main",
+                reference.to_str().unwrap(),
+            ],
+        )?;
+        git_text(
+            root.path(),
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "-b",
+                "main",
+                mirror.to_str().unwrap(),
+            ],
+        )?;
+        git_text(
+            root.path(),
+            &["init", "--quiet", "-b", "main", dir.to_str().unwrap()],
+        )?;
+        let targets = Targets {
+            primary: reference.display().to_string(),
+            reference: reference.display().to_string(),
+            destinations: vec![mirror.display().to_string()],
+        };
+        let source = Source {
+            archived: false,
+            default_branch: "main".to_string(),
+            full_name: "firm/sample".to_string(),
+            private: true,
+            permissions: None,
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let mut progress = Progress::default();
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Bump { draft: true },
+            &mut progress,
+        )
+        .await?;
+        assert_eq!(row["status"], "needs scaffold resume");
+        assert_eq!(row["reason"], "no tracked files on any branch");
+        assert_eq!(row["resume"], "navigator project scaffold --resume sample");
+        Ok(())
+    }
+
+    /// ENG-1464 (B1): with a single configured audience, a verified canonical
+    /// staging host yields the rename proposal, and a failed verification
+    /// leaves the row a plain per-repository hold.
+    #[tokio::test]
+    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not() -> Result<()>
+    {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const CANONICAL: &str = "https://staging.vestaestateplanning.com";
+        let server = MockServer::start().await;
+        for (response, verified) in [(204, true), (409, false)] {
+            Mock::given(method("POST"))
+                .and(path("/auth/ci/forgejo/audience"))
+                .and(body_json(json!({"audience": server.uri()})))
+                .respond_with(ResponseTemplate::new(response))
+                .mount(&server)
+                .await;
+            let manifest = manifest::parse(
+                "version: \"1\"\nproject:\n  name: sample\n  host: https://staging-acme.vestaestateplanning.com\n  brand: vesta\n",
+            )
+            .map_err(anyhow::Error::msg)?;
+            let probe = |host: String| {
+                assert_eq!(host, CANONICAL, "only the registry canonical is verified");
+                let base = server.uri();
+                async move { probe_forgejo_audience(&base).await }
+            };
+            let proposal = canonical_staging_proposal_with(&manifest, probe).await?;
+            let error = anyhow::anyhow!(
+                "the Forgejo Actions audience does not match https://staging-acme.vestaestateplanning.com"
+            );
+            let row = audience_hold_row(&error, proposal);
+            if verified {
+                assert_eq!(row["status"], "held");
+                assert_eq!(row["proposed_host"], CANONICAL);
+            } else {
+                assert!(row.get("proposed_host").is_none());
+            }
             server.reset().await;
         }
         Ok(())
@@ -2075,7 +2256,11 @@ mod tests {
             &mut Progress::default(),
         )
         .await?;
-        assert_eq!(row["status"], "empty");
+        assert_eq!(row["status"], "needs scaffold resume");
+        assert!(row["resume"]
+            .as_str()
+            .unwrap()
+            .starts_with("navigator project scaffold --resume "));
         let error = review(
             &checkout,
             "1.0.0",

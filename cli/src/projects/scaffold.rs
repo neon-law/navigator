@@ -994,4 +994,46 @@ mod tests {
             "the report clears once the scaffold exists"
         );
     }
+
+    /// ENG-1416 acceptance (A2): the resumed synthetic Project passes the
+    /// `navigator project gate` live stage, not just the local tree gates.
+    #[tokio::test]
+    async fn a_resumed_project_passes_the_live_project_gate() {
+        use crate::projects::test_login::{answer, site};
+        const FIRM: &str = "22222222-2222-4222-8222-222222222222";
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(serde_json::json!([
+            {"id": id, "code": "pitch-acme", "firm_id": FIRM, "brand": "neon", "status": "open"}
+        ]))
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            serde_json::json!({
+                "code": "pitch-acme", "repository_url": null,
+                "lawyer_dri": ["lawyer@example.test"], "client_dri": ["client@example.com"],
+                "private_slack_channel": null, "private_notion_page": null,
+                "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+            }),
+        )
+        .await;
+        let dir = half_opened();
+        let host = server.uri();
+        let code = run_inner(Some(&host), dir.path(), Some("pitch-acme"), resume_options())
+            .await
+            .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        // The scaffold records the deployment hostname without the loopback
+        // port; the fixture's login is keyed by the full mock origin, so the
+        // manifest names it the way a real checkout would name its origin.
+        let manifest_path = dir.path().join(crate::projects::manifest::FILE);
+        let contents = std::fs::read_to_string(&manifest_path).unwrap();
+        let contents =
+            crate::projects::set::replace_project_key(&contents, "host", &host).unwrap();
+        std::fs::write(&manifest_path, contents).unwrap();
+        let gate = crate::projects::gate::live_status(dir.path(), false).await;
+        assert_eq!(gate, ExitCode::SUCCESS);
+    }
 }
