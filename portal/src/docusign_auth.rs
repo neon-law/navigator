@@ -101,16 +101,39 @@ pub struct MintedToken {
 /// (`account.docusign.com`); without a scheme, [`DocuSignJwtAuth::mint`]
 /// builds the relative URL `account.docusign.com/oauth/token`, which the
 /// HTTP client rejects — the exact trap that bit the prod cutover. A
-/// scheme-less value defaults to `https://`; anything already carrying a
-/// scheme (including `http://` for test mock servers) passes through
-/// untouched.
-fn normalize_oauth_base(base: impl Into<String>) -> String {
+/// scheme-less value defaults to `https://`. An explicit `http://` base is
+/// rejected: [`DocuSignJwtAuth::mint`] sends the signed JWT assertion — a
+/// bearer-equivalent credential — in the token POST body, so cleartext
+/// transport must fail fast. Only loopback `http://` is allowed, for the
+/// mock servers tests drive.
+fn normalize_oauth_base(base: impl Into<String>) -> Result<String, String> {
     let base = base.into();
     if base.contains("://") {
-        base
+        if base.starts_with("http://") && !is_loopback_http(&base) {
+            return Err(format!(
+                "`{base}` would send the DocuSign OAuth JWT assertion over cleartext HTTP; \
+                 set DOCUSIGN_OAUTH_BASE to an https:// host"
+            ));
+        }
+        Ok(base)
     } else {
-        format!("https://{}", base.trim_start_matches('/'))
+        Ok(format!("https://{}", base.trim_start_matches('/')))
     }
+}
+
+/// True for the loopback `http://` URIs mock servers hand to [`DocuSignJwtAuth::new`].
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        // Bracketed IPv6 literal, with or without a port.
+        Some(literal) => literal.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 impl DocuSignJwtAuth {
@@ -126,7 +149,9 @@ impl DocuSignJwtAuth {
             oauth_base: normalize_oauth_base(
                 get("DOCUSIGN_SANDBOX_OAUTH_BASE")
                     .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
-            ),
+            )
+            .map_err(|reason| tracing::error!("{reason}; ignoring the sandbox JWT grant"))
+            .ok()?,
             private_key_pem: get("DOCUSIGN_SANDBOX_RSA_KEY")?.into_bytes(),
             http: reqwest::Client::new(),
         })
@@ -135,22 +160,22 @@ impl DocuSignJwtAuth {
     /// Build directly from parts. `oauth_base` is the OAuth host URL —
     /// `https://account-d.docusign.com` for demo,
     /// `https://account.docusign.com` for production. A scheme-less value
-    /// is defaulted to `https://` (see [`normalize_oauth_base`]). Used by
-    /// [`Self::from_env`] and tests.
-    #[must_use]
+    /// is defaulted to `https://`, and an explicit `http://` base is
+    /// rejected with the loopback exception test mock servers use
+    /// (see [`normalize_oauth_base`]). Used by [`Self::from_env`] and tests.
     pub fn new(
         integration_key: impl Into<String>,
         user_id: impl Into<String>,
         oauth_base: impl Into<String>,
         private_key_pem: impl Into<Vec<u8>>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        Ok(Self {
             integration_key: integration_key.into(),
             user_id: user_id.into(),
-            oauth_base: normalize_oauth_base(oauth_base),
+            oauth_base: normalize_oauth_base(oauth_base)?,
             private_key_pem: private_key_pem.into(),
             http: reqwest::Client::new(),
-        }
+        })
     }
 
     /// Build from the canonical runtime env (the `DOCUSIGN_*` scheme the
@@ -168,17 +193,23 @@ impl DocuSignJwtAuth {
     /// production boot that declares DocuSign and omits the key, so the
     /// default below is unreachable from a guarded production process. A
     /// scheme-less value is upgraded to `https://` so a bare
-    /// `account.docusign.com` still yields a valid token URL.
-    #[must_use]
+    /// `account.docusign.com` still yields a valid token URL. An explicit
+    /// `http://` base is refused — the JWT assertion must not cross the
+    /// network in cleartext — so the misconfiguration is logged and the
+    /// JWT grant skipped.
     pub fn from_env() -> Option<Self> {
         let get = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-        Some(Self::new(
-            get("DOCUSIGN_INTEGRATION_KEY")?,
-            get("DOCUSIGN_USER_ID")?,
-            get("DOCUSIGN_OAUTH_BASE")
-                .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
-            get("DOCUSIGN_PRIVATE_KEY")?.into_bytes(),
-        ))
+        Some(
+            Self::new(
+                get("DOCUSIGN_INTEGRATION_KEY")?,
+                get("DOCUSIGN_USER_ID")?,
+                get("DOCUSIGN_OAUTH_BASE")
+                    .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
+                get("DOCUSIGN_PRIVATE_KEY")?.into_bytes(),
+            )
+            .map_err(|reason| tracing::error!("{reason}; skipping the JWT grant"))
+            .ok()?,
+        )
     }
 
     /// The `aud` claim: the OAuth host without scheme or trailing slash.
@@ -347,30 +378,49 @@ LwIDAQAB
         // The prod trap: a bare host must gain a scheme so `mint` builds an
         // absolute `https://account.docusign.com/oauth/token`.
         assert_eq!(
-            normalize_oauth_base("account.docusign.com"),
+            normalize_oauth_base("account.docusign.com").expect("scheme-less host upgrades"),
             "https://account.docusign.com"
         );
         assert_eq!(
-            normalize_oauth_base("account-d.docusign.com"),
+            normalize_oauth_base("account-d.docusign.com").expect("scheme-less host upgrades"),
             "https://account-d.docusign.com"
         );
-        // Already-schemed values pass through untouched — including the
-        // `http://` mock-server URIs the wiremock tests pass to `new`.
+        // https:// values pass through untouched.
         assert_eq!(
-            normalize_oauth_base("https://account.docusign.com"),
+            normalize_oauth_base("https://account.docusign.com").expect("https passes through"),
             "https://account.docusign.com"
         );
+        // Loopback `http://` stays allowed — the wiremock tests pass mock
+        // server URIs to `new`.
         assert_eq!(
-            normalize_oauth_base("http://127.0.0.1:8080"),
+            normalize_oauth_base("http://127.0.0.1:8080").expect("loopback stays allowed"),
             "http://127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn normalize_oauth_base_rejects_non_loopback_http() {
+        use super::normalize_oauth_base;
+        // An explicit remote http:// base would carry the signed JWT
+        // assertion — a bearer-equivalent credential — in cleartext, so
+        // `normalize_oauth_base` fails fast and names the env var.
+        let err = normalize_oauth_base("http://account.docusign.com")
+            .expect_err("remote http:// base must be rejected");
+        assert!(
+            err.contains("DOCUSIGN_OAUTH_BASE"),
+            "the error must name the env var to fix: {err}"
+        );
+        let err = normalize_oauth_base("http://docusign.example.internal:8080")
+            .expect_err("non-loopback http on any host must be rejected");
+        assert!(err.contains("DOCUSIGN_OAUTH_BASE"));
     }
 
     #[test]
     fn new_upgrades_scheme_less_oauth_base() {
         // `new` (and therefore `from_env`) must apply the upgrade so the
         // `aud` claim and token URL are built from a real host.
-        let auth = DocuSignJwtAuth::new("ik", "user", "account.docusign.com", b"pem".to_vec());
+        let auth = DocuSignJwtAuth::new("ik", "user", "account.docusign.com", b"pem".to_vec())
+            .expect("scheme-less host upgrades");
         assert_eq!(auth.aud(), "account.docusign.com");
         assert_eq!(auth.oauth_base, "https://account.docusign.com");
     }
@@ -454,7 +504,8 @@ LwIDAQAB
             "user",
             server.uri(),
             test_priv_pem().as_bytes().to_vec(),
-        );
+        )
+        .expect("loopback mock server uri is allowed");
         let minted = auth.mint(0).await.expect("mint succeeds against the mock");
         assert_eq!(minted.access_token, "tok-xyz");
         assert_eq!(minted.expires_in, 3600);
@@ -463,7 +514,8 @@ LwIDAQAB
     #[tokio::test]
     async fn jwt_refusals_explain_the_failed_check_without_exposing_the_response() {
         let server = MockServer::start().await;
-        let auth = DocuSignJwtAuth::new("ik", "user", server.uri(), test_priv_pem().as_bytes());
+        let auth = DocuSignJwtAuth::new("ik", "user", server.uri(), test_priv_pem().as_bytes())
+            .expect("loopback mock server uri is allowed");
         for (detail, expected) in [
             ("no_valid_keys_or_signatures", "registered keys"),
             ("consent_required", "impersonation consent"),
@@ -497,7 +549,8 @@ LwIDAQAB
             "user",
             server.uri(),
             test_priv_pem().as_bytes().to_vec(),
-        );
+        )
+        .expect("loopback mock server uri is allowed");
         let minted = auth.mint(0).await.expect("mint succeeds");
         assert_eq!(minted.expires_in, 3600, "absent expires_in defaults to 1h");
     }

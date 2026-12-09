@@ -3375,7 +3375,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let auth = DocuSignJwtAuth::new("ik", "user", server.uri(), test_priv_pem().into_bytes());
+        let auth = DocuSignJwtAuth::new("ik", "user", server.uri(), test_priv_pem().into_bytes())
+            .expect("loopback mock server uri is allowed");
         let provider = DocuSignSignatureProvider::with_jwt_auth(
             server.uri(),
             "acct-guid",
