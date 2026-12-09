@@ -913,6 +913,7 @@ fn marketing_page(
         og_description: copy.og_description,
         title: copy.title,
         hero_mark: copy.hero_mark.map(practice_mark),
+        hero_artwork: copy.hero_artwork,
         tagline: copy.tagline,
         hero_lines: copy.hero_lines.iter().map(hero_words).collect(),
         hero_lead: copy.hero_lead,
@@ -1990,6 +1991,45 @@ mod tests {
                 key.as_str()
             );
         }
+    }
+
+    #[test]
+    fn daybridge_pricing_has_two_entry_points_that_can_reach_final_judgment() {
+        let page = legal_services(&views::brand::DAYBRIDGE_BRANDING);
+        let stages = page
+            .bands
+            .iter()
+            .find_map(|band| match band {
+                RenderedBand::Steps { anchor, items, .. } if anchor == "prices" => Some(items),
+                _ => None,
+            })
+            .expect("Daybridge publishes its pricing stages");
+        let entry_points: Vec<_> = stages
+            .iter()
+            .filter(|stage| stage.id.is_some() && stage.after.is_empty())
+            .map(|stage| stage.title.as_str())
+            .collect();
+        assert_eq!(entry_points, ["Uncontested", "Contested"]);
+
+        let summary = home(&views::brand::DAYBRIDGE_BRANDING)
+            .pricing
+            .expect("Daybridge previews its pricing on the homepage");
+        let homepage_paths: Vec<_> = summary
+            .offers
+            .iter()
+            .map(|offer| offer.title.as_str())
+            .collect();
+        assert_eq!(homepage_paths, entry_points);
+
+        let follows = |id: &str, predecessor: &str| {
+            stages.iter().any(|stage| {
+                stage.id.as_deref() == Some(id)
+                    && stage.after.iter().any(|from| from == predecessor)
+            })
+        };
+        assert!(follows("judgment", "uncontested"));
+        assert!(follows("settle", "contested"));
+        assert!(follows("judgment", "settle"));
     }
 
     /// Abhaya's `/services` renders its filings directory from the catalog

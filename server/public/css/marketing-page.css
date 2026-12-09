@@ -802,9 +802,8 @@
   font-weight: 600;
 }
 
-/* A stage graph: the same stages as the list beneath it, drawn as the
-   branches a matter can take. Wide graphs scroll sideways on a phone rather
-   than shrinking their text. */
+/* The SVG previews the branches. On narrow screens, the cards carry the
+   same connections as links so each branch is readable without panning. */
 .stage-graph {
   margin: 0 auto 2rem;
   overflow-x: auto;
@@ -817,11 +816,36 @@
   margin-inline: auto;
 }
 
-/* On a phone the graph keeps its natural size and scrolls sideways, so its
-   labels stay readable. */
-@media (max-width: 40rem) {
-  .stage-graph__svg {
-    max-width: none;
+.fm-step__next {
+  display: none;
+}
+
+@media (max-width: 46rem) {
+  .stage-graph {
+    display: none;
+  }
+
+  .fm-step__next {
+    display: block;
+    grid-column: 2 / -1;
+    justify-self: start;
+  }
+
+  .stage-graph + .fm-steps--path .fm-step::before,
+  .stage-graph + .fm-steps--path .fm-step::after {
+    content: none;
+  }
+
+  .stage-graph + .fm-steps--path .fm-step {
+    grid-template-columns: 0 minmax(0, 1fr);
+    column-gap: 0;
+    border-block-end: 1px solid var(--nav-color-border);
+  }
+
+  .stage-graph + .fm-steps--path .fm-step__title,
+  .stage-graph + .fm-steps--path .fm-step__price {
+    grid-column: 2;
+    justify-self: start;
   }
 }
 
@@ -829,6 +853,16 @@
   fill: var(--nav-color-surface);
   stroke: var(--nav-color-primary);
   stroke-width: 1.5;
+  transition: fill 160ms ease, stroke-width 160ms ease;
+}
+
+.nav-theme .stage-graph__link:is(:hover, :focus-visible) {
+  text-decoration: none;
+}
+
+.stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible, :active)) .stage-graph__node {
+  fill: color-mix(in srgb, var(--nav-color-primary) 10%, var(--nav-color-surface));
+  stroke-width: 2.5;
 }
 
 .stage-graph__edge {
@@ -836,6 +870,20 @@
   stroke: var(--nav-color-primary);
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
+  pointer-events: none;
+  transition: stroke-width 160ms ease;
+}
+
+.stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible, :active)) .stage-graph__edge {
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-graph__node,
+  .stage-graph__edge {
+    transition: none;
+  }
 }
 
 .stage-graph__arrow {
@@ -874,6 +922,10 @@
   border: 0;
   border-radius: 0;
   background: none;
+}
+
+.fm-steps--path .fm-step:target {
+  background: color-mix(in srgb, var(--nav-color-primary) 8%, var(--nav-color-surface));
 }
 
 .fm-steps--path .fm-step::before {
@@ -1027,6 +1079,38 @@
   color: var(--firm-brand);
   border-color: var(--firm-brand-edge);
   background: var(--firm-brand-tint);
+}
+
+.fm-hero__artwork {
+  position: relative;
+  width: 100%;
+  max-width: 36rem;
+  height: auto;
+  justify-self: center;
+}
+
+.public-shell__main:has(.fm-hero__artwork) {
+  width: min(100%, 88rem);
+}
+
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) :is(.fm-band__inner, .fm-steps) {
+  max-width: none;
+}
+
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .fm-band__heading {
+  align-items: center;
+  text-align: center;
+}
+
+.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .stage-graph__svg {
+  width: 100%;
+}
+
+@media (min-width: 48rem) {
+  .fm-page--practice .fm-hero--page:has(.fm-hero__artwork) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: clamp(2rem, 5vw, 5rem);
+  }
 }
 
 /* The statement, in the firm's serif at the practice pages' size. */

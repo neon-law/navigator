@@ -685,6 +685,9 @@ pub struct TestimonialEntryCopy {
 /// A marketing page (`/legal-aid`, `/services`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketingPageCopy {
+    /// Local decorative artwork for the hero.
+    #[serde(default)]
+    pub hero_artwork: Option<String>,
     pub head_title: String,
     pub meta_description: String,
     /// The `og:description` a shared link previews. Absent falls back to
