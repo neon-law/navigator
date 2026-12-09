@@ -200,6 +200,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/washoe-county-nv-efiling/SKILL.md"),
     ),
     (
+        "adversarial-review",
+        include_str!("../../.agents/skills/adversarial-review/SKILL.md"),
+    ),
+    (
         "case-timeline",
         include_str!("../../.agents/skills/case-timeline/SKILL.md"),
     ),

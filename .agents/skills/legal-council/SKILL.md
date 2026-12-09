@@ -10,9 +10,10 @@ description: >-
 Before naming a table, field, state, or UI concept, follow the **Find the term first** section in `AGENTS.md`.
 
 Review language before it becomes a template, questionnaire prompt, engagement paragraph, email, or public policy. The
-council shapes copy; the licensed attorney prepares the final notation. Binding documents require lawyer review; filed
-pleadings use [[litigation-filing-review]]. Template bodies are English-only. Localized questionnaire prompts require
-attorney review.
+council shapes copy; the licensed attorney prepares the final notation. Binding documents require lawyer review.
+Pleadings and other court papers reach the council through [[adversarial-review]], which supplies the pleading bench and
+house style; filing itself uses [[litigation-filing-review]]. Template bodies are English-only. Localized questionnaire
+prompts require attorney review.
 
 Default to Capricorn, then Scorpio. Expand for a requested full bench, unusual practice area, or mission-level copy.
 Verify factual and legal claims against canonical sources before convening. Batch missing facts into one user question.
