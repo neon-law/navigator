@@ -71,7 +71,8 @@ impl Connection {
                 self.user_id.to_string(),
                 oauth,
                 self.private_key_pem.into_bytes(),
-            ),
+            )
+            .map_err(|reason| unavailable(&reason))?,
             self.signer_email,
             self.signer_name,
         );
