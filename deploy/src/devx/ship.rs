@@ -1069,14 +1069,7 @@ pub(crate) fn firm_certificate_name(domains: &[String]) -> String {
 /// GKE recreates a certificate whose domains change, so the safe order is
 /// to attach the new one first and remove the old ones after:
 /// <https://docs.cloud.google.com/kubernetes-engine/docs/how-to/managed-certs>.
-const FIRM_CERTIFICATE_ONLY: &[BrandKey] = &[
-    BrandKey::Abhaya,
-    BrandKey::GuiebShook,
-    // Born on the Firm certificate: they never had one of their own.
-    BrandKey::LexTecnica,
-    BrandKey::IepDefenders,
-    BrandKey::SameDayLegal,
-];
+const FIRM_CERTIFICATE_ONLY: &[BrandKey] = &[BrandKey::Abhaya, BrandKey::GuiebShook];
 
 fn has_own_certificate(key: BrandKey) -> bool {
     !FIRM_CERTIFICATE_ONLY.contains(&key)
@@ -7698,13 +7691,7 @@ mod tests {
         let retired = retired_brand_certificates();
         assert_eq!(
             retired,
-            [
-                "navigator-web-abhaya",
-                "navigator-web-guieb-shook",
-                "navigator-web-lex-tecnica",
-                "navigator-web-iep-defenders",
-                "navigator-web-same-day-legal",
-            ]
+            ["navigator-web-abhaya", "navigator-web-guieb-shook",]
         );
         for name in &retired {
             assert!(

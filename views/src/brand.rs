@@ -675,100 +675,6 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
     brand_key: BrandKey::GuiebShook,
 };
 
-/// The Lex Tecnica firm site, at `lex-tecnica.neonlaw.com`. Lex Tecnica is a
-/// separate firm from Guieb & Shook P.C., so this brand names its own legal
-/// entity and family and borrows none of Guieb & Shook's offices, bar
-/// memberships, or social profiles. Every value comes from lextecnica.com's
-/// public pages; the site publishes no postal address.
-pub static LEX_TECNICA_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Lex Tecnica",
-        home_href: "/",
-        tagline: "Your General Counsel",
-        postal_address: "",
-        logo_href: "/public/brand/lex-tecnica/logo.svg",
-        social_image: "",
-        nav: &[
-            NavLink::leaf("Legal Services", "/services"),
-            NavLink::leaf("Fees", "/services#fees"),
-            NavLink::leaf("Contact Us", LEX_TECNICA_CONTACT_URL),
-        ],
-        is_law_firm: true,
-        legal_entity: LEX_TECNICA_LEGAL_ENTITY,
-    },
-    firm_email: "contact@lextecnica.com",
-    support_domain: "lextecnica.com",
-    firm_phone: "+1 725 239 8413",
-    firm_offices: &[],
-    firm_attorneys: &[],
-    firm_memberships: &[],
-    firm_social: &[],
-    firm_family: BrandKey::LEX_TECNICA_FAMILY,
-    consultation_url: LEX_TECNICA_CONTACT_URL,
-    // The firm's own published terms. lextecnica.com publishes no privacy
-    // policy page, so there is no privacy link.
-    terms_url: LEX_TECNICA_TERMS_URL,
-    privacy_url: "",
-    base_url: "",
-    primary_domain: "lex-tecnica.neonlaw.com",
-    firm_disclaimer: "Attorney advertisement. Not all attorneys are licensed in every jurisdiction. Contacting the firm does not create an attorney-client relationship.",
-    mission_description: "Lex Tecnica gives entrepreneurs and businesses general counsel with an in-house attorney's loyalty at a cost they can afford, and lets each client choose the attorney they work with.",
-    service_description: "Lex Tecnica offers fractional general counsel, business law and mergers and acquisitions, technology and data center law, litigation, intellectual property, wealth management, immigration, real estate, and child rights work.",
-    portal_only: false,
-    brand_key: BrandKey::LexTecnica,
-};
-
-pub const SAME_DAY_LEGAL_APP_PATH: &str = "/app";
-
-/// Same Day Legal, at `sameday.neonlaw.com`: Lex Tecnica, Ltd.'s flat-fee
-/// subscription. It wears the Lex Tecnica brand kit and names the same legal
-/// entity, terms, and family.
-pub static SAME_DAY_LEGAL_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Same Day Legal",
-        home_href: "/",
-        tagline: "Privacy, paperwork, and a lawyer, for one monthly fee.",
-        postal_address: "",
-        logo_href: "/public/brand/same-day-legal/logo.svg",
-        social_image: "",
-        nav: &[
-            NavLink::leaf("Attorney options", "/#attorney-options"),
-            NavLink::leaf("Legal services", "/#needs"),
-            NavLink::leaf("Mobile app", SAME_DAY_LEGAL_APP_PATH),
-        ],
-        is_law_firm: true,
-        legal_entity: LEX_TECNICA_LEGAL_ENTITY,
-    },
-    firm_email: "SameDayLegal@LexTecnica.com",
-    support_domain: "lextecnica.com",
-    firm_phone: "+1 725 239 8413",
-    firm_offices: &[],
-    firm_attorneys: &[],
-    firm_memberships: &[],
-    firm_social: &[],
-    firm_family: BrandKey::LEX_TECNICA_FAMILY,
-    consultation_url: LEX_TECNICA_CONTACT_URL,
-    terms_url: LEX_TECNICA_TERMS_URL,
-    privacy_url: "",
-    base_url: "",
-    primary_domain: "sameday.neonlaw.com",
-    firm_disclaimer: "Attorney advertisement. Same Day Legal is a service of Lex Tecnica, Ltd. Subscribing does not by itself create an attorney-client relationship; legal work begins under a written engagement. Data removal does not guarantee compliance or prevent a future leak.",
-    mission_description: "Same Day Legal is one subscription from Lex Tecnica, Ltd. for privacy, paperwork, and lawyer help: data removal, privacy protection and monitoring, identity theft insurance, unclaimed property, basic form filings such as forming an LLC, attorney review, and limited changes to an estate plan made with Vesta Estate Planning, for $29/mo or $290/year. Ad hoc attorney review starts at $50.",
-    service_description: "Same Day Legal from Lex Tecnica, Ltd.: $29/mo or $290/year for privacy protection, monitoring, form filings, attorney review, and limited estate plan changes, or ad hoc attorney review from $50. Government fees are separate.",
-    portal_only: false,
-    brand_key: BrandKey::SameDayLegal,
-};
-
-/// Lex Tecnica's legal name, as its terms page publishes it.
-pub const LEX_TECNICA_LEGAL_ENTITY: &str = "Lex Tecnica, Ltd.";
-
-/// Lex Tecnica's published terms, which every brand it trades under links:
-/// `/terms` on those hosts never renders Guieb & Shook P.C.'s; their `/privacy` keeps the in-app page.
-pub const LEX_TECNICA_TERMS_URL: &str = "https://lextecnica.com/terms-conditions/";
-
-/// Lex Tecnica's public contact page; it publishes no booking calendar.
-pub const LEX_TECNICA_CONTACT_URL: &str = "https://lextecnica.com/contact/";
-
 /// The `vesta` house brand. Page copy lives in `neon/locales/en/vesta/`;
 /// the strings here are the chrome and crawler descriptions for the same
 /// practice. Trademark fields stay empty until that brand's registration
@@ -919,65 +825,6 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     brand_key: BrandKey::Daybridge,
 };
 
-/// The IEP Defenders brand — Lex Tecnica, Ltd.'s special-education practice.
-///
-/// Lex Tecnica is a second firm alongside Guieb & Shook P.C., so none of
-/// Guieb & Shook P.C.'s offices, attorneys, memberships, socials, or postal
-/// box are inherited here: those fields start empty until Lex's own
-/// verified public details exist. Served at `iep.neonlaw.com`.
-pub const IEP_DEFENDERS_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "IEP Defenders",
-        home_href: "/",
-        tagline: "Special education lawyers defending your child's rights.",
-        // No address published for Lex Tecnica, Ltd. yet; the live Firm row,
-        // not this fallback, is what the footer's copyright resolves from.
-        postal_address: "",
-        logo_href: "/public/brand/iep-defenders/logo.svg",
-        social_image: "",
-        nav: &[
-            NavLink::leaf("How we help", "/services"),
-            NavLink::leaf("Contact", "/contact"),
-        ],
-        is_law_firm: true,
-        // The legal person a client engages on this brand: the second firm,
-        // kept in step with `store::seed::LEX_ENTITY_NAME`.
-        legal_entity: LEX_TECNICA_LEGAL_ENTITY,
-    },
-    firm_email: "IEPDefenders@LexTecnica.com",
-    support_domain: "lextecnica.com",
-    firm_phone: "+1 743 437 4357",
-    firm_offices: &[],
-    firm_attorneys: &[],
-    firm_memberships: &[],
-    // Guieb & Shook's profiles are not Lex Tecnica's.
-    firm_social: &[],
-    // Lex Tecnica's own family, never the Guieb & Shook one.
-    firm_family: BrandKey::LEX_TECNICA_FAMILY,
-    consultation_url: "",
-    // The brand's own published privacy policy. iepdefenders.com publishes
-    // no terms page, so there is no terms link; `/privacy` and `/terms` on
-    // this host never render Guieb & Shook P.C.'s documents.
-    terms_url: "",
-    privacy_url: "https://iepdefenders.com/privacy-policy/",
-    base_url: "",
-    primary_domain: "iep.neonlaw.com",
-    firm_disclaimer:
-        "Attorney advertising. IEP Defenders is a practice of Lex Tecnica, Ltd.; nothing \
-         here is legal advice without a signed engagement. Past results do not guarantee \
-         future outcomes.",
-    mission_description:
-        "IEP Defenders defends the rights of students with disabilities and their families, \
-         helping them secure the special education services their schools owe them. It is a \
-         practice of Lex Tecnica, Ltd.",
-    service_description:
-        "Special education advocacy from IEP Defenders, a practice of Lex Tecnica, Ltd.: \
-         evaluations, eligibility, IEP implementation, placement, school discipline, state \
-         complaints, mediation, and due process.",
-    portal_only: false,
-    brand_key: BrandKey::IepDefenders,
-};
-
 /// A closed key naming which house brand a request resolves to. Distinct
 /// from `portal::hosting::Site`, which names the *binary*: a `BrandKey`
 /// names one request's resolved identity, and one running binary can resolve
@@ -996,16 +843,6 @@ pub enum BrandKey {
     Daybridge,
     /// The Guieb & Shook P.C. holding page.
     GuiebShook,
-    /// IEP Defenders — Lex Tecnica, Ltd.'s special-education practice.
-    /// Lex Tecnica is a second firm alongside Guieb & Shook P.C., so this
-    /// key's brand row and `firm_brand` attachment seed under
-    /// [`crate::seed`] differently from every house brand above.
-    IepDefenders,
-    /// Lex Tecnica, Ltd.'s own site, the second brand its firm wears.
-    LexTecnica,
-    /// Same Day Legal — Lex Tecnica, Ltd.'s flat-fee subscription for privacy,
-    /// paperwork, and lawyer help.
-    SameDayLegal,
 }
 
 /// The private basic estate-plan intake on the Vesta host.
@@ -1030,9 +867,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Daybridge,
         Self::GuiebShook,
-        Self::LexTecnica,
-        Self::IepDefenders,
-        Self::SameDayLegal,
     ];
 
     /// The brands Guieb & Shook P.C. trades under.
@@ -1045,10 +879,6 @@ impl BrandKey {
         Self::Abhaya,
         Self::Daybridge,
     ];
-
-    /// The brands Lex Tecnica, Ltd. trades under.
-    pub const LEX_TECNICA_FAMILY: &'static [Self] =
-        &[Self::LexTecnica, Self::IepDefenders, Self::SameDayLegal];
 
     /// The compiled keys whose hosts currently serve a public site. The
     /// other registered keys are available for local previews. Their public
@@ -1066,9 +896,7 @@ impl BrandKey {
     /// Their copy stays compiled for local previews.
     pub const RETIRED: &'static [Self] = &[Self::Abhaya];
 
-    /// Whether Guieb & Shook P.C. is the firm behind this key. Lex Tecnica's
-    /// brands are another firm's, so Guieb & Shook surfaces (its services
-    /// directory, its portfolio, its family row) leave them out.
+    /// Whether Guieb & Shook P.C. is the firm behind this key.
     #[must_use]
     pub fn is_guieb_shook(self) -> bool {
         Self::GUIEB_SHOOK_FAMILY.contains(&self)
@@ -1084,9 +912,6 @@ impl BrandKey {
             Self::DeleteYourDebt => "delete-your-debt",
             Self::Daybridge => "daybridge",
             Self::GuiebShook => "guieb-shook",
-            Self::LexTecnica => "lex-tecnica",
-            Self::IepDefenders => "iep-defenders",
-            Self::SameDayLegal => "same-day-legal",
         }
     }
 
@@ -1160,11 +985,6 @@ impl BrandKey {
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
-            // Lex Tecnica and IEP Defenders serve their homes as
-            // marketing-page band sequences (`home-marketing`), not the
-            // legacy home schema.
-            Self::IepDefenders | Self::LexTecnica => &["home-marketing", "services"],
-            Self::SameDayLegal => &["home-marketing", "mobile-app"],
             Self::GuiebShook => &["home", "services", "team"],
             Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => &["home", "services"],
         }
@@ -1180,9 +1000,6 @@ impl BrandKey {
     /// its footer link; other firm paths 404 on the holding host.
     #[must_use]
     pub fn publishes_firm_path(self, path: &str) -> bool {
-        if path == SAME_DAY_LEGAL_APP_PATH {
-            return self == Self::SameDayLegal;
-        }
         // Vesta's retired `/probate` answers a 301 to `GUIEB_SHOOK_PROBATE_URL`.
         if path == "/probate" || is_vesta_plan_path(path) {
             return self == Self::Vesta;
@@ -1238,18 +1055,9 @@ impl BrandKey {
             // practice cards link there, so the route must resolve on this
             // host. The team directory is admitted above.
             Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
-            Self::Vesta
-            | Self::Abhaya
-            | Self::DeleteYourDebt
-            | Self::Daybridge
-            | Self::IepDefenders => {
+            Self::Vesta | Self::Abhaya | Self::DeleteYourDebt | Self::Daybridge => {
                 matches!(path, "/" | "/services" | "/contact" | "/testimonials")
             }
-            // Lex Tecnica publishes its home and services pages, and the
-            // contact page its band-built home CTA links to (`#572`): the
-            // brand's contact copy is served on its own host.
-            Self::LexTecnica => matches!(path, "/" | "/services" | "/contact"),
-            Self::SameDayLegal => path == "/",
         }
     }
 
@@ -1285,9 +1093,6 @@ impl BrandKey {
             Self::DeleteYourDebt => "deleteyourdebt.com",
             Self::Daybridge => "daybridgedivorce.com",
             Self::GuiebShook => "guiebshook.com",
-            // Served on `neonlaw.com` subdomains, so there is no naked domain
-            // of their own to redirect.
-            Self::LexTecnica | Self::IepDefenders | Self::SameDayLegal => return None,
         })
     }
 
@@ -1341,9 +1146,6 @@ impl BrandKey {
             Self::DeleteYourDebt => &["www.deleteyourdebt.com", "staging.deleteyourdebt.com"],
             Self::Daybridge => &["www.daybridgedivorce.com", "staging.daybridgedivorce.com"],
             Self::GuiebShook => &["www.guiebshook.com", "staging.guiebshook.com"],
-            Self::LexTecnica => &["lex-tecnica.neonlaw.com", "staging-lex-tecnica.neonlaw.com"],
-            Self::IepDefenders => &["iep.neonlaw.com", "staging-iep.neonlaw.com"],
-            Self::SameDayLegal => &["sameday.neonlaw.com", "staging-sameday.neonlaw.com"],
         }
     }
 
@@ -1362,9 +1164,6 @@ impl BrandKey {
             Self::DeleteYourDebt => &DELETE_YOUR_DEBT_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
-            Self::LexTecnica => &LEX_TECNICA_BRANDING,
-            Self::IepDefenders => &IEP_DEFENDERS_BRANDING,
-            Self::SameDayLegal => &SAME_DAY_LEGAL_BRANDING,
         }
     }
 
@@ -1393,9 +1192,6 @@ impl BrandKey {
             Self::DeleteYourDebt => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DEBT_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
-            Self::LexTecnica => Some("NAVIGATOR_LOCAL_LEX_TECNICA_PORT"),
-            Self::IepDefenders => Some("NAVIGATOR_LOCAL_IEP_DEFENDERS_PORT"),
-            Self::SameDayLegal => Some("NAVIGATOR_LOCAL_SAME_DAY_LEGAL_PORT"),
         }
     }
 }
@@ -1553,9 +1349,7 @@ pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
-        .filter(|key| {
-            !BrandKey::LEX_TECNICA_FAMILY.contains(key) && !BrandKey::RETIRED.contains(key)
-        })
+        .filter(|key| !BrandKey::RETIRED.contains(key))
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
         .collect()
 }
@@ -1602,11 +1396,9 @@ pub fn held_out_host(host: &str) -> bool {
 /// serves or that Brand's apex. `None` for any other host, which leaves
 /// the send on the deployment's configured sender.
 ///
-/// The host decides, not the Brand's [`Branding::support_domain`]: Lex
-/// Tecnica's brands are served on `neonlaw.com` subdomains, and `neonlaw.com`
-/// is the domain the mail provider authenticates for them. Every Brand host
-/// sits one label under its naked domain, so the naked domain is the host's
-/// last two labels.
+/// The host decides, not the Brand's [`Branding::support_domain`]. Every Brand
+/// host sits one label under its naked domain, so the naked domain is the
+/// host's last two labels.
 #[must_use]
 pub fn sender_email_for_host(host: &str) -> Option<String> {
     let host = host.split_once(':').map_or(host, |(name, _port)| name);
@@ -2575,7 +2367,6 @@ mod tests {
                 ),
             ]
         );
-        // Lex Tecnica's brands are another firm's and share none of these.
         for key in BrandKey::GUIEB_SHOOK_FAMILY {
             if *key == BrandKey::Neon {
                 continue;
@@ -3046,31 +2837,6 @@ mod tests {
         }
     }
 
-    /// Another firm's brand links only its own pages: no shared row, no
-    /// Testimonials, and no Terms it does not publish.
-    #[tokio::test]
-    async fn another_firms_footer_links_only_its_own_pages() {
-        for &key in super::BrandKey::LEX_TECNICA_FAMILY {
-            let branding = key.resolve_branding(&super::DEFAULT_BRANDING);
-            scope(branding, async move {
-                let nav = super::firm_footer_nav();
-                let labels: Vec<_> = nav.iter().map(|n| n.label).collect();
-                assert_eq!(labels[..2], ["Blog", "Contact"], "{}", key.as_str());
-                // Its own contact page: the firm's site, or this host's
-                // `/contact`, which feeds the Lex Firm inbox.
-                assert!(nav[1].href.starts_with("https://") || nav[1].href == "/contact");
-                // Privacy is this host's in-app page when the brand keeps it;
-                // every other link leaves for the firm's own site.
-                assert!(nav[2..]
-                    .iter()
-                    .all(|n| n.href.starts_with("https://") || n.href == "/privacy"));
-                assert!(nav.iter().all(|n| !n.href.is_empty()));
-                assert!(!labels.contains(&"Testimonials") && !labels.contains(&"Design"));
-            })
-            .await;
-        }
-    }
-
     /// The footer is one row for every brand. Each brand's Blog, Contact,
     /// Privacy, and Terms stay on that brand.
     #[tokio::test]
@@ -3313,34 +3079,9 @@ mod tests {
         }
     }
 
-    /// Lex Tecnica's brands live on `neonlaw.com` subdomains: no naked domain
-    /// of their own, a `staging-` staging host, and a family of their own.
+    /// `neonlaw.com` is not a Brand host of its own: it resolves through the apex.
     #[test]
-    fn lex_tecnica_brands_are_neonlaw_subdomains_of_their_own_firm() {
-        for (key, production, staging) in [
-            (
-                BrandKey::LexTecnica,
-                "lex-tecnica.neonlaw.com",
-                "staging-lex-tecnica.neonlaw.com",
-            ),
-            (
-                BrandKey::IepDefenders,
-                "iep.neonlaw.com",
-                "staging-iep.neonlaw.com",
-            ),
-        ] {
-            assert_eq!(key.apex(), None);
-            assert_eq!(key.hosts(), [production, staging]);
-            assert_eq!(registered_brand_key(production), Some(key));
-            assert_eq!(registered_brand_key(staging), Some(key));
-            assert_eq!(key.staging_host(), staging);
-            assert!(!key.is_guieb_shook());
-            let branding = key.resolve_branding(&DEFAULT_BRANDING);
-            assert_eq!(branding.firm.legal_entity, "Lex Tecnica, Ltd.");
-            assert_eq!(branding.firm_family, BrandKey::LEX_TECNICA_FAMILY);
-            assert!(branding.firm_offices.is_empty());
-            assert!(branding.firm_memberships.is_empty());
-        }
+    fn the_neonlaw_apex_resolves_to_the_neon_brand() {
         assert_eq!(registered_brand_key("neonlaw.com"), None);
         assert_eq!(
             super::brand_key_for_apex("neonlaw.com"),
@@ -3390,16 +3131,6 @@ mod tests {
     }
 
     // --- The launch gate ---------------------------------------------------
-
-    #[test]
-    fn former_firm_hosts_are_held_out() {
-        for key in BrandKey::LEX_TECNICA_FAMILY {
-            for host in key.hosts() {
-                assert_eq!(super::admitted_brand_key(host), None);
-                assert!(super::held_out_host(host));
-            }
-        }
-    }
 
     /// The gate admits the approved set and nothing else, in both
     /// directions: every live key's hosts are admitted, and every host of
@@ -3487,13 +3218,8 @@ mod tests {
     }
 
     #[test]
-    fn release_brand_hosts_cover_live_hosts_and_exclude_the_separate_firm() {
+    fn release_brand_hosts_cover_live_hosts() {
         let released = super::release_brand_hosts();
-        for &key in BrandKey::LEX_TECNICA_FAMILY {
-            for host in key.hosts() {
-                assert!(!released.contains(&(key, *host)));
-            }
-        }
         for pair in super::live_brand_hosts() {
             assert!(
                 released.contains(&pair),
@@ -3733,9 +3459,7 @@ mod tests {
     }
 
     /// Mail sends as `support@` the naked domain of the host serving the
-    /// request. Lex Tecnica's brands ride `neonlaw.com` subdomains, so they
-    /// send from `neonlaw.com` and never from the unauthenticated
-    /// `lextecnica.com`; a host no Brand serves keeps the deployment default.
+    /// request; a host no Brand serves keeps the deployment default.
     #[tokio::test]
     async fn outbound_mail_sends_from_the_serving_hosts_naked_domain() {
         use super::{request_sender_email, scope_sender, sender_email_for_host};
@@ -3750,8 +3474,6 @@ mod tests {
             ),
             ("WWW.NEONLAW.COM:443", Some("support@neonlaw.com")),
             ("deleteyourdebt.com", Some("support@deleteyourdebt.com")),
-            ("lex-tecnica.neonlaw.com", Some("support@neonlaw.com")),
-            ("staging-iep.neonlaw.com", Some("staging@neonlaw.com")),
             ("localhost:3000", None),
             ("www.example.com", None),
         ] {
@@ -3759,10 +3481,10 @@ mod tests {
         }
         for (key, host) in super::release_brand_hosts() {
             let sender = sender_email_for_host(host).expect("every Brand host has a sender");
-            assert!(!sender.ends_with("@lextecnica.com"), "{key:?} on {host}");
+            assert!(sender.contains('@'), "{key:?} on {host}");
         }
         assert_eq!(request_sender_email(), None);
-        let scoped = scope_sender(sender_email_for_host("iep.neonlaw.com"), async {
+        let scoped = scope_sender(sender_email_for_host("www.neonlaw.com"), async {
             request_sender_email()
         })
         .await;

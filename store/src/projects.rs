@@ -3926,20 +3926,20 @@ mod surreal_read_tests {
     fn open_pitch_counts_give_every_firm_brand_a_line_busiest_first() {
         let brands = [
             ("neon", "Neon Law"),
-            ("same-day", "Same Day Legal"),
+            ("widget-works", "Widget Works"),
             ("quiet", "Quiet Brand"),
         ];
         let rows = [
             ("neon", "open", true),
             ("neon", "closed", true),
-            ("same-day", "open", true),
-            ("same-day", "open", false),
+            ("widget-works", "open", true),
+            ("widget-works", "open", false),
             ("quiet", "closed", false),
         ];
         assert_eq!(
             open_pitch_counts(&brands, &rows),
             vec![
-                line("Same Day Legal", 2, 1),
+                line("Widget Works", 2, 1),
                 line("Neon Law", 1, 1),
                 line("Quiet Brand", 0, 0),
             ]

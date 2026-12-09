@@ -18,7 +18,7 @@ pub(crate) const TABLE: &str = "sandbox_usage";
 const SELECT: &str = "person_id, period, granted_cents, spent_cents, overage, \
                       inserted_at, updated_at";
 
-/// The model-usage credit a Same Day Legal subscription includes for one billing
+/// The model-usage credit a Delete Your Data subscription includes for one billing
 /// month: $5.00 in integer cents. The glossary's number, not a call-site
 /// choice — every fresh row starts here and the rollover job grants it.
 pub const MONTHLY_GRANT_CENTS: i64 = 500;

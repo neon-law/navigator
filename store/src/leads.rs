@@ -168,14 +168,7 @@ pub struct LeadIntake<'a> {
 
 /// Additional answers collected by the contact page.
 pub enum LeadIntakeDetails<'a> {
-    Iep {
-        district: &'a str,
-        relationship: &'a str,
-        next_date: Option<chrono::NaiveDate>,
-    },
-    Contact {
-        name: &'a str,
-    },
+    Contact { name: &'a str },
 }
 
 /// Save the submitted answers, contact details and consent together under the receiving Firm.
@@ -425,7 +418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn iep_intake_retries_and_siblings_keep_firm_scoped_answers() {
+    async fn intake_retries_and_siblings_keep_firm_scoped_answers() {
         let (options, database) = crate::postgres::fixtures::test_postgres();
         let fixture = crate::test_support::PostgresFixture::create(options.database(&database))
             .await
@@ -465,10 +458,8 @@ mod tests {
             let mut answers = super::LeadIntake {
                 submission_key: "first".into(),
                 concern: "Evaluation",
-                details: super::LeadIntakeDetails::Iep {
-                    district: "Example District",
-                    relationship: "Parent",
-                    next_date: None,
+                details: super::LeadIntakeDetails::Contact {
+                    name: "Example Parent",
                 },
             };
             let first = super::record_intake(&lead, &event, &answers).await.unwrap();

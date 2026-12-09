@@ -353,86 +353,26 @@ pub fn render(notices: &Notices) -> String {
 /// The column the hand-written header wraps at; generated paragraphs match it.
 const WRAP_WIDTH: usize = 88;
 
-/// One paragraph per rights holder, in brand registry order. The operating
-/// Firm can change independently of the licence grant for the brand material.
+/// The paragraph naming the brands the deployment's own Firm trades under.
+/// NOTICE addresses the registered NEON LAW mark.
 fn firm_paragraphs() -> Vec<String> {
     let house = DEFAULT_BRANDING.firm.legal_entity;
-    let mut firms: Vec<(&'static str, Vec<BrandKey>)> = Vec::new();
-    for key in BrandKey::ALL {
-        let entity = match key {
-            // NOTICE addresses the registered NEON LAW mark.
-            BrandKey::Neon => continue,
-            BrandKey::GuiebShook => house,
-            BrandKey::DeleteYourData
-            | BrandKey::DeleteYourDebt
-            | BrandKey::Vesta
-            | BrandKey::Abhaya
-            | BrandKey::Daybridge
-            | BrandKey::LexTecnica
-            | BrandKey::IepDefenders
-            | BrandKey::SameDayLegal => views::brand::LEX_TECNICA_LEGAL_ENTITY,
-        };
-        match firms.iter_mut().find(|(known, _)| *known == entity) {
-            Some((_, keys)) => keys.push(*key),
-            None => firms.push((entity, vec![*key])),
-        }
-    }
-    firms
-        .into_iter()
-        .map(|(entity, keys)| {
-            let names: Vec<&str> = keys
-                .iter()
-                .map(|key| key.resolve_branding(&DEFAULT_BRANDING).firm.site_name)
-                .collect();
-            let text = if entity == house {
-                format!(
-                    "{entity} brands. {entity} trades under these names: {}. Whatever rights \
-                     {entity} or its affiliates hold in those names are reserved, and this \
-                     project grants none. NEON LAW is addressed in NOTICE.",
-                    list(&names)
-                )
-            } else {
-                let copy: Vec<String> = keys
-                    .iter()
-                    .map(|key| format!("neon/locales/en/{}/", key.as_str()))
-                    .collect();
-                // A brand keeps its logos in its own directory, or, for the
-                // older ones, as a single file named for the brand.
-                let logos: Vec<String> = keys
-                    .iter()
-                    .map(|key| {
-                        let dir = format!("/public/brand/{}/", key.as_str());
-                        let logo = key.resolve_branding(&DEFAULT_BRANDING).firm.logo_href;
-                        format!("server{}", if logo.starts_with(&dir) { &dir } else { logo })
-                    })
-                    .collect();
-                let marks: Vec<String> = names.iter().map(|name| name.to_uppercase()).collect();
-                format!(
-                    "{entity} brands. [Draft — pending review by counsel.] {} material belongs to \
-                     {entity}: the page copy under {}, the logos under {}, and the names, marks, \
-                     contact details, disclaimers, and brand presentation for those brands in \
-                     views/src/brand.rs and views/src/brand_presentation.rs. The licence above \
-                     does not cover that material and grants no right to copy or use it, or the \
-                     names {}. Permission must come from {entity} in writing.",
-                    list(&names),
-                    list(&copy),
-                    list(&logos),
-                    list_or(&marks),
-                )
-            };
-            wrap(&text)
-        })
-        .collect()
+    let names: Vec<&str> = BrandKey::ALL
+        .iter()
+        .filter(|key| **key != BrandKey::Neon)
+        .map(|key| key.resolve_branding(&DEFAULT_BRANDING).firm.site_name)
+        .collect();
+    vec![wrap(&format!(
+        "{house} brands. {house} trades under these names: {}. Whatever rights {house} or its \
+         affiliates hold in those names are reserved, and this project grants none. NEON LAW is \
+         addressed in NOTICE.",
+        list(&names)
+    ))]
 }
 
 /// `a`, `a and b`, or `a, b, and c`.
 fn list<S: AsRef<str>>(items: &[S]) -> String {
     join(items, "and")
-}
-
-/// `a`, `a or b`, or `a, b, or c`.
-fn list_or<S: AsRef<str>>(items: &[S]) -> String {
-    join(items, "or")
 }
 
 fn join<S: AsRef<str>>(items: &[S], conjunction: &str) -> String {
@@ -549,10 +489,9 @@ pub fn run(out_path: &Path, check: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        absent_source_error, collect, declared_license, is_notice_file, list, list_or,
-        registry_crates, registry_src_roots, render, wrap, Crate, Undeclared, WRAP_WIDTH,
+        absent_source_error, collect, declared_license, is_notice_file, list, registry_crates,
+        registry_src_roots, render, wrap, Crate, Undeclared, WRAP_WIDTH,
     };
-    use std::path::Path;
     use views::brand::{BrandKey, DEFAULT_BRANDING};
 
     #[test]
@@ -876,45 +815,10 @@ source = "git+https://example.invalid/repo"
             .find(|paragraph| paragraph.starts_with(&format!("{house} brands.")))
             .unwrap_or_else(|| panic!("no paragraph for {house}: {out}"));
         let flat = paragraph.replace('\n', " ");
-        assert!(flat.contains("these names: Guieb & Shook."), "{flat}");
+        assert!(flat.contains("these names: "), "{flat}");
+        assert!(flat.contains("Vesta Estate Planning"), "{flat}");
         assert!(flat.contains("NEON LAW is addressed in NOTICE."), "{flat}");
         assert!(!flat.contains("Permission must come from"), "{flat}");
-    }
-
-    /// A firm that is not the deployment's own — Lex Tecnica, Ltd. today — is
-    /// outside the grant entirely: its copy, logos, and brand presentation are
-    /// named, with the same reservation NOTICE states, and the paths the
-    /// paragraph points a reader at exist in the tree.
-    #[test]
-    fn another_firms_brands_are_excluded_from_the_grant_at_real_paths() {
-        let out = render(&collect(&[], &[]));
-        let paragraph = out
-            .split("\n\n")
-            .find(|paragraph| paragraph.starts_with("Lex Tecnica, Ltd. brands."))
-            .unwrap_or_else(|| panic!("no paragraph for Lex Tecnica, Ltd.: {out}"));
-        let flat = paragraph.replace('\n', " ");
-        for phrase in [
-            "[Draft — pending review by counsel.]",
-            "IEP Defenders, and Same Day Legal material belongs to Lex Tecnica, Ltd.",
-            "Vesta Estate Planning, Abhaya Immigration,",
-            "IEP DEFENDERS, or SAME DAY LEGAL",
-            "Permission must come from Lex Tecnica, Ltd. in writing.",
-            "views/src/brand.rs and views/src/brand_presentation.rs",
-        ] {
-            assert!(flat.contains(phrase), "{phrase:?} missing: {flat}");
-        }
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        for path in [
-            "neon/locales/en/lex-tecnica/",
-            "neon/locales/en/iep-defenders/",
-            "neon/locales/en/vesta/",
-            "server/public/brand/lex-tecnica/",
-            "server/public/brand/iep-defenders/",
-            "server/public/brand/vesta.svg",
-        ] {
-            assert!(flat.contains(path), "{path} missing: {flat}");
-            assert!(workspace.join(path).exists(), "{path} is not in the tree");
-        }
     }
 
     /// Generated paragraphs wrap like the hand-written ones, so the file keeps
@@ -984,7 +888,6 @@ source = "git+https://example.test/repo"
         assert_eq!(list(&none), "");
         assert_eq!(list(&["only"]), "only");
         assert_eq!(list(&["alpha", "beta"]), "alpha and beta");
-        assert_eq!(list_or(&["alpha", "beta"]), "alpha or beta");
     }
 
     #[test]

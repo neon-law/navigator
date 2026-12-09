@@ -1561,12 +1561,6 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         ),
         home_copy,
     )));
-    routers.push(dioxus_app::marketing_page_router(
-        views::brand::SAME_DAY_LEGAL_APP_PATH,
-        locales::same_day_legal_app(),
-        state.sessions.clone(),
-        portal::secure_cookies(state),
-    ));
     let testimonials_copy = branded_map(branding, "/testimonials", |resolved| {
         webapp::testimonials_page::InjectedTestimonials {
             brand_key: resolved.brand_key.as_str().to_string(),
@@ -1922,33 +1916,23 @@ fn resolve_firm_contact_content(
     let firm_name = branding.firm.site_name;
 
     let legal_entity = branding.firm.legal_entity;
-    let page_title = if branding.brand_key == BrandKey::IepDefenders {
-        "IEP intake"
-    } else {
-        "Contact"
-    };
+    let page_title = "Contact";
     let meta_description = match branding.brand_key {
         BrandKey::DeleteYourData => format!(
             "Reach {firm_name}, a practice of {legal_entity}, about a data-deletion request. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
              an active project."
         ),
-        BrandKey::DeleteYourDebt
-        | BrandKey::Vesta
-        | BrandKey::Abhaya
-        | BrandKey::Daybridge
-        | BrandKey::IepDefenders => format!(
-            "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
+        BrandKey::DeleteYourDebt | BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
+            format!(
+                "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
              an active project."
-        ),
+            )
+        }
         BrandKey::GuiebShook => format!(
             "Reach {firm_name}, attorneys at law. Attorney advertisement. Nothing here is legal \
              advice without a signed retainer for an active project."
-        ),
-        BrandKey::LexTecnica | BrandKey::SameDayLegal => format!(
-            "Reach {firm_name}, a brand of Lex Tecnica, Ltd., about legal services. Attorney \
-             advertisement. Contacting the firm does not create an attorney-client relationship."
         ),
         BrandKey::Neon => format!(
             "Reach {firm_name} for estate planning, corporate formation, litigation, and ongoing \
@@ -1963,13 +1947,7 @@ fn resolve_firm_contact_content(
         email_label: "Email".to_string(),
         phone_label: "Phone".to_string(),
         firm_email: branding.firm_email.to_string(),
-        iep_intake: branding.brand_key == BrandKey::IepDefenders,
-        booking_href: if branding.brand_key == BrandKey::IepDefenders {
-            "https://calendar.notion.com/meet/nick-shook/or15n4yy7"
-        } else {
-            branding.consultation_url
-        }
-        .to_string(),
+        booking_href: branding.consultation_url.to_string(),
         booking_label: if branding.brand_key == BrandKey::DeleteYourDebt {
             "Contact PandA Law"
         } else {
@@ -2020,40 +1998,6 @@ pub(crate) fn resolve_firm_home_content(
             let mut content = locales::home_for_host(branding, deployment_host);
             content.signup = None;
             content
-        }
-        // Lex Tecnica's home is a marketing-page band sequence (the
-        // `home-marketing` catalog), not the legacy home schema.
-        BrandKey::LexTecnica => {
-            let page = locales::lex_tecnica_home(branding, deployment_host);
-            webapp::home::HomeContent {
-                head_title: page.head_title.clone(),
-                meta_description: page.meta_description.clone(),
-                heading: page.tagline.clone(),
-                marketing_page: Some(page),
-                ..Default::default()
-            }
-        }
-        BrandKey::SameDayLegal => {
-            let page = locales::same_day_legal_home(branding, deployment_host);
-            webapp::home::HomeContent {
-                head_title: page.head_title.clone(),
-                meta_description: page.meta_description.clone(),
-                heading: page.tagline.clone(),
-                marketing_page: Some(page),
-                ..Default::default()
-            }
-        }
-        // IEP Defenders' home is a marketing-page band sequence (the
-        // `home-marketing` catalog), not the legacy home schema.
-        BrandKey::IepDefenders => {
-            let page = locales::iep_home(branding, deployment_host);
-            webapp::home::HomeContent {
-                head_title: page.head_title.clone(),
-                meta_description: page.meta_description.clone(),
-                heading: page.tagline.clone(),
-                marketing_page: Some(page),
-                ..Default::default()
-            }
         }
         BrandKey::DeleteYourData
         | BrandKey::Vesta

@@ -376,7 +376,6 @@ fn dev_help_lists_local_loop_members() {
         command_names(&output),
         vec![
             "browser-e2e",
-            "build-same-day",
             "build-webapp",
             "deploy",
             "down",

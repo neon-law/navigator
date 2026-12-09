@@ -3892,8 +3892,8 @@ mod tests {
         }];
         assert!(!list_html(&view).contains("Filter inbox by Brand"));
         view.brands.push(BrandOption {
-            key: "lex-tecnica".into(),
-            name: "Lex Tecnica".into(),
+            key: "vesta".into(),
+            name: "Vesta".into(),
         });
         let html = list_html(&view);
         assert!(
@@ -3901,7 +3901,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("href=\"/app/inbox?brand=lex%2Dtecnica\">Lex Tecnica</a>"),
+            html.contains("href=\"/app/inbox?brand=vesta\">Vesta</a>"),
             "{html}"
         );
     }

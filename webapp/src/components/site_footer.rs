@@ -688,8 +688,8 @@ mod tests {
                 disclaimer: String::new(),
                 disclosure: FooterDisclosure {
                     prefix: "Legal services prepared by".into(),
-                    provider: "Lex Tecnica".into(), // pii-scan: allow — public provider name, not a person.
-                    href: "https://www.lextecnica.com/".into(),
+                    provider: "Example Provider".into(),
+                    href: "https://provider.example/".into(),
                 },
             } }
         }
@@ -697,7 +697,7 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("© 2026 Example Practice PC"), "{html}");
-        assert!(html.contains("https://www.lextecnica.com/"), "{html}");
+        assert!(html.contains("https://provider.example/"), "{html}");
         assert!(html.contains("Legal services prepared by"), "{html}");
     }
     use super::*;

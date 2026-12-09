@@ -1,4 +1,4 @@
-//! The Same Day Legal sandbox page (`/app/sandbox`) — the presentational
+//! The Delete Your Data sandbox page (`/app/sandbox`) — the presentational
 //! slice of the subscriber workspace ([Legal Sandbox](docs/glossary/legal-sandbox.md)).
 //!
 //! The page renders from an injected [`SandboxView`] only — the portal router
@@ -30,7 +30,7 @@ pub const LOCAL_BACKEND: &str = "Local open-weights";
 
 /// The billing-month credit row for the current subscriber, in integer cents —
 /// the same unit the `billing` contract prices in. `None` renders the preview
-/// state: an authenticated visitor without an active Same Day Legal subscription.
+/// state: an authenticated visitor without an active Delete Your Data subscription.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct SandboxCredit {
     /// The monthly grant: 500 cents ($5.00) per the glossary contract.

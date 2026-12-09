@@ -159,8 +159,8 @@ async fn each_firm_gets_its_own_child_and_the_model_sees_only_that_firms_figures
         },
         FirmFixture {
             firm_id: Uuid::new_v4(),
-            name: "Lex Tecnica",
-            owner_email: "owner@lextecnica.example.com",
+            name: "Example Second Firm",
+            owner_email: "owner@secondfirm.example.com",
             open_plan: 7,
             open_other: 0,
             needs_you: 0,

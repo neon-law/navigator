@@ -1059,56 +1059,6 @@ fn the_services_package_badge_clears_wcag_aa_on_its_tinted_panel() {
     }
 }
 
-/// Same Day Legal's app preview paints the iPhone's store-listing Get pill in Apple's ink on
-/// white. Apple's `#007aff` is 4.02:1 against `#fff` — under the 4.5:1
-/// floor for the 13.6px label — and axe failed the `26.10.26` cut on
-/// `.fm-phone__install`. This reads the pill and does the arithmetic.
-#[test]
-fn the_app_preview_install_pill_clears_wcag_aa() {
-    let css = std::fs::read_to_string(public_dir().join("css/marketing-page.css"))
-        .expect("read the marketing-page stylesheet");
-    let selector = ".fm-phone[data-phone=\"ios\"] .fm-phone__install";
-    let body = rule_body(&css, selector);
-    let ink = hex_in(body, "color");
-    let ground = hex_in(body, "background");
-    let ink_rgb = views::brand_presentation::parse_hex(&ink)
-        .unwrap_or_else(|| panic!("{selector} color {ink}"));
-    let ground_rgb = views::brand_presentation::parse_hex(&ground)
-        .unwrap_or_else(|| panic!("{selector} background {ground}"));
-    let ratio = views::brand_presentation::contrast_ratio(ink_rgb, ground_rgb);
-    assert!(
-        ratio >= 4.5,
-        "{selector}: {ink} on {ground} is {ratio:.2}:1 — under the 4.5:1 floor \
-         for the Get label. Darken the platform ink rather than lightening the \
-         type."
-    );
-}
-
-/// The `#rrggbb` (or `#rgb`) a declaration paints, expanded to six digits.
-fn hex_in(declarations: &str, property: &str) -> String {
-    let value = declarations
-        .split(';')
-        .map(str::trim)
-        .find_map(|declaration| declaration.strip_prefix(&format!("{property}:")))
-        .unwrap_or_else(|| panic!("no `{property}` in `{declarations}`"))
-        .trim();
-    let hex = value
-        .strip_prefix('#')
-        .unwrap_or_else(|| panic!("`{property}` must be a hex color: `{value}`"));
-    match hex.len() {
-        3 => {
-            let mut expanded = String::from("#");
-            for ch in hex.chars() {
-                expanded.push(ch);
-                expanded.push(ch);
-            }
-            expanded
-        }
-        6 => format!("#{hex}"),
-        _ => panic!("`{property}` must be `#rgb` or `#rrggbb`: `{value}`"),
-    }
-}
-
 /// `/notations` prints each band overline on `#notation-flow`, whose ground is
 /// `--nav-color-surface-subtle`. The 500 stop is sized against a *plain*
 /// surface (`tokens.css`); on teal-subtle the firm's pair is 4.41:1 and axe
@@ -1157,43 +1107,31 @@ fn the_notations_overline_clears_wcag_aa_on_the_flow_band() {
 }
 
 /// Shared marketing headings must follow the resolved brand, including the
-/// single-face debt site and IEP Defenders' separate display face.
+/// single-face debt site.
 #[test]
 fn marketing_headings_use_the_brands_display_face() {
     let css = std::fs::read_to_string(public_dir().join("css/brand-firm.css")).unwrap();
     assert!(css.contains("--firm-serif: var(--brand-font-display, var(--nav-font-family));"));
     assert!(!css.contains("GORP"));
-    for (key, body, display) in [
-        (
-            views::brand::BrandKey::DeleteYourDebt,
-            "Public Sans",
-            "Public Sans",
-        ),
-        (
-            views::brand::BrandKey::IepDefenders,
-            "Source Sans 3",
-            "Source Serif 4",
-        ),
-    ] {
-        let tokens = views::brand_presentation::tokens_stylesheet(
-            key.default_typeface(),
-            key.display_typeface(),
-            key.default_palette(),
-        );
-        assert!(
-            tokens.contains(&format!("--nav-font-family: \"{body}\"")),
-            "{key:?}"
-        );
-        assert!(
-            tokens.contains(&format!("--brand-font-display: \"{display}\"")),
-            "{key:?}"
-        );
-        assert!(!tokens.contains("GORP"), "{key:?}");
-        assert!(
-            !portal::dioxus_app::font_head(key).contains("GORP"),
-            "{key:?}"
-        );
-    }
+    let key = views::brand::BrandKey::DeleteYourDebt;
+    let tokens = views::brand_presentation::tokens_stylesheet(
+        key.default_typeface(),
+        key.display_typeface(),
+        key.default_palette(),
+    );
+    assert!(
+        tokens.contains("--nav-font-family: \"Public Sans\""),
+        "{key:?}"
+    );
+    assert!(
+        tokens.contains("--brand-font-display: \"Public Sans\""),
+        "{key:?}"
+    );
+    assert!(!tokens.contains("GORP"), "{key:?}");
+    assert!(
+        !portal::dioxus_app::font_head(key).contains("GORP"),
+        "{key:?}"
+    );
 }
 
 /// The hex a token module declares for `name`, preferring the dark-scheme

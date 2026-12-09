@@ -88,7 +88,6 @@ values = [
   "deleteyourdebt.com",
   "daybridgedivorce.com",
   "vestaestateplanning.com",
-  "lextecnica.com",
   "abhayaimmigration.com",
 ]
 
@@ -147,13 +146,6 @@ values = [
 reason = "The firm's published voice line."
 values = ["+1 510 800 2090"]
 
-[[phones]]
-reason = "The published voice line of Lex Tecnica, Ltd. (lextecnica.com/contact/)."
-values = ["+1 725 239 8413"]
-
-[[phones]]
-reason = "IEP Defenders' published voice line (iepdefenders.com/contact-us/)."
-values = ["+1 743 437 4357"]
 [[phones]]
 reason = "Legal-plan provider-support lines published on araglegal.com/attorneys and legaleaseplan.com/provider-info."
 values = ["+1 866 272 4529", "+1 866 208 5143"]
@@ -234,10 +226,6 @@ values = [
   "Byron White",
   "Byron R. White U.S.",
 ]
-
-[[names]]
-reason = "The published firm and legal Entity names verified at lextecnica.com/terms-conditions/."
-values = ["Lex Tecnica", "Lex Tecnica, Ltd.", "Lex Tecnica, Ltd.'s"]
 
 [[names]]
 reason = "Synthetic design-gallery demo attributions: the marketing-band showcase's sample testimonial quotes (webapp/src/design.rs and its SSR test)."

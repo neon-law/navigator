@@ -298,7 +298,7 @@ route_allow if {
 
 # The Legal Sandbox is the subscriber's own workspace: a client reads the
 # page and posts a prompt to the session. Whether the caller's subscription
-# actually opens the composer — versus the preview — is the Same Day Legal gate's
+# actually opens the composer — versus the preview — is the Delete Your Data gate's
 # decision, made against the Purchase ledger; Rego carries only the role
 # contract, like the purchase page above.
 route_allow if {

@@ -40,7 +40,6 @@ mod release_check;
 mod release_default_tag;
 mod release_pins;
 mod release_version;
-mod same_day_preview;
 mod sas;
 mod scraper;
 mod sendgrid_openapi;
@@ -825,13 +824,6 @@ enum Command {
         dir: Option<PathBuf>,
     },
 
-    /// The Same Day Legal mobile shell, served locally for a browser.
-    #[command(hide = true)]
-    SameDay {
-        #[command(subcommand)]
-        action: same_day_preview::SameDayCmd,
-    },
-
     /// Render a Project checkout's declared pages on localhost, under a draft
     /// banner, reloading on each save. Reads section data from the host
     /// with the stored login, read only; never pushes anything to it.
@@ -1334,18 +1326,6 @@ enum DevCmd {
     BuildWebapp {
         /// Build with optimizations (the deploy and CI default). Omit for a
         /// faster debug build during local iteration.
-        #[arg(long)]
-        release: bool,
-    },
-    /// Build the Same Day Legal web preview bundle: drive `dx` to compile the
-    /// `same-day-preview` crate (its own workspace, with its own Dioxus.toml)
-    /// to `wasm32-unknown-unknown` and stage it under
-    /// `server/public/same-day`, where `web` serves it same-origin for the
-    /// Same Day Legal mobile-shell preview. A build artifact — gitignored, never
-    /// committed.
-    BuildSameDay {
-        /// Build with optimizations (the deploy default). Omit for a faster
-        /// debug build during local iteration.
         #[arg(long)]
         release: bool,
     },
@@ -2726,13 +2706,13 @@ enum FontFamilyArg {
     PlusJakartaSans,
     /// Vesta Estate Planning's heading and body face.
     EbGaramond,
-    /// IEP Defenders' body face.
+    /// Vesta Estate Planning's body face.
     // Both `Source` values are spelled out because clap's derivation drops the
     // hyphen before a trailing digit, and the value has to equal the bucket
     // directory.
     #[value(name = "source-sans-3")]
     SourceSans3,
-    /// IEP Defenders' display face; also Daybridge's single face.
+    /// Daybridge Divorce's single face.
     #[value(name = "source-serif-4")]
     SourceSerif4,
     /// Abhaya Immigration's face.
@@ -2741,10 +2721,6 @@ enum FontFamilyArg {
     PublicSans,
     /// Libre Franklin, a catalog face.
     LibreFranklin,
-    /// The Lex Tecnica family's display face (Lex Tecnica, Same Day Legal).
-    CormorantSc,
-    /// Same Day Legal's body face, the free stand-in for Avenir.
-    NunitoSans,
 }
 
 impl FontFamilyArg {
@@ -2758,8 +2734,6 @@ impl FontFamilyArg {
             Self::Mukta => &assets::MUKTA,
             Self::PublicSans => &assets::PUBLIC_SANS,
             Self::LibreFranklin => &assets::LIBRE_FRANKLIN,
-            Self::CormorantSc => &assets::CORMORANT_SC,
-            Self::NunitoSans => &assets::NUNITO_SANS,
         }
     }
 }
@@ -3175,11 +3149,6 @@ fn run() -> ExitCode {
             }
         },
         Command::Lsp { dir } => lsp_download::run_download(cli_version(), dir),
-        Command::SameDay { action } => match action {
-            same_day_preview::SameDayCmd::Preview { port } => {
-                devx_result(runtime().block_on(same_day_preview::run(port)))
-            }
-        },
         Command::Notation { action } => match action {
             NotationCmd::Preview {
                 file,
@@ -3637,7 +3606,6 @@ mod command_boundary_tests {
         "person",
         "pii",
         "quickstart",
-        "same-day",
         "scraper",
     ];
 

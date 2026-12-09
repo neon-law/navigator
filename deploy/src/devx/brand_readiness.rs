@@ -511,12 +511,8 @@ mod tests {
     }
 
     #[test]
-    fn a_subdomain_brand_has_no_apex_to_check_and_a_dead_apex_is_reported() {
+    fn a_dead_apex_is_reported() {
         let mut runner = ScriptedRunner::new(vec![transport_failure(60, "certificate problem")]);
-        let subdomain = check_apex_redirect(&mut runner, BrandKey::IepDefenders, 5);
-        assert_eq!(subdomain.verdict, Verdict::Ready);
-        assert!(runner.calls.is_empty(), "no apex means no request");
-
         let dead = check_apex_redirect(&mut runner, BrandKey::GuiebShook, 5);
         assert_eq!(dead.verdict, Verdict::CertificateNotReady);
         assert!(dead.detail.contains("certificate problem"));

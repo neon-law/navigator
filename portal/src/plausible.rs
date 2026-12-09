@@ -58,9 +58,6 @@ pub const MARKUP_GOALS: [&str; 3] = [
     webapp::notation_preview::EDIT_CLICKED_GOAL,
     webapp::notation_preview::RUN_CLICKED_GOAL,
 ];
-const UNCONFIGURED_LEX_TECNICA_ID: &str = "pa-unconfigured-lex-tecnica";
-const UNCONFIGURED_IEP_DEFENDERS_ID: &str = "pa-unconfigured-iep-defenders";
-const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
 
 /// The Plausible script id (the `pa-…` stem of the snippet's script URL) for
 /// `key`'s public site.
@@ -69,7 +66,6 @@ const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
 #[must_use]
 pub const fn script_id(key: BrandKey) -> Option<&'static str> {
     match key {
-        BrandKey::LexTecnica => Some(UNCONFIGURED_LEX_TECNICA_ID),
         BrandKey::GuiebShook => Some("pa-CjqS6UQxwrqmMRdiG44m3"),
         BrandKey::Neon => Some("pa-dktgfAn-5R5ufpXARu6zb"),
         BrandKey::Vesta => Some("pa-0NXcwgtQALjMsqFs8YbfN"),
@@ -77,10 +73,6 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
         BrandKey::DeleteYourDebt => Some("pa-S3SbSActjysFwN64GUe6D"),
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
-        // No analytics site is configured for the practice yet; the
-        // unconfigured stub id keeps the public brand excluded until it is.
-        BrandKey::IepDefenders => Some(UNCONFIGURED_IEP_DEFENDERS_ID),
-        BrandKey::SameDayLegal => Some(UNCONFIGURED_SAME_DAY_LEGAL_ID),
     }
 }
 
@@ -132,9 +124,6 @@ impl PlausibleSite {
         let Some(script_id) = self.script_id else {
             return String::new();
         };
-        if [UNCONFIGURED_LEX_TECNICA_ID, UNCONFIGURED_IEP_DEFENDERS_ID].contains(&script_id) {
-            return String::new();
-        }
         format!(
             "<script src=\"{PLAUSIBLE_LOADER_HREF}\" data-booking=\"{booking}\" defer></script>\
              <script src=\"{PLAUSIBLE_ORIGIN}/js/{id}.js\" defer></script>",
@@ -345,14 +334,6 @@ mod tests {
         assert_eq!(ids.len(), unique.len(), "{ids:?}");
     }
 
-    #[test]
-    fn an_unconfigured_campaign_has_no_analytics() {
-        assert!(PlausibleSite::for_brand(BrandKey::LexTecnica)
-            .script_tags()
-            .is_empty());
-        assert!(BrandKey::LIVE.iter().all(|key| script_id(*key).is_some()));
-    }
-
     /// Stub first, vendor second, both deferred, neither inline.
     #[test]
     fn the_script_tags_are_the_stub_then_the_vendor_script() {
@@ -494,31 +475,6 @@ mod tests {
         reporter
             .record(
                 BrandKey::Neon,
-                ConversionGoal::ContactSubmitted,
-                "/contact",
-                "203.0.113.9".parse().unwrap(),
-                None,
-            )
-            .await;
-    }
-
-    #[tokio::test]
-    async fn an_unconfigured_brand_sends_nothing() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/event"))
-            .respond_with(ResponseTemplate::new(202))
-            .expect(0)
-            .mount(&server)
-            .await;
-
-        let reporter = ConversionReporter::new(server.uri(), true);
-        reporter
-            .record(
-                BrandKey::LexTecnica,
                 ConversionGoal::ContactSubmitted,
                 "/contact",
                 "203.0.113.9".parse().unwrap(),

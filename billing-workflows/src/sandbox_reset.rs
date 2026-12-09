@@ -1,7 +1,7 @@
 //! The `SandboxCreditReset` Restate workflow — the monthly job that turns
 //! the calendar into the Legal Sandbox's credit contract.
 //!
-//! On the first of each month it grants every Same Day Legal subscriber the
+//! On the first of each month it grants every Delete Your Data subscriber the
 //! glossary's fresh 500-cent credit ([`store::sandbox_usage::grant`], the
 //! ledger's own idempotent rollover primitive — this job never touches
 //! ledger rows directly), then bills the closed month's overage as one sent
@@ -47,7 +47,7 @@ pub struct SandboxResetReport {
     /// Closed-month overage rows invoiced à la carte this run.
     pub overage_invoiced: usize,
     /// Closed-month overage rows that became no invoice: the subscriber has
-    /// no Stripe-bound Same Day Legal Purchase (it is gone, or predates
+    /// no Stripe-bound Delete Your Data Purchase (it is gone, or predates
     /// Stripe), so there is no account to bill. Reported, never silently
     /// dropped.
     pub overage_skipped: usize,
@@ -56,8 +56,8 @@ pub struct SandboxResetReport {
     pub overage_already_billed: usize,
 }
 
-/// Grant the fresh period's credit to every current Same Day Legal subscriber —
-/// one `active` Purchase of either Same Day Legal offering makes a subscriber.
+/// Grant the fresh period's credit to every current Delete Your Data subscriber —
+/// one `active` Purchase of either Delete Your Data offering makes a subscriber.
 ///
 /// Grading who is "active" on Purchases in any state would grant credit to
 /// cancelled and never-paid subscriptions; `active` is the state the
@@ -67,7 +67,7 @@ pub async fn grant_active_subscribers(
     application_store: &ApplicationStore,
     new_period: &str,
 ) -> anyhow::Result<usize> {
-    let purchases = purchases::for_offerings(pg, &purchases::SAME_DAY_LEGAL_OFFERINGS).await?;
+    let purchases = purchases::for_offerings(pg, &purchases::DELETE_YOUR_DATA_OFFERINGS).await?;
     let mut granted = 0;
     for person_id in subscriber_ids(&purchases) {
         sandbox_usage::grant(application_store, person_id, new_period).await?;
@@ -76,7 +76,7 @@ pub async fn grant_active_subscribers(
     Ok(granted)
 }
 
-/// The distinct person ids holding an `active` Same Day Legal Purchase, ordered
+/// The distinct person ids holding an `active` Delete Your Data Purchase, ordered
 /// for a deterministic grant batch.
 fn subscriber_ids(purchases: &[store::purchases::Purchase]) -> Vec<uuid::Uuid> {
     let mut people: Vec<uuid::Uuid> = purchases
@@ -90,7 +90,7 @@ fn subscriber_ids(purchases: &[store::purchases::Purchase]) -> Vec<uuid::Uuid> {
 }
 
 /// Where one subscriber's overage is billed: the Firm, Stripe account, and
-/// Customer of their latest Stripe-bound Same Day Legal subscription. A
+/// Customer of their latest Stripe-bound Delete Your Data subscription. A
 /// subscription bought before Stripe has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OverageTarget {
@@ -156,7 +156,7 @@ pub async fn invoice_one_from_env(
     if overage.cents <= 0 {
         return Ok(OverageOutcome::AlreadyBilled);
     }
-    let purchases = purchases::for_offerings(pg, &purchases::SAME_DAY_LEGAL_OFFERINGS).await?;
+    let purchases = purchases::for_offerings(pg, &purchases::DELETE_YOUR_DATA_OFFERINGS).await?;
     let Some(target) = overage_target(&purchases, overage.person_id) else {
         return Ok(OverageOutcome::Skipped);
     };
@@ -186,7 +186,7 @@ pub async fn invoice_one_from_env(
         },
     };
     let description =
-        format!("Legal Sandbox model usage beyond the included $5.00, {period} (Same Day Legal)");
+        format!("Legal Sandbox model usage beyond the included $5.00, {period} (Delete Your Data)");
     // Keep the deterministic request key. Recovery after Stripe's key
     // retention still needs durable per-overage invoice state.
     let sent = stripe
@@ -229,7 +229,7 @@ mod tests {
             person_id: person,
             email: "subscriber@example.com".into(),
             offering: "delete-your-data-monthly".into(),
-            offering_name: "Same Day Legal".into(),
+            offering_name: "Delete Your Data".into(),
             cadence: Cadence::Month,
             amount_cents: 2_900,
             currency: "USD".into(),

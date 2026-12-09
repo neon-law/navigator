@@ -73,7 +73,6 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // The Neon-hosted gateway to the DeleteYourData.com practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/delete-your-data",
-    views::brand::SAME_DAY_LEGAL_APP_PATH,
     // The Neon-hosted gateway to the Vesta Estate Planning practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/estate-planning",
@@ -164,7 +163,7 @@ pub fn sitemap_for(
             .iter()
             .map(|path| (*path).to_string())
             .collect(),
-        BrandKey::Abhaya | BrandKey::DeleteYourDebt | BrandKey::IepDefenders => {
+        BrandKey::Abhaya | BrandKey::DeleteYourDebt => {
             ["/", "/services", "/contact", "/testimonials"]
                 .iter()
                 .map(|path| (*path).to_string())
@@ -174,14 +173,6 @@ pub fn sitemap_for(
             .into_iter()
             .chain(key.explainer_pages().iter().map(|(path, _)| *path))
             .map(str::to_string)
-            .collect(),
-        BrandKey::SameDayLegal => ["/", views::brand::SAME_DAY_LEGAL_APP_PATH]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        BrandKey::LexTecnica => ["/", "/services", "/contact"]
-            .iter()
-            .map(|path| (*path).to_string())
             .collect(),
         BrandKey::GuiebShook => guieb_shook::public_pages()
             .map(|(path, _)| path.to_string())
@@ -302,18 +293,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         key @ (BrandKey::Vesta
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge
-        | BrandKey::LexTecnica
-        | BrandKey::IepDefenders) => practice_brand_llms_txt(key),
-        BrandKey::SameDayLegal => {
-            let mut index = practice_brand_llms_txt(key);
-            index.pages.push(indexed_page(
-                "Mobile app",
-                views::brand::SAME_DAY_LEGAL_APP_PATH,
-                "App preview, subscription pricing, and enrollment.",
-            ));
-            index
-        }
+        | BrandKey::Daybridge) => practice_brand_llms_txt(key),
         BrandKey::GuiebShook => {
             let mut index = practice_brand_llms_txt(BrandKey::GuiebShook);
             index.pages.push(indexed_page(
