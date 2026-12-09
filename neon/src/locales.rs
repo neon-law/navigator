@@ -612,26 +612,7 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             description,
             items,
             on_ramp,
-        } => Band::Steps {
-            anchor,
-            overline,
-            heading,
-            description,
-            items: items.into_iter().map(step).collect(),
-            on_ramp: on_ramp.map(|ramp| webapp::marketing_page::OnRamp {
-                title: ramp.title,
-                lead: paragraphs_to_marketing(ramp.lead),
-                entries: ramp
-                    .entries
-                    .into_iter()
-                    .map(|entry| webapp::marketing_page::OnRampEntry {
-                        label: entry.label,
-                        href: entry.href,
-                    })
-                    .collect(),
-                safety: ramp.safety,
-            }),
-        },
+        } => steps_band(anchor, overline, heading, description, items, on_ramp),
         copy @ BandCopy::Stats { .. } => stats_band(copy),
         copy @ BandCopy::Testimonials { .. } => testimonials_band(copy),
         copy @ BandCopy::ProjectNetwork { .. } => project_network_band(copy),
@@ -668,6 +649,36 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             email,
             action: action.map(|HeroCtaCopy { href, label }| HeroCta { href, label }),
         },
+    }
+}
+
+fn steps_band(
+    anchor: String,
+    overline: String,
+    heading: String,
+    description: Option<String>,
+    items: Vec<StepCopy>,
+    on_ramp: Option<views::locales::OnRampCopy>,
+) -> Band {
+    Band::Steps {
+        anchor,
+        overline,
+        heading,
+        description,
+        items: items.into_iter().map(step).collect(),
+        on_ramp: on_ramp.map(|ramp| webapp::marketing_page::OnRamp {
+            title: ramp.title,
+            lead: paragraphs_to_marketing(ramp.lead),
+            entries: ramp
+                .entries
+                .into_iter()
+                .map(|entry| webapp::marketing_page::OnRampEntry {
+                    label: entry.label,
+                    href: entry.href,
+                })
+                .collect(),
+            safety: ramp.safety,
+        }),
     }
 }
 
@@ -2749,10 +2760,10 @@ mod tests {
     #[test]
     fn daybridge_onramp_and_details_flow_through_the_whole_stack() {
         let branding = &views::brand::DAYBRIDGE_BRANDING;
-        let yaml = catalog_yaml(branding.brand_key, "services")
+        let _yaml = catalog_yaml(branding.brand_key, "services")
             .expect("invariant: daybridge publishes services");
-        let copy: MarketingPageCopy = load(yaml, branding);
-        let Some(RenderedBand::Steps { on_ramp, items, .. }) = copy
+        let content = legal_services(branding);
+        let Some(RenderedBand::Steps { on_ramp, items, .. }) = content
             .bands
             .into_iter()
             .find(|band| matches!(band, RenderedBand::Steps { .. }))

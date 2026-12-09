@@ -46,7 +46,7 @@ bands:
         price: "$500"
         cadence: flat fee
         details:
-          - Covers preparing your agreement and the court papers, and explaining the filing steps.
+          - Covers preparing the agreement, the court papers, and the filing steps.
           - Joint representation depends on conflict review and informed written consent.
         body:
           - - text: >-
@@ -61,7 +61,7 @@ bands:
         cadence: flat fee
         details:
           - The flat fee covers the case through the final judgment.
-          - Includes motions, written discovery, the parenting plan, and up to 5 remote hearings.
+          - Includes motions, discovery, the parenting plan, and up to 5 remote hearings.
           - Paid in installments set out in your retainer.
         body:
           - - text: >-
