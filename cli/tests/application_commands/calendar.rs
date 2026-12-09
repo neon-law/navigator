@@ -48,7 +48,12 @@ async fn calendar_search_reads_session_and_project_events_and_keeps_unmirrored_d
         site.navigator(&["deadline","sync"]).assert().success();
         site.navigator(&["deadline","sync"]).assert().success();
         assert_eq!(providers.calendar.calendars().len(), 1);
-        assert_eq!(providers.calendar.events(&calendar_id).len(), 1);
+        assert!(providers.calendar.events(&calendar_id).is_empty(), "an event deleted in Google is not recreated");
         assert!(providers.calendar.events("primary").is_empty());
+        let id: uuid::Uuid = created["id"].as_str().unwrap().parse().unwrap();
+        let (status, notes): (String, Option<String>) = sqlx::query_as("SELECT status, description FROM project_deadlines WHERE id=$1")
+            .bind(id).fetch_one(site.pg.pool()).await.unwrap();
+        assert_eq!(status, store::project_deadlines::STATUS_CANCELLED);
+        assert!(notes.is_some_and(|notes| notes.contains("Deleted in Google Calendar on ")));
     }).await;
 }

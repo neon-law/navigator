@@ -1572,6 +1572,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_calendar_event_link",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_calendar_grant",
         "kind": "table",
         "accessible": true
