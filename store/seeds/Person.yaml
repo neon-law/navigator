@@ -4,3 +4,5 @@ lookup_fields:
 records:
   - email: nick@neonlaw.com
     name: Nick Shook
+  - email: jev-e2e-bot@neonlaw.com
+    name: Jev E2E Bot
