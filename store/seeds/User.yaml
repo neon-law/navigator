@@ -14,3 +14,6 @@ records:
   - person:
       email: nick@neonlaw.com
     role: admin
+  - person:
+      email: jev-e2e-bot@neonlaw.com
+    role: lawyer

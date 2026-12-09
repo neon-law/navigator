@@ -134,6 +134,12 @@ pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 /// practice's Firm without either spelling the convention twice.
 const PRIMARY_ADMIN_EMAIL: &str = "nick@neonlaw.com";
 
+/// The staging E2E bot person. It never signs in through the IdP — the
+/// `/auth/ci/e2e-token` mint door binds short-lived CI sessions to this
+/// identity. Canonical so every deployment resolves it the same way; the
+/// door 404s unless configured, so the row is inert where no E2E runs.
+pub(crate) const E2E_BOT_EMAIL: &str = "jev-e2e-bot@neonlaw.com";
+
 /// The environment variable a white-label operator names their own firm
 /// Entity with. Blank or unset falls back to [`FIRM_ENTITY_NAME`] everywhere
 /// this is read — `portal::admin::bootstrap_company_from_env` and
@@ -1814,6 +1820,7 @@ async fn seed_canonical_into(
     // (ENG-659).
     seed_practice(application_store).await?;
     seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
+    seed_e2e_bot_intake_access(application_store).await?;
     seed_questions(application_store, r).await?;
     seed_person_entity_roles(application_store, r).await?;
     seed_credentials(application_store, r).await?;
@@ -3474,6 +3481,36 @@ async fn seed_fixture_intake_access(application_store: &ApplicationStore) -> any
     }
 }
 
+/// Grant the E2E bot intake access on the seeded practice. Unassigned intake
+/// reaches a firm's admins and principals; any other member only with this
+/// grant (the same [`crate::firm_membership_records::reaches_intake`] rule the
+/// fixture grant applies). Tolerates the bot or Firm missing — both are
+/// canonical seeds this runs beside, and the row is inert without the door.
+async fn seed_e2e_bot_intake_access(application_store: &ApplicationStore) -> anyhow::Result<()> {
+    let entity = crate::entities::find_by_name(application_store, FIRM_ENTITY_NAME)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("canonical seed is missing {FIRM_ENTITY_NAME}"))?;
+    let Some(firm) = crate::firms::find_by_entity_id(application_store, entity.id).await? else {
+        return Ok(());
+    };
+    let Some(bot) = crate::persons::find_by_email_ci(application_store, E2E_BOT_EMAIL).await?
+    else {
+        return Ok(());
+    };
+    match crate::firm_membership_records::set_intake_access(
+        crate::persons::Role::Owner,
+        None,
+        firm.id,
+        bot.id,
+        true,
+    )
+    .await
+    {
+        Ok(()) | Err(crate::firms::FirmError::NotAMember(_, _)) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Give unowned Projects to their brand's Firm, falling back to the seeded
 /// practice for brands no Firm wears.
 async fn seed_project_firm_ownership(application_store: &ApplicationStore) -> anyhow::Result<()> {
@@ -4332,6 +4369,42 @@ pub async fn seed_no_charge_fee_clause(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn e2e_bot_seed_is_an_admitted_lawyer_with_one_membership_and_intake_access() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let root = tempfile::tempdir().unwrap();
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+            super::seed_canonical(&db, &storage).await.unwrap();
+            let bot = crate::persons::find_by_email_ci(&db, super::E2E_BOT_EMAIL)
+                .await
+                .unwrap()
+                .expect("e2e bot person seeded");
+            assert_eq!(bot.role, crate::persons::Role::Lawyer);
+            assert!(crate::persons::is_admitted(&db, bot.id).await.unwrap());
+            let memberships = crate::firms::memberships_for_person(&db, bot.id)
+                .await
+                .unwrap();
+            assert_eq!(
+                memberships.len(),
+                1,
+                "exactly one firm membership keeps synthetic imports off firm_ambiguous"
+            );
+            assert_eq!(
+                memberships[0].membership,
+                crate::firms::FirmMembership::Lawyer
+            );
+            assert!(
+                crate::firm_membership_records::reaches_intake(bot.id, memberships[0].firm_id)
+                    .await
+                    .unwrap(),
+                "the bot needs the intake_access grant to see seeded inbox threads"
+            );
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn startup_seed_replays_on_postgres_without_a_source_handle() {
         crate::test_support::with_postgres(async {
