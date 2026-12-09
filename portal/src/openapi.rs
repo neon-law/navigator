@@ -3280,10 +3280,10 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Delete a matter",
             "description":
               "Removes one matter and returns it. A matter opened the normal way carries dependent \
-               rows (DRI participations, later notations and documents), \
+               rows (notations, documents, invoices), \
                whose foreign keys block the delete — returned as 409 with the database's own detail \
                naming the referencing table, a conflict the caller resolves by detaching or closing \
-               those records first. Only a matter with no dependents deletes cleanly. \
+               those records first. The matter's participation rows, Lawyer DRI included, go with it. \
                Authorization: the caller's `persons.role` must be `lawyer` or `admin`; \
                anonymous, `client`, and non-lawyer `clerk` callers are rejected.",
             "parameters": [

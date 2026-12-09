@@ -277,18 +277,54 @@ async fn executor_restart_after_provider_checkpoint_recovers_only_the_missing_re
 }
 
 #[tokio::test]
-async fn workflow_metadata_preserves_canonical_project_delete_guards_and_ownership_receipt() {
-    with_fixture(|pg,_|async move {
-        let db=ApplicationStore::uninitialized();let first=matter(&db).await;
-        let audit:i64=sqlx::query_scalar("SELECT count(*) FROM durable_object_handover").fetch_one(pg.pool()).await.unwrap();assert_eq!(audit,1);
-        store::projects::delete_project(&db,first.project).await.unwrap();
-        assert!(store::projects::find_by_id(&db,first.project).await.unwrap().is_none());
-        let metadata:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_slack_handover WHERE project_id=$1)").bind(first.project).fetch_one(pg.pool()).await.unwrap();assert!(!metadata);
-        let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM durable_object_handover").fetch_one(pg.pool()).await.unwrap();assert_eq!(remaining,audit);
-        let protected=new_project(&db,first.firm,&first.brand,first.entity).await;
-        store::projects::add_participation(&db,protected,first.admin,"lawyer").await.unwrap();
-        assert!(matches!(store::projects::delete_project(&db,protected).await,Err(store::projects::ProjectCommandError::Referenced(table)) if table=="person_project_roles"));
-        assert!(store::projects::find_by_id(&db,protected).await.unwrap().is_some());
-        let metadata:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_slack_handover WHERE project_id=$1)").bind(protected).fetch_one(pg.pool()).await.unwrap();assert!(metadata);
-    }).await;
+async fn workflow_metadata_follows_project_delete_with_participation_and_keeps_ownership_receipt() {
+    with_fixture(|pg, _| async move {
+        let db = ApplicationStore::uninitialized();
+        let first = matter(&db).await;
+        let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM durable_object_handover")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(audit, 1);
+        store::projects::delete_project(&db, first.project)
+            .await
+            .unwrap();
+        assert!(store::projects::find_by_id(&db, first.project)
+            .await
+            .unwrap()
+            .is_none());
+        let metadata: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_slack_handover WHERE project_id=$1)",
+        )
+        .bind(first.project)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert!(!metadata);
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM durable_object_handover")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(remaining, audit);
+        let protected = new_project(&db, first.firm, &first.brand, first.entity).await;
+        store::projects::add_participation(&db, protected, first.admin, "lawyer")
+            .await
+            .unwrap();
+        store::projects::delete_project(&db, protected)
+            .await
+            .unwrap();
+        assert!(store::projects::find_by_id(&db, protected)
+            .await
+            .unwrap()
+            .is_none());
+        let metadata: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_slack_handover WHERE project_id=$1)",
+        )
+        .bind(protected)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert!(!metadata);
+    })
+    .await;
 }

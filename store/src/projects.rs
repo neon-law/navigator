@@ -2956,7 +2956,10 @@ fn probe_failed(error: impl std::fmt::Display) -> ProjectCommandError {
 
 /// Delete a matter after validating the records in the projects cluster.
 /// Nothing in the engine refuses a delete that strands a reference, so the
-/// check belongs at this command seam.
+/// check belongs at this command seam. The matter's participation rows,
+/// Lawyer DRI included, go with it: a lawyer deletes a matter on purpose
+/// (compliance, a client who disengages), and no participant is left to
+/// strand.
 pub async fn delete_project(
     application_store: &ApplicationStore,
     id: Uuid,
@@ -2965,15 +2968,6 @@ pub async fn delete_project(
         .await
         .map_err(|error| ProjectCommandError::Db(error.to_string()))?
         .ok_or(ProjectCommandError::NotFound)?;
-    if !participations_for_project(application_store, id)
-        .await
-        .map_err(|error| ProjectCommandError::Db(error.to_string()))?
-        .is_empty()
-    {
-        return Err(ProjectCommandError::Referenced(
-            "person_project_roles".into(),
-        ));
-    }
     // `notations` is Surreal-resident, so its reference check runs against
     // that engine.
     if crate::notations::exists_for_project(application_store, id)

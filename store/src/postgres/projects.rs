@@ -539,15 +539,22 @@ pub(crate) async fn link_legal_plan_on(
     .transpose()
 }
 
-/// Delete one Project with no participation left on it. `false` when no
-/// Project has that id; a row still referenced elsewhere is a database error.
+/// Delete one Project and its participation rows. `false` when no Project has
+/// that id; a row still referenced elsewhere is a database error.
 pub(crate) async fn delete_on(pg: &PostgresDb, id: Uuid) -> Result<bool, ProjectError> {
-    Ok(sqlx::query("DELETE FROM project WHERE id=$1")
+    let mut tx = pg.pool().begin().await?;
+    sqlx::query("DELETE FROM person_project_role WHERE project_id=$1")
         .bind(id)
-        .execute(pg.pool())
+        .execute(&mut *tx)
+        .await?;
+    let deleted = sqlx::query("DELETE FROM project WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
         .await?
         .rows_affected()
-        > 0)
+        > 0;
+    tx.commit().await?;
+    Ok(deleted)
 }
 
 /// A matter being opened: the Project row and who is accountable for it.

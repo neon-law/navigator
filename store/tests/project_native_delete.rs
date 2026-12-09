@@ -106,25 +106,19 @@ async fn deleting_an_empty_project_finishes_without_a_source_connection() {
 }
 
 #[tokio::test]
-async fn a_participating_person_still_protects_the_project_from_deletion() {
+async fn deleting_a_project_removes_its_participation_including_the_lawyer_dri() {
     store::test_support::with_postgres(async {
         let db = ApplicationStore::uninitialized();
         let (id, admin) = fixture(&db).await;
         projects::add_participation(&db, id, admin, "lawyer")
             .await
             .unwrap();
-        assert!(matches!(
-            projects::delete_project(&db, id).await,
-            Err(ProjectCommandError::Referenced(table)) if table == "person_project_roles"
-        ));
-        assert!(projects::find_by_id(&db, id).await.unwrap().is_some());
-        assert_eq!(
-            projects::participations_for_project(&db, id)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        projects::delete_project(&db, id).await.unwrap();
+        assert!(projects::find_by_id(&db, id).await.unwrap().is_none());
+        assert!(projects::participations_for_project(&db, id)
+            .await
+            .unwrap()
+            .is_empty());
     })
     .await;
 }
