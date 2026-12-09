@@ -286,7 +286,10 @@ async fn axum_drains_an_in_flight_request_before_the_dbos_host_returns() {
         .await
         .expect("the drained response was not returned")
         .expect("read the drained response");
-    assert!(response.contains("drained"), "{response}");
+    assert!(
+        response.contains("drained"),
+        "the drained response did not contain \"drained\""
+    );
     tokio::time::timeout(DEADLINE, &mut server)
         .await
         .expect("Axum did not finish graceful shutdown")
