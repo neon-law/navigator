@@ -4,16 +4,27 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use anyhow::{ensure, Context, Result};
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+use cloud::forgejo_organization::FORGEJO_IDENTITY_DIR;
 use cloud::forgejo_projection::{Binding, RulesBinding, RULES_IDENTITY_DIR};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+const WORKLOAD_IDENTITIES: &str = "NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES";
+const WORKLOAD_BINDINGS: &str = "navigator-forgejo-workload-bindings";
+const WORKLOAD_MOUNT: &str = "/etc/navigator/forgejo-workload-identities";
 const RULES_IDENTITIES: &str = "NAVIGATOR_FORGEJO_RULES_IDENTITIES";
 const BINDINGS: &str = "navigator-forgejo-rules-bindings";
 const RUNNER: &str = "NAVIGATOR_FORGEJO_RUNNER_OWNER";
 const RUNNER_AUDIENCE: &str = "NAVIGATOR_FORGEJO_RUNNER_AUDIENCE";
 const PUBLISHER_AUDIENCE: &str = "NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadIdentities {
+    issuer: String,
+    audiences: BTreeMap<String, String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +57,8 @@ pub(super) fn render(
         coordinate(PUBLISHER_AUDIENCE),
     );
     let rules = coordinate(RULES_IDENTITIES);
-    if runner == (None, None, None) && rules.is_none() {
+    let workloads = coordinate(WORKLOAD_IDENTITIES);
+    if runner == (None, None, None) && rules.is_none() && workloads.is_none() {
         return Ok(());
     }
 
@@ -71,6 +83,24 @@ pub(super) fn render(
                 ),
             );
         }
+    }
+    if let Some(workloads) = workloads {
+        let origin = coordinate(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .context("Forgejo workload identities require NAVIGATOR_FORGEJO_ROOT_URL")?;
+        let identities = serde_json::from_str(workloads)
+            .context("invalid NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES")?;
+        render_workload_identities(root, namespace, origin, identities)?;
+        kustomization = kustomization.replace(
+            "resources:\n",
+            "resources:\n  - forgejo-workload-bindings.yaml\n",
+        );
+        kustomization = kustomization.replace(
+            "patches:\n",
+            &format!(
+                "patches:\n{}",
+                super::web_patch_entry("patches/forgejo-workload-identities.yaml")
+            ),
+        );
     }
     if runner != (None, None, None) {
         let (Some(owner), Some(audience), Some(publisher)) = runner else {
@@ -109,6 +139,79 @@ fn valid_audience(audience: &str) -> bool {
         && audience
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b":_-".contains(&byte))
+}
+
+fn render_workload_identities(
+    root: &Path,
+    namespace: &str,
+    origin: &str,
+    identities: WorkloadIdentities,
+) -> Result<()> {
+    let issuer = url::Url::parse(&identities.issuer).context("invalid Forgejo workload issuer")?;
+    ensure!(
+        issuer.scheme() == "https"
+            && issuer.has_host()
+            && issuer.username().is_empty()
+            && issuer.password().is_none()
+            && issuer.query().is_none()
+            && issuer.fragment().is_none(),
+        "Forgejo workload identities require a trusted HTTPS issuer"
+    );
+    ensure!(
+        !identities.audiences.is_empty(),
+        "Forgejo workload identities require an audience"
+    );
+    let mut bindings = BTreeMap::new();
+    let mut sources = Vec::new();
+    let mut items = Vec::new();
+    let mut audiences = std::collections::BTreeSet::new();
+    for (duty, audience) in identities.audiences {
+        let is_firm =
+            Uuid::parse_str(&duty).is_ok_and(|firm| !firm.is_nil() && firm.to_string() == duty);
+        ensure!(
+            duty == "provisioner" || is_firm,
+            "invalid Forgejo workload identity directory"
+        );
+        ensure!(
+            valid_audience(&audience) && audiences.insert(audience.clone()),
+            "Forgejo workload identities require distinct generated audiences"
+        );
+        let binding = Binding {
+            origin: origin.to_owned(),
+            issuer: identities.issuer.clone(),
+            subject: format!("system:serviceaccount:{namespace}:navigator-web"),
+            audience,
+            service_account_uid: None,
+        };
+        items.push(json!({ "key": duty, "path": format!("{duty}/binding.json") }));
+        sources.push(json!({ "serviceAccountToken": {
+            "audience": binding.audience, "expirationSeconds": 600, "path": format!("{duty}/token")
+        } }));
+        bindings.insert(duty, serde_json::to_string(&binding)?);
+    }
+    sources.push(json!({ "configMap": { "name": WORKLOAD_BINDINGS, "items": items } }));
+    write_yaml(
+        &root.join("forgejo-workload-bindings.yaml"),
+        &json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": { "name": WORKLOAD_BINDINGS, "namespace": namespace }, "data": bindings
+        }),
+    )?;
+    write_yaml(
+        &root.join("patches/forgejo-workload-identities.yaml"),
+        &json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": "navigator-web", "namespace": namespace },
+            "spec": { "template": { "spec": {
+                "volumes": [{ "name": WORKLOAD_BINDINGS, "projected": { "sources": sources } }],
+                "containers": [{
+                    "name": "web",
+                    "env": [{ "name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT }],
+                    "volumeMounts": [{ "name": WORKLOAD_BINDINGS, "mountPath": WORKLOAD_MOUNT, "readOnly": true }]
+                }]
+            } } }
+        }),
+    )
 }
 
 fn render_rules(
@@ -196,6 +299,64 @@ fn write_yaml(path: &Path, data: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_workload_projects_the_firm_and_provisioner_to_distinct_paths() {
+        let rendered = super::super::render_manifests_with(&[]).unwrap();
+        let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
+        let firm = "6e608601-5fd5-4486-8ef1-02484a475d34";
+        let identities = json!({
+            "issuer": "https://issuer.example.test/cluster",
+            "audiences": { firm: "u:1:firm", "provisioner": "u:2:provisioner" }
+        });
+        let coordinates = BTreeMap::from([
+            (
+                NAVIGATOR_FORGEJO_ROOT_URL_ENV.into(),
+                "https://forge.example.test/".into(),
+            ),
+            (WORKLOAD_IDENTITIES.into(), identities.to_string()),
+        ]);
+        render(&root, "navigator", &coordinates).unwrap();
+        let config_map: Value = serde_yaml::from_str(
+            &fs::read_to_string(root.join("forgejo-workload-bindings.yaml")).unwrap(),
+        )
+        .unwrap();
+        let patch: Value = serde_yaml::from_str(
+            &fs::read_to_string(root.join("patches/forgejo-workload-identities.yaml")).unwrap(),
+        )
+        .unwrap();
+        let pod = &patch["spec"]["template"]["spec"];
+        assert_eq!(
+            pod["containers"][0]["env"][0],
+            json!({"name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT})
+        );
+        let sources = pod["volumes"][0]["projected"]["sources"]
+            .as_array()
+            .unwrap();
+        for (index, (duty, audience)) in [(firm, "u:1:firm"), ("provisioner", "u:2:provisioner")]
+            .into_iter()
+            .enumerate()
+        {
+            let binding: Binding =
+                serde_json::from_str(config_map["data"][duty].as_str().unwrap()).unwrap();
+            assert_eq!(binding.audience, audience);
+            assert_eq!(
+                binding.subject,
+                "system:serviceaccount:navigator:navigator-web"
+            );
+            assert_eq!(
+                sources[index]["serviceAccountToken"],
+                json!({"audience": audience, "expirationSeconds": 600, "path": format!("{duty}/token")})
+            );
+            assert_eq!(
+                sources[2]["configMap"]["items"][index]["path"],
+                format!("{duty}/binding.json")
+            );
+        }
+        let configuration = fs::read_to_string(root.join("kustomization.yaml")).unwrap();
+        assert!(configuration.contains("forgejo-workload-bindings.yaml"));
+        assert!(configuration.contains("patches/forgejo-workload-identities.yaml"));
+    }
 
     #[test]
     fn release_render_persists_distinct_ten_minute_projections_for_each_duty() {
