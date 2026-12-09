@@ -1,6 +1,6 @@
 ---
 name: triage-email
-description: Triage Gmail and Microsoft 365 inboxes one email at a time from the Navigator workspace.
+description: Triage the lawyer's Gmail inbox one email at a time from the Navigator workspace. Gmail only; Outlook has its own skill.
 ---
 
 # Triage email
@@ -8,11 +8,11 @@ description: Triage Gmail and Microsoft 365 inboxes one email at a time from the
 Run `/triage-email` from the top-level workspace that holds the Project checkouts. Use the configured root throughout.
 Discover Projects from immediate child checkouts with a `navigator.yaml`.
 
-Connect to the user's Gmail and Microsoft 365 mailboxes. Use the Gmail MCP connector for all Gmail mailbox operations.
-Use the Outlook Email connector for Microsoft 365, or the user's signed-in Outlook on the web when needed. Identify
-which accounts are accessible. If one needs sign-in, name it and offer to continue with the available inbox. Page
-through the inboxes, including read mail. Expand conversations into individual messages and track each by account and
-provider message ID so pagination and retries keep the place.
+Triage the lawyer's Gmail inbox only. Use the Gmail MCP connector for all mailbox operations. Do not open, read, or
+sign in to a Microsoft 365 or Outlook mailbox, and do not search for other accounts; the `outlook-triage` skill covers
+Outlook when the lawyer asks for it. If the Gmail connector needs sign-in, say so and stop. Page through the inbox,
+including read mail. Expand conversations into individual messages and track each by provider message ID so pagination
+and retries keep the place.
 
 Keep at most three independent message reads or original downloads in flight. Use one subagent per message when the
 runtime supports delegation and the lawyer approved the route. Run fewer when configured. The main session makes both
@@ -23,13 +23,11 @@ lawyer choices serially and queues writes to the same Project checkout in order.
    skip leaves the message in its inbox and moves to the next one.
 2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`. For
    every mailbox action, read `navigator mail route --project <code> --host <host>` and confirm the provider and
-   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. For
-   Gmail, read the selected message in the connector's raw format and decode the base64url bytes directly to an original
+   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. When the route names
+   a Microsoft 365 mailbox, leave the message alone and tell the lawyer to use `outlook-triage`. Read the selected message in the connector's raw format and decode the base64url bytes directly to an original
    `.eml` under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
-   transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. For Microsoft 365,
-   use the designated Outlook mailbox. Export the individual message as an original `.eml` with attachments. Outlook on
-   the web offers **Download as EML** on the expanded message's menu. Verify the saved headers against the selected
-   message, including its Internet Message-ID when available.
+   transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. Verify the saved
+   headers against the selected message, including its Internet Message-ID.
 3. **Verify the filing.** Run `navigator mail parse mail/<file>.eml --project <code> --host <host>`. Check the
    Communication result and the internal document pointer under `blobs/mail/`. Follow the Project's review procedure to
    land the pointer. Keep the raw mail and attachments out of Git. Reuse a verified filing for the same message and
@@ -80,7 +78,7 @@ Keep the columns in this order.
   decision in the note.
 - Use `yes` for archived only after the mailbox confirms the archive. Use `no` when the message is left in the inbox
   or the archive is unconfirmed. Record the lawyer's destination approval and the next action for unfinished rows.
-- Populate the Gmail columns for Gmail messages. Use the provider columns for both Gmail and Microsoft 365.
+- Populate the Gmail columns for Gmail messages. Fill the provider columns with `gmail`, the mailbox, and the same IDs.
 
 Reread the CSV and reconcile its rows with the messages encountered. Report its private path and the disposition counts
-in the session, including any inaccessible mailbox.
+in the session, including an unreachable Gmail connector.
