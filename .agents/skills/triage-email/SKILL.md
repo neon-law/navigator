@@ -1,6 +1,8 @@
 ---
 name: triage-email
-description: Triage the lawyer's Gmail inbox one email at a time from the Navigator workspace. Gmail only; Outlook has its own skill.
+description: >-
+  Triage the lawyer's Gmail inbox one email at a time from the Navigator workspace. Gmail only; Outlook has its own
+  skill.
 ---
 
 # Triage email
@@ -8,8 +10,8 @@ description: Triage the lawyer's Gmail inbox one email at a time from the Naviga
 Run `/triage-email` from the top-level workspace that holds the Project checkouts. Use the configured root throughout.
 Discover Projects from immediate child checkouts with a `navigator.yaml`.
 
-Triage the lawyer's Gmail inbox only. Use the Gmail MCP connector for all mailbox operations. Do not open, read, or
-sign in to a Microsoft 365 or Outlook mailbox, and do not search for other accounts; the `outlook-triage` skill covers
+Triage the lawyer's Gmail inbox only. Use the Gmail MCP connector for all mailbox operations. Do not open, read, or sign
+in to a Microsoft 365 or Outlook mailbox, and do not search for other accounts; the `outlook-triage` skill covers
 Outlook when the lawyer asks for it. If the Gmail connector needs sign-in, say so and stop. Page through the inbox,
 including read mail. Expand conversations into individual messages and track each by provider message ID so pagination
 and retries keep the place.
@@ -23,9 +25,10 @@ lawyer choices serially and queues writes to the same Project checkout in order.
    skip leaves the message in its inbox and moves to the next one.
 2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`. For
    every mailbox action, read `navigator mail route --project <code> --host <host>` and confirm the provider and
-   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. When the route names
-   a Microsoft 365 mailbox, leave the message alone and tell the lawyer to use `outlook-triage`. Read the selected message in the connector's raw format and decode the base64url bytes directly to an original
-   `.eml` under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
+   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. When
+   the route names a Microsoft 365 mailbox, leave the message alone and tell the lawyer to use `outlook-triage`. Read
+   the selected message in the connector's raw format and decode the base64url bytes directly to an original `.eml`
+   under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
    transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. Verify the saved
    headers against the selected message, including its Internet Message-ID.
 3. **Verify the filing.** Run `navigator mail parse mail/<file>.eml --project <code> --host <host>`. Check the
