@@ -1021,17 +1021,21 @@ mod tests {
         .await;
         let dir = half_opened();
         let host = server.uri();
-        let code = run_inner(Some(&host), dir.path(), Some("pitch-acme"), resume_options())
-            .await
-            .unwrap();
+        let code = run_inner(
+            Some(&host),
+            dir.path(),
+            Some("pitch-acme"),
+            resume_options(),
+        )
+        .await
+        .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         // The scaffold records the deployment hostname without the loopback
         // port; the fixture's login is keyed by the full mock origin, so the
         // manifest names it the way a real checkout would name its origin.
         let manifest_path = dir.path().join(crate::projects::manifest::FILE);
         let contents = std::fs::read_to_string(&manifest_path).unwrap();
-        let contents =
-            crate::projects::set::replace_project_key(&contents, "host", &host).unwrap();
+        let contents = crate::projects::set::replace_project_key(&contents, "host", &host).unwrap();
         std::fs::write(&manifest_path, contents).unwrap();
         let gate = crate::projects::gate::live_status(dir.path(), false).await;
         assert_eq!(gate, ExitCode::SUCCESS);

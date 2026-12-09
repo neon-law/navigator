@@ -1279,8 +1279,8 @@ mod tests {
     /// staging host yields the rename proposal, and a failed verification
     /// leaves the row a plain per-repository hold.
     #[tokio::test]
-    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not() -> Result<()>
-    {
+    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not(
+    ) -> Result<()> {
         use wiremock::matchers::{body_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
