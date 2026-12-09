@@ -87,7 +87,7 @@ pub fn StarRepoButton(class: String, #[props(default)] stars: Option<u64>) -> El
             href: crate::source_repository::SOURCE_HREF.to_string(),
             class: format!("star-repo {class}"),
             Icon { name: IconName::Github }
-            " Star this Repo"
+            span { class: "star-repo__label", " Star this Repo" }
             if let Some(count) = stars {
                 span { class: "star-repo__count",
                     Icon { name: IconName::StarFill, label: "GitHub stars".to_string() }
