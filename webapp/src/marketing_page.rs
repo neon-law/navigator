@@ -132,6 +132,11 @@ pub struct Step {
     /// the band's stages as a graph above the list.
     #[serde(default)]
     pub after: Vec<String>,
+    /// Short lines naming what the stage's fee covers, what it leaves out,
+    /// and which hearings come after. Rendered in the ordered list and in
+    /// the graph's hover detail panel.
+    #[serde(default)]
+    pub details: Vec<String>,
 }
 
 /// A step's screenshot.
@@ -139,6 +144,24 @@ pub struct Step {
 pub struct StepImage {
     pub src: String,
     pub alt: String,
+}
+
+/// One labeled link in the steps band's on-ramp panel.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct OnRampEntry {
+    pub label: String,
+    pub href: String,
+}
+
+/// The optional hope-first panel above a steps band's graph. The band
+/// carrying `None` renders no panel markup, so a page without an on-ramp
+/// — Vesta — is unchanged by construction.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct OnRamp {
+    pub title: String,
+    pub lead: Vec<Paragraph>,
+    pub entries: Vec<OnRampEntry>,
+    pub safety: String,
 }
 
 /// One labeled place in a Project's connected-work diagram.
@@ -266,6 +289,8 @@ pub enum Band {
         heading: String,
         description: Option<String>,
         items: Vec<Step>,
+        /// The optional hope-first panel above the graph. Absent on Vesta.
+        on_ramp: Option<OnRamp>,
     },
     /// A Project-centered map of the work surfaces that meet around Navigator.
     ProjectNetwork {
@@ -953,15 +978,39 @@ pub(crate) fn Bands(
                         }
                     }
                 },
-                Band::Steps { anchor, overline, heading, description, items } => {
+                Band::Steps { anchor, overline, heading, description, items, on_ramp } => {
                     let has_graph = items.iter().any(|step| !step.after.is_empty());
+                    // The graph is the band's widest element: when it renders,
+                    // the band opts into the shell's widened column. The list
+                    // below stays the accessible reading either way.
+                    let wide = has_graph;
                     rsx! {
-                        section { class: "fm-band fm-band--steps", id: "{anchor}",
+                        section {
+                            class: if wide { "fm-band fm-band--steps fm-band--steps--wide" } else { "fm-band fm-band--steps" },
+                            id: "{anchor}",
                             div { class: "fm-band__inner",
                                 BandHeading {
                                     overline: overline.clone(),
                                     heading: heading.clone(),
                                     description: description.clone(),
+                                }
+                                if let Some(ramp) = on_ramp.as_ref() {
+                                    aside { class: "fm-onramp",
+                                        h3 { class: "fm-onramp__title", "{ramp.title}" }
+                                        div { class: "fm-onramp__lead",
+                                            for paragraph in ramp.lead.iter() {
+                                                Prose { runs: paragraph.clone() }
+                                            }
+                                        }
+                                        ul { class: "fm-onramp__entries",
+                                            for entry in ramp.entries.iter() {
+                                                li { class: "fm-onramp__entry",
+                                                    a { href: "{entry.href}", "{entry.label}" }
+                                                }
+                                            }
+                                        }
+                                        p { class: "fm-onramp__safety", "{ramp.safety}" }
+                                    }
                                 }
                                 if has_graph {
                                     StageGraph {
@@ -975,6 +1024,7 @@ pub(crate) fn Bands(
                                                     price: step.price.clone(),
                                                     cadence: step.cadence.clone(),
                                                     after: step.after.clone(),
+                                                    details: step.details.clone(),
                                                 })
                                             })
                                             .collect::<Vec<_>>(),
@@ -1004,6 +1054,13 @@ pub(crate) fn Bands(
                                             div { class: "fm-step__body",
                                                 for paragraph in step.body.iter() {
                                                     Prose { runs: paragraph.clone() }
+                                                }
+                                            }
+                                            if !step.details.is_empty() {
+                                                ul { class: "fm-step__details",
+                                                    for detail in step.details.iter() {
+                                                        li { "{detail}" }
+                                                    }
                                                 }
                                             }
                                             if let Some(id) = step.id.as_ref().filter(|_| has_graph) {
@@ -1595,6 +1652,7 @@ mod tests {
                     overline: "The engagement".to_string(),
                     heading: "How it works".to_string(),
                     description: Some("From a first email to a signed retainer.".to_string()),
+                    on_ramp: None,
                     items: vec![Step {
                         title: "You tell us about the matter".to_string(),
                         body: vec![vec![Run::plain("In your own words.")]],
@@ -1603,6 +1661,7 @@ mod tests {
                         cadence: None,
                         id: None,
                         after: Vec::new(),
+                        details: Vec::new(),
                     }],
                 },
                 project_network_band(),
@@ -2095,6 +2154,7 @@ mod tests {
                 overline: "2027 prices".to_string(),
                 heading: "Each stage, priced".to_string(),
                 description: None,
+                on_ramp: None,
                 items: vec![
                     Step {
                         title: "If you agree".to_string(),
@@ -2104,6 +2164,7 @@ mod tests {
                         cadence: Some("flat fee".to_string()),
                         id: Some("agree".to_string()),
                         after: Vec::new(),
+                        details: vec!["Covers your agreement and the court papers.".to_string()],
                     },
                     Step {
                         title: "Final judgment".to_string(),
@@ -2113,6 +2174,7 @@ mod tests {
                         cadence: None,
                         id: Some("judgment".to_string()),
                         after: vec!["agree".to_string()],
+                        details: Vec::new(),
                     },
                 ],
             }];
@@ -2154,6 +2216,172 @@ mod tests {
         // one. `<ul>` would drop the ordering the copy depends on.
         let out = page_html();
         assert!(out.contains(r#"<ol class="fm-steps""#), "ordered: {out}");
+    }
+
+    /// The on-ramp panel the spec proposes for Daybridge, as band data.
+    fn sample_onramp() -> OnRamp {
+        OnRamp {
+            title: "The best case is the one that never gets filed.".to_string(),
+            lead: vec![vec![Run::plain("We hope you never need us.")]],
+            entries: vec![
+                OnRampEntry {
+                    label: "Work it out together".to_string(),
+                    href: "/contact".to_string(),
+                },
+                OnRampEntry {
+                    label: "If divorce happens: the agreed path".to_string(),
+                    href: "#prices-agree".to_string(),
+                },
+            ],
+            safety: "If working it out together is not safe, talk to a lawyer on your own side."
+                .to_string(),
+        }
+    }
+
+    /// A priced steps band — the shape Daybridge's services page authors —
+    /// with the panel on or off.
+    fn priced_steps_page(on_ramp: Option<OnRamp>) -> PageContent {
+        let mut content = sample_page();
+        content.bands = vec![Band::Steps {
+            anchor: "prices".to_string(),
+            overline: "2027 prices".to_string(),
+            heading: "Each stage, priced".to_string(),
+            description: None,
+            on_ramp,
+            items: vec![
+                Step {
+                    title: "If you agree".to_string(),
+                    body: Vec::new(),
+                    image: None,
+                    price: Some("$500".to_string()),
+                    cadence: Some("flat fee".to_string()),
+                    id: Some("agree".to_string()),
+                    after: Vec::new(),
+                    details: vec!["Covers your agreement and the court papers.".to_string()],
+                },
+                Step {
+                    title: "Final judgment".to_string(),
+                    body: Vec::new(),
+                    image: None,
+                    price: None,
+                    cadence: None,
+                    id: Some("judgment".to_string()),
+                    after: vec!["agree".to_string()],
+                    details: Vec::new(),
+                },
+            ],
+        }];
+        content
+    }
+
+    #[test]
+    fn an_onramp_panel_renders_above_the_graph_when_the_band_authors_one() {
+        fn app() -> Element {
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content: priced_steps_page(Some(sample_onramp())),
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(out.contains(r#"class="fm-onramp""#), "{out}");
+        assert!(
+            out.contains("The best case is the one that never gets filed."),
+            "{out}"
+        );
+        assert!(out.contains(r##"href="/contact""##), "entry: {out}");
+        assert!(
+            out.contains(r##"href="#prices-agree""##),
+            "anchored entry: {out}"
+        );
+        assert!(
+            out.contains("talk to a lawyer on your own side"),
+            "safety: {out}"
+        );
+    }
+
+    #[test]
+    fn a_steps_band_without_an_onramp_renders_none_of_its_markup() {
+        // Vesta authors no `on_ramp`; the panel must be absent by
+        // construction, not an empty shell.
+        fn app() -> Element {
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content: priced_steps_page(None),
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(!out.contains("fm-onramp"), "{out}");
+    }
+
+    #[test]
+    fn a_graph_bearing_steps_band_marks_itself_wide_for_the_shell() {
+        // The CSS keys the widened column on this modifier class, not on the
+        // page anchor, so the class is the renderer's contract with the sheet.
+        fn app() -> Element {
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content: priced_steps_page(None),
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(
+            out.contains("fm-band fm-band--steps fm-band--steps--wide"),
+            "{out}"
+        );
+        // A steps band with no graph — sample_page's "How it works" — stays
+        // at the ordinary column width.
+        assert!(
+            !page_html().contains("fm-band--steps--wide"),
+            "no graph, no widening: {}",
+            page_html()
+        );
+    }
+
+    #[test]
+    fn stage_details_render_in_the_list_and_in_the_graph() {
+        // The ordered list is the accessible reading; the SVG detail panel
+        // is the enhancement on top of it. Both carry the same strings.
+        fn app() -> Element {
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content: priced_steps_page(None),
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(out.contains(r#"class="fm-step__details""#), "list: {out}");
+        assert!(
+            out.contains("Covers your agreement and the court papers."),
+            "detail text: {out}"
+        );
+        assert!(out.contains(r#"class="stage-graph__detail""#), "svg: {out}");
+        assert!(
+            out.contains(r#"class="stage-graph__detail-line""#),
+            "svg line: {out}"
+        );
+        // The judgment step authors no details, so exactly one list and one
+        // panel render.
+        assert_eq!(out.matches("fm-step__details").count(), 1, "{out}");
+        assert_eq!(
+            out.matches(r#"class="stage-graph__detail""#).count(),
+            1,
+            "{out}"
+        );
     }
 
     /// The two skins put the page's `<h1>` in different places, and that is the

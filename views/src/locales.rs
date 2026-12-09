@@ -417,6 +417,12 @@ pub struct StepCopy {
     /// the band's stages as a graph above the list.
     #[serde(default)]
     pub after: Vec<String>,
+    /// What the stage's fee covers, what it leaves out, and which hearings
+    /// come after — short lines the copy author wraps by hand, because SVG
+    /// `<text>` does not wrap. Rendered beside the stage in the ordered list
+    /// and in the graph's hover detail panel.
+    #[serde(default)]
+    pub details: Vec<String>,
 }
 
 /// A step's screenshot, published to the asset origin under `asset_key`.
@@ -424,6 +430,30 @@ pub struct StepCopy {
 pub struct StepImageCopy {
     pub asset_key: String,
     pub alt: String,
+}
+
+/// One labeled link in the steps band's on-ramp panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OnRampEntryCopy {
+    pub label: String,
+    pub href: String,
+}
+
+/// A quiet panel above a steps band's graph: the wish, the prevention, and
+/// the open door. Present only on pages that author it — a page without
+/// `on_ramp` renders none of this markup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OnRampCopy {
+    pub title: String,
+    #[serde(default)]
+    pub lead: Vec<Paragraph>,
+    /// Copy authors exactly three: two off-page doors and one anchor into
+    /// the graph below.
+    pub entries: Vec<OnRampEntryCopy>,
+    /// The line naming when "work it out together" is not safe, and where
+    /// to turn instead.
+    #[serde(default)]
+    pub safety: String,
 }
 
 /// One labeled place in a Project's connected-work diagram.
@@ -491,6 +521,10 @@ pub enum BandCopy {
         description: Option<String>,
         #[serde(default)]
         items: Vec<StepCopy>,
+        /// The optional hope-first panel above the graph. A page without one
+        /// — Vesta — renders no panel markup at all.
+        #[serde(default)]
+        on_ramp: Option<OnRampCopy>,
     },
     /// The firm's individual services, rendered from the brand's
     /// `services-catalog.yaml` rather than listed here.

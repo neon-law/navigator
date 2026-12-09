@@ -1248,18 +1248,21 @@ fn BandShowcase() -> Element {
                 "the stages as a graph. Daybridge and Vesta publish their prices this way."
             }
             Bands {
-                items: vec![Band::Steps {
-                    anchor: "priced-path".to_string(),
-                    overline: "2027 prices".to_string(),
-                    heading: "Each stage, priced".to_string(),
-                    description: None,
-                    items: vec![
-                        priced_step("uncontested", &[], "Uncontested", Some("$500"), "Papers and filing steps."),
-                        priced_step("contested", &[], "Contested", Some("$10,000"), "Through the final judgment."),
-                        priced_step("trial", &["contested"], "Trial", Some("$2,500"), "Each day in the courtroom."),
-                        priced_step("judgment", &["uncontested", "contested", "trial"], "Final judgment", None, "Where every path ends."),
-                    ],
-                }],
+                items: vec![
+                    Band::Steps {
+                        anchor: "priced-path".to_string(),
+                        overline: "2027 prices".to_string(),
+                        heading: "Each stage, priced".to_string(),
+                        description: None,
+                        on_ramp: None,
+                        items: vec![
+                            priced_step("uncontested", &[], "Uncontested", Some("$500"), "Papers and filing steps."),
+                            priced_step("contested", &[], "Contested", Some("$10,000"), "Through the final judgment."),
+                            priced_step("trial", &["contested"], "Trial", Some("$2,500"), "Each day in the courtroom."),
+                            priced_step("judgment", &["uncontested", "contested", "trial"], "Final judgment", None, "Where every path ends."),
+                        ],
+                    },
+                ],
             }
             h3 { "Testimonials" }
             TestimonialSection {
@@ -1296,6 +1299,7 @@ fn priced_step(id: &str, after: &[&str], title: &str, price: Option<&str>, body:
         cadence: price.map(|_| "flat fee".to_string()),
         id: Some(id.to_string()),
         after: after.iter().map(ToString::to_string).collect(),
+        details: Vec::new(),
     }
 }
 
