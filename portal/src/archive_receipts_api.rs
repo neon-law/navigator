@@ -1,0 +1,114 @@
+//! Archive Receipt doors: request a paired Iceberg capture around a fleet rollout, and read its receipt.
+//!
+//! Admin tier. The deployment names its own environment; the caller never does. A request records durable intent
+//! and returns `202`; the archive worker captures, verifies, and records the receipt. Repeating a request under the
+//! same rollout ID and phase returns the same attempt. Receipts carry aggregates and identities only.
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use store::archive_receipts::{self as receipts, Phase, ReceiptError};
+
+use crate::api::{AdminSession, ApiError, ApiState};
+
+/// Body of `POST /app/api/archive-receipts`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RequestReceipt {
+    release: String,
+    rollout_id: String,
+    phase: Phase,
+}
+
+fn answer(status: StatusCode, code: &'static str) -> Response {
+    (status, Json(serde_json::json!({ "error": code }))).into_response()
+}
+
+/// `staging` exactly when this deployment runs with `NAVIGATOR_STAGING=true`.
+fn environment() -> Option<&'static str> {
+    match store::config::staging_from(|key| std::env::var(key).ok()) {
+        Ok(true) => Some("staging"),
+        Ok(false) => Some("production"),
+        Err(_) => None,
+    }
+}
+
+/// `POST /app/api/archive-receipts`
+pub(crate) async fn request(
+    State(_state): State<ApiState>,
+    admin: AdminSession,
+    Json(input): Json<RequestReceipt>,
+) -> Result<Response, ApiError> {
+    let person = admin.0.person_id.ok_or(ApiError::Forbidden)?;
+    let Some(environment) = environment() else {
+        return Ok(answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "deployment_environment_unknown",
+        ));
+    };
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return Ok(answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "archive_receipt_store_unavailable",
+        ));
+    };
+    match receipts::request(
+        &pg,
+        environment,
+        &input.release,
+        &input.rollout_id,
+        input.phase,
+        person,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Ok(receipt) => Ok((StatusCode::ACCEPTED, Json(receipt)).into_response()),
+        Err(ReceiptError::InvalidRolloutId | ReceiptError::InvalidRelease) => Ok(answer(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_archive_receipt_request",
+        )),
+        Err(ReceiptError::ReleaseConflict(_)) => {
+            Ok(answer(StatusCode::CONFLICT, "rollout_release_conflict"))
+        }
+        Err(error) => {
+            tracing::error!(%error, "archive receipt request failed");
+            Ok(answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "archive_receipt_store_unavailable",
+            ))
+        }
+    }
+}
+
+/// `GET /app/api/archive-receipts/{rollout_id}/{phase}`: the latest attempt.
+pub(crate) async fn read(
+    State(_state): State<ApiState>,
+    _admin: AdminSession,
+    Path((rollout_id, phase)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let phase = Phase::parse(&phase).ok_or(ApiError::NotFound)?;
+    if !receipts::valid_rollout_id(&rollout_id) {
+        return Err(ApiError::NotFound);
+    }
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return Ok(answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "archive_receipt_store_unavailable",
+        ));
+    };
+    match receipts::latest(&pg, &rollout_id, phase).await {
+        Ok(Some(receipt)) => Ok(Json(receipt).into_response()),
+        Ok(None) => Err(ApiError::NotFound),
+        Err(error) => {
+            tracing::error!(%error, "archive receipt read failed");
+            Ok(answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "archive_receipt_store_unavailable",
+            ))
+        }
+    }
+}

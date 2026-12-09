@@ -27,6 +27,8 @@ struct Fleet {
     staging: PathBuf,
     projects: BTreeMap<String, PathBuf>,
     hosts: BTreeMap<String, BTreeSet<String>>,
+    /// Navigator deployments that serve real Projects; their rollout is gated on Archive Receipts.
+    production_hosts: BTreeSet<String>,
     site_sessions: BTreeMap<String, BTreeSet<String>>,
     forgejo_sessions: BTreeMap<String, BTreeSet<String>>,
 }
@@ -57,6 +59,7 @@ impl Fleet {
         }
         let mut projects = BTreeMap::new();
         let mut hosts = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut production_hosts = BTreeSet::new();
         let mut site_sessions = BTreeMap::<String, BTreeSet<String>>::new();
         let mut forgejo_sessions = BTreeMap::<String, BTreeSet<String>>::new();
         let mut staging_projects = Vec::new();
@@ -78,6 +81,9 @@ impl Fleet {
                     .insert(code.clone());
             }
             let is_staging = project.staging;
+            if !is_staging {
+                production_hosts.insert(project.host.clone());
+            }
             hosts.entry(project.host).or_default().insert(code.clone());
             if is_staging {
                 staging_projects.push(dir.clone());
@@ -125,6 +131,7 @@ impl Fleet {
             staging,
             projects,
             hosts,
+            production_hosts,
             site_sessions,
             forgejo_sessions,
         })
@@ -296,8 +303,23 @@ pub(crate) async fn run(
     dry_run: bool,
     excluded: &[String],
     staging_project: Option<&Path>,
+    rollout_id: Option<&str>,
 ) -> ExitCode {
-    match bump(dir, tag, draft, dry_run, excluded, staging_project).await {
+    let rollout_id = rollout_id.map_or_else(
+        || crate::archive_receipts::default_rollout_id(tag),
+        str::to_owned,
+    );
+    match bump(
+        dir,
+        tag,
+        draft,
+        dry_run,
+        excluded,
+        staging_project,
+        &rollout_id,
+    )
+    .await
+    {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -317,8 +339,13 @@ async fn bump(
     dry_run: bool,
     excluded: &[String],
     staging_project: Option<&Path>,
+    rollout_id: &str,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
+    ensure!(
+        model::archive_receipts::valid_rollout_id(rollout_id),
+        "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
+    );
     let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
     if !dry_run && std::io::stdin().is_terminal() {
         crate::projects::workspace_sessions::renew(
@@ -378,6 +405,45 @@ async fn bump(
         return Ok(false);
     }
 
+    // Draft runs open drafts only and change nothing in production.
+    let pre_rollout = if draft {
+        BTreeMap::new()
+    } else {
+        pre_rollout_receipts(&fleet.production_hosts, tag, rollout_id, &mut attention).await?
+    };
+    if pre_rollout.len() < fleet.production_hosts.len() && !draft {
+        println!(
+            "{}",
+            json!({"release":tag,"rollout_id":rollout_id,"attention":attention})
+        );
+        return Ok(false);
+    }
+
+    let (verified, drafts, warnings) = deliver(&fleet, tag, draft, &ledger, &mut attention).await;
+    let receipts = if !draft && attention.is_empty() && drafts.is_empty() {
+        post_rollout_receipts(&pre_rollout, tag, rollout_id, &mut attention).await?
+    } else {
+        BTreeMap::new()
+    };
+    let complete = !draft && attention.is_empty() && drafts.is_empty();
+    println!(
+        "{}",
+        json!({
+            "release":tag,"rollout_id":rollout_id,"verified":verified,"drafts":drafts,"warnings":warnings,
+            "archive_receipts":receipts,"complete":complete,"attention":attention,
+        })
+    );
+    Ok(attention.is_empty())
+}
+
+/// Release every participating Project in order, pausing after the first that needs attention.
+async fn deliver<'a>(
+    fleet: &'a Fleet,
+    tag: &str,
+    draft: bool,
+    ledger: &Ledger,
+    attention: &mut BTreeMap<String, Value>,
+) -> (usize, BTreeMap<&'a String, Value>, BTreeMap<String, Value>) {
     let mut live = BTreeMap::new();
     let mut paused = false;
     let mut verified = 0;
@@ -390,7 +456,7 @@ async fn bump(
         let row = if paused {
             json!({"status":"held","reason":"delivery paused after an earlier repository needs attention"})
         } else {
-            match release_project(dir, tag, draft, &ledger, &mut live).await {
+            match release_project(dir, tag, draft, ledger, &mut live).await {
                 Ok(row) => row,
                 Err(err) => json!({"status":"held","error":format!("{err:#}")}),
             }
@@ -409,11 +475,75 @@ async fn bump(
             }
         }
     }
-    println!(
-        "{}",
-        json!({"release":tag,"verified":verified,"drafts":drafts,"warnings":warnings,"attention":attention})
-    );
-    Ok(attention.is_empty())
+    (verified, drafts, warnings)
+}
+
+/// A production rollout starts only on a verified pre-rollout receipt for this exact rollout, on every production
+/// deployment. A host whose receipt is not verified is held in `attention`.
+async fn pre_rollout_receipts(
+    hosts: &BTreeSet<String>,
+    tag: &str,
+    rollout_id: &str,
+    attention: &mut BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, model::archive_receipts::VerifiedFacts>> {
+    let mut verified = BTreeMap::new();
+    for host in hosts {
+        match crate::archive_receipts::production_gate(
+            host,
+            tag,
+            rollout_id,
+            model::archive_receipts::Phase::Pre,
+        )
+        .await?
+        {
+            Ok(facts) => {
+                verified.insert(host.clone(), facts);
+            }
+            Err(blocked) => {
+                attention.insert(
+                    format!("archive:{host}"),
+                    crate::archive_receipts::blocked_row("pre_rollout", rollout_id, &blocked),
+                );
+            }
+        }
+    }
+    Ok(verified)
+}
+
+/// The rollout completes only on a verified post-rollout receipt for a generation the pre-rollout receipt did not
+/// already name, requested after every Project was delivered.
+async fn post_rollout_receipts(
+    pre_rollout: &BTreeMap<String, model::archive_receipts::VerifiedFacts>,
+    tag: &str,
+    rollout_id: &str,
+    attention: &mut BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>> {
+    use model::archive_receipts::{completes, Expected, Phase};
+    let mut receipts = BTreeMap::new();
+    for (host, pre) in pre_rollout {
+        let expected = Expected {
+            environment: "production",
+            release: tag,
+            rollout_id,
+            phase: Phase::Post,
+        };
+        let post = crate::archive_receipts::request(host, tag, rollout_id, Phase::Post).await?;
+        match completes(pre, Some(&post), expected) {
+            Ok(()) => {
+                receipts.insert(
+                    host.clone(),
+                    json!({"pre":pre.generation_id,"post":post.verified.map(|facts| facts.generation_id)}),
+                );
+            }
+            Err(blocked) => {
+                attention.insert(
+                    format!("archive:{host}"),
+                    crate::archive_receipts::blocked_row("post_rollout", rollout_id, &blocked),
+                );
+            }
+        }
+    }
+    Ok(receipts)
 }
 
 /// Forge hosts whose Git sessions were not checked this run, because a dry

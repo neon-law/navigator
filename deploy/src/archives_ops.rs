@@ -82,6 +82,21 @@ pub enum ArchivesCmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Archive Receipts worker: claim one requested rollout capture, take the paired capture once, verify the sealed
+    /// generation, and record its immutable receipt. Without settings it leaves requests pending.
+    ReceiptsWorker {
+        /// Private worker settings: `local_root` or `object_store`, `destinations`, `source_project_number`.
+        #[arg(long)]
+        settings: PathBuf,
+        /// The reviewed paired coverage manifest.
+        #[arg(long)]
+        coverage: PathBuf,
+    },
+    /// Print the public Archive Receipt facts a saved `verify-sealed` or `verify-cloud` output yields.
+    Receipt {
+        #[arg(long)]
+        verification: PathBuf,
+    },
     /// Render proposed create-only writer/separate-verifier bucket policy; applies NOTHING.
     ProvisioningPlan {
         #[arg(long)]
@@ -216,6 +231,10 @@ async fn execute(command: ArchivesCmd) -> Result<ExitCode> {
             write(&out, &report).await?;
             Ok(ExitCode::SUCCESS)
         }
+        ArchivesCmd::ReceiptsWorker { settings, coverage } => {
+            receipts_worker(&settings, &coverage).await
+        }
+        ArchivesCmd::Receipt { verification } => print_receipt(&verification).await,
         ArchivesCmd::ProvisioningPlan {
             config,
             writer,
@@ -242,29 +261,151 @@ async fn configure(
     out: PathBuf,
 ) -> Result<ExitCode> {
     let pg = store::postgres::PostgresDb::application().await?;
-    let capture = match coverage {
-        Some(path) => operations::CaptureScope::Paired {
-            coverage: read(&path).await?,
-            forgejo_identity_sha256: operations::forgejo_source_identity(&pg).await?,
-        },
-        None => operations::CaptureScope::RegisteredNavigator,
-    };
-    let object_store: Option<operations::object_store::Config> = match object_store {
+    let coverage = match coverage {
         Some(path) => Some(read(&path).await?),
         None => None,
     };
-    let config = Config {
-        format_version: if object_store.is_some() { 2 } else { 1 },
+    let object_store = match object_store {
+        Some(path) => Some(read(&path).await?),
+        None => None,
+    };
+    let settings = WorkerSettings {
+        local_root,
         object_store,
-        local_root: local_root.unwrap_or_default(),
         destinations: read(&destinations).await?,
         source_project_number,
+    };
+    write(&out, &bind_config(&pg, settings, coverage).await?).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The deployment's reviewed capture settings, bound to the live source identities at each run.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerSettings {
+    #[serde(default)]
+    local_root: Option<PathBuf>,
+    #[serde(default)]
+    object_store: Option<operations::object_store::Config>,
+    destinations: Vec<operations::Destination>,
+    source_project_number: Option<u64>,
+}
+
+async fn bind_config(
+    pg: &store::postgres::PostgresDb,
+    settings: WorkerSettings,
+    coverage: Option<archives::coverage::ConfiguredCoverage>,
+) -> Result<Config> {
+    let capture = match coverage {
+        Some(coverage) => operations::CaptureScope::Paired {
+            coverage,
+            forgejo_identity_sha256: operations::forgejo_source_identity(pg).await?,
+        },
+        None => operations::CaptureScope::RegisteredNavigator,
+    };
+    ensure!(
+        settings.local_root.is_some() != settings.object_store.is_some(),
+        "select exactly one of a local root or an object store"
+    );
+    let config = Config {
+        format_version: if settings.object_store.is_some() {
+            2
+        } else {
+            1
+        },
+        object_store: settings.object_store,
+        local_root: settings.local_root.unwrap_or_default(),
+        destinations: settings.destinations,
+        source_project_number: settings.source_project_number,
         source_identity_sha256: operations::source_identity(pg.pool()).await?,
         capture,
     };
     config.validate()?;
-    write(&out, &config).await?;
+    Ok(config)
+}
+
+/// Reduce a saved verification to the public receipt facts, for checking the format offline.
+async fn print_receipt(verification: &PathBuf) -> Result<ExitCode> {
+    let verification: operations::verify::Verification = read(verification).await?;
+    let facts = verification.receipt_facts(chrono::Utc::now())?;
+    println!("{}", serde_json::to_string_pretty(&facts)?);
     Ok(ExitCode::SUCCESS)
+}
+
+/// One claimed request per run. A failure is recorded as a stable code; details that can name private storage or
+/// relations never leave the process.
+async fn receipts_worker(settings: &PathBuf, coverage: &PathBuf) -> Result<ExitCode> {
+    use store::archive_receipts as receipts;
+    if !tokio::fs::try_exists(settings).await? {
+        eprintln!("hudson: archive receipts are not configured here; requests stay pending");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let pg = store::postgres::PostgresDb::application().await?;
+    let Some(claim) = receipts::claim_next(&pg, chrono::Utc::now()).await? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let outcome = capture_and_verify(&pg, &claim, settings, coverage).await;
+    let now = chrono::Utc::now();
+    let receipt = match outcome {
+        Ok(facts) => receipts::record_verified(&pg, claim.id, &facts, now).await?,
+        Err(code) => receipts::record_failed(&pg, claim.id, code, now).await?,
+    };
+    eprintln!(
+        "hudson: archive receipt {} {} attempt {} is {}",
+        receipt.rollout_id,
+        receipt.phase.as_str(),
+        receipt.attempt,
+        receipt.state.as_str()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn capture_and_verify(
+    pg: &store::postgres::PostgresDb,
+    claim: &store::archive_receipts::Claim,
+    settings: &PathBuf,
+    coverage: &PathBuf,
+) -> std::result::Result<store::archive_receipts::VerifiedFacts, &'static str> {
+    let config = async {
+        let settings: WorkerSettings = read(settings).await?;
+        bind_config(pg, settings, Some(read(coverage).await?)).await
+    }
+    .await
+    .map_err(|_| "configuration_refused")?;
+    let reuse_local = match &claim.sealed_report {
+        Some(report) => Some(
+            serde_json::from_value::<operations::Report>(report.clone())
+                .map_err(|_| "sealed_report_unreadable")?
+                .local,
+        ),
+        None => None,
+    };
+    let receipt = &claim.receipt;
+    let request = Request {
+        capture_id: Some(format!(
+            "archive-receipt-{}-{}-{}",
+            receipt.rollout_id,
+            receipt.phase.as_str(),
+            receipt.attempt
+        )),
+        delivery_attempt: 0,
+        config_sha256: config.digest().map_err(|_| "configuration_refused")?,
+        config: config.clone(),
+        reuse_local,
+    };
+    let report = operations::execute(&request)
+        .await
+        .map_err(|_| "capture_failed")?;
+    let sealed = serde_json::to_value(&report).map_err(|_| "capture_failed")?;
+    store::archive_receipts::record_sealed(pg, claim.id, &sealed)
+        .await
+        .map_err(|_| "claim_lost")?;
+    let verification = operations::verify::sealed(&report.local, &config)
+        .await
+        .map_err(|_| "verification_failed")?;
+    verification
+        .receipt_facts(chrono::Utc::now())
+        .map_err(|_| "verification_mismatch")
 }
 
 async fn verify_cloud_report(
@@ -497,6 +638,67 @@ mod tests {
             assert_eq!(run(command).await, ExitCode::FAILURE);
             assert!(!out.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn the_receipts_worker_waits_for_settings_then_records_a_refusal_as_a_failed_receipt() {
+        use store::archive_receipts::{self as receipts, Phase, State};
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let operator = uuid::Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO person (id, name, email) VALUES ($1, 'Operator', 'ops@example.com')",
+            )
+            .bind(operator)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let rollout = "navigator-fleet-26.12.9";
+            receipts::request(
+                &pg,
+                "staging",
+                "26.12.9",
+                rollout,
+                Phase::Pre,
+                operator,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let (settings, coverage) = (
+                dir.path().join("settings.json"),
+                dir.path().join("coverage.json"),
+            );
+            let worker = || ArchivesCmd::ReceiptsWorker {
+                settings: settings.clone(),
+                coverage: coverage.clone(),
+            };
+            let state = || async {
+                receipts::latest(&pg, rollout, Phase::Pre)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(run(worker()).await, ExitCode::SUCCESS);
+            assert_eq!(
+                state().await.state,
+                State::Pending,
+                "unconfigured: the request waits"
+            );
+
+            std::fs::write(
+                &settings,
+                r#"{"destinations": [], "source_project_number": 7}"#,
+            )
+            .unwrap();
+            assert_eq!(run(worker()).await, ExitCode::SUCCESS);
+            let failed = state().await;
+            assert_eq!(failed.state, State::Failed);
+            assert_eq!(failed.failure.as_deref(), Some("configuration_refused"));
+            assert!(failed.verified.is_none());
+        })
+        .await;
     }
 
     #[test]

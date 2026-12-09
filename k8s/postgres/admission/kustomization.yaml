@@ -3,3 +3,4 @@ kind: Kustomization
 namespace: navigator
 resources:
   - application-readiness-job.yaml
+  - archive-receipts-worker.yaml

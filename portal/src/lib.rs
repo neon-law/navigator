@@ -77,6 +77,7 @@ pub mod admin_csv;
 pub mod agent_router;
 pub mod api;
 pub mod api_audit;
+pub(crate) mod archive_receipts_api;
 pub(crate) mod assets_api;
 mod assistant_chat;
 pub mod attachment_scanner;

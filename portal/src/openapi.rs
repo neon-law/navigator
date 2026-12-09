@@ -3709,6 +3709,22 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "The import", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such import or out of scope" }, "503": { "description": "PostgreSQL is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           }
         },
+        "/app/api/archive-receipts": {
+          "post": {
+            "summary": "Request a paired archive capture for a fleet rollout",
+            "description": "Records a durable request for a paired Navigator and Forgejo Iceberg capture before (pre) or after (post) a fleet rollout of this deployment, and returns the pending, capturing, or verified Archive Receipt. The archive worker captures, independently verifies, and records the immutable receipt. Repeating the request under the same rollout_id and phase returns the same attempt; after a failed attempt it opens the next. A rollout ID is bound to the release it was first requested for. Authorization: admin tier.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["release", "rollout_id", "phase"], "properties": { "release": { "type": "string", "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-rc\\.[0-9]{1,4})?$" }, "rollout_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,95}$" }, "phase": { "type": "string", "enum": ["pre", "post"] } } } } } },
+            "responses": { "202": { "description": "The pending, open, or verified receipt", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Admin tier required" }, "409": { "description": "The rollout ID names a different release", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "422": { "description": "Malformed release or rollout ID", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "503": { "description": "PostgreSQL or the deployment environment is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
+        "/app/api/archive-receipts/{rollout_id}/{phase}": {
+          "get": {
+            "summary": "Read a rollout's Archive Receipt",
+            "description": "The latest attempt for the rollout and phase: environment, release, state, and, once verified, the generation ID, sealed inventory SHA-256, both database cutoffs, verification time and scope, and aggregate object, table, and row counts. Inventories, storage paths, and table names are never returned. Authorization: admin tier.",
+            "parameters": [{ "name": "rollout_id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "phase", "in": "path", "required": true, "schema": { "type": "string", "enum": ["pre", "post"] } }],
+            "responses": { "200": { "description": "The receipt", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Admin tier required" }, "404": { "description": "No receipt for this rollout and phase" }, "503": { "description": "PostgreSQL is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
         "/app/api/projects/{id}/recovery-archives": {
           "get": {
             "summary": "List a Project's recovery archive generations",

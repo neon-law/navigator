@@ -170,6 +170,9 @@ enum Command {
         /// Synthetic staging Project checkout. Defaults to the sole staging checkout in the workspace.
         #[arg(long, requires = "bump")]
         staging_project: Option<PathBuf>,
+        /// Name this production rollout for its Archive Receipts. Defaults to `navigator-fleet-<tag>`; reruns reuse it.
+        #[arg(long, requires = "bump")]
+        rollout_id: Option<String>,
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -287,6 +290,11 @@ enum ReleaseCmd {
         repair: bool,
     },
 
+    /// Request and read the Archive Receipts that gate a production fleet rollout.
+    ArchiveReceipt {
+        #[command(subcommand)]
+        action: crate::archive_receipts::ArchiveReceiptCmd,
+    },
     /// Suggest the next date-based release tag.
     DefaultTag {
         #[arg(long, default_value = ".")]
@@ -356,6 +364,7 @@ enum ForgejoReleaseCmd {
 
 async fn run_release(action: ReleaseCmd) -> ExitCode {
     match action {
+        ReleaseCmd::ArchiveReceipt { action } => crate::archive_receipts::run(action).await,
         ReleaseCmd::Review {
             tag,
             dir,
@@ -771,6 +780,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             draft,
             exclude,
             staging_project,
+            rollout_id,
             dir,
             dry_run,
             verbose,
@@ -782,6 +792,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 dry_run,
                 &exclude,
                 staging_project.as_deref(),
+                rollout_id.as_deref(),
             )),
             None => runtime().block_on(projects::watch::run_sync(
                 &host.expect("clap requires --host without --bump"),

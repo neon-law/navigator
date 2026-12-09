@@ -149,6 +149,40 @@ hudson ops archives verify-local --config local-config.json \
 journal. Local reuse requires the original sealed files; a missing or changed file refuses recovery. `--reuse-local`
 remains a spelling for `--reuse-sealed`, and `verify-local` remains a spelling for `verify-sealed`.
 
+## Archive Receipts for fleet rollouts
+
+An [Archive Receipt](glossary/archive-receipt.md) gates each production fleet rollout. The operator works through their
+own Navigator session; neither the operator nor the release command needs `gcloud`:
+
+```bash
+navigator release archive-receipt request --host "$HOST" --tag 26.12.9 --rollout-id navigator-fleet-26.12.9 --phase pre
+navigator release archive-receipt status --host "$HOST" --tag 26.12.9 --rollout-id navigator-fleet-26.12.9 --phase pre
+```
+
+`navigator sync --bump <tag>` makes the same requests. It defaults the rollout ID to `navigator-fleet-<tag>`; pass
+`--rollout-id` to name another. The bump holds every production Project until the pre-rollout receipt is verified. After
+every Project is delivered, it requests the post-rollout capture. It reports `"complete": true` only when that receipt
+is verified for a different generation. Rerun the same bump to continue; requests are idempotent.
+
+The release ships the `navigator-archive-receipts` CronJob with the admission overlay. It runs every five minutes and
+handles at most one request per run. The run uses the release's `hudson ops archives receipts-worker`, the same paired
+capture and `verify-sealed` code as the commands above. Each deployment supplies two ConfigMaps:
+
+- `navigator-archive-coverage` holds the reviewed paired coverage as `coverage.json`.
+- `navigator-archive-receipts` holds `settings.json`. It names either `"object_store": {...}` or `"local_root":
+  "/archive"`, plus `"destinations"` and `"source_project_number"`.
+
+The worker binds the live Navigator and Forgejo source identities at each run. A local root uses the CronJob's
+persistent `navigator-archive-receipts` claim. It covers tables larger than the object-backed per-object bound. Without
+either ConfigMap, requests stay pending and block their step. A capture or verification failure records a stable code;
+details that could name private storage stay in the worker.
+
+To check a saved `verify-sealed` or `verify-cloud` output against the receipt format without contacting anything:
+
+```bash
+hudson ops archives receipt --verification verification.json
+```
+
 ## Test, approve, then lock
 
 Use separate private configurations and destinations for each environment. During testing keep destinations unlocked.

@@ -127,6 +127,7 @@ pub mod person_birth_details;
 pub use model::correspondence;
 pub use model::mail_attachments;
 pub use model::nef;
+pub mod archive_receipts;
 pub mod claim_member_birth_date;
 pub mod claim_packets;
 pub mod contact_preferences;
