@@ -309,6 +309,15 @@ containing `origin`, `issuer`, `subject`, and `audience`. Under the absolute pat
 directory name for each Firm's credential. Mount only the identities a workload needs. Verify scopes with a synthetic
 organization before enabling a grant in the deployment repository. A missing grant stops the operation.
 
+For release-managed web deployments, set `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES` to a JSON object with the trusted
+`issuer` and an `audiences` map keyed by `provisioner` and the Firm UUIDs. Set `NAVIGATOR_FORGEJO_ROOT_URL` to the
+Forgejo HTTPS origin. The release renderer mounts the separate bindings and ten-minute tokens on `navigator-web`. Each
+generated audience must belong to its intended integration and exact web service account.
+
+A repository-provisioning account can use a Forgejo team with repository creation enabled and access to selected
+repositories. Use mirror repair for that account. Firm organization reconciliation grants the configured Firm account
+organization ownership. Use it when you intend to grant that membership.
+
 Mirror repair reads the owning Firm's projected identity. A grant limited to existing repositories can verify or update
 those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
 grant that permits repository creation in the Firm's organization.
