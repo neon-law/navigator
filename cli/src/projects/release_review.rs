@@ -14,11 +14,7 @@ use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
 use serde_json::{json, Value};
-<<<<<<< HEAD
 use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
-=======
-use std::{collections::BTreeMap, path::Path, time::Duration};
->>>>>>> 19630fe59 (style: rustfmt the cli projects tests)
 
 #[derive(Deserialize)]
 pub(super) struct Source {

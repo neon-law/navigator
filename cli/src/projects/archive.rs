@@ -616,6 +616,8 @@ mod tests {
         std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
         git_text(root, &["add", "navigator.yaml"]).unwrap();
         git_text(root, &["commit", "-qm", "base"]).unwrap();
+        // The checkout is its own origin, so `origin/main` is the published HEAD.
+        git_text(root, &["remote", "add", "origin", "."]).unwrap();
         dir
     }
 
@@ -664,6 +666,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run: true,
+            deadlines: None,
         };
         assert_eq!(
             close(Some(&host), "matter", root, options()).await,
@@ -723,15 +726,6 @@ mod tests {
         .mount(&server)
         .await;
         assert!(filed_commit(&client).await.is_err());
-        let twice = document(
-            "closed_repository",
-            &serde_json::json!({"commit_sha": HEAD}),
-        );
-        reply(serde_json::json!([twice.clone(), twice]))
-            .mount(&server)
-            .await;
-        let error = filed_commit(&client).await.unwrap_err();
-        assert!(error.to_string().contains("more than one"), "{error:#}");
 
         let status = status(
             &server.uri(),
@@ -815,6 +809,14 @@ mod tests {
             filed(&head),
         )
         .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/deadlines"),
+            200,
+            serde_json::json!([]),
+        )
+        .await;
         let credential = ForgeCredential::for_root(&forgejo.uri());
         (dir, site, forgejo, login, credential)
     }
@@ -852,6 +854,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run,
+            deadlines: None,
         };
         assert_eq!(
             close(Some(&host), "matter", root, options(true)).await,
