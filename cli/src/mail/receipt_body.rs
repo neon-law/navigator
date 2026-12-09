@@ -161,12 +161,6 @@ pre {{ white-space: pre-wrap }}
 }
 
 async fn render(html: &str) -> Result<Vec<u8>> {
-    let profile = tempfile::tempdir().context("create a private receipt rendering directory")?;
-    let input = profile.path().join("receipt.html");
-    let output = profile.path().join("receipt.pdf");
-    std::fs::write(&input, html)?;
-    let url = url::Url::from_file_path(input)
-        .map_err(|()| anyhow::anyhow!("invalid receipt HTML path"))?;
     let chrome = std::env::var_os("CHROME_BINARY").unwrap_or_else(|| {
         if cfg!(target_os = "macos") {
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()
@@ -174,6 +168,17 @@ async fn render(html: &str) -> Result<Vec<u8>> {
             "chromium".into()
         }
     });
+    print_pdf(&chrome, html).await
+}
+
+/// Print `html` to a normalized PDF with the Chrome or Chromium at `chrome`.
+async fn print_pdf(chrome: &std::ffi::OsStr, html: &str) -> Result<Vec<u8>> {
+    let profile = tempfile::tempdir().context("create a private receipt rendering directory")?;
+    let input = profile.path().join("receipt.html");
+    let output = profile.path().join("receipt.pdf");
+    std::fs::write(&input, html)?;
+    let url = url::Url::from_file_path(input)
+        .map_err(|()| anyhow::anyhow!("invalid receipt HTML path"))?;
     let status = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(chrome)
@@ -255,6 +260,152 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
         );
         let pdf = lopdf::Document::load_mem(&first).unwrap();
         assert!(pdf.extract_text(&[1]).unwrap().contains("USD 10.00"));
+    }
+
+    /// A Chrome stand-in that "prints" a PDF carrying volatile identifiers.
+    fn fake_chrome(dir: &Path) -> std::path::PathBuf {
+        use lopdf::{dictionary, Object};
+        let printed = dir.join("printed.pdf");
+        let mut pdf = lopdf::Document::with_version("1.5");
+        let pages = pdf.add_object(
+            dictionary! { "Type" => "Pages", "Count" => 0, "Kids" => Vec::<Object>::new() },
+        );
+        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        let info = pdf.add_object(dictionary! {
+            "Producer" => Object::string_literal("Skia/PDF"),
+            "CreationDate" => Object::string_literal("D:20261208000000Z"),
+            "ModDate" => Object::string_literal("D:20261208000001Z"),
+        });
+        pdf.trailer.set("Root", catalog);
+        pdf.trailer.set("Info", info);
+        pdf.trailer.set(
+            "ID",
+            vec![
+                Object::string_literal("volatile"),
+                Object::string_literal("volatile"),
+            ],
+        );
+        pdf.save(&printed).unwrap();
+        crate::media_transcribe::tests::fake_tool(
+            dir,
+            "chrome",
+            &format!(
+                r#"for arg; do case "$arg" in --print-to-pdf=*) cp '{}' "${{arg#--print-to-pdf=}}" ;; esac; done"#,
+                printed.display()
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_printed_receipt_drops_volatile_dates_and_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let chrome = fake_chrome(dir.path());
+        let html = print_html(HTML_RECEIPT).unwrap();
+        let first = print_pdf(chrome.as_os_str(), &html).await.unwrap();
+        let pdf = lopdf::Document::load_mem(&first).unwrap();
+        assert!(!pdf.trailer.has(b"ID"));
+        let info = pdf.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let info = pdf.get_dictionary(info).unwrap();
+        assert!(info.has(b"Producer"));
+        assert!(!info.has(b"CreationDate") && !info.has(b"ModDate"));
+        assert_eq!(print_pdf(chrome.as_os_str(), &html).await.unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_fails_or_is_missing_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let failing = crate::media_transcribe::tests::fake_tool(dir.path(), "chrome", "exit 3");
+        let error = print_pdf(failing.as_os_str(), "<p>x</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("could not render"), "{error}");
+        let silent = crate::media_transcribe::tests::fake_tool(dir.path(), "silent", "exit 0");
+        let error = print_pdf(silent.as_os_str(), "<p>x</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("read the rendered receipt PDF"), "{error}");
+        let error = print_pdf(dir.path().join("absent").as_os_str(), "<p>x</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("set CHROME_BINARY"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn refiling_reuses_the_rendered_body_and_records_receipt_details() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let project = uuid::Uuid::now_v7();
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        let parsed = super::super::parse_eml_for_filing(HTML_RECEIPT).unwrap();
+        let slug = "Correspondence/2025.10.09_receipt/receipt/2025.10.09_email-body.pdf";
+        let existing = uuid::Uuid::now_v7();
+        let door = format!("/app/api/projects/{project}/documents");
+        Mock::given(method("GET"))
+            .and(path(&door))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": existing, "byte_size": 9, "sha256_hex": "00", "visibility": "internal",
+                    "slug": slug, "inserted_at": "2026-12-01T00:00:00Z"
+                }])),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/projects/acme/documents/{existing}/download"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-body".to_vec()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let asset = uuid::Uuid::now_v7();
+        Mock::given(method("POST"))
+            .and(path(&door))
+            .and(body_partial_json(serde_json::json!({
+                "slug": slug, "kind": "receipt", "visibility": "internal",
+                "mail_provenance": {"channel": "email", "attachment": true}
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "kind": "receipt", "visibility": "internal", "current_version": {
+                    "version": 1, "asset_id": asset, "created_at": "2026-12-01T00:00:00Z",
+                    "sha256": model::documents::sha256_hex(b"%PDF-body"), "size_bytes": 9
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (filed, pointer) = file(
+            &client,
+            &parsed,
+            HTML_RECEIPT,
+            "Correspondence/2025.10.09_receipt/message.eml",
+            None,
+            &Evidence::default(),
+            serde_json::json!({"channel": "email"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filed, slug);
+        assert_eq!(pointer.current_version.asset_id, asset);
+        server.verify().await;
+        assert!(file(
+            &client,
+            &parsed,
+            HTML_RECEIPT,
+            "message.eml",
+            None,
+            &Evidence::default(),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("missing mail directory"));
     }
 
     #[test]

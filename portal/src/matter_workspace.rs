@@ -865,4 +865,171 @@ mod tests {
         assert_eq!(truncate("héllo", 2), ("hé".to_string(), true));
         assert_eq!(truncate("hi", 5), ("hi".to_string(), false));
     }
+
+    fn shared(id: Uuid, key: &str, content_type: &str, filename: &str) -> store::assets::Asset {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "storage_key": key,
+            "content_type": content_type,
+            "filename": filename,
+            "kind": "order",
+            "description": "Scheduling order",
+            "byte_size": 1,
+            "sha256_hex": "00",
+            "visibility": store::documents::visibility::CLIENT,
+            "inserted_at": chrono::Utc::now(),
+            "updated_at": chrono::Utc::now(),
+        }))
+        .expect("asset fixture")
+    }
+
+    fn call(name: &str, input: serde_json::Value) -> gateway::ToolCall {
+        gateway::ToolCall {
+            id: "call".into(),
+            name: name.into(),
+            input,
+        }
+    }
+
+    fn parsed(payload: &str) -> serde_json::Value {
+        serde_json::from_str(payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_model_lists_and_reads_only_shared_documents_with_readable_text() {
+        use cloud::StorageService;
+        let storage = Arc::new(store::test_support::MemoryStorage::default());
+        storage
+            .put(
+                "order.txt",
+                "Hearing on March 3. ".repeat(4_000).as_bytes(),
+                "text/plain",
+            )
+            .await
+            .unwrap();
+        storage
+            .put("scan.png", b"\x89PNG", "image/png")
+            .await
+            .unwrap();
+        storage
+            .put("bad.pdf", b"%PDF-garbage", "application/pdf")
+            .await
+            .unwrap();
+        let (order, scan, bad, gone) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let shelf = DocumentShelf {
+            storage,
+            documents: vec![
+                shared(order, "order.txt", "text/plain", "order.txt"),
+                shared(scan, "scan.png", "image/png", "scan.png"),
+                shared(bad, "bad.pdf", "application/pdf", "bad.pdf"),
+                shared(gone, "missing.txt", "text/plain", "missing.txt"),
+            ],
+        };
+
+        let listed = parsed(
+            &shelf
+                .call(&call("list_matter_documents", serde_json::json!({})))
+                .await,
+        );
+        let listed = listed["documents"].as_array().unwrap();
+        assert_eq!(listed.len(), 4);
+        assert_eq!(listed[0]["document_id"], order.to_string());
+        assert_eq!(listed[0]["filename"], "order.txt");
+
+        let read = |id: String| {
+            let shelf = &shelf;
+            async move {
+                parsed(
+                    &shelf
+                        .call(&call(
+                            "read_matter_document",
+                            serde_json::json!({ "document_id": id }),
+                        ))
+                        .await,
+                )
+            }
+        };
+        let text = read(order.to_string()).await;
+        assert_eq!(text["truncated"], true);
+        assert_eq!(
+            text["text"].as_str().unwrap().chars().count(),
+            MAX_DOCUMENT_CHARS
+        );
+        for unreadable in [scan, bad] {
+            assert!(read(unreadable.to_string()).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("no readable text"));
+        }
+        assert!(read(gone.to_string()).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be opened"));
+        assert!(read(Uuid::now_v7().to_string()).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("no shared document"));
+        assert!(read("not-an-id".into()).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("document_id must be"));
+        assert!(parsed(
+            &shelf
+                .call(&call("delete_everything", serde_json::json!({})))
+                .await
+        )["error"]
+            .as_str()
+            .unwrap()
+            .contains("delete_everything"));
+    }
+
+    #[tokio::test]
+    async fn email_text_reads_as_text_and_a_valid_pdf_yields_its_words() {
+        assert_eq!(
+            extract_text("message/rfc822", b"Subject: Hearing".to_vec()).await,
+            "Subject: Hearing"
+        );
+        let pdf = pdf::render("The hearing is on March 3.").unwrap();
+        assert!(extract_text("application/pdf", pdf)
+            .await
+            .contains("hearing"));
+    }
+
+    #[test]
+    fn the_page_shows_questions_answers_and_opened_tools_but_not_document_text() {
+        use webapp::matter_workspace::WorkspaceTurn as Page;
+        assert!(matches!(
+            page_turn(&turn(TurnKind::Prompt, "Q", None)),
+            Some(Page::Prompt { content }) if content == "Q"
+        ));
+        assert!(matches!(
+            page_turn(&turn(TurnKind::Reply, "A", None)),
+            Some(Page::Reply { content }) if content == "A"
+        ));
+        assert!(matches!(
+            page_turn(&turn(TurnKind::ToolCall, "{}", Some("list_matter_documents"))),
+            Some(Page::ToolCall { tool, .. }) if tool == "list_matter_documents"
+        ));
+        assert!(page_turn(&turn(TurnKind::ToolResult, "secret", Some("read"))).is_none());
+    }
+
+    #[test]
+    fn a_refused_top_up_names_its_reason() {
+        assert_eq!(
+            top_up_refusal("top_up=minimum").as_deref(),
+            Some("a top-up is at least $10")
+        );
+        assert!(top_up_refusal("x=1&top_up=open")
+            .unwrap()
+            .contains("already started"));
+        assert!(top_up_refusal("top_up=unavailable")
+            .unwrap()
+            .contains("not available"));
+        assert_eq!(top_up_refusal("error=credit"), None);
+    }
 }

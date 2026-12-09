@@ -1407,4 +1407,201 @@ mod tests {
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
         restore_credentials(previous);
     }
+
+    /// A recorded, filed NEF apply response with `overrides` merged in.
+    fn applied_with(overrides: &serde_json::Value) -> String {
+        let mut response = applied_response();
+        response["nef"] = serde_json::json!({"outcome": "filed"});
+        for (key, value) in overrides.as_object().unwrap() {
+            if key == "result" {
+                for (field, value) in value.as_object().unwrap() {
+                    response["result"][field] = value.clone();
+                }
+            } else {
+                response[key] = value.clone();
+            }
+        }
+        response.to_string()
+    }
+
+    async fn apply_outlook(response: String) -> anyhow::Result<()> {
+        let base = serve_once("200 OK", response).await;
+        stored_login(&base);
+        super::process(
+            Uuid::from_u128(7),
+            true,
+            Some(super::Archive::Outlook("outlook-message")),
+            Some("exhibit"),
+            None,
+            Some(&base),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn outlook_archive_waits_for_filed_attachments_and_an_attributed_matter() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        let unfiled = apply_outlook(applied_with(&serde_json::json!({
+            "already_recorded": true,
+            "attachments": {"filed": 1, "unfiled": 2}
+        })))
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            unfiled.contains("file the remaining attachments"),
+            "{unfiled}"
+        );
+        let unattributed = apply_outlook(applied_with(&serde_json::json!({})))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unattributed.contains("attributed Project"),
+            "{unattributed}"
+        );
+        let no_message_id = apply_outlook(applied_with(&serde_json::json!({
+            "result": {"project_id": Uuid::from_u128(3), "provider_message_id": null}
+        })))
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            no_message_id.contains("Internet Message ID"),
+            "{no_message_id}"
+        );
+        restore_credentials(previous);
+    }
+
+    #[tokio::test]
+    async fn first_contact_review_keeps_the_message_in_triage_and_a_saved_draft_finishes() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        let review = applied_with(&serde_json::json!({
+            "route": "first_contact",
+            "first_contact": {
+                "status": "needs_review",
+                "reason": "The sender matches an adverse party.",
+                "conflict_check_id": Uuid::from_u128(9)
+            }
+        }));
+        let base = serve_once("200 OK", review).await;
+        stored_login(&base);
+        let error = super::process(Uuid::from_u128(7), true, None, None, None, Some(&base))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "The sender matches an adverse party. The message remains in inbox triage."
+        );
+        let drafted = applied_with(&serde_json::json!({
+            "route": "first_contact",
+            "first_contact": {
+                "status": "draft",
+                "id": Uuid::from_u128(10),
+                "conflict_check_id": Uuid::from_u128(9),
+                "mailbox": "lawyer@example.test",
+                "body": "Thank you for writing.",
+                "gmail_draft_id": "draft-1"
+            }
+        }));
+        let base = serve_once("200 OK", drafted).await;
+        stored_login(&base);
+        super::process(Uuid::from_u128(7), true, None, None, None, Some(&base))
+            .await
+            .unwrap();
+        restore_credentials(previous);
+    }
+
+    #[tokio::test]
+    async fn plan_follow_up_requires_a_checked_calendar() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        for (checked, expected) in [
+            (true, std::process::ExitCode::SUCCESS),
+            (false, std::process::ExitCode::FAILURE),
+        ] {
+            let base = serve_once(
+                "200 OK",
+                serde_json::json!({"calendar_checked": checked, "due": []}).to_string(),
+            )
+            .await;
+            stored_login(&base);
+            let exit = run(InboxAction::PlanFollowUp { host: Some(base) }).await;
+            assert_eq!(exit, expected);
+        }
+        restore_credentials(previous);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_with_a_directory_writes_the_listed_attachments() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        let out = tempfile::tempdir().unwrap();
+        let mut plan: serde_json::Value = serde_json::from_str(&plan_with_attachment(
+            &model::documents::sha256_hex(ATTACHMENT_BYTES),
+        ))
+        .unwrap();
+        plan["project_id"] = serde_json::json!(Uuid::from_u128(3));
+        plan["recorded_route"] = serde_json::json!("nef");
+        plan["recorded_at"] = serde_json::json!("2026-10-31T12:00:00Z");
+        plan["recorded_nef_outcome"] = serde_json::json!("filed");
+        let base = serve_each(vec![
+            ("200 OK".into(), plan.to_string().into_bytes()),
+            ("200 OK".into(), ATTACHMENT_BYTES.to_vec()),
+        ])
+        .await;
+        stored_login(&base);
+        let exit = run(InboxAction::Process {
+            message: Uuid::from_u128(7),
+            apply: false,
+            gmail: None,
+            outlook: None,
+            kind: None,
+            dir: Some(out.path().to_path_buf()),
+            host: Some(base),
+        })
+        .await;
+        assert_eq!(exit, std::process::ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read(out.path().join("engagement letter.pdf")).unwrap(),
+            ATTACHMENT_BYTES
+        );
+        restore_credentials(previous);
+    }
+
+    #[tokio::test]
+    async fn every_match_decision_is_reported_unscheduled() {
+        let _lock = CREDENTIALS_LOCK.lock().await;
+        let previous = credentials_previous();
+        let project = Uuid::from_u128(3);
+        let views = serde_json::json!([
+            {"message": Uuid::from_u128(1), "from": "a@example.test", "subject": null,
+             "decision": {"decision": "assigned", "project_id": null}, "applied": true},
+            {"message": Uuid::from_u128(2), "from": "b@example.test", "subject": "Re",
+             "decision": {"decision": "proposed", "project_id": project}, "applied": false},
+            {"message": Uuid::from_u128(4), "from": "c@example.test", "subject": "Hi",
+             "decision": {"decision": "proposed", "project_id": null}, "applied": false},
+            {"message": Uuid::from_u128(5), "from": "d@example.test", "subject": "Hey",
+             "decision": {"decision": "left_in_inbox", "reason": null}, "applied": false},
+            {"message": Uuid::from_u128(6), "from": "e@example.test", "subject": "Yo",
+             "decision": {"decision": "deferred"}, "applied": false}
+        ]);
+        let base = serve_once("200 OK", views.to_string()).await;
+        stored_login(&base);
+        super::assign_matches(Some(&base), false).await.unwrap();
+        let empty = serve_once("200 OK", "[]".into()).await;
+        stored_login(&empty);
+        super::assign_matches(Some(&empty), false).await.unwrap();
+        let refused = serve_once("500 Internal Server Error", "{}".into()).await;
+        stored_login(&refused);
+        let error = super::assign_matches(Some(&refused), false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("assign-matches refused: 500"), "{error}");
+        restore_credentials(previous);
+    }
 }

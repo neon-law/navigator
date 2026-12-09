@@ -412,4 +412,135 @@ mod tests {
         })
         .await;
     }
+
+    fn charge(status: &str, amount: i64, merchant: &str, note: Option<&str>) -> Transaction {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "accountId": Uuid::now_v7(),
+            "amount": amount, "status": status, "counterpartyName": merchant,
+            "note": note, "createdAt": "2026-10-01T12:00:00Z", "kind": "debitCardTransaction"
+        }))
+        .unwrap()
+    }
+
+    fn cost(project_id: Uuid, payee: &str, amount_cents: i64) -> costs::ProjectCost {
+        costs::ProjectCost {
+            id: Uuid::now_v7(),
+            project_id,
+            occurred_on: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            payee: payee.into(),
+            description: "Filing fee".into(),
+            amount_cents,
+            currency: "USD".into(),
+            amount_status: "confirmed".into(),
+            billing_status: "unbilled".into(),
+            receipt_document_id: Uuid::now_v7(),
+            source_reference: None,
+            matter_invoice_id: None,
+            inserted_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn an_import_pairs_a_charge_only_with_the_one_receipt_it_identifies() {
+        let (litigation, estate) = (Uuid::now_v7(), Uuid::now_v7());
+        let projects = [
+            ("lit-1".to_string(), litigation),
+            ("est-2".to_string(), estate),
+        ];
+        let clerk = cost(litigation, "Clark County Clerk", 27_000);
+        let courier = cost(estate, "Courier", 4_500);
+        let twin_a = cost(litigation, "Notary", 1_000);
+        let twin_b = cost(estate, "Notary", 1_000);
+        let elsewhere = cost(litigation, "Records Office", 2_000);
+        let pending = [clerk, courier, twin_a, twin_b, elsewhere];
+        let unique = charge("sent", -270, "CLARK COUNTY CLERK", None);
+        let coded = charge("sent", -45, "COURIER", Some("est-2 delivery"));
+        let twins = charge("sent", -10, "NOTARY", None);
+        let pending_charge = charge("pending", -270, "CLARK COUNTY CLERK", None);
+        let wrong_matter = charge("sent", -20, "RECORDS OFFICE", Some("est-2"));
+        let ids = [
+            unique.id,
+            coded.id,
+            twins.id,
+            pending_charge.id,
+            wrong_matter.id,
+        ];
+        let matches = import_matches(
+            &[unique, coded, twins, pending_charge, wrong_matter],
+            &pending,
+            &projects,
+        );
+        let [unique, coded, twins, pending_charge, wrong_matter] = ids;
+        assert!(matches!(
+            matches.get(&unique),
+            Some(ImportMatch::Unique(cost)) if cost.payee == "Clark County Clerk"
+        ));
+        assert!(matches!(
+            matches.get(&coded),
+            Some(ImportMatch::Unique(cost)) if cost.project_id == estate
+        ));
+        assert!(matches!(matches.get(&twins), Some(ImportMatch::Ambiguous)));
+        assert!(!matches.contains_key(&pending_charge));
+        assert!(!matches.contains_key(&wrong_matter));
+    }
+
+    #[test]
+    fn a_charge_needs_a_card_kind_a_date_and_a_named_payee() {
+        let date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut ach = charge("sent", -10, "EXAMPLE", None);
+        ach.kind = Some("externalTransfer".into());
+        assert!(match_charge(&ach, None, 1_000, date).is_none());
+        let mut undated = charge("sent", -10, "EXAMPLE", None);
+        undated.created_at = None;
+        assert!(match_charge(&undated, None, 1_000, date).is_none());
+        undated.posted_at = Some("2026-10-02T00:00:00Z".into());
+        assert_eq!(
+            match_charge(&undated, None, 1_000, date),
+            NaiveDate::from_ymd_opt(2026, 10, 2)
+        );
+        let named = charge("sent", -10, "EXAMPLE", None);
+        assert!(match_charge(&named, Some(" - "), 1_000, date).is_none());
+    }
+
+    #[tokio::test]
+    async fn candidates_need_dollars_a_firm_and_its_mercury_token() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let receipt = |currency: &str| ReceiptMetadata {
+                amount_cents: 1_000,
+                currency: currency.into(),
+                payee: "Example Mail".into(),
+                category: model::documents::ExpenseCategory::CourtFilingFee,
+                description: None,
+                journal_entry_id: None,
+                transaction_id: None,
+            };
+            let day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+            let unattached = store::test_support::seed_project(&db, "no firm receipt").await;
+            assert!(matches!(
+                candidates(&state, unattached.id, &receipt("CAD"), day).await,
+                Ok(Some(found)) if found.is_empty()
+            ));
+            assert!(matches!(
+                candidates(&state, unattached.id, &receipt("USD"), day).await,
+                Ok(None)
+            ));
+            let tag = Uuid::new_v4().simple().to_string();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(
+                &db,
+                &format!("mercury{}", &tag[..10]),
+            )
+            .await;
+            let on_firm =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "firm receipt").await;
+            assert!(matches!(
+                candidates(&state, on_firm.id, &receipt("USD"), day).await,
+                Ok(None)
+            ));
+        })
+        .await;
+    }
 }

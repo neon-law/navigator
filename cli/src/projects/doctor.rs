@@ -413,21 +413,37 @@ pub async fn run(host: Option<&str>, project_code: Option<&str>) -> ExitCode {
             .checks
             .retain(|check| check.name != "calendar delegation");
         let project = project_code.or_else(|| local.as_ref().and_then(|m| m.project.as_deref()));
-        if let Some(code) = project {
-            let status = super::status::read(host, Some(code)).await;
-            diagnosis.checks.push(match status {
+        diagnosis
+            .checks
+            .extend(session_checks(host, project, &base, &token).await);
+    }
+    report(&diagnosis)
+}
+
+/// The live checks a signed-in session runs: the Project's shared Calendar
+/// owner and write delegation, then the caller's own free/busy and events.
+async fn session_checks(
+    host: Option<&str>,
+    project: Option<&str>,
+    base: &str,
+    token: &str,
+) -> Vec<Check> {
+    let mut checks = Vec::new();
+    if let Some(code) = project {
+        let status = super::status::read(host, Some(code)).await;
+        checks.push(match status {
                 Ok(status) if status["firm_integrations"]["calendar"] == true => Check::ok("shared calendar owner","configured"),
                 Ok(status) if status["firm_integrations"]["calendar"] == false => Check::warn("shared calendar owner","missing; a Firm Owner can run navigator site firm calendar-owner <slug> --owner <mailbox>"),
                 _ => Check::fail("shared calendar owner","could not verify Firm Calendar Settings"),
             });
-            let mirror = super::calendar::post(
-                &base,
-                &token,
-                "/app/api/integrations/calendar/deadline-mirror",
-                serde_json::json!({"project_code":code,"dry_run":true}),
-            )
-            .await;
-            let check = match mirror {
+        let mirror = super::calendar::post(
+            base,
+            token,
+            "/app/api/integrations/calendar/deadline-mirror",
+            serde_json::json!({"project_code":code,"dry_run":true}),
+        )
+        .await;
+        let check = match mirror {
                 Ok(report) => match report["results"].as_array().map(Vec::as_slice) {
                     Some([row]) if row["project_code"] == code && row["outcome"] == "mirrored" => Check::ok("calendar write delegation","read-only sync plan succeeded"),
                     Some([row]) => Check::fail("calendar write delegation",format!("{}: {}. Verify the delegated https://www.googleapis.com/auth/calendar grant.",row["outcome"],row["detail"])),
@@ -435,39 +451,38 @@ pub async fn run(host: Option<&str>, project_code: Option<&str>) -> ExitCode {
                 },
                 Err(error) => Check::fail("calendar write delegation",error.to_string()),
             };
-            diagnosis.checks.push(check);
-        }
-        let start = chrono::Utc::now();
-        let window = serde_json::json!({"start":start,"end":start+chrono::TimeDelta::minutes(1)});
-        let mut personal = window.clone();
-        personal["personal"] = true.into();
-        let (events, busy) = tokio::join!(
-            super::calendar::post(&base, &token, "/app/api/calendars/events", window),
-            super::calendar::post(&base, &token, "/app/api/calendars/freebusy", personal)
-        );
-        diagnosis.checks.push(match busy {
-            Ok(value)
-                if value["busy"].is_array()
-                    && value["unreadable"].as_array().is_some_and(Vec::is_empty) =>
-            {
-                Check::ok("personal calendar free/busy", "readable")
-            }
-            Ok(value) => Check::fail(
-                "personal calendar free/busy",
-                format!(
-                    "Verify sharing and https://www.googleapis.com/auth/calendar.freebusy: {}",
-                    value["unreadable"]
-                ),
-            ),
-            Err(error) => Check::fail("personal calendar free/busy", error.to_string()),
-        });
-        diagnosis.checks.push(match events {
-            Ok(value) if value.is_array() => Check::ok("personal calendar events", "readable"),
-            Ok(value) => Check::fail("personal calendar events", format!("unreadable: {value}")),
-            Err(error) => Check::fail("personal calendar events", error.to_string()),
-        });
+        checks.push(check);
     }
-    report(&diagnosis)
+    let start = chrono::Utc::now();
+    let window = serde_json::json!({"start":start,"end":start+chrono::TimeDelta::minutes(1)});
+    let mut personal = window.clone();
+    personal["personal"] = true.into();
+    let (events, busy) = tokio::join!(
+        super::calendar::post(base, token, "/app/api/calendars/events", window),
+        super::calendar::post(base, token, "/app/api/calendars/freebusy", personal)
+    );
+    checks.push(match busy {
+        Ok(value)
+            if value["busy"].is_array()
+                && value["unreadable"].as_array().is_some_and(Vec::is_empty) =>
+        {
+            Check::ok("personal calendar free/busy", "readable")
+        }
+        Ok(value) => Check::fail(
+            "personal calendar free/busy",
+            format!(
+                "Verify sharing and https://www.googleapis.com/auth/calendar.freebusy: {}",
+                value["unreadable"]
+            ),
+        ),
+        Err(error) => Check::fail("personal calendar free/busy", error.to_string()),
+    });
+    checks.push(match events {
+        Ok(value) if value.is_array() => Check::ok("personal calendar events", "readable"),
+        Ok(value) => Check::fail("personal calendar events", format!("unreadable: {value}")),
+        Err(error) => Check::fail("personal calendar events", error.to_string()),
+    });
+    checks
 }
 
 /// The Drive folder a checkout of `code` links in its `navigator.yaml`. A
@@ -1155,5 +1170,145 @@ mod tests {
             "version: 26.11.1\nproject:\n  host: https://example.test\n  name: acme\n",
         );
         assert!(firm_link_check("acme", Some(&manifest), root.path()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::{run, session_checks, Status};
+    use crate::projects::test_login::{answer, site};
+    use serde_json::json;
+
+    fn statuses(checks: &[super::Check]) -> Vec<(&str, Status)> {
+        checks
+            .iter()
+            .map(|check| (check.name.as_str(), check.status))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_session_verifies_the_shared_calendar_and_the_callers_own() {
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = site(json!([{ "id": project, "code": "sample-estate" }])).await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/status"),
+            200,
+            json!({ "firm_integrations": { "calendar": true } }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/integrations/calendar/deadline-mirror",
+            200,
+            json!({ "results": [{ "project_code": "sample-estate", "outcome": "mirrored" }] }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/calendars/freebusy",
+            200,
+            json!({ "busy": [], "unreadable": [] }),
+        )
+        .await;
+        answer(&server, "POST", "/app/api/calendars/events", 200, json!([])).await;
+        let base = server.uri();
+        let checks = session_checks(Some(&base), Some("sample-estate"), &base, "test-token").await;
+        assert_eq!(
+            statuses(&checks),
+            [
+                ("shared calendar owner", Status::Ok),
+                ("calendar write delegation", Status::Ok),
+                ("personal calendar free/busy", Status::Ok),
+                ("personal calendar events", Status::Ok),
+            ]
+        );
+        // The whole command still exits by the local configuration's verdict.
+        let _ = run(Some(&base), Some("sample-estate")).await;
+    }
+
+    #[tokio::test]
+    async fn unreadable_calendars_and_a_missing_owner_are_named() {
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = site(json!([{ "id": project, "code": "sample-estate" }])).await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/status"),
+            200,
+            json!({ "firm_integrations": { "calendar": false } }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/integrations/calendar/deadline-mirror",
+            200,
+            json!({ "results": [{ "project_code": "sample-estate", "outcome": "refused",
+                                   "detail": "no grant" }] }),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/calendars/freebusy",
+            200,
+            json!({ "busy": [], "unreadable": ["lawyer@example.test"] }),
+        )
+        .await;
+        answer(&server, "POST", "/app/api/calendars/events", 200, json!({})).await;
+        let base = server.uri();
+        let checks = session_checks(Some(&base), Some("sample-estate"), &base, "test-token").await;
+        assert_eq!(
+            statuses(&checks),
+            [
+                ("shared calendar owner", Status::Warn),
+                ("calendar write delegation", Status::Fail),
+                ("personal calendar free/busy", Status::Fail),
+                ("personal calendar events", Status::Fail),
+            ]
+        );
+        assert!(
+            checks[1].detail.contains("no grant"),
+            "{}",
+            checks[1].detail
+        );
+        assert!(checks[2].detail.contains("lawyer@example.test"));
+    }
+
+    #[tokio::test]
+    async fn refused_doors_fail_every_live_check() {
+        let (server, _login) = site(json!([])).await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/integrations/calendar/deadline-mirror",
+            200,
+            json!({ "results": [] }),
+        )
+        .await;
+        let base = server.uri();
+        let checks = session_checks(Some(&base), Some("sample-estate"), &base, "test-token").await;
+        assert_eq!(
+            statuses(&checks),
+            [
+                ("shared calendar owner", Status::Fail),
+                ("calendar write delegation", Status::Fail),
+                ("personal calendar free/busy", Status::Fail),
+                ("personal calendar events", Status::Fail),
+            ]
+        );
+        assert_eq!(checks[1].detail, "sync plan returned no verifiable result");
+        server.reset().await;
+        let checks = session_checks(Some(&base), Some("sample-estate"), &base, "test-token").await;
+        assert_eq!(checks[1].status, Status::Fail);
+        // Without a Project only the caller's own calendar is probed.
+        assert_eq!(
+            session_checks(None, None, &base, "test-token").await.len(),
+            2
+        );
     }
 }

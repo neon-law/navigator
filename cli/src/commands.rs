@@ -713,9 +713,14 @@ pub fn print_third_party_notices() {
 
 fn run() -> ExitCode {
     let _ = dotenvy::dotenv();
-    let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     let cli = Cli::from_arg_matches(&concise_help(Cli::command()).get_matches())
         .expect("Clap matches come from Cli's command tree");
+    dispatch(cli)
+}
+
+/// Run one parsed `navigator` invocation.
+fn dispatch(cli: Cli) -> ExitCode {
+    let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     if cli.license {
         print_license();
         return ExitCode::SUCCESS;
@@ -7911,5 +7916,464 @@ mod display_version_tests {
     #[test]
     fn a_build_without_a_published_release_names_itself_dev() {
         assert_eq!(super::dev_version("26.12.5"), "26.12.5-dev");
+    }
+}
+
+#[cfg(test)]
+mod signed_out_dispatch_tests {
+    use super::{dispatch, run_projects, Cli, Command};
+    use clap::Parser;
+    use std::process::ExitCode;
+
+    /// A host this machine holds no login for: every application verb must
+    /// refuse before it reads or writes anything.
+    const HOST: &str = "http://127.0.0.1:9";
+    const ID: &str = "0192f0a0-0000-7000-8000-000000000001";
+
+    /// Sign in to a different host so the credential store exists but holds
+    /// nothing for [`HOST`].
+    async fn signed_out() -> crate::projects::test_login::Login {
+        crate::projects::test_login::signed_in("http://127.0.0.1:1").await
+    }
+
+    /// Parse every invocation, reporting each one clap refuses at once.
+    fn parse_all(commands: &[Vec<&str>]) -> Vec<Cli> {
+        let mut unparsed = Vec::new();
+        let parsed = commands
+            .iter()
+            .filter_map(|args| {
+                Cli::try_parse_from(std::iter::once("navigator").chain(args.iter().copied()))
+                    .map_err(|error| unparsed.push(format!("{args:?}: {error}")))
+                    .ok()
+            })
+            .collect();
+        assert!(unparsed.is_empty(), "{}", unparsed.join("\n"));
+        parsed
+    }
+
+    fn with(head: &[&'static str], tail: &[&'static str]) -> Vec<&'static str> {
+        head.iter().chain(tail).copied().collect()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures, clippy::too_many_lines)]
+    async fn project_verbs_refuse_a_host_without_a_login() {
+        let _login = signed_out().await;
+        let p = ["--project", "sample-estate", "--host", HOST];
+        let h = ["--host", HOST];
+        let commands: Vec<Vec<&str>> = vec![
+            with(
+                &["project", "communication", "retire", ID, "--reason", "typo"],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "call-preview",
+                    "--to",
+                    "+17025550100",
+                ],
+                &p,
+            ),
+            with(&["project", "communication", "freshness"], &p),
+            with(&["project", "communication", "import-meetings"], &p),
+            with(&["project", "communication", "list"], &p),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "note",
+                    "--body-file",
+                    "/dev/null",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "share-summary",
+                    ID,
+                    "--body-file",
+                    "/dev/null",
+                ],
+                &p,
+            ),
+            with(&["project", "service", "list"], &p),
+            with(&["project", "service", "show", ID], &p),
+            with(&["project", "deadline", "list"], &p),
+            with(&["project", "deadline", "brief"], &p),
+            with(&["project", "deadline", "cancel", ID], &p),
+            with(&["project", "deadline", "complete", ID], &p),
+            with(&["project", "deadline", "reopen", ID], &p),
+            with(
+                &[
+                    "project",
+                    "deadline",
+                    "update",
+                    ID,
+                    "--due-on",
+                    "2026-12-31",
+                ],
+                &p,
+            ),
+            with(&["project", "deadline", "appearance-plan", ID], &p),
+            with(&["project", "deadline", "task-disposition", "preview"], &p),
+            with(&["project", "efiling", "list"], &p),
+            with(
+                &[
+                    "project",
+                    "efiling",
+                    "pair",
+                    "/dev/null",
+                    "--transaction",
+                    "T-1",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "efiling",
+                    "settle-fee",
+                    "--envelope",
+                    "E-1",
+                    "--account",
+                    ID,
+                ],
+                &[&["--transaction", ID, "--confirm"][..], &p].concat(),
+            ),
+            with(&["project", "reference", "list"], &p),
+            with(
+                &["project", "reference", "types", "--jurisdiction", "Nevada"],
+                &h,
+            ),
+            with(
+                &["project", "reference", "add", "--reason", "witness"],
+                &[&["--person-email", "witness@example.test"][..], &p].concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "reference",
+                    "remove",
+                    "--person-id",
+                    ID,
+                    "--reason",
+                    "witness",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "reference",
+                    "retype",
+                    "--entity-id",
+                    ID,
+                    "--reason",
+                    "witness",
+                ],
+                &[&["--new-reason", "party"][..], &p].concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "reference",
+                    "correct-entity-type",
+                    "--entity-id",
+                    ID,
+                ],
+                &[&["--reason", "party", "--entity-type", "LLC"][..], &p].concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "adverse",
+                    "add",
+                    "--person-email",
+                    "other@example.test",
+                ],
+                &p,
+            ),
+            with(&["project", "participant", "list"], &p),
+            with(&["project", "participant", "add", ID], &p),
+            with(&["project", "participant", "remove", ID], &p),
+            with(&["project", "participant", "dri", ID], &p),
+            with(&["project", "docket", "list"], &p),
+            with(&["project", "docket", "renumber"], &p),
+            with(
+                &[
+                    "project",
+                    "docket",
+                    "add",
+                    "--number-pending",
+                    "--kind",
+                    "motion",
+                ],
+                &[&["--title", "Motion"][..], &p].concat(),
+            ),
+            with(&["project", "docket", "link-document", ID], &p),
+            with(
+                &["project", "docket", "supersede", ID, "--entry-number", "4"],
+                &[&["--scheduled-on", "2026-12-20"][..], &p].concat(),
+            ),
+            with(&["project", "finance", "run", "sample-estate"], &h),
+            with(&["project", "finance", "show", "sample-estate"], &h),
+            with(&["project", "legal-plan", "show"], &p),
+            with(&["project", "task", "list"], &p),
+            with(
+                &[
+                    "project",
+                    "task",
+                    "create",
+                    "--title",
+                    "File",
+                    "--due-on",
+                    "2026-12-31",
+                ],
+                &p,
+            ),
+            with(&["project", "time", "list"], &p),
+            with(&["project", "invoice", "list"], &p),
+            with(&["project", "labels", "list"], &p),
+            with(&["project", "envelope", "read", ID], &h),
+            with(&["project", "envelope", "supersede", ID], &h),
+            with(
+                &["project", "envelope", "void", ID, "--reason", "replaced"],
+                &h,
+            ),
+            with(&["project", "envelope", "status", "sample-estate"], &h),
+            with(
+                &[
+                    "project",
+                    "envelope",
+                    "register",
+                    ID,
+                    "--project",
+                    "sample-estate",
+                ],
+                &[&["--draft", "engagement"][..], &h].concat(),
+            ),
+            with(
+                &["project", "envelope", "packet", "/nonexistent/packet.yaml"],
+                &h,
+            ),
+            with(
+                &[
+                    "project",
+                    "envelope",
+                    "prepare-pdf",
+                    "sample-estate",
+                    "/nonexistent.pdf",
+                    "--sign",
+                    "client@example.test=1,72,72",
+                ],
+                &h,
+            ),
+            with(&["project", "surfaces", "reconcile"], &p),
+            with(&["project", "status", "sample-estate"], &h),
+            with(&["project", "lifecycle", "sample-estate"], &h),
+            with(&["project", "invite", "sample-estate"], &h),
+            with(&["project", "drive-ingest", "sample-estate"], &h),
+            with(
+                &[
+                    "project",
+                    "reopen",
+                    "sample-estate",
+                    "--reason",
+                    "new_matter_event",
+                ],
+                &h,
+            ),
+            with(
+                &[
+                    "project",
+                    "close",
+                    "sample-estate",
+                    "--reason",
+                    "engagement_completed",
+                ],
+                &[&["--dir", "/nonexistent/checkout"][..], &h].concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "mirror-status",
+                    "--dir",
+                    "/nonexistent/workspace",
+                ],
+                &h,
+            ),
+            with(
+                &["project", "reconcile-retainer", "/nonexistent/checkout"],
+                &h,
+            ),
+            with(
+                &[
+                    "project",
+                    "rate",
+                    "list",
+                    "--attorney",
+                    "lawyer@example.test",
+                ],
+                &p,
+            ),
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            let Some(Command::Projects { action }) = cli.command else {
+                panic!("{args:?} is not a project verb");
+            };
+            assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn top_level_verbs_refuse_a_host_without_a_login_or_a_target() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let h = ["--host", HOST];
+        let commands: Vec<Vec<&str>> = vec![
+            with(&["notation", "envelope", "status", ID], &h),
+            with(&["notation", "envelope", "placements", ID], &h),
+            with(&["notation", "envelope", "prepare", ID], &h),
+            with(&["notation", "envelope", "send", ID], &h),
+            with(&["notation", "retainer", "list"], &h),
+            with(&["notation", "clause-usage", "engagement-letter"], &h),
+            with(&["notation", "onboarding"], &h),
+            with(
+                &["site", "person", "show", "--email", "client@example.test"],
+                &h,
+            ),
+            with(
+                &["site", "notation", "list", "--project", "sample-estate"],
+                &h,
+            ),
+            with(
+                &["site", "document", "hold", "--project", "sample-estate", ID],
+                &h,
+            ),
+            with(&["site", "firm", "list"], &h),
+            with(&["site", "brand", "detach", "example-brand"], &h),
+            with(&["site", "docusign", "health", "--firm", ID], &h),
+            with(&["inbox", "list"], &h),
+            with(&["inbox", "plan-follow-up"], &h),
+            vec!["legal-plans", "--firm", ID, "--host", HOST, "list"],
+            vec!["assumptions", "--firm", ID, "--host", HOST, "list"],
+            with(&["conflict", "check", "--firm", ID, "--json"], &h),
+            with(&["counsel", "block", "--state", "nv"], &h),
+            with(&["calendar", "access"], &h),
+            with(&["billing"], &h),
+            vec![
+                "forgejo",
+                "release",
+                "mirror",
+                "--url",
+                HOST,
+                "--version",
+                "26.12.8",
+            ],
+            vec!["release", "inspect-tree", "--revision", "no-such-revision"],
+            vec![
+                "release",
+                "version",
+                "--tag",
+                "26.12.8",
+                "--manifest-path",
+                "/nonexistent",
+            ],
+            vec![
+                "firm",
+                "rate",
+                "--host",
+                HOST,
+                "list",
+                "--attorney",
+                "lawyer@example.test",
+            ],
+            vec![
+                "firm",
+                "stripe-customers",
+                "--host",
+                HOST,
+                "reconcile",
+                "--firm",
+                ID,
+            ],
+            with(
+                &[
+                    "site",
+                    "mail",
+                    "file",
+                    "--project",
+                    "sample-estate",
+                    "--message",
+                    ID,
+                ],
+                &[&["--kind", "exhibit"][..], &h].concat(),
+            ),
+            with(&["project", "status", "sample-estate"], &h),
+            vec!["downloads", "scan", "--dir", "/nonexistent/downloads"],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures)]
+    async fn repository_verbs_never_create_a_missing_checkout() {
+        let _login = signed_out().await;
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        let dir = missing.to_str().unwrap();
+        let commands: Vec<Vec<&str>> = [
+            &["archive", "sample-estate", "--dry-run", "--host", HOST][..],
+            &["repair-mirror", "--dry-run", "--host", HOST],
+            &["reconcile", "--review", "1"],
+            &["reconcile-local"],
+            &["sync-skills"],
+            &["jj"],
+            &["migrate-documents", "--dry-run"],
+            &["migrate-folders", "--dry-run"],
+            &["push", "--title", "Synthetic change", "--dry-run"],
+        ]
+        .iter()
+        .map(|verb| {
+            ["project", "repository"]
+                .iter()
+                .chain(verb.iter())
+                .chain(&["--dir", dir])
+                .copied()
+                .collect()
+        })
+        .collect();
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            let Some(Command::Projects { action }) = cli.command else {
+                panic!("{args:?} is not a project verb");
+            };
+            let _ = run_projects(action).await;
+            assert!(!missing.exists(), "{args:?} created the checkout");
+        }
+    }
+
+    #[test]
+    fn a_bare_invocation_is_a_usage_error_and_the_notices_print() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap();
+        assert_eq!(dispatch(parse(&["navigator"])), ExitCode::from(2));
+        assert_eq!(
+            dispatch(parse(&["navigator", "--license"])),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            dispatch(parse(&["navigator", "--third-party-notices"])),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            dispatch(parse(&["navigator", "glossary", "list"])),
+            ExitCode::SUCCESS
+        );
     }
 }

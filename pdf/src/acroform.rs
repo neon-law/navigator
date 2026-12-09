@@ -3627,4 +3627,173 @@ mod tests {
             "{err:?}"
         );
     }
+
+    #[test]
+    fn signing_lines_print_measurable_anchors_and_lift_out_of_a_review_copy() {
+        let plain = crate::render("Signature page").unwrap();
+        assert_eq!(
+            super::with_signing_lines(plain.clone(), &[]).unwrap(),
+            plain
+        );
+        let signed = super::with_signing_lines(
+            plain,
+            &[
+                ("nlsig-client-1", 72, 100),
+                ("nlsig-client-date-1", 300, 100),
+            ],
+        )
+        .unwrap();
+        let text = page_text(&signed).unwrap();
+        assert!(text.contains("nlsig-client-1"), "{text}");
+        assert!(text.contains("nlsig-client-date-1"), "{text}");
+
+        let review = super::without_signing_lines(&signed, &["nlsig-client-1"]).unwrap();
+        let text = page_text(&review).unwrap();
+        assert!(!text.contains("nlsig-client-1 "), "{text}");
+        assert!(text.contains("nlsig-client-date-1"), "{text}");
+        assert!(super::without_signing_lines(b"not a pdf", &[]).is_err());
+        assert!(super::with_signing_lines(b"not a pdf".to_vec(), &[("a", 1, 1)]).is_err());
+    }
+
+    fn utf16(name: &str, big_endian: bool) -> Vec<u8> {
+        let mut bytes = if big_endian {
+            vec![0xfe, 0xff]
+        } else {
+            vec![0xff, 0xfe]
+        };
+        for unit in name.encode_utf16() {
+            bytes.extend(if big_endian {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            });
+        }
+        bytes
+    }
+
+    #[test]
+    fn utf16_field_names_and_values_read_back_as_text() {
+        let blank = blank_acroform(&["big", "little"]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (_, found) = locate_acroform(&doc).unwrap();
+        for (field, big_endian) in [(&found[0], true), (&found[1], false)] {
+            let name = if big_endian {
+                "Nom écrit"
+            } else {
+                "Ünïcode"
+            };
+            let dict = doc.get_dictionary_mut(field.id).unwrap();
+            dict.set(
+                "T",
+                Object::String(utf16(name, big_endian), lopdf::StringFormat::Hexadecimal),
+            );
+            dict.set(
+                "V",
+                Object::String(
+                    utf16("Valeur", big_endian),
+                    lopdf::StringFormat::Hexadecimal,
+                ),
+            );
+        }
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let mut names = field_names(&bytes).unwrap();
+        names.sort();
+        assert_eq!(names, ["Nom écrit", "Ünïcode"]);
+        assert_eq!(
+            read_field_value(&bytes, "Ünïcode").as_deref(),
+            Some("Valeur")
+        );
+        assert_eq!(
+            super::read_field_values(&bytes).unwrap()["Nom écrit"],
+            "Valeur"
+        );
+    }
+
+    #[test]
+    fn field_descriptions_report_checkbox_states_and_choice_options() {
+        use super::FieldKind;
+        let blank = blank_acroform_with(&[
+            FieldSpec::Checkbox {
+                name: "consent".into(),
+                on_state: "Yes".into(),
+            },
+            FieldSpec::Checkbox {
+                name: "never_on".into(),
+                on_state: "Off".into(),
+            },
+            FieldSpec::Radio {
+                name: "structure".into(),
+                options: vec!["members".into(), "managers".into()],
+            },
+            FieldSpec::text("county"),
+            FieldSpec::text("signature"),
+        ]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (_, found) = locate_acroform(&doc).unwrap();
+        let county = found.iter().find(|f| f.name == "county").unwrap().id;
+        let dict = doc.get_dictionary_mut(county).unwrap();
+        dict.set("FT", Object::Name(b"Ch".to_vec()));
+        dict.set(
+            "Opt",
+            vec![
+                Object::string_literal("Clark"),
+                Object::Array(vec![
+                    Object::string_literal("Washoe"),
+                    Object::string_literal("Washoe County"),
+                ]),
+            ],
+        );
+        let signature = found.iter().find(|f| f.name == "signature").unwrap().id;
+        doc.get_dictionary_mut(signature)
+            .unwrap()
+            .set("FT", Object::Name(b"Sig".to_vec()));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let described = super::field_descriptions(&bytes).unwrap();
+        assert_eq!(
+            described.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["consent", "county", "structure"]
+        );
+        assert_eq!(described["consent"].kind, FieldKind::Button);
+        assert!(described["consent"].values.contains("Yes"));
+        assert_eq!(described["county"].kind, FieldKind::Choice);
+        assert_eq!(
+            described["county"].values.iter().collect::<Vec<_>>(),
+            ["Clark", "Washoe"]
+        );
+        assert_eq!(described["structure"].kind, FieldKind::Button);
+        assert!(described["structure"].values.contains("managers"));
+    }
+
+    #[test]
+    fn positioned_fields_refuse_bad_layouts() {
+        let flat = blank_acroform(&[]);
+        let field = |name: &str, page: u32, rect: [f32; 4]| super::PositionedField {
+            name: name.into(),
+            page,
+            rect,
+            checkbox: false,
+        };
+        let reason = |fields: &[super::PositionedField]| match super::with_positioned_fields(
+            &flat, fields,
+        ) {
+            Err(PdfError::Reauthor(reason)) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(reason(&[]).contains("nonempty layout"));
+        let ok = [40.0, 40.0, 140.0, 60.0];
+        assert!(reason(&[field("a", 1, ok), field("a", 1, ok)]).contains("repeated"));
+        assert!(reason(&[field("", 1, ok)]).contains("empty"));
+        assert!(reason(&[field("a", 9, ok)]).contains("missing page 9"));
+        assert!(reason(&[field("a", 1, [140.0, 40.0, 40.0, 60.0])]).contains("outside page"));
+        assert!(reason(&[field("a", 1, [40.0, 40.0, 99_999.0, 60.0])]).contains("outside page"));
+
+        let authored =
+            super::with_positioned_fields(&flat, &[field("name", 1, ok), field("date", 1, ok)])
+                .unwrap();
+        assert_eq!(field_names(&authored).unwrap(), ["name", "date"]);
+        assert_eq!(widget_annotation_count(&authored).unwrap(), 2);
+    }
 }

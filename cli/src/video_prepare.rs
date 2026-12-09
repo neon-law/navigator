@@ -60,8 +60,8 @@ fn local_mp4(input: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ffprobe(input: &Path) -> Command {
-    let mut command = Command::new("ffprobe");
+fn ffprobe(tools: &Path, input: &Path) -> Command {
+    let mut command = Command::new(tools.join("ffprobe"));
     command
         .args([
             "-v",
@@ -81,10 +81,10 @@ fn ffprobe(input: &Path) -> Command {
     command
 }
 
-async fn probe(input: &Path) -> Result<Probe> {
+async fn probe(tools: &Path, input: &Path) -> Result<Probe> {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
-        ffprobe(input)
+        ffprobe(tools, input)
             .kill_on_drop(true)
             .stderr(Stdio::null())
             .output(),
@@ -115,6 +115,7 @@ async fn run(command: &mut Command) -> Result<()> {
 }
 
 fn encode_pass(
+    tools: &Path,
     input: &Path,
     output: &Path,
     rate: u64,
@@ -122,7 +123,7 @@ fn encode_pass(
     passlog: &Path,
     pass: &str,
 ) -> Command {
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(tools.join("ffmpeg"));
     command.args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i"])
         .arg(input)
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
@@ -136,8 +137,8 @@ fn encode_pass(
     command
 }
 
-fn decode_check(prepared: &Path) -> Command {
-    let mut command = Command::new("ffmpeg");
+fn decode_check(tools: &Path, prepared: &Path) -> Command {
+    let mut command = Command::new(tools.join("ffmpeg"));
     command
         .args([
             "-nostdin",
@@ -197,7 +198,8 @@ fn publishable(bytes: u64, checked: &Probe, duration: f64) -> Result<&Video> {
     Ok(video)
 }
 
-async fn prepare(input: &Path, output: &Path) -> Result<()> {
+/// `tools` is the directory holding ffprobe and ffmpeg; empty searches `PATH`.
+async fn prepare(input: &Path, output: &Path, tools: &Path) -> Result<()> {
     if output.extension().and_then(|ext| ext.to_str()) != Some("mp4") {
         bail!("output must have an .mp4 extension");
     }
@@ -207,7 +209,7 @@ async fn prepare(input: &Path, output: &Path) -> Result<()> {
     }
     local_mp4(input)?;
     let input = input.canonicalize().context("resolve original MP4 path")?;
-    let (duration, rate) = source_plan(&probe(&input).await?)?;
+    let (duration, rate) = source_plan(&probe(tools, &input).await?)?;
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -225,6 +227,7 @@ async fn prepare(input: &Path, output: &Path) -> Result<()> {
     for pass in ["1", "2"] {
         eprintln!("Encoding pass {pass}/2…");
         run(&mut encode_pass(
+            tools,
             &input,
             prepared.path(),
             rate,
@@ -235,9 +238,9 @@ async fn prepare(input: &Path, output: &Path) -> Result<()> {
         .await?;
     }
     let bytes = prepared.as_file().metadata()?.len();
-    let checked = probe(prepared.path()).await?;
+    let checked = probe(tools, prepared.path()).await?;
     let video = publishable(bytes, &checked, duration)?;
-    run(&mut decode_check(prepared.path())).await?;
+    run(&mut decode_check(tools, prepared.path())).await?;
     prepared
         .persist_noclobber(output)
         .context("save prepared MP4 without replacing an existing file")?;
@@ -251,7 +254,7 @@ async fn prepare(input: &Path, output: &Path) -> Result<()> {
 }
 
 pub async fn run_prepare(input: &Path, output: &Path) -> ExitCode {
-    match prepare(input, output).await {
+    match prepare(input, output, Path::new("")).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("navigator: video preparation: {error:#}");
@@ -279,11 +282,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("ready.mp4");
         std::fs::write(&output, b"keep existing bytes").unwrap();
-        assert!(prepare(&dir.path().join("missing.mp4"), &output)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("already exists"));
+        assert!(
+            prepare(&dir.path().join("missing.mp4"), &output, Path::new(""))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
         assert_eq!(std::fs::read(output).unwrap(), b"keep existing bytes");
     }
 
@@ -293,7 +298,7 @@ mod tests {
         let input = dir.path().join("original.mp4");
         let output = dir.path().join("ready.mp4");
         std::fs::write(&input, b"not a video container").unwrap();
-        assert!(prepare(&input, &output).await.is_err());
+        assert!(prepare(&input, &output, Path::new("")).await.is_err());
         assert!(!output.exists());
         assert_eq!(std::fs::read(input).unwrap(), b"not a video container");
     }
@@ -353,10 +358,10 @@ mod tests {
         drop(file);
         assert!(input.metadata().unwrap().len() > MAX_BYTES);
         let original = std::fs::read(&input).unwrap();
-        prepare(&input, &output).await.unwrap();
+        prepare(&input, &output, Path::new("")).await.unwrap();
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert!(output.metadata().unwrap().len() <= MAX_BYTES);
-        let checked = probe(&output).await.unwrap();
+        let checked = probe(Path::new(""), &output).await.unwrap();
         assert_eq!(
             (checked.streams[0].width, checked.streams[0].height),
             (1080, 1920)
@@ -409,7 +414,7 @@ mod tests {
         let input = dir.path().join("original.mp4");
         mp4_header_only(&input);
         for name in ["ready.mov", "ready"] {
-            assert!(prepare(&input, &dir.path().join(name))
+            assert!(prepare(&input, &dir.path().join(name), Path::new(""))
                 .await
                 .unwrap_err()
                 .to_string()
@@ -426,7 +431,7 @@ mod tests {
         let target = dir.path().join("elsewhere.mp4");
         let output = dir.path().join("ready.mp4");
         std::os::unix::fs::symlink(&target, &output).unwrap();
-        assert!(prepare(&input, &output)
+        assert!(prepare(&input, &output, Path::new(""))
             .await
             .unwrap_err()
             .to_string()
@@ -442,13 +447,109 @@ mod tests {
         let input = dir.path().join("original.mp4");
         let output = dir.path().join("ready.mp4");
         mp4_header_only(&input);
-        let error = prepare(&input, &output).await.unwrap_err().to_string();
+        let error = prepare(&input, &output, Path::new(""))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("ffprobe") || error.contains("no video track"),
             "{error}"
         );
         assert!(!output.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// A tool directory whose ffprobe reports `source` for the original and
+    /// `prepared` for the encoded file, and whose decode check exits `decode`.
+    fn fake_ffmpeg(dir: &Path, source: &str, prepared: &str, decode: u8) -> std::path::PathBuf {
+        use crate::media_transcribe::tests::fake_tool;
+        let tools = dir.join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        fake_tool(
+            &tools,
+            "ffprobe",
+            &format!(
+                r#"for last; do :; done
+case "$last" in *.navigator-video-*) printf '%s' '{prepared}' ;; *) printf '%s' '{source}' ;; esac"#
+            ),
+        );
+        fake_tool(
+            &tools,
+            "ffmpeg",
+            &format!(
+                r#"for last; do :; done
+test "$last" = - && exit {decode}
+printf 'prepared video bytes' > "$last""#
+            ),
+        );
+        tools
+    }
+
+    const SOURCE: &str = r#"{"streams":[{"width":2160,"height":3840,"sample_aspect_ratio":"1:1"}],"format":{"duration":"12.0"}}"#;
+    const PREPARED: &str =
+        r#"{"streams":[{"width":1080,"height":1920}],"format":{"duration":"12.05"}}"#;
+
+    #[tokio::test]
+    async fn two_encoding_passes_and_a_decode_check_publish_a_new_mp4() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("original.mp4");
+        let output = dir.path().join("ready.mp4");
+        mp4_header_only(&input);
+        let tools = fake_ffmpeg(dir.path(), SOURCE, PREPARED, 0);
+        prepare(&input, &output, &tools).await.unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"prepared video bytes");
+        assert!(prepare(&input, &output, &tools)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("already exists"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_decode_check_or_undersized_result_publishes_nothing() {
+        for (prepared, decode, expected) in [
+            (PREPARED, 1, "could not prepare or decode"),
+            (
+                r#"{"streams":[{"width":320,"height":240}],"format":{"duration":"12"}}"#,
+                0,
+                "360 pixels",
+            ),
+            (
+                r#"{"streams":[],"format":{"duration":"12"}}"#,
+                0,
+                "no video track",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("original.mp4");
+            let output = dir.path().join("ready.mp4");
+            mp4_header_only(&input);
+            let tools = fake_ffmpeg(dir.path(), SOURCE, prepared, decode);
+            let error = prepare(&input, &output, &tools)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!output.exists());
+            let names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ffprobe_refusal_or_unreadable_report_stops_before_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        let input = dir.path().join("original.mp4");
+        mp4_header_only(&input);
+        crate::media_transcribe::tests::fake_tool(&tools, "ffprobe", "exit 1");
+        assert!(refusal(probe(&tools, &input).await).contains("could not inspect"));
+        crate::media_transcribe::tests::fake_tool(&tools, "ffprobe", "printf 'not json'");
+        assert!(refusal(probe(&tools, &input).await).contains("decode video dimensions"));
     }
 
     #[tokio::test]
@@ -573,12 +674,17 @@ mod tests {
     fn every_ffmpeg_invocation_reads_only_local_mov_input() {
         let (input, output, passlog) =
             (Path::new("in.mp4"), Path::new("out.mp4"), Path::new("log"));
-        let probe = argv(&ffprobe(input));
+        let tools = Path::new("");
+        let probe = argv(&ffprobe(tools, input));
         assert_eq!(probe[0], "ffprobe");
         assert_eq!(probe.last().unwrap(), "in.mp4");
 
-        let first = argv(&encode_pass(input, output, 5_000_000, 12.5, passlog, "1"));
-        let second = argv(&encode_pass(input, output, 5_000_000, 12.5, passlog, "2"));
+        let first = argv(&encode_pass(
+            tools, input, output, 5_000_000, 12.5, passlog, "1",
+        ));
+        let second = argv(&encode_pass(
+            tools, input, output, 5_000_000, 12.5, passlog, "2",
+        ));
         assert_eq!(first[0], "ffmpeg");
         assert_eq!(first.last().unwrap(), "out.mp4");
         let value = |args: &[String], flag: &str| {
@@ -594,7 +700,7 @@ mod tests {
         );
         assert!(first.contains(&"-nostdin".to_owned()) && value(&first, "-map_metadata") == "-1");
 
-        let decode = argv(&decode_check(output));
+        let decode = argv(&decode_check(tools, output));
         assert_eq!(
             decode[decode.len() - 5..],
             ["-i", "out.mp4", "-f", "null", "-"]

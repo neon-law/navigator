@@ -889,4 +889,337 @@ mod tests {
         );
         assert_eq!(split_path("loose.pdf"), (String::new(), "loose.pdf".into()));
     }
+
+    fn row(
+        matter: &str,
+        folder: &str,
+        name: &str,
+        date: Option<(i32, u32, u32)>,
+        client: bool,
+    ) -> DocRow {
+        DocRow {
+            matter: matter.into(),
+            date: date.and_then(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d)),
+            client,
+            ..doc(folder, name)
+        }
+    }
+
+    fn page(view: &str, filters: DocFilters) -> DocumentsPage {
+        page_with(fixture(), view, filters)
+    }
+
+    fn fixture() -> Vec<(String, String, Vec<DocRow>)> {
+        vec![
+            (
+                "sample-estate".to_owned(),
+                "Estate of Bigfoot".to_owned(),
+                vec![
+                    row(
+                        "sample-estate",
+                        "Work Product",
+                        "will-draft.docx",
+                        Some((2026, 12, 6)),
+                        false,
+                    ),
+                    row(
+                        "sample-estate",
+                        "Engagement",
+                        "engagement.pdf",
+                        Some((2026, 11, 1)),
+                        true,
+                    ),
+                    row(
+                        "sample-estate",
+                        "Docket Filings/pleadings",
+                        "petition.pdf",
+                        None,
+                        true,
+                    ),
+                ],
+            ),
+            (
+                "sample-divorce".to_owned(),
+                "Tansy v. Tansy".to_owned(),
+                vec![row(
+                    "sample-divorce",
+                    "Correspondence (Served)",
+                    "letter.txt",
+                    Some((2026, 12, 7)),
+                    false,
+                )],
+            ),
+        ]
+    }
+
+    fn page_with(
+        all: Vec<(String, String, Vec<DocRow>)>,
+        view: &str,
+        filters: DocFilters,
+    ) -> DocumentsPage {
+        let filters = DocFilters {
+            view: view.into(),
+            ..filters
+        };
+        let (stats, kinds, matters, listed, matched) =
+            page_content(all, &filters, NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+        DocumentsPage {
+            shell: crate::inbox::InboxShell::default(),
+            role: crate::people::ViewerRole::Lawyer,
+            logo: None,
+            filters,
+            stats,
+            kinds,
+            matters,
+            listed,
+            matched,
+        }
+    }
+
+    /// The counts sit above every view: files, added this week, drafts and what the client sees.
+    #[test]
+    fn the_page_counts_files_and_folds_each_matter_into_its_folders() {
+        let firm = Uuid::from_u128(7);
+        let html = dioxus_ssr::render_element(documents_body(&page(
+            "matter",
+            DocFilters {
+                matter: "sample-estate".into(),
+                folder: "Docket Filings/pleadings".into(),
+                firm: Some(firm),
+                ..DocFilters::default()
+            },
+        )));
+        for expected in [
+            "<b>4</b><span>Files</span>",
+            "<b>2</b><span>Added this week</span>",
+            "<b>1</b><span>Drafts</span>",
+            "<b>2</b><span>Client can see</span>",
+            "2 matters · 4 files",
+            "Estate of Bigfoot",
+            "Open sample-estate documents",
+            "Client can see",
+            "Internal",
+            "Empty",
+            "Expand all",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        assert!(
+            html.contains(&format!("firm={firm}")),
+            "the Firm rides every link: {html}"
+        );
+        assert!(html.contains("expand=1"), "{html}");
+        // The folder named in the link opens down to it.
+        let pleadings = html.find("<b>pleadings</b>").unwrap();
+        let fold = html[..pleadings].rfind("<details").unwrap();
+        assert!(html[fold..pleadings].contains("open"), "{html}");
+    }
+
+    #[test]
+    fn a_search_that_matches_nothing_says_so() {
+        let html = dioxus_ssr::render_element(documents_body(&page(
+            "matter",
+            DocFilters {
+                term: "nothing like it".into(),
+                ..DocFilters::default()
+            },
+        )));
+        assert!(html.contains("No files match."), "{html}");
+        let html = dioxus_ssr::render_element(documents_body(&page(
+            "matter",
+            DocFilters {
+                term: "PETITION".into(),
+                matter: "sample-estate".into(),
+                ..DocFilters::default()
+            },
+        )));
+        assert!(
+            html.contains("petition.pdf") && !html.contains("letter.txt"),
+            "{html}"
+        );
+        assert!(!html.contains("No files match."), "{html}");
+    }
+
+    #[test]
+    fn recent_lists_the_newest_first_through_every_filter() {
+        let html =
+            dioxus_ssr::render_element(documents_body(&page("recent", DocFilters::default())));
+        assert!(html.contains("4 files"), "{html}");
+        let letter = html.find("letter.txt").unwrap();
+        let will = html.find("will-draft.docx").unwrap();
+        let petition = html.find("petition.pdf").unwrap();
+        assert!(
+            letter < will && will < petition,
+            "newest first, undated last: {html}"
+        );
+        assert!(
+            html.contains("(top level)") || html.contains("Docket Filings/pleadings"),
+            "{html}"
+        );
+        assert!(html.contains(">PDF</option>"), "{html}");
+
+        let one = dioxus_ssr::render_element(documents_body(&page(
+            "recent",
+            DocFilters {
+                matter: "sample-estate".into(),
+                folder: "Docket Filings".into(),
+                kind: "pdf".into(),
+                vis: "client".into(),
+                term: "peti".into(),
+                firm: Some(Uuid::nil()),
+                ..DocFilters::default()
+            },
+        )));
+        assert!(
+            one.contains("1 file") && one.contains("petition.pdf"),
+            "{one}"
+        );
+        assert!(!one.contains("engagement.pdf"), "{one}");
+
+        let none = dioxus_ssr::render_element(documents_body(&page(
+            "recent",
+            DocFilters {
+                vis: "internal".into(),
+                kind: "pdf".into(),
+                ..DocFilters::default()
+            },
+        )));
+        assert!(none.contains("No documents match."), "{none}");
+    }
+
+    #[test]
+    fn drafts_are_the_word_documents_in_work_product_and_a_long_list_is_cut() {
+        let html =
+            dioxus_ssr::render_element(documents_body(&page("drafts", DocFilters::default())));
+        assert!(
+            html.contains("will-draft.docx") && !html.contains("engagement.pdf"),
+            "{html}"
+        );
+
+        let mut all = fixture();
+        all[0].2 = (0..61)
+            .map(|n| {
+                row(
+                    "sample-estate",
+                    "Costs",
+                    &format!("receipt-{n:02}.pdf"),
+                    Some((2026, 1, 1)),
+                    false,
+                )
+            })
+            .collect();
+        let long = page_with(all, "recent", DocFilters::default());
+        let html = dioxus_ssr::render_element(documents_body(&long));
+        assert!(
+            html.contains("62 files") && html.contains("newest 60 shown"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_matter_tab_shows_its_own_tree_with_upload_and_search() {
+        let docs = fixture().swap_remove(0).2;
+        let end = |d: &DocRow| rsx! { span { "Menu for {d.name}" } };
+        let html = dioxus_ssr::render_element(matter_tree(
+            "sample-estate",
+            &docs,
+            &DocFilters {
+                expand: Some(true),
+                ..DocFilters::default()
+            },
+            &end,
+        ));
+        assert!(
+            html.contains("3 files") && html.contains("#document-upload"),
+            "{html}"
+        );
+        assert!(html.contains("Menu for petition.pdf"), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/sample-estate/documents?expand=0""#),
+            "{html}"
+        );
+        let html = dioxus_ssr::render_element(matter_tree(
+            "sample-estate",
+            &docs,
+            &DocFilters {
+                term: "zzz".into(),
+                ..DocFilters::default()
+            },
+            &end,
+        ));
+        assert!(html.contains("No files match."), "{html}");
+    }
+
+    #[test]
+    fn a_filter_link_encodes_each_value_it_keeps() {
+        let filters = DocFilters {
+            view: "recent".into(),
+            term: "a b".into(),
+            folder: "Work Product".into(),
+            kind: "pdf".into(),
+            vis: "client".into(),
+            matter: "m".into(),
+            expand: Some(false),
+            firm: Some(Uuid::nil()),
+        };
+        let href = filters.href(|_| {});
+        assert!(href.starts_with("/app/documents?view=recent&term=a%20b&matter=m&folder=Work%20Product&type=pdf&vis=client&expand=0&firm="), "{href}");
+    }
+
+    /// The page reads each open matter the lawyer is on, its documents at their current revisions.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_page_loads_the_lawyers_open_matters_and_their_documents() {
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "documents-page").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Documented matter").await;
+            store::projects::designate_dri(&db, matter.id, lawyer, store::projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            for (name, kind, visibility, published) in [
+                ("order.pdf", "court_order", "client", Some("2026-12-01T10:00:00Z")),
+                ("notes.docx", "memo", "internal", None),
+            ] {
+                sqlx::query(
+                    "INSERT INTO asset (id,storage_key,content_type,byte_size,sha256_hex,visibility,project_id,filename,kind,published_at) \
+                     VALUES ($1,$2,'application/octet-stream',1,$3,$4,$5,$6,$7,$8)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(format!("blobs/{name}"))
+                .bind(format!("{:064}", name.len()))
+                .bind(visibility)
+                .bind(matter.id)
+                .bind(name)
+                .bind(kind)
+                .bind(published)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let page = crate::workspace_agenda::server_harness::serve(
+                crate::people::ViewerRole::Admin,
+                Some(lawyer),
+                "view=recent&term=%20ord%20&type=pdf&vis=client&expand=1",
+                db.clone(),
+                load_documents_page_data(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.filters.view, "recent");
+            assert_eq!(page.filters.term, "ord");
+            assert_eq!(page.filters.expand, Some(true));
+            assert_eq!(page.matters.len(), 1);
+            assert_eq!(page.matters[0].count, 2);
+            assert_eq!(page.matched, 1);
+            let order = page.listed.iter().find(|d| d.name == "order.pdf").unwrap();
+            assert!(order.client && order.ext == "pdf");
+            assert_eq!(order.date, NaiveDate::from_ymd_opt(2026, 12, 1));
+        })
+        .await;
+    }
 }

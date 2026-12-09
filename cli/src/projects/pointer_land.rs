@@ -258,7 +258,9 @@ pub(crate) fn reconcile_local(root: &Path, apply: bool) -> Result<()> {
         if apply {
             finish_checkout(&root)?;
         } else {
-            println!("Local changes already match fetched origin/main. Use --apply to fast-forward and retain a backup stash.");
+            println!(
+                "Local changes already match fetched origin/main. Use --apply to fast-forward and retain a backup stash."
+            );
         }
     } else {
         ensure!(
@@ -414,5 +416,140 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].relative, "blobs/first.pdf.yaml");
         assert!(selected_pointers(root, &[root.join("documents/first.pdf")]).is_err());
+    }
+
+    fn pointer_yaml() -> String {
+        serde_yaml::to_string(&serde_json::json!({
+            "kind": "pleading", "visibility": "internal",
+            "current_version": { "version": 1, "asset_id": uuid::Uuid::max(),
+                "created_at": "2026-01-01T00:00:00Z", "sha256": "a".repeat(64), "size_bytes": 1 }
+        }))
+        .unwrap()
+    }
+
+    /// A checkout whose bare `origin` (at `origin`) main carries
+    /// `origin_manifest` and, when asked, the pointer the tests land.
+    fn published(origin: &Path, origin_manifest: &str, pointer: bool) -> tempfile::TempDir {
+        let fixture = setup();
+        let root = fixture.path();
+        git_text(
+            root,
+            &["init", "--quiet", "--bare", origin.to_str().unwrap()],
+        )
+        .unwrap();
+        std::fs::write(root.join("navigator.yaml"), origin_manifest).unwrap();
+        if pointer {
+            std::fs::create_dir_all(root.join("blobs")).unwrap();
+            std::fs::write(root.join("blobs/first.pdf.yaml"), pointer_yaml()).unwrap();
+        }
+        git_text(root, &["add", "-A"]).unwrap();
+        git_text(root, &["commit", "-m", "published"]).unwrap();
+        git_text(root, &["remote", "add", "origin", origin.to_str().unwrap()]).unwrap();
+        git_text(root, &["push", "--quiet", "origin", "main"]).unwrap();
+        fixture
+    }
+
+    async fn bound_site(
+        origin: &Path,
+    ) -> (wiremock::MockServer, crate::projects::test_login::Login) {
+        let id = uuid::Uuid::new_v4();
+        let (server, login) = crate::projects::test_login::site(
+            serde_json::json!([{ "id": id, "code": "synthetic" }]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            serde_json::json!({
+                "code": "synthetic", "status": "open", "firm_id": null, "brand": "neon",
+                "repository_remotes": { "origin": origin.to_str().unwrap(),
+                    "github": null, "forgejo": null, "forgejo_status": "verified" },
+            }),
+        )
+        .await;
+        (server, login)
+    }
+
+    #[tokio::test]
+    async fn nothing_to_land_succeeds_without_reading_the_checkout() {
+        land(Path::new("/nonexistent"), &[]).await.unwrap();
+    }
+
+    #[test]
+    fn landing_requires_the_project_repository_root() {
+        let fixture = setup();
+        let root = fixture.path();
+        std::fs::create_dir(root.join("nested")).unwrap();
+        let error = require_checkout(&root.join("nested")).unwrap_err();
+        assert!(error.to_string().contains("repository root"), "{error:#}");
+        std::fs::write(root.join("navigator.yaml"), "version: 26.11.1\n").unwrap();
+        let error = require_checkout(root).unwrap_err();
+        assert!(error.to_string().contains("Project checkout"), "{error:#}");
+        let error = reconcile_local(root, false).unwrap_err();
+        assert!(error.to_string().contains("Project checkout"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn pointers_already_on_origin_main_fast_forward_without_a_review() {
+        let remote = tempfile::tempdir().unwrap();
+        let origin = remote.path().join("origin.git");
+        let (site, _login) = bound_site(&origin).await;
+        let manifest = format!("host: {}\nproject: synthetic\n", site.uri());
+        let fixture = published(&origin, &manifest, true);
+        let root = fixture.path();
+        land(root, &[PathBuf::from("blobs/first.pdf.yaml")])
+            .await
+            .unwrap();
+        assert_eq!(
+            git_text(root, &["rev-parse", "HEAD"]).unwrap(),
+            git_text(root, &["rev-parse", MAIN]).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_origin_main_bound_elsewhere_keeps_the_pointer_local() {
+        let remote = tempfile::tempdir().unwrap();
+        let origin = remote.path().join("origin.git");
+        let (site, _login) = bound_site(&origin).await;
+        let fixture = published(
+            &origin,
+            "host: https://other.test\nproject: synthetic\n",
+            false,
+        );
+        let root = fixture.path();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!("host: {}\nproject: synthetic\n", site.uri()),
+        )
+        .unwrap();
+        git_text(root, &["commit", "-qam", "bind host"]).unwrap();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/first.pdf.yaml"), pointer_yaml()).unwrap();
+        let error = land(root, &[PathBuf::from("blobs/first.pdf.yaml")])
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Pointer files remain"), "{message}");
+        assert!(message.contains("different Project"), "{message}");
+        assert!(root.join("blobs/first.pdf.yaml").is_file());
+        let worktrees = git_text(root, &["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+    }
+
+    #[test]
+    fn finishing_preserves_a_diverged_or_extra_local_change() {
+        let fixture = setup();
+        let root = fixture.path();
+        git_text(root, &["update-ref", MAIN, "HEAD"]).unwrap();
+        std::fs::write(root.join("extra.txt"), "local only\n").unwrap();
+        finish_checkout(root).unwrap();
+        assert!(root.join("extra.txt").is_file());
+        assert_eq!(dirty_paths(root).unwrap(), ["extra.txt"]);
+        git_text(root, &["switch", "-qc", "topic"]).unwrap();
+        assert!(!can_fast_forward(root));
+        finish_checkout(root).unwrap();
+        assert!(!stale_checkout(root));
     }
 }

@@ -12,10 +12,7 @@ const MAX_DURATION: f64 = 10_800.0;
 pub(crate) const UNVERIFIED: &str = "Unverified machine transcript";
 
 pub async fn run(file: PathBuf, model: PathBuf, out: PathBuf) -> ExitCode {
-    match tokio::task::spawn_blocking(move || {
-        transcribe(&file, &model, &out, Path::new("whisper-cli"))
-    })
-    .await
+    match tokio::task::spawn_blocking(move || transcribe(&file, &model, &out, Path::new(""))).await
     {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => {
@@ -130,9 +127,9 @@ struct MediaFormat {
     duration: String,
 }
 
-fn inspect_recording(source: &Path, format: &str) -> Result<f64> {
+fn inspect_recording(source: &Path, format: &str, tools: &Path) -> Result<f64> {
     let result = local_command(
-        Command::new("ffprobe")
+        Command::new(tools.join("ffprobe"))
             .args(["-v", "error", "-protocol_whitelist", "file", "-f", format])
             .args([
                 "-of",
@@ -161,7 +158,8 @@ fn inspect_recording(source: &Path, format: &str) -> Result<f64> {
     Ok(duration)
 }
 
-fn transcribe(file: &Path, model: &Path, output: &Path, whisper: &Path) -> Result<()> {
+/// `tools` is the directory holding ffprobe, ffmpeg, and whisper-cli; empty searches `PATH`.
+fn transcribe(file: &Path, model: &Path, output: &Path, tools: &Path) -> Result<()> {
     let format = known_format(file)
         .context("choose a WAV, MP3, M4A, MP4, MOV, WebM, MKV, AIFF, FLAC, or Ogg recording")?;
     let output = new_draft_path(output)?;
@@ -175,10 +173,10 @@ fn transcribe(file: &Path, model: &Path, output: &Path, whisper: &Path) -> Resul
     let scratch = tempfile::tempdir().context("create private transcription directory")?;
     let input = scratch.path().join("recording");
     let sha = snapshot(file, &input)?;
-    let duration = inspect_recording(&input, format)?;
+    let duration = inspect_recording(&input, format, tools)?;
     let wave = scratch.path().join("recording.wav");
     local_command(
-        Command::new("ffmpeg")
+        Command::new(tools.join("ffmpeg"))
             .args([
                 "-v",
                 "error",
@@ -207,7 +205,7 @@ fn transcribe(file: &Path, model: &Path, output: &Path, whisper: &Path) -> Resul
     )?;
     let briefing = scratch.path().join("recognized");
     local_command(
-        Command::new(whisper)
+        Command::new(tools.join("whisper-cli"))
             .arg("-m")
             .arg(&model)
             .arg("-f")
@@ -281,8 +279,17 @@ pub(crate) fn verify_review(text: &str, hash: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Write an executable shell script standing in for a local tool.
+    pub(crate) fn fake_tool(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
 
     fn sine_wav(path: &Path) -> Vec<u8> {
         let count = 16_000_u32 * 30;
@@ -303,9 +310,182 @@ mod tests {
         bytes
     }
 
+    const WHISPER: &str = r#"test "$1" = -m && test -f "$2" && test "$3" = -f && test -s "$4" &&
+test "$5" = -osrt && test "$6" = -of || exit 2
+printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
+
+    struct Fixture {
+        scratch: tempfile::TempDir,
+        tools: PathBuf,
+        source: PathBuf,
+        model: PathBuf,
+        output: PathBuf,
+    }
+
+    /// A recording, a model, and a tool directory whose ffprobe reports `probe`.
+    fn fixture(probe: &str, whisper: &str) -> Fixture {
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = scratch.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        fake_tool(&tools, "ffprobe", &format!("printf '%s' '{probe}'"));
+        fake_tool(
+            &tools,
+            "ffmpeg",
+            r#"for last; do :; done; printf 'RIFF' > "$last""#,
+        );
+        fake_tool(&tools, "whisper-cli", whisper);
+        let source = scratch.path().join("recording.m4a");
+        std::fs::write(&source, b"synthetic recording bytes").unwrap();
+        let model = scratch.path().join("model.bin");
+        std::fs::write(&model, b"synthetic model fixture").unwrap();
+        let output = scratch.path().join("review.md");
+        Fixture {
+            scratch,
+            tools,
+            source,
+            model,
+            output,
+        }
+    }
+
+    const AUDIO: &str = r#"{"streams":[{"codec_type":"video"},{"codec_type":"audio"}],"format":{"duration":"12.5"}}"#;
+
+    fn transcribed(fixture: &Fixture) -> Result<()> {
+        transcribe(
+            &fixture.source,
+            &fixture.model,
+            &fixture.output,
+            &fixture.tools,
+        )
+    }
+
+    #[test]
+    fn a_draft_records_the_source_hash_duration_and_escaped_segments() {
+        let srt = r#"printf '1\r\n00:00:01,000 --> 00:00:02,000\r\nA <b>bold</b> \\ answer\r\n\r\nnot-a-number\n00:00:03,000 --> 00:00:04,000\nskipped\n\n2\nno arrow here\nskipped\n\n3\n00:00:05,000 --> 00:00:06,000\n\n4\n00:00:07,000 --> 00:00:08,000\nSecond\nline\n\n' > "$7.srt""#;
+        let fixture = fixture(AUDIO, srt);
+        transcribed(&fixture).unwrap();
+        let draft = std::fs::read_to_string(&fixture.output).unwrap();
+        let hash = model::documents::sha256_hex(b"synthetic recording bytes");
+        assert!(draft.contains(&format!("Source SHA-256: `{hash}`")));
+        assert!(draft.contains("Duration: 12.500 seconds"));
+        assert!(draft
+            .contains("| 00:00:01,000 --> 00:00:02,000 | A &lt;b&gt;bold&lt;/b&gt; \\\\ answer |"));
+        assert!(draft.contains("| 00:00:07,000 --> 00:00:08,000 | Second line |"));
+        assert!(!draft.contains("skipped"));
+        assert!(!draft.contains("No speech was recognized"));
+        let refused = transcribed(&fixture).unwrap_err().to_string();
+        assert!(refused.contains("new draft output path"), "{refused}");
+    }
+
+    #[test]
+    fn silence_produces_a_draft_that_sends_the_reader_to_the_recording() {
+        let fixture = fixture(AUDIO, r#"printf '' > "$7.srt""#);
+        transcribed(&fixture).unwrap();
+        let draft = std::fs::read_to_string(&fixture.output).unwrap();
+        assert!(draft.contains("No speech was recognized. Listen to the original."));
+    }
+
+    #[test]
+    fn recordings_without_audio_or_beyond_three_hours_are_refused() {
+        for (probe, expected) in [
+            (
+                r#"{"streams":[{"codec_type":"video"}],"format":{"duration":"12"}}"#,
+                "no audio stream",
+            ),
+            (
+                r#"{"streams":[{"codec_type":"audio"}],"format":{"duration":"10800.5"}}"#,
+                "within three hours",
+            ),
+            (
+                r#"{"streams":[{"codec_type":"audio"}],"format":{"duration":"0"}}"#,
+                "within three hours",
+            ),
+            ("not json", "streams and duration"),
+        ] {
+            let fixture = fixture(probe, WHISPER);
+            let error = format!("{:#}", transcribed(&fixture).unwrap_err());
+            assert!(error.contains(expected), "{error}");
+            assert!(!fixture.output.exists());
+        }
+    }
+
+    #[test]
+    fn a_failing_local_tool_leaves_no_draft() {
+        let fixture = fixture(AUDIO, "exit 1");
+        let error = transcribed(&fixture).unwrap_err().to_string();
+        assert!(
+            error.contains("local whisper.cpp could not process"),
+            "{error}"
+        );
+        assert!(!fixture.output.exists());
+        let missing = fixture.scratch.path().join("no-tools");
+        let error = transcribe(&fixture.source, &fixture.model, &fixture.output, &missing)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "run ffprobe");
+    }
+
+    #[test]
+    fn inputs_and_outputs_are_checked_before_any_tool_runs() {
+        let fixture = fixture(AUDIO, WHISPER);
+        let dir = fixture.scratch.path();
+        let refuse = |file: &Path, model: &Path, output: &Path| {
+            format!(
+                "{:#}",
+                transcribe(file, model, output, &fixture.tools).unwrap_err()
+            )
+        };
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"text").unwrap();
+        assert!(refuse(&text, &fixture.model, &fixture.output).contains("choose a WAV"));
+        assert!(
+            refuse(&fixture.source, &fixture.model, &dir.join("review.txt"))
+                .contains(".md extension")
+        );
+        assert!(
+            refuse(&fixture.source, &dir.join("absent.bin"), &fixture.output).contains("--model")
+        );
+        assert!(refuse(&fixture.source, dir, &fixture.output).contains("model file"));
+        let empty = dir.join("empty.wav");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(refuse(&empty, &fixture.model, &fixture.output).contains("recording is empty"));
+        let folder = dir.join("folder.wav");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(refuse(&folder, &fixture.model, &fixture.output).contains("regular local"));
+        assert!(!fixture.output.exists());
+    }
+
+    #[test]
+    fn recognized_containers_map_to_their_demuxer() {
+        for (name, format) in [
+            ("a.WAV", Some("wav")),
+            ("a.mp3", Some("mp3")),
+            ("a.m4a", Some("mov")),
+            ("a.webm", Some("matroska")),
+            ("a.aiff", Some("aiff")),
+            ("a.flac", Some("flac")),
+            ("a.opus", Some("ogg")),
+            ("a.txt", None),
+            ("noextension", None),
+        ] {
+            assert_eq!(known_format(Path::new(name)), format, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn run_reports_a_refused_recording_as_exit_code_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = run(
+            dir.path().join("notes.txt"),
+            dir.path().join("model.bin"),
+            dir.path().join("review.md"),
+        )
+        .await;
+        assert_eq!(code, ExitCode::from(2));
+    }
+
     #[test]
     fn local_audio_pipeline_binds_a_timecoded_draft_to_the_source() {
-        use std::os::unix::fs::PermissionsExt;
         if ["ffmpeg", "ffprobe"]
             .iter()
             .any(|program| Command::new(program).arg("-version").output().is_err())
@@ -316,21 +496,15 @@ mod tests {
         let source = scratch.path().join("recording.wav");
         let model = scratch.path().join("synthetic-model.bin");
         let output = scratch.path().join("review.md");
-        let shim = scratch.path().join("whisper-fixture");
+        let tools = scratch.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        fake_tool(&tools, "whisper-cli", WHISPER);
+        fake_tool(&tools, "ffmpeg", r#"exec ffmpeg "$@""#);
+        fake_tool(&tools, "ffprobe", r#"exec ffprobe "$@""#);
         let bytes = sine_wav(&source);
         let hash = model::documents::sha256_hex(&bytes);
         std::fs::write(&model, b"synthetic model fixture").unwrap();
-        std::fs::write(
-            &shim,
-            r#"#!/bin/sh
-test "$1" = -m && test -f "$2" && test "$3" = -f && test -s "$4" &&
-test "$5" = -osrt && test "$6" = -of || exit 2
-printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt"
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
-        transcribe(&source, &model, &output, &shim).unwrap();
+        transcribe(&source, &model, &output, &tools).unwrap();
         let draft = std::fs::read_to_string(&output).unwrap();
         assert!(draft.contains(&format!("Source SHA-256: `{hash}`")));
         assert!(draft.contains("Duration: 30.000 seconds"));
@@ -350,7 +524,7 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt"
         verify_review(&reviewed, &hash).unwrap();
         assert!(verify_review(&reviewed, &"0".repeat(64)).is_err());
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
-        assert!(transcribe(&source, &model, &output, &shim).is_err());
+        assert!(transcribe(&source, &model, &output, &tools).is_err());
     }
 
     #[test]

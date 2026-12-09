@@ -1365,4 +1365,338 @@ mod tests {
             "{html}"
         );
     }
+
+    fn deadline(
+        id: &str,
+        title: &str,
+        date: &str,
+        category: &str,
+    ) -> crate::project_deadlines::DeadlineRow {
+        crate::project_deadlines::DeadlineRow {
+            id: id.into(),
+            title: title.into(),
+            date: date.into(),
+            category: category.into(),
+            authority_kind: "Court order".into(),
+            authority: "Scheduling order, page 2".into(),
+            authority_preview: "Scheduling order".into(),
+            status: "open".into(),
+            ..Default::default()
+        }
+    }
+
+    fn person(
+        name: &str,
+        role: &str,
+        participation: &str,
+        lead: bool,
+        primary: bool,
+    ) -> crate::lawyer_project_participation::ParticipationRow {
+        crate::lawyer_project_participation::ParticipationRow {
+            id: name.into(),
+            person_name: name.into(),
+            person_email: String::new(),
+            person_role: role.into(),
+            participation: participation.into(),
+            is_lawyer_dri: lead,
+            is_client_dri: primary,
+            role_label: None,
+            avatar_url: None,
+        }
+    }
+
+    fn busy_matter() -> LawyerDetailView {
+        use crate::project_resources::{ProjectResource, ProjectResourcesView};
+        let mut hearing = deadline("h", "", "2026-12-04", "Hearing");
+        hearing.time = "09:30".into();
+        hearing.visibility = "Client".into();
+        let mut late = deadline("late", "Overdue answer", "2026-11-20", "");
+        late.overdue = true;
+        let mut done = deadline("done", "Filed complaint", "2026-10-01", "Pleadings");
+        let mut long = deadline("d1", "", "2026-12-20", "Discovery");
+        long.description = format!("\n{}", "Serve discovery responses ".repeat(5));
+        done.status = "complete".into();
+        LawyerDetailView {
+            id: "project-id".into(),
+            code: "m".into(),
+            name: "Cruller v. Prine".into(),
+            status: "pitch".into(),
+            role: crate::people::ViewerRole::Lawyer,
+            entity_name: Some("Cruller LLC".into()),
+            description: Some("A dispute about donuts.".into()),
+            client_dris: vec!["Casey Client".into()],
+            opened_at: "2026-01-02T03:04:05Z".into(),
+            last_committed_at: Some("2026-12-01T00:00:00Z".into()),
+            missing_offboarding_letter: true,
+            wip: Some("$1,200.00".into()),
+            trust: crate::portal_project_detail::TrustView {
+                held: "$5,000.00".into(),
+                any: true,
+                ..Default::default()
+            },
+            unread_inbox: 3,
+            resources: ProjectResourcesView {
+                resources: vec![
+                    ProjectResource {
+                        kind: ResourceKind::ProjectCalendar,
+                        url: "https://calendar.example.com/m".into(),
+                    },
+                    ProjectResource {
+                        kind: ResourceKind::PrivateSlackChannel,
+                        url: "https://slack.example.com/m".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+            participations: vec![
+                person("Casey Client", "client", "client", false, true),
+                person("Nora Lead", "lawyer", "lawyer", true, false),
+                person("Pat Roe", "clerk", "clerk", false, false),
+            ],
+            deadlines: vec![
+                late,
+                hearing,
+                long,
+                deadline("d2", "", "2027-01-15", "Uncategorized"),
+            ],
+            past_deadlines: vec![done],
+            tasks: (0..12)
+                .map(|n| crate::project_tasks::TaskRow {
+                    id: format!("t{n}"),
+                    title: format!("Task {n}"),
+                    state: if n == 0 { "done".into() } else { "todo".into() },
+                    assignee: Some("Nora Lead".into()),
+                    due_on: Some(format!("2027-02-{:02}", n + 1)),
+                    ..Default::default()
+                })
+                .collect(),
+            switch_matters: vec![
+                ("m".into(), "Cruller v. Prine".into()),
+                ("n".into(), "Tansy v. Tansy".into()),
+            ],
+            today: "2026-12-03".into(),
+            csrf_token: "tok".into(),
+            ..Default::default()
+        }
+    }
+
+    /// The Overview reads every card from the matter: key dates, Upcoming (twelve rows, then a link), the description,
+    /// details with the calendar and Slack, the team by role, and billing with trust.
+    #[test]
+    fn the_overview_shows_each_card_from_the_matter() {
+        let view = busy_matter();
+        let html = dioxus_ssr::render_element(overview(&view, rsx! { p { "Extra card" } }));
+        for expected in [
+            "Overdue answer",
+            "Court date",
+            "9:30 AM",
+            "Discovery",
+            "Hard",
+            "A dispute about donuts.",
+            "Cruller LLC",
+            "Casey Client",
+            "https://calendar.example.com/m",
+            "Private channel",
+            "Lead attorney",
+            "Clerk",
+            "$5,000.00",
+            "$1,200.00",
+            "more on Deadlines",
+            "Extra card",
+            r#"title="Nora Lead""#,
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        assert!(
+            html.contains("Serve discovery responses") && html.contains('…'),
+            "a long name is cut: {html}"
+        );
+        assert!(
+            !html.contains("Task 0"),
+            "a finished task is not upcoming: {html}"
+        );
+
+        let empty = LawyerDetailView {
+            code: "e".into(),
+            today: "2026-12-03".into(),
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(overview(&empty, rsx! {}));
+        assert!(
+            html.contains("Nothing upcoming.") && html.contains("No one is on this matter yet."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_header_flags_a_missing_letter_and_offers_the_more_tabs() {
+        use crate::sections::page::PageTab;
+        let mut view = busy_matter();
+        view.lawyer_dris = vec!["Nora Lead".into()];
+        view.page_tabs = ["discovery", "trial-prep", "exhibits", "witnesses"]
+            .iter()
+            .map(|key| PageTab {
+                label: (*key).into(),
+                href: format!("/app/projects/m/{key}"),
+            })
+            .collect();
+        view.pinned_tabs = vec!["discovery".into(), "trial-prep".into(), "exhibits".into()];
+        let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m/discovery"));
+        for expected in [
+            "Missing offboarding letter",
+            "Pitch",
+            "More tabs",
+            "Three tabs are pinned",
+            "Unpin discovery",
+            "Relationship graph",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        assert!(
+            !html.contains("Pin witnesses"),
+            "a full strip offers no fourth pin: {html}"
+        );
+        assert!(html.contains("/timer/start"), "{html}");
+        assert_eq!(status_tag_text("closed"), "Closed");
+        assert_eq!(status_tag_text("on-hold"), "on-hold");
+    }
+
+    fn status_tag_text(status: &str) -> String {
+        let html = dioxus_ssr::render_element(status_tag(status));
+        html.split('>')
+            .nth(1)
+            .unwrap()
+            .trim_end_matches("</span")
+            .to_string()
+    }
+
+    /// The Deadlines tab: what is next, the numbers, the open deadlines by month and the completed ones folded away.
+    #[test]
+    fn the_deadlines_tab_counts_and_groups_by_month() {
+        let view = busy_matter();
+        let html = dioxus_ssr::render_element(deadlines(&view));
+        for expected in [
+            "Next up",
+            "Friday, December 4, 2026",
+            "1 day",
+            "Review proposed court dates",
+            "November 2026",
+            "January 2027",
+            "day-label overdue",
+            "Completed",
+            "Filed complaint",
+            "client sees it",
+            "Mark complete: Overdue answer",
+            r#"data-matter-switch="deadlines""#,
+            "Tansy v. Tansy",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        let client = LawyerDetailView {
+            role: crate::people::ViewerRole::Client,
+            ..busy_matter()
+        };
+        assert!(!dioxus_ssr::render_element(deadlines(&client)).contains("Mark complete"));
+
+        let late_only = LawyerDetailView {
+            deadlines: vec![busy_matter().deadlines[0].clone()],
+            ..busy_matter()
+        };
+        let html = dioxus_ssr::render_element(deadlines(&late_only));
+        assert!(
+            html.contains("Overdue") && html.contains("13 days overdue"),
+            "{html}"
+        );
+        let none = LawyerDetailView {
+            today: "2026-12-03".into(),
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(deadlines(&none));
+        assert!(html.contains("No open deadlines"), "{html}");
+    }
+
+    #[test]
+    fn a_countdown_names_today_tomorrow_and_days_ahead() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        for (date, expected) in [("2026-12-03", "Due today"), ("2026-12-10", "7 days")] {
+            let html =
+                dioxus_ssr::render_element(next_up(Some(&deadline("x", "X", date, "")), today));
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        let mut undated = deadline("x", "X", "", "");
+        undated.due = "When the court rules".into();
+        let html = dioxus_ssr::render_element(next_up(Some(&undated), today));
+        assert!(html.contains("When the court rules"), "{html}");
+    }
+
+    #[test]
+    fn the_timeline_names_hearings_docket_and_undated_rows() {
+        let mut view = busy_matter();
+        view.calendar_events = vec![
+            crate::project_calendar::CalendarEvent {
+                event: "Trial".into(),
+                sort_date: Some("2027-03-01".into()),
+                status: "Trial".into(),
+                ..Default::default()
+            },
+            crate::project_calendar::CalendarEvent {
+                event: "Status note".into(),
+                sort_date: Some("2026-11-01".into()),
+                status: "Note".into(),
+                ..Default::default()
+            },
+            crate::project_calendar::CalendarEvent {
+                event: "Undated".into(),
+                sort_date: None,
+                status: "Filed".into(),
+                ..Default::default()
+            },
+            crate::project_calendar::CalendarEvent {
+                event: "Mirror".into(),
+                sort_date: Some("2026-11-02".into()),
+                status: "Deadline set".into(),
+                ..Default::default()
+            },
+        ];
+        view.deadlines.push(deadline("nodate", "No date", "", ""));
+        let html = timeline_html(&view, TimelineOrder::Date);
+        assert!(html.contains("2 undated not shown"), "{html}");
+        assert!(
+            html.contains("Scheduled") && html.contains("Recorded"),
+            "{html}"
+        );
+        assert!(!html.contains("Mirror"), "{html}");
+        let future = LawyerDetailView {
+            today: "2030-01-01".into(),
+            ..view.clone()
+        };
+        let html = timeline_html(&future, TimelineOrder::Date);
+        assert!(
+            html.rfind(r#"id="today""#).unwrap() > html.find("Trial").unwrap(),
+            "{html}"
+        );
+        let empty = timeline_html(
+            &LawyerDetailView {
+                today: "2026-12-03".into(),
+                ..Default::default()
+            },
+            TimelineOrder::Date,
+        );
+        assert!(
+            empty.contains("Nothing recorded on this matter yet."),
+            "{empty}"
+        );
+    }
+
+    #[test]
+    fn participation_words_read_as_labels() {
+        assert_eq!(
+            named(false, false, "local_counsel", "client", None, 1),
+            "Local counsel"
+        );
+        assert_eq!(named(false, false, "", "client", None, 1), "");
+        assert_eq!(access_label("someone"), "Limited");
+        assert_eq!(access_label("lawyer"), "Attorney");
+        assert_eq!(tab_label("Court docket"), "Docket");
+    }
 }

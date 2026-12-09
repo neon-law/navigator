@@ -82,6 +82,7 @@ fn sanitize(project: &str, file: &Path, out: &Path, letterhead: &Path) -> Result
         &frame.name,
         scratch.path(),
         &destination,
+        Path::new(""),
     )?;
     let removed = if report.removed.is_empty() {
         "none detected".to_owned()
@@ -304,10 +305,10 @@ fn run_local(command: &mut Command, operation: &str) -> Result<Output> {
     Ok(result)
 }
 
-fn rendered_page(source: &Path, scratch: &Path, page: usize) -> Result<RgbImage> {
+fn rendered_page(tools: &Path, source: &Path, scratch: &Path, page: usize) -> Result<RgbImage> {
     let prefix = scratch.join("page");
     run_local(
-        Command::new("pdftoppm")
+        Command::new(tools.join("pdftoppm"))
             .args([
                 "-f",
                 &page.to_string(),
@@ -343,7 +344,12 @@ fn normalized(text: &str) -> String {
         .collect()
 }
 
-fn visible_text(image: &RgbImage, scratch: &Path, header_only: bool) -> Result<String> {
+fn visible_text(
+    tools: &Path,
+    image: &RgbImage,
+    scratch: &Path,
+    header_only: bool,
+) -> Result<String> {
     let file = scratch.join("check.png");
     if header_only {
         image::imageops::crop_imm(image, 0, 0, image.width(), image.height() / 5)
@@ -352,7 +358,7 @@ fn visible_text(image: &RgbImage, scratch: &Path, header_only: bool) -> Result<S
     } else {
         image.save(&file)?;
     }
-    let result = Command::new("tesseract")
+    let result = Command::new(tools.join("tesseract"))
         .arg(file)
         .args(["stdout", "--psm", "11"])
         .output()
@@ -370,6 +376,7 @@ fn visible_text(image: &RgbImage, scratch: &Path, header_only: bool) -> Result<S
 }
 
 fn verify_letterhead(
+    tools: &Path,
     first_page: &RgbImage,
     expected: &RgbImage,
     firm: &str,
@@ -392,7 +399,8 @@ fn verify_letterhead(
     );
     let firm = normalized(firm);
     ensure!(
-        !firm.is_empty() && normalized(&visible_text(first_page, scratch, true)?).contains(&firm),
+        !firm.is_empty()
+            && normalized(&visible_text(tools, first_page, scratch, true)?).contains(&firm),
         "the expected Project Brand name could not be read in the first-page letterhead"
     );
     Ok(())
@@ -404,23 +412,25 @@ fn draft_mark(text: &str) -> bool {
         .any(|word| word == "draft")
 }
 
+/// `tools` is the directory holding the Poppler tools and Tesseract; empty searches `PATH`.
 fn rewrite(
     source: &Path,
     proof: &Path,
     firm: &str,
     scratch: &Path,
     destination: &Path,
+    tools: &Path,
 ) -> Result<Report> {
     let mut report = inspect(source)?;
     inspect(proof).context("inspect approved letterhead reference")?;
-    let expected = rendered_page(proof, scratch, 1)?;
+    let expected = rendered_page(tools, proof, scratch, 1)?;
     let mut pdf = Document::with_version("1.5");
     let pages = pdf.new_object_id();
     let mut children = Vec::with_capacity(report.pages);
     for number in 1..=report.pages {
-        let image = rendered_page(source, scratch, number)?;
+        let image = rendered_page(tools, source, scratch, number)?;
         let encoded = run_local(
-            Command::new("pdftotext")
+            Command::new(tools.join("pdftotext"))
                 .args(["-f", &number.to_string(), "-l", &number.to_string()])
                 .arg(source)
                 .arg("-"),
@@ -428,13 +438,13 @@ fn rewrite(
         )?;
         ensure!(
             !draft_mark(&String::from_utf8_lossy(&encoded.stdout))
-                && !draft_mark(&visible_text(&image, scratch, false)?),
+                && !draft_mark(&visible_text(tools, &image, scratch, false)?),
             "page {number} contains a draft mark; correct the source before sanitizing"
         );
         if number == 1 {
-            verify_letterhead(&image, &expected, firm, scratch)?;
+            verify_letterhead(tools, &image, &expected, firm, scratch)?;
         }
-        let (width, height) = page_size(source, number)?;
+        let (width, height) = page_size(tools, source, number)?;
         children.push(Object::Reference(image_page(
             &mut pdf, pages, image, width, height,
         )?));
@@ -466,9 +476,9 @@ fn rewrite(
     Ok(report)
 }
 
-fn page_size(source: &Path, page: usize) -> Result<(f32, f32)> {
+fn page_size(tools: &Path, source: &Path, page: usize) -> Result<(f32, f32)> {
     let result = run_local(
-        Command::new("pdfinfo")
+        Command::new(tools.join("pdfinfo"))
             .env("LC_ALL", "C")
             .args(["-f", &page.to_string(), "-l", &page.to_string(), "-box"])
             .arg(source),
@@ -724,7 +734,15 @@ mod tests {
                 .count(),
             2
         );
-        let reported = rewrite(&input, &expected, "Synthetic Firm", base, &out).unwrap();
+        let reported = rewrite(
+            &input,
+            &expected,
+            "Synthetic Firm",
+            base,
+            &out,
+            Path::new(""),
+        )
+        .unwrap();
         for label in [
             "document properties",
             "incremental revisions",
@@ -744,7 +762,8 @@ mod tests {
             &expected,
             "Another Firm",
             base,
-            &base.join("wrong.pdf")
+            &base.join("wrong.pdf"),
+            Path::new("")
         )
         .is_err());
         assert_clean_distribution_graph(&out);
@@ -754,11 +773,264 @@ mod tests {
             &expected,
             "Synthetic Firm",
             base,
-            &base.join("draft.pdf")
+            &base.join("draft.pdf"),
+            Path::new("")
         )
         .is_err());
         assert!(!base.join("draft.pdf").exists());
     }
+    /// Poppler and Tesseract stand-ins: every page renders as one PNG fixture,
+    /// `pdftotext` prints `text`, Tesseract reads `ocr`, and `pdfinfo` reports `size`.
+    fn fake_tools(dir: &Path, text: &str, ocr: &str, size: &str) -> PathBuf {
+        use crate::media_transcribe::tests::fake_tool;
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let png = tools.join("page.png");
+        RgbImage::from_fn(120, 150, |x, y| {
+            image::Rgb([
+                u8::try_from(x % 251).unwrap(),
+                u8::try_from(y % 251).unwrap(),
+                9,
+            ])
+        })
+        .save(&png)
+        .unwrap();
+        fake_tool(
+            &tools,
+            "pdftoppm",
+            &format!(
+                r#"for last; do :; done; cp '{}' "$last.png""#,
+                png.display()
+            ),
+        );
+        fake_tool(&tools, "pdftotext", &format!("printf '%s' '{text}'"));
+        fake_tool(&tools, "tesseract", &format!("printf '%s' '{ocr}'"));
+        fake_tool(&tools, "pdfinfo", &format!("printf '%s' '{size}'"));
+        tools
+    }
+
+    const LETTER: &str = "Page    1 size: 612 x 792 pts (letter)\n";
+
+    fn rewritten(tools: &Path, name: &str, base: &Path) -> Result<Report> {
+        let input = base.join("source.pdf");
+        let proof = base.join("proof.pdf");
+        fixture(&input, "Original synthetic letter.");
+        fixture(&proof, "Letterhead template.");
+        rewrite(
+            &input,
+            &proof,
+            "Synthetic Firm",
+            base,
+            &base.join(name),
+            tools,
+        )
+    }
+
+    #[test]
+    fn a_rendered_copy_carries_one_image_page_per_source_page() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path();
+        let tools = fake_tools(base, "Letter text", "SYNTHETIC FIRM\nLetter text", LETTER);
+        let report = rewritten(&tools, "out.pdf", base).unwrap();
+        assert_eq!(report.pages, 1);
+        let out = base.join("out.pdf");
+        assert_eq!(
+            report.output_sha,
+            model::documents::sha256_hex(&std::fs::read(&out).unwrap())
+        );
+        let built = Document::load(&out).unwrap();
+        let page = built.get_pages()[&1];
+        let media = built
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"MediaBox")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_float().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(media, [0.0, 0.0, 612.0, 792.0]);
+        assert_clean_distribution_graph(&out);
+        assert!(
+            format!("{:#}", rewritten(&tools, "out.pdf", base).err().unwrap())
+                .contains("without replacing")
+        );
+    }
+
+    #[test]
+    fn drafts_unreadable_letterheads_and_odd_geometry_publish_nothing() {
+        for (text, ocr, size, expected) in [
+            ("Draft – v2", "Synthetic Firm", LETTER, "draft mark"),
+            ("Letter", "Synthetic Firm DRAFT", LETTER, "draft mark"),
+            (
+                "Letter",
+                "Another Firm",
+                LETTER,
+                "Brand name could not be read",
+            ),
+            ("Letter", "  ", LETTER, "no text recognized"),
+            (
+                "Letter",
+                "Synthetic Firm",
+                "Pages: 1\n",
+                "read source page dimensions",
+            ),
+            (
+                "Letter",
+                "Synthetic Firm",
+                "Page    1 size: 0 x 792 pts\n",
+                "unsupported PDF page dimension",
+            ),
+            (
+                "Letter",
+                "Synthetic Firm",
+                "Page    1 size: 612 by 792 pts\n",
+                "invalid PDF page-size report",
+            ),
+            (
+                "Letter",
+                "Synthetic Firm",
+                "Page    1 size: 612 x 9000 pts\n",
+                "unsupported PDF page dimension",
+            ),
+            (
+                "Letter",
+                "Synthetic Firm",
+                "Page    1 size: 612 x\n",
+                "missing page height",
+            ),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let base = scratch.path();
+            let tools = fake_tools(base, text, ocr, size);
+            let error = format!("{:#}", rewritten(&tools, "out.pdf", base).err().unwrap());
+            assert!(error.contains(expected), "{expected}: {error}");
+            assert!(!base.join("out.pdf").exists());
+        }
+    }
+
+    #[test]
+    fn a_tool_that_writes_to_stderr_counts_as_a_failure() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path();
+        let tools = fake_tools(base, "Letter", "Synthetic Firm", LETTER);
+        crate::media_transcribe::tests::fake_tool(&tools, "pdfinfo", "echo warning >&2");
+        let error = rewritten(&tools, "out.pdf", base)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("geometry check reported"), "{error}");
+    }
+
+    #[test]
+    fn a_first_page_that_differs_from_the_letterhead_is_refused() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = fake_tools(scratch.path(), "Letter", "Synthetic Firm", LETTER);
+        let page = RgbImage::new(10, 10);
+        let error = verify_letterhead(
+            &tools,
+            &page,
+            &RgbImage::new(10, 20),
+            "Firm",
+            scratch.path(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("dimensions"), "{error}");
+        let mut other = RgbImage::new(10, 10);
+        other.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        let error = verify_letterhead(&tools, &page, &other, "Firm", scratch.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("header differs"), "{error}");
+    }
+
+    #[test]
+    fn dynamic_forms_layers_and_external_streams_refuse_and_extras_are_reported() {
+        let mut report = Report::default();
+        for (object, expected) in [
+            (
+                Object::Dictionary(dictionary! { "XFA" => Dictionary::new() }),
+                "dynamic form",
+            ),
+            (
+                Object::Dictionary(dictionary! { "Type" => "OCG" }),
+                "optional layers",
+            ),
+            (
+                Object::Array(vec![Object::Dictionary(dictionary! { "OC" => 1 })]),
+                "optional layers",
+            ),
+            (
+                Object::Stream(Stream::new(dictionary! { "F" => "outside.bin" }, vec![])),
+                "external PDF stream",
+            ),
+        ] {
+            let error = inspect_object(&object, &mut report)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        inspect_object(
+            &Object::Dictionary(dictionary! { "Thumb" => 1, "JS" => "app.alert(1)" }),
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.removed, BTreeSet::from(["JavaScript", "thumbnails"]));
+    }
+
+    #[test]
+    fn only_a_new_pdf_outside_the_checkout_or_under_documents_is_a_valid_output() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let refuse = |out: &Path| format!("{:#}", output_path(&root_path, out).err().unwrap());
+        assert!(refuse(&outside.path().join("copy.txt")).contains(".pdf extension"));
+        assert!(refuse(&outside.path().join("missing/copy.pdf")).contains("output directory"));
+        assert!(refuse(&root_path.join("copy.pdf")).contains("git-ignored documents/"));
+        let fresh = outside.path().join("copy.pdf");
+        assert_eq!(
+            output_path(&root_path, &fresh).unwrap(),
+            outside.path().canonicalize().unwrap().join("copy.pdf")
+        );
+        std::fs::write(&fresh, b"%PDF-1.5").unwrap();
+        assert!(refuse(&fresh).contains("new output path"));
+    }
+
+    #[test]
+    fn only_a_regular_pdf_file_is_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let text = scratch.path().join("note.pdf");
+        std::fs::write(&text, b"plain text").unwrap();
+        assert!(read_pdf(&text)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unsupported PDF"));
+        assert!(read_pdf(scratch.path())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("regular local PDF"));
+        let pages = scratch.path().join("empty.pdf");
+        let mut pdf = Document::with_version("1.5");
+        let tree = pdf.add_object(
+            dictionary! { "Type" => "Pages", "Count" => 0, "Kids" => Vec::<Object>::new() },
+        );
+        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+        pdf.trailer.set("Root", catalog);
+        pdf.save(&pages).unwrap();
+        assert!(inspect(&pages)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("1 to 100 pages"));
+    }
+
     fn assert_clean_distribution_graph(out: &Path) {
         let built = Document::load(out).unwrap();
         assert!(!built.trailer.has(b"Prev"));

@@ -1797,4 +1797,362 @@ pub(super) mod tests {
         assert!(completed.contains("Completed fixture filing"));
         assert!(!completed.contains("Review fixture motion"));
     }
+
+    /// The agenda reads the lawyer's matters: each deadline on its matter's clock with its owner, each task with its
+    /// assignee, the matter rows on Home, and the sidebar counts; a calendar view narrows to one matter.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One seeded matter feeds every agenda read."
+    )]
+    async fn the_agenda_reads_deadlines_tasks_and_counts_for_the_lawyers_matters() {
+        use crate::people::ViewerRole;
+        use store::project_deadlines::NewDeadline;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "agenda-reads").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Agenda matter").await;
+            let other = seed_project_on_firm(&db, Some(firm), "Other agenda matter").await;
+            for p in [&matter, &other] {
+                store::projects::designate_dri(&db, p.id, lawyer, store::projects::DriSide::Lawyer)
+                    .await
+                    .unwrap();
+            }
+            let deadline = |title: Option<&str>,
+                            due_at: &str,
+                            role: &str,
+                            category: &str,
+                            owner: Option<Uuid>| NewDeadline {
+                project_id: matter.id,
+                title: title.map(str::to_owned),
+                description: None,
+                due_at: due_at.into(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "Scheduling order".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: owner,
+                calendar_role: role.into(),
+                category: Some(category.into()),
+                internal_lead_days: Some(3),
+                client_lead_days: None,
+                replay_key: None,
+            };
+            store::project_deadlines::create(
+                &db,
+                &deadline(
+                    Some("Old answer"),
+                    "2020-01-06T17:00:00Z",
+                    "firm",
+                    "court",
+                    Some(lawyer),
+                ),
+            )
+            .await
+            .unwrap();
+            store::project_deadlines::create(
+                &db,
+                &deadline(None, "2099-05-06T15:00:00Z", "hearing", "hearing", None),
+            )
+            .await
+            .unwrap();
+            store::tasks::create(
+                &pg,
+                matter.id,
+                lawyer,
+                &store::tasks::NewProjectTask {
+                    title: "Call the client".into(),
+                    body: None,
+                    assignee_id: Some(lawyer),
+                    due_on: NaiveDate::from_ymd_opt(2099, 1, 2),
+                },
+            )
+            .await
+            .unwrap();
+
+            let view = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "mode=detailed",
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(view.person, Some(lawyer));
+            assert_eq!(view.matters.len(), 2);
+            assert_eq!(view.matter_rows.len(), 2);
+            assert!(view.shell_person.is_some());
+            let old = view
+                .entries
+                .iter()
+                .find(|e| e.title == "Old answer")
+                .unwrap();
+            assert!(old.overdue && old.mine);
+            assert_eq!(
+                old.owner.as_deref(),
+                view.shell_person.as_ref().map(|p| p.name.as_str())
+            );
+            let details = old.deadline.as_ref().unwrap();
+            assert_eq!(details.internal_lead_days, Some(3));
+            assert!(details
+                .complete_href
+                .as_deref()
+                .unwrap()
+                .ends_with("/complete"));
+            let hearing = view
+                .entries
+                .iter()
+                .find(|e| e.title == "Scheduling order")
+                .unwrap();
+            assert!(hearing.slot.needs_time && hearing.slot.minutes == Some(90));
+            assert!(hearing.time.is_some(), "a timed deadline shows its time");
+            assert_eq!(hearing.deadline.as_ref().unwrap().owner, "Unassigned");
+            let task = view.entries.iter().find(|e| e.kind == "Task").unwrap();
+            assert!(task.mine && task.slot.item.as_deref().unwrap().starts_with("task:"));
+            assert!(task.done_href.as_deref().unwrap().ends_with("/transition"));
+            assert!(view.entries.first().unwrap().date <= view.entries.last().unwrap().date);
+            let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
+            assert!(html.contains("Agenda matter"), "{html}");
+
+            let calendar = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                &format!("calendar={}&day=2099-05-01", matter.code),
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert!(calendar
+                .entries
+                .iter()
+                .all(|e| e.project == "Agenda matter"));
+            assert!(
+                !calendar.calendar_unavailable,
+                "a matter with no calendar reads nothing"
+            );
+            assert!(calendar.invitations.is_some());
+            assert!(calendar.receipts.is_empty());
+
+            let counts = workspace_counts(std::slice::from_ref(&matter))
+                .await
+                .unwrap();
+            assert_eq!(
+                (counts.overdue, counts.open_tasks, counts.unread),
+                (1, 1, 0)
+            );
+
+            let firm_only = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                &format!("firm={}", Uuid::nil()),
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert!(firm_only.entries.is_empty() && firm_only.matters.is_empty());
+            let refused = server_harness::serve(
+                ViewerRole::Client,
+                Some(lawyer),
+                "",
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await;
+            assert!(refused.is_err());
+            let bad_firm = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "firm=nope",
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await;
+            assert!(bad_firm.is_err());
+        })
+        .await;
+    }
+
+    /// A calendar view reads the matter's own Google calendar through the request's provider: its events join the
+    /// agenda, a private one as Busy, and it offers the events that can take guests.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_calendar_view_reads_the_matters_own_calendar() {
+        use cloud::calendar::{CalendarEvent, EventTiming, FakeCalendar};
+        use cloud::CalendarService;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "agenda-calendar").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Calendar matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let fake = FakeCalendar::default();
+            let calendar = fake
+                .create_calendar(&matter.code, "America/Los_Angeles")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE project SET calendar_id=$1 WHERE id=$2")
+                .bind(&calendar.id)
+                .bind(matter.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let start = chrono::DateTime::parse_from_rfc3339("2099-05-12T16:00:00Z").unwrap();
+            fake.put_event(
+                &calendar.id,
+                "consult",
+                CalendarEvent {
+                    summary: "Client consultation".into(),
+                    description: None,
+                    location: None,
+                    color_id: None,
+                    start,
+                    timing: EventTiming::Hearing(60),
+                    sequence: 0,
+                    cancelled: false,
+                    reminder_minutes: Vec::new(),
+                    private_properties: std::collections::BTreeMap::new(),
+                },
+            );
+            let service: std::sync::Arc<dyn cloud::CalendarService> = std::sync::Arc::new(fake);
+            let provider: CalendarProvider = std::sync::Arc::new(move |_| {
+                let service = service.clone();
+                Box::pin(async move { Some(service) })
+            });
+            let view = server_harness::serve_with(
+                provider.clone(),
+                crate::people::ViewerRole::Admin,
+                Some(lawyer),
+                &format!("calendar={}&day=2099-05-01", matter.code),
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert!(!view.calendar_unavailable);
+            let row = view
+                .entries
+                .iter()
+                .find(|e| e.title == "Client consultation")
+                .unwrap();
+            assert_eq!(row.kind, "Project Calendar");
+            assert!(row.time.is_some());
+            let invitations = view.invitations.unwrap();
+            assert_eq!(
+                invitations.calendar_id.as_deref(),
+                Some(calendar.id.as_str())
+            );
+            assert!(invitations
+                .events
+                .iter()
+                .all(|(_, label)| label.starts_with("Client consultation")));
+
+            let unreachable: CalendarProvider = std::sync::Arc::new(|_| Box::pin(async { None }));
+            let down = server_harness::serve_with(
+                unreachable,
+                crate::people::ViewerRole::Admin,
+                Some(lawyer),
+                &format!("calendar={}", matter.code),
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert!(down.calendar_unavailable);
+        })
+        .await;
+    }
+}
+
+/// Runs a page loader as the portal does: inside a request (its query, the viewer's role, person and CSRF token) and
+/// inside a Dioxus scope that holds the application store.
+#[cfg(all(test, feature = "server"))]
+pub(crate) mod server_harness {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use dioxus::core::ScopeId;
+    use dioxus::prelude::*;
+    use uuid::Uuid;
+
+    struct InScope<F> {
+        dom: VirtualDom,
+        future: Pin<Box<F>>,
+    }
+
+    impl<F: Future> Future for InScope<F> {
+        type Output = F::Output;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+            let this = self.get_mut();
+            let future = &mut this.future;
+            this.dom
+                .in_scope(ScopeId::ROOT, || future.as_mut().poll(cx))
+        }
+    }
+
+    /// Run `future` as a request to `/?{query}` from `person` viewing as `role`.
+    pub(crate) async fn serve<T>(
+        role: crate::people::ViewerRole,
+        person: Option<Uuid>,
+        query: &str,
+        db: store::application_store::ApplicationStore,
+        future: impl Future<Output = T>,
+    ) -> T {
+        serve_with((), role, person, query, db, future).await
+    }
+
+    /// [`serve`], with one more request extension (a calendar provider, say).
+    pub(crate) async fn serve_with<E: Clone + Send + Sync + 'static, T>(
+        extension: E,
+        role: crate::people::ViewerRole,
+        person: Option<Uuid>,
+        query: &str,
+        db: store::application_store::ApplicationStore,
+        future: impl Future<Output = T>,
+    ) -> T {
+        let (mut parts, ()) = axum::http::Request::builder()
+            .uri(format!("/?{query}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        parts.extensions.insert(role);
+        parts.extensions.insert(extension);
+        parts
+            .extensions
+            .insert(crate::portal_project_list::PersonId(
+                person.map(|p| p.to_string()),
+            ));
+        parts
+            .extensions
+            .insert(crate::csrf::CsrfToken("synthetic-csrf".into()));
+        let context = dioxus_fullstack_core::FullstackContext::new(parts);
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.provide_root_context(db);
+        InScope {
+            dom,
+            future: Box::pin(context.scope(future)),
+        }
+        .await
+    }
 }

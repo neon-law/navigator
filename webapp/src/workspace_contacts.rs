@@ -634,67 +634,234 @@ mod tests {
             shell: crate::inbox::InboxShell::default(),
             role: crate::people::ViewerRole::Lawyer,
             logo: None,
-            firm: Some(Uuid::nil()),
+            firm: Some(Uuid::from_u128(9)),
             view: view.into(),
             term: term.into(),
-            project: Some("sample-litigation".into()),
+            project: None,
             total: sections.iter().map(|s| s.contacts.len()).sum(),
             matters: sections.len(),
             sections,
         }
     }
 
-    /// The firm's Contacts page lists each matter's contacts, or one table of
-    /// everyone with a person listed once per matter, and says when there is no one.
-    #[test]
-    fn the_contacts_page_lists_by_matter_or_as_one_table() {
+    fn sections() -> Vec<MatterSection> {
         let court = ContactCard {
-            person_id: None,
-            name: "Eighth District Court".into(),
+            name: "Eighth Judicial District Court".into(),
             role: "Court".into(),
             side: "court".into(),
+            phone: Some("+44 20 555 0100".into()),
             matter: "sample-litigation".into(),
             ..ContactCard::default()
         };
-        let sections = vec![MatterSection {
-            code: "sample-litigation".into(),
-            name: "Cruller v. Prine".into(),
-            contacts: vec![
-                contact("Dana Doe", "other-side", "Opposing counsel"),
-                contact("dana doe", "other-side", "Opposing counsel"),
-                court,
-            ],
-        }];
-        let by_matter =
-            dioxus_ssr::render_element(contacts_body(&page("matter", "", sections.clone())));
-        assert!(by_matter.contains("Cruller v. Prine"), "{by_matter}");
-        assert!(
-            by_matter.contains(r#"href="/app/projects/sample-litigation/contacts""#),
-            "{by_matter}"
-        );
-        assert!(
-            by_matter.contains("3 contacts across 1 matters"),
-            "{by_matter}"
-        );
-        assert!(
-            by_matter.contains("/app/contacts?view=all&#38;project=sample-litigation&#38;firm=00000000-0000-0000-0000-000000000000"),
-            "{by_matter}"
-        );
+        let quiet = ContactCard {
+            phone: None,
+            email: None,
+            prefers: None,
+            primary: true,
+            ..contact("Casey Client", "client", "Client")
+        };
+        (0..4)
+            .map(|n| MatterSection {
+                code: format!("matter-{n}"),
+                name: format!("Matter {n}"),
+                contacts: if n == 0 {
+                    vec![
+                        quiet.clone(),
+                        court.clone(),
+                        contact("Dana Doe", "other-side", "Opposing counsel"),
+                    ]
+                } else {
+                    vec![ContactCard {
+                        matter: format!("matter-{n}"),
+                        ..contact("Dana Doe", "other-side", "Opposing counsel")
+                    }]
+                },
+            })
+            .collect()
+    }
 
-        let all = dioxus_ssr::render_element(contacts_body(&page("all", "dana", sections)));
+    /// By matter, each matter is a fold of cards: the first three open, the rest closed until a search.
+    #[test]
+    fn the_firm_page_folds_contacts_by_matter() {
+        let html = dioxus_ssr::render_element(contacts_body(&page("matter", "", sections())));
+        for expected in [
+            "6 contacts across 4 matters",
+            "Matter 3",
+            r#"href="/app/projects/matter-0/contacts""#,
+            "Eighth Judicial District Court",
+            "+44 20 555 0100",
+            "Primary",
+            "—",
+            r#"name="firm""#,
+            "view=all",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
         assert_eq!(
-            all.matches(r#"href="/app/contacts/00000000-0000-0000-0000-000000000000""#)
+            html.matches("<details class=\"card ct-matter\" open")
                 .count(),
-            1,
-            "{all}"
+            3,
+            "{html}"
         );
-        assert!(all.contains("<b>Eighth District Court</b>"), "{all}");
-        assert!(all.contains("(702) 555-0142") && all.contains("—"), "{all}");
-        assert!(all.contains("term=dana"), "{all}");
+        assert!(
+            !html.contains("/edit"),
+            "the firm page edits nothing: {html}"
+        );
+    }
 
+    #[test]
+    fn all_contacts_is_one_table_with_each_person_once_per_matter() {
+        let mut list = page("all", "dana", sections());
+        list.project = Some("matter-0".into());
+        let html = dioxus_ssr::render_element(contacts_body(&list));
+        assert!(html.contains("<table class=\"table\">"), "{html}");
+        assert!(
+            html.contains(r#"class="tag red""#) && html.contains(r#"class="tag hearing""#),
+            "{html}"
+        );
+        assert!(html.contains("(702) 555-0142"), "{html}");
+        assert_eq!(html.matches(">Dana Doe<").count(), 4, "{html}");
+        assert!(
+            html.contains("term=dana") && html.contains("project=matter-0"),
+            "{html}"
+        );
+        assert_eq!(
+            page_href(&list, "matter"),
+            format!(
+                "{CONTACTS}?view=matter&term=dana&project=matter-0&firm={}",
+                Uuid::from_u128(9)
+            )
+        );
+    }
+
+    #[test]
+    fn an_empty_page_says_whether_the_search_found_nothing() {
         let none = dioxus_ssr::render_element(contacts_body(&page("matter", "", Vec::new())));
         assert!(none.contains("No contacts on your matters yet."), "{none}");
-        let unmatched = dioxus_ssr::render_element(contacts_body(&page("all", "zed", Vec::new())));
-        assert!(unmatched.contains("No contacts match."), "{unmatched}");
+        let missed = dioxus_ssr::render_element(contacts_body(&page("matter", "zed", Vec::new())));
+        assert!(missed.contains("No contacts match."), "{missed}");
+        let empty_tab =
+            dioxus_ssr::render_element(matter_tab("m", "tok", &MatterContacts::default()));
+        assert!(
+            empty_tab.contains("No contacts on this matter yet."),
+            "{empty_tab}"
+        );
+        assert_eq!(method_label("pigeon"), "pigeon");
+        assert_eq!(tone("nowhere"), "grey");
+    }
+
+    /// The tab and the firm page read the matter's client and every reference, sorted by side and named once.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One seeded matter feeds the tab and the firm page."
+    )]
+    async fn a_matters_contacts_are_its_client_then_its_references_by_side() {
+        use store::persons::{NewPerson, Role};
+        use store::project_references::{reference, Party};
+        use store::test_support::{
+            seed_entity, seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store,
+            with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "contacts-page").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Contacts matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let person = |name: &str, phone: Option<&str>| {
+                let mut new = NewPerson::with_role(
+                    name,
+                    format!("{}@example.com", name.to_lowercase().replace(' ', ".")),
+                    Role::Client,
+                );
+                new.phone = phone.map(str::to_owned);
+                let db = db.clone();
+                async move { store::persons::create(&db, &new).await.unwrap() }
+            };
+            let client = person("Casey Client", None).await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                client.id,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            store::person_phones::set_phone(
+                &db,
+                client.id,
+                "+17025550142",
+                store::person_phones::PhoneLabel::Mobile,
+                true,
+            )
+            .await
+            .unwrap();
+            store::contact_preferences::set(&pg, client.id, Some("text"))
+                .await
+                .unwrap();
+            let counsel = person("Dana Doe", Some("+17025550199")).await;
+            reference(
+                &db,
+                matter.id,
+                Party::person(counsel.id),
+                "opposing_counsel",
+            )
+            .await
+            .unwrap();
+            let court = seed_entity(&db).await;
+            reference(&db, matter.id, Party::entity(court), "court")
+                .await
+                .unwrap();
+
+            let data = matter_tab_data(&db, matter.id, &matter.code).await.unwrap();
+            let sides: Vec<_> = data
+                .contacts
+                .iter()
+                .map(|c| (c.name.as_str(), c.side.as_str()))
+                .collect();
+            assert_eq!(sides[0], ("Casey Client", "client"), "{sides:?}");
+            assert_eq!(sides[1], ("Dana Doe", "other-side"), "{sides:?}");
+            assert_eq!(sides[2].1, "court", "{sides:?}");
+            let casey = &data.contacts[0];
+            assert!(casey.primary);
+            assert_eq!(casey.phone.as_deref(), Some("+17025550142"));
+            assert_eq!(casey.prefers.as_deref(), Some("text"));
+            assert_eq!(
+                data.contacts[1].phone.as_deref(),
+                Some("+17025550199"),
+                "a legacy phone stands in"
+            );
+            assert!(data.contacts[2].person_id.is_none());
+            assert!(!data.reasons.is_empty());
+
+            let load = |query: &'static str| {
+                crate::workspace_agenda::server_harness::serve(
+                    crate::people::ViewerRole::Admin,
+                    Some(lawyer),
+                    query,
+                    db.clone(),
+                    load_contacts_page_data(),
+                )
+            };
+            let all = load("view=all").await.unwrap();
+            assert_eq!(all.view, "all");
+            assert_eq!((all.total, all.matters, all.sections.len()), (3, 1, 1));
+            let by_phone = load("term=(702)%20555-0199").await.unwrap();
+            assert_eq!(by_phone.view, "matter");
+            assert_eq!(by_phone.sections[0].contacts.len(), 1);
+            assert_eq!(by_phone.sections[0].contacts[0].name, "Dana Doe");
+            let elsewhere = load("project=another-matter").await.unwrap();
+            assert!(elsewhere.sections.is_empty() && elsewhere.total == 0);
+        })
+        .await;
     }
 }

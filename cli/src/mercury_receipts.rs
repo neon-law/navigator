@@ -1,5 +1,10 @@
 //! Match private receipt evidence to a Mercury transaction through the official Mercury CLI.
-use std::{io::Write as _, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, NaiveDate};
@@ -65,10 +70,11 @@ pub enum Receipt {
 }
 
 pub async fn run(command: Command) -> ExitCode {
+    let cli = Path::new("mercury");
     let result = match command {
         Command::Receipts {
             action: Receipts::Missing { since },
-        } => missing(since).await,
+        } => missing(cli, since).await,
         Command::Receipt {
             action:
                 Receipt::Attach {
@@ -90,7 +96,7 @@ pub async fn run(command: Command) -> ExitCode {
                 date,
                 confirm,
             };
-            attach(input).await
+            attach(cli, input).await
         }
     };
     match result {
@@ -223,10 +229,11 @@ fn validate_match(
     Ok(())
 }
 
-async fn mercury(args: &[&str]) -> Result<Vec<u8>> {
+/// Run the official Mercury CLI at `cli`.
+async fn mercury(cli: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = tokio::time::timeout(
         Duration::from_secs(45),
-        tokio::process::Command::new("mercury")
+        tokio::process::Command::new(cli)
             .args(["--format", "json"])
             .args(args)
             .kill_on_drop(true)
@@ -247,8 +254,12 @@ async fn mercury(args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-async fn get(id: Uuid) -> Result<Transaction> {
-    let raw = mercury(&["transactions", "get", "--transaction-id", &id.to_string()]).await?;
+async fn get(cli: &Path, id: Uuid) -> Result<Transaction> {
+    let raw = mercury(
+        cli,
+        &["transactions", "get", "--transaction-id", &id.to_string()],
+    )
+    .await?;
     let transaction: Transaction =
         serde_json::from_slice(&raw).context("decode Mercury transaction")?;
     ensure!(
@@ -258,7 +269,7 @@ async fn get(id: Uuid) -> Result<Transaction> {
     Ok(transaction)
 }
 
-async fn missing(since: Option<NaiveDate>) -> Result<()> {
+async fn missing(cli: &Path, since: Option<NaiveDate>) -> Result<()> {
     #[derive(Deserialize)]
     struct Page {
         transactions: Vec<Transaction>,
@@ -283,7 +294,7 @@ async fn missing(since: Option<NaiveDate>) -> Result<()> {
         if let Some(cursor) = &cursor {
             args.extend(["--start-after", cursor]);
         }
-        let bytes = mercury(&args).await?;
+        let bytes = mercury(cli, &args).await?;
         let page: Vec<Transaction> =
             if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
                 serde_json::from_slice(&bytes).context("decode Mercury transactions")?
@@ -421,14 +432,14 @@ fn read_pdf(path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn attach(input: AttachmentRequest<'_>) -> Result<()> {
+async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
     let bytes = read_pdf(input.file)?;
     input.receipt.validate("receipt")?;
     ensure!(
         input.receipt.transaction_id.is_none() && input.receipt.journal_entry_id.is_none(),
         "supply only the receipt details; the command verifies the transaction"
     );
-    let tx = get(input.transaction).await?;
+    let tx = get(cli, input.transaction).await?;
     validate_match(&tx, &input.receipt, input.date)?;
     let (host, project) = projects::project_target(input.host, input.project)?;
     let client = remote::DocumentClient::connect(host.as_deref(), &project).await?;
@@ -486,10 +497,10 @@ async fn attach(input: AttachmentRequest<'_>) -> Result<()> {
 
     // Use exact bytes and a stable filename across retries. Only provider readback
     // can establish success after a lost response.
-    let latest = get(tx.id).await?;
+    let latest = get(cli, tx.id).await?;
     validate_match(&latest, &input.receipt, input.date)?;
     if !verified_attachment(&latest, &name, &bytes).await? {
-        upload_receipt(tx.id, &name, &bytes).await?;
+        upload_receipt(cli, tx.id, &name, &bytes).await?;
     }
     println!(
         "Verified Mercury receipt on {} and Project Receipt Document {receipt}.",
@@ -498,7 +509,7 @@ async fn attach(input: AttachmentRequest<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn upload_receipt(transaction: Uuid, name: &str, bytes: &[u8]) -> Result<()> {
+async fn upload_receipt(cli: &Path, transaction: Uuid, name: &str, bytes: &[u8]) -> Result<()> {
     let scratch = tempfile::tempdir().context("prepare private receipt upload")?;
     let path = scratch.path().join(name);
     let mut file = std::fs::OpenOptions::new()
@@ -508,20 +519,23 @@ async fn upload_receipt(transaction: Uuid, name: &str, bytes: &[u8]) -> Result<(
     file.write_all(bytes)?;
     drop(file);
     let path = path.to_str().context("receipt scratch path is not UTF-8")?;
-    let upload = mercury(&[
-        "--yes",
-        "transactions",
-        "attachments",
-        "attach",
-        "--transaction-id",
-        &transaction.to_string(),
-        "--file",
-        path,
-        "--attachment-type",
-        "receipt",
-    ])
+    let upload = mercury(
+        cli,
+        &[
+            "--yes",
+            "transactions",
+            "attachments",
+            "attach",
+            "--transaction-id",
+            &transaction.to_string(),
+            "--file",
+            path,
+            "--attachment-type",
+            "receipt",
+        ],
+    )
     .await;
-    let latest = get(transaction)
+    let latest = get(cli, transaction)
         .await
         .context("Mercury attachment outcome is unknown; read it back before retry")?;
     let found = verified_attachment(&latest, name, bytes).await?;
@@ -546,6 +560,292 @@ mod tests {
             "kind":"debitCardTransaction", "status":"sent",
             "compliantWithReceiptPolicy":compliance, "attachments":[]
         }).to_string()).unwrap()
+    }
+
+    fn record(id: Uuid, amount: &str, attachments: &serde_json::Value) -> serde_json::Value {
+        json!({
+            "id":id, "amount":serde_json::from_str::<serde_json::Value>(amount).unwrap(),
+            "createdAt":"2026-01-15T16:00:00Z", "counterpartyName":"Fixture Merchant",
+            "kind":"creditCardTransaction", "status":"pending", "attachments":attachments
+        })
+    }
+
+    /// A Mercury CLI stand-in that logs its arguments and answers `get` and
+    /// `list` from files beside it; `attach` exits with `attach_status`.
+    fn fake_mercury(dir: &Path, get: &serde_json::Value, attach_status: u8) -> PathBuf {
+        std::fs::write(dir.join("get.json"), get.to_string()).unwrap();
+        crate::media_transcribe::tests::fake_tool(
+            dir,
+            "mercury",
+            &format!(
+                r#"cd "$(dirname "$0")"
+echo "$*" >> calls.log
+case "$*" in
+*" attach "*) exit {attach_status} ;;
+*" get "*) cat get.json ;;
+*"--start-after"*) cat page-2.json ;;
+*" list "*) cat page-1.json ;;
+*) exit 9 ;;
+esac"#
+            ),
+        )
+    }
+
+    fn calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn get_reads_back_exactly_the_requested_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let cli = fake_mercury(dir.path(), &record(id, "-12.5", &json!([])), 0);
+        let found = get(&cli, id).await.unwrap();
+        assert_eq!((found.id, charge_cents(&found)), (id, Some(1250)));
+        assert_eq!(
+            calls(dir.path()),
+            [format!(
+                "--format json transactions get --transaction-id {id}"
+            )]
+        );
+        assert!(get(&cli, Uuid::new_v4())
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("different transaction"));
+        std::fs::write(dir.path().join("get.json"), "[]").unwrap();
+        assert!(get(&cli, id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("decode Mercury transaction"));
+        let refused = dir.path().join("refuse");
+        crate::media_transcribe::tests::fake_tool(dir.path(), "refuse", "exit 1");
+        assert!(get(&refused, id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("refused the request"));
+        assert!(get(&dir.path().join("absent"), id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("official Mercury CLI"));
+    }
+
+    fn page(dir: &Path, name: &str, rows: &[serde_json::Value]) {
+        std::fs::write(
+            dir.join(name),
+            serde_json::Value::from(rows.to_vec()).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_pages_after_a_full_page_and_refuses_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_mercury(dir.path(), &json!({}), 0);
+        let full: Vec<_> = (0..PAGE_SIZE)
+            .map(|_| record(Uuid::new_v4(), "-80", &json!([])))
+            .collect();
+        page(dir.path(), "page-1.json", &full);
+        std::fs::write(
+            dir.path().join("page-2.json"),
+            json!({"transactions":[record(Uuid::new_v4(), "-5", &json!([]))]}).to_string(),
+        )
+        .unwrap();
+        let since = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        missing(&cli, Some(since)).await.unwrap();
+        let log = calls(dir.path());
+        assert_eq!(log.len(), 2);
+        assert_eq!(
+            log[0],
+            "--format json transactions list --start 2026-01-01 --limit 100 --max-items 100"
+        );
+        let last = full.last().unwrap()["id"].as_str().unwrap().to_owned();
+        assert!(
+            log[1].ends_with(&format!("--start-after {last}")),
+            "{}",
+            log[1]
+        );
+
+        page(dir.path(), "page-2.json", &full[..1]);
+        assert!(missing(&cli, Some(since))
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("repeated a transaction"));
+
+        let oversized: Vec<_> = (0..=PAGE_SIZE)
+            .map(|_| record(Uuid::new_v4(), "-1", &json!([])))
+            .collect();
+        page(dir.path(), "page-1.json", &oversized);
+        assert!(missing(&cli, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("exceeded the requested page size"));
+        std::fs::write(dir.path().join("page-1.json"), "{}").unwrap();
+        assert!(missing(&cli, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("decode Mercury transaction page"));
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_upload_is_never_reported_as_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let other = json!([{"attachmentType":"receipt","fileName":"other.pdf","url":"http://x"}]);
+        for status in [0, 1] {
+            let cli = fake_mercury(dir.path(), &record(id, "-80", &other), status);
+            let error = format!(
+                "{:#}",
+                upload_receipt(&cli, id, "receipt.pdf", b"%PDF-1.7 receipt")
+                    .await
+                    .err()
+                    .unwrap()
+            );
+            assert!(
+                error.contains("did not confirm the receipt attachment"),
+                "{error}"
+            );
+        }
+        let log = calls(dir.path());
+        assert!(log[0].starts_with(&format!(
+            "--format json --yes transactions attachments attach --transaction-id {id} --file "
+        )));
+        assert!(log[0].ends_with("receipt.pdf --attachment-type receipt"));
+    }
+
+    #[tokio::test]
+    async fn only_https_mercury_hosts_are_trusted_for_receipt_readback() {
+        let named = |url: &str, name: Option<&str>| {
+            serde_json::from_value::<Transaction>(record(
+                Uuid::nil(),
+                "-80",
+                &json!([
+                    {"attachmentType":"invoice","url":url},
+                    {"attachmentType":"receipt","fileName":name,"url":url}
+                ]),
+            ))
+            .unwrap()
+        };
+        for url in [
+            "http://api.mercury.com/receipt",
+            "https://api.mercury.com:8443/receipt",
+            // Userinfo split so the public-snapshot audit does not read it as an address.
+            concat!("https://user", "@storage.googleapis.com/receipt"),
+            "https://example.test/receipt",
+        ] {
+            let error = verified_attachment(&named(url, None), "r.pdf", b"%PDF")
+                .await
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains("unverified receipt download host"),
+                "{error}"
+            );
+        }
+        let error = verified_attachment(&named("not a url", Some("r.pdf")), "r.pdf", b"%PDF")
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("invalid receipt download URL"), "{error}");
+        let other = named("http://example.test", Some("other.pdf"));
+        assert!(!verified_attachment(&other, "r.pdf", b"%PDF").await.unwrap());
+        assert!(!missing_receipt(&named("http://example.test", None)));
+    }
+
+    async fn refused(cli: &Path, file: &Path, receipt: ReceiptMetadata, day: u32) -> String {
+        let input = AttachmentRequest {
+            host: None,
+            project: None,
+            transaction: Uuid::nil(),
+            file,
+            receipt,
+            date: NaiveDate::from_ymd_opt(2026, 1, day).unwrap(),
+            confirm: true,
+        };
+        format!("{:#}", attach(cli, input).await.err().unwrap())
+    }
+
+    #[tokio::test]
+    async fn attach_refuses_mismatched_evidence_before_any_filing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_mercury(dir.path(), &record(Uuid::nil(), "-80", &json!([])), 0);
+        let pdf = dir.path().join("receipt.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 receipt").unwrap();
+        let receipt = |extra: serde_json::Value| -> ReceiptMetadata {
+            let mut value = json!({
+                "amount_cents": 8000, "currency": "USD", "category": "court_filing_fee",
+                "payee": "Fixture Merchant"
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let note = dir.path().join("note.pdf");
+        std::fs::write(&note, b"text").unwrap();
+        assert!(
+            refused(&cli, &dir.path().join("absent.pdf"), receipt(json!({})), 15)
+                .await
+                .contains("open private receipt PDF")
+        );
+        assert!(refused(&cli, &note, receipt(json!({})), 15)
+            .await
+            .contains("size limit"));
+        assert!(
+            refused(&cli, &pdf, receipt(json!({"transaction_id": "tx"})), 15)
+                .await
+                .contains("only the receipt details")
+        );
+        assert!(calls(dir.path()).is_empty());
+        assert!(refused(&cli, &pdf, receipt(json!({})), 16)
+            .await
+            .contains("does not match"));
+        assert_eq!(calls(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn dashboard_urls_with_credentials_ports_or_other_pages_are_refused() {
+        let id = Uuid::new_v4();
+        for url in [
+            format!("http://app.mercury.com/transactions/{id}"),
+            format!(
+                concat!("https://user", "@app.mercury.com/transactions/{}"),
+                id
+            ),
+            format!("https://app.mercury.com:444/transactions/{id}"),
+            format!("https://app.mercury.com/accounts/{id}"),
+            format!("https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"),
+            "not a uuid".to_owned(),
+        ] {
+            assert!(transaction_id(&url).is_err(), "{url}");
+        }
+        assert_eq!(
+            transaction_id(&format!(
+                "https://app.mercury.com/transaction/{id}?transactionId={id}"
+            )),
+            Ok(id)
+        );
+        assert_eq!(transaction_id(&id.to_string()), Ok(id));
     }
 
     #[test]

@@ -329,6 +329,184 @@ mod tests {
         assert!(check_scope("Mail.ReadWrite offline_access User.Read").is_ok());
     }
 
+    async fn token_reply(reply: ResponseTemplate) -> Result<OAuthGrant> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        token(
+            &http_client().unwrap(),
+            &format!("{}/token", server.uri()),
+            &[("grant_type", "refresh_token")],
+        )
+        .await
+    }
+
+    fn grant(token_type: &str, refresh: Option<&str>) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "scope":"Mail.ReadWrite User.Read", "token_type":token_type,
+            "access_token":"fake-access", "refresh_token":refresh
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_bearer_grant_within_the_draft_only_scopes_is_accepted() {
+        let granted = token_reply(grant("bearer", Some("fake-refresh")))
+            .await
+            .unwrap();
+        assert_eq!(granted.access_token, "fake-access");
+        assert_eq!(granted.refresh_token.as_deref(), Some("fake-refresh"));
+        assert!(token_reply(grant("Bearer", None))
+            .await
+            .unwrap()
+            .refresh_token
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn refused_malformed_or_non_bearer_grants_are_errors() {
+        for (reply, expected) in [
+            (
+                ResponseTemplate::new(400),
+                "refused the Outlook token request",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_string("not json"),
+                "invalid Microsoft token response",
+            ),
+            (grant("mac", None), "invalid Microsoft bearer credential"),
+            (
+                grant("bearer", Some("  ")),
+                "invalid Microsoft bearer credential",
+            ),
+        ] {
+            let error = token_reply(reply).await.err().unwrap().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        let unreachable = token(&http_client().unwrap(), "http://127.0.0.1:1/token", &[])
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(unreachable.contains("could not reach"), "{unreachable}");
+        assert!(check_scope("Mail.ReadWrite Mail.ReadWrite User.Read").is_err());
+    }
+
+    async fn mailbox_reply(reply: ResponseTemplate) -> Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        verify_mailbox(
+            &http_client().unwrap(),
+            &format!("{}/v1.0", server.uri()),
+            "fake-access",
+            "expected@example.test",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_mailbox_check_falls_back_to_the_principal_name_and_refuses_failures() {
+        mailbox_reply(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "mail":"", "userPrincipalName":"Expected@Example.test"
+        })))
+        .await
+        .unwrap();
+        mailbox_reply(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"mail":"EXPECTED@example.test"})),
+        )
+        .await
+        .unwrap();
+        for (reply, expected) in [
+            (
+                ResponseTemplate::new(401),
+                "refused the mailbox identity check",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_string("[]"),
+                "invalid Microsoft mailbox identity response",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
+                "differs from the verified Navigator mailbox",
+            ),
+        ] {
+            let error = mailbox_reply(reply).await.unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        let unreachable = verify_mailbox(
+            &http_client().unwrap(),
+            "http://127.0.0.1:1",
+            "fake-access",
+            "expected@example.test",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(unreachable.contains("could not verify"), "{unreachable}");
+    }
+
+    #[test]
+    fn only_an_outlook_site_with_real_identifiers_and_one_mailbox_binds() {
+        assert!(Binding::from_site(None).unwrap().is_none());
+        let gmail = SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Gmail,
+            mailbox: Some("owner@example.test".into()),
+        };
+        assert!(Binding::from_site(Some(&gmail)).unwrap().is_none());
+        let outlook = |tenant: u128, mailbox: &str| SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(tenant),
+                client_id: Uuid::from_u128(3),
+            },
+            mailbox: Some(mailbox.into()),
+        };
+        assert!(Binding::from_site(Some(&outlook(0, "owner@example.test")))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("tenant"));
+        for mailbox in ["owner", "own er@example.test"] {
+            assert!(Binding::from_site(Some(&outlook(2, mailbox))).is_err());
+        }
+        let binding = Binding::from_site(Some(&outlook(2, " owner@example.test ")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.mailbox, "owner@example.test");
+        assert_eq!(
+            binding.identity_endpoint("token"),
+            format!(
+                "https://login.microsoftonline.com/{}/oauth2/v2.0/token",
+                Uuid::from_u128(2)
+            )
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn without_a_keychain_setup_and_access_report_the_missing_store() {
+        let site = SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(2),
+                client_id: Uuid::from_u128(3),
+            },
+            mailbox: Some("owner@example.test".into()),
+        };
+        let binding = Binding::from_site(Some(&site)).unwrap().unwrap();
+        assert!(binding.setup().is_err());
+        assert!(binding.access(&http_client().unwrap()).await.is_err());
+    }
+
     #[test]
     fn keychain_keys_are_bound_to_each_firm_tenant_client_and_mailbox() {
         let site = SiteMail {

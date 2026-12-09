@@ -676,8 +676,23 @@ pub(super) async fn archive_for_project(
         .await
 }
 
-#[allow(clippy::too_many_lines)] // Each arm handles one mailbox command.
 pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>) -> Result<()> {
+    dispatch(action, binding, host, Client::connect).await
+}
+
+/// Run one mailbox command, opening the Graph session through `connect` once
+/// the command's local checks pass.
+#[allow(clippy::too_many_lines)] // Each arm handles one mailbox command.
+async fn dispatch<F, Fut>(
+    action: MailAction,
+    binding: Binding,
+    host: Option<&str>,
+    connect: F,
+) -> Result<()>
+where
+    F: FnOnce(Binding) -> Fut,
+    Fut: std::future::Future<Output = Result<Client>>,
+{
     match action {
         MailAction::File {
             thread,
@@ -686,7 +701,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             ..
         } => {
             let project = filing_project(project.as_deref(), host, binding.firm_id).await?;
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let messages = client.conversation(&thread).await?;
             ensure!(messages.iter().all(|message| message.is_draft || !message.has_attachments),
                 "This Outlook thread contains attachments; use mail parse with a single message reference");
@@ -737,7 +752,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
                 );
                 crate::projects::pointer_land::require_checkout(Path::new("."))?;
             }
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let message = client.metadata(&reference).await?;
             let item = prepared_message(&client, &message).await?;
             let body = if body_as.is_some() {
@@ -757,13 +772,13 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             .await?;
         }
         MailAction::Search { query, all, .. } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             for thread in super::provider::search(&client, &query, all).await? {
                 println!("{}\t{}", thread.id, thread.snippet.unwrap_or_default());
             }
         }
         MailAction::InboxPreview { limit } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             for thread in client
                 .inbox_preview(limit.map_or(usize::MAX, std::num::NonZeroUsize::get))
                 .await?
@@ -772,7 +787,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             }
         }
         MailAction::Read { thread } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let source = client.metadata(&thread).await?;
             if source.is_draft {
                 print_message(&client, &source)?;
@@ -783,7 +798,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             }
         }
         MailAction::Headers { query, all, .. } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             for message in client.search_messages(&query, all).await? {
                 println!(
                     "{}",
@@ -792,7 +807,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             }
         }
         MailAction::Drafts { project } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let mailbox = client.draft_receipt_mailbox();
             for message in client
                 .folder("drafts", true)
@@ -863,7 +878,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
                 &bcc,
                 &attach,
             )?;
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let mailbox = client.draft_receipt_mailbox();
             if let (Some(id), Some(project)) = (draft_id.as_deref(), project.as_deref()) {
                 let receipt = super::drafts::receipt(&mailbox, id)?;
@@ -915,7 +930,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             dir,
             name,
         } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             save(&client, &reference, dir.as_deref(), name.as_deref()).await?;
         }
         MailAction::Attachments {
@@ -924,7 +939,7 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
             only,
             include_inline,
         } => {
-            let client = Client::connect(binding).await?;
+            let client = connect(binding).await?;
             let raw = client.raw_message_bytes(&reference).await?;
             let found = super::attachments::extract(
                 &raw,

@@ -249,7 +249,7 @@ pub(crate) async fn reconcile(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -276,5 +276,228 @@ mod tests {
         assert!(compare_account("acct_Second".into(), &[], &[])
             .duplicate_email_groups
             .is_empty());
+    }
+
+    /// A sandbox Stripe at the mock server for one test; the previous environment returns on drop.
+    pub(crate) struct Restore(Vec<(&'static str, Option<String>)>);
+
+    impl Restore {
+        pub(crate) fn set(base: &str) -> Self {
+            let pairs = [
+                ("NAVIGATOR_STRIPE_API_BASE", base),
+                ("NAVIGATOR_STAGING", "true"),
+            ];
+            let saved = pairs
+                .iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, previous)
+                })
+                .collect();
+            Self(saved)
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, previous) in &self.0 {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    /// Serializes the tests that point Stripe at a mock server through the environment.
+    pub(crate) static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn body(response: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_firm_admin_reconciles_its_own_stripe_customers_and_person_edits_sync() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = MockServer::start().await;
+            let _restore = Restore::set(&server.uri());
+
+            let db = ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let firm = store::firms::firm_id_for_brand_key(&db, store::firms::CLOSED_BRAND_KEYS[0])
+                .await
+                .unwrap()
+                .unwrap();
+            let admin = store::firms::memberships_for_firm(&db, firm)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+                .unwrap()
+                .person_id;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let kms = Arc::new(cloud::FakeKms::new("stripe-customers-coverage"));
+            let session = |role: store::persons::Role| {
+                let mut session = crate::session::SessionData::fresh("admin", role);
+                session.person_id = Some(admin);
+                session
+            };
+            let run = |session: crate::session::SessionData, firm: Uuid| {
+                let kms: Arc<dyn cloud::RuntimeKms> = kms.clone();
+                reconcile(
+                    State(state.clone()),
+                    AdminSession(session),
+                    Extension(kms),
+                    Path(firm),
+                )
+            };
+
+            assert!(matches!(
+                run(session(store::persons::Role::Lawyer), firm).await,
+                Err(ApiError::Forbidden)
+            ));
+            assert!(matches!(
+                run(session(store::persons::Role::Admin), Uuid::now_v7()).await,
+                Err(ApiError::NotFound)
+            ));
+            // No Stripe key yet: nothing to read and nothing stored.
+            let empty = body(
+                run(session(store::persons::Role::Admin), firm)
+                    .await
+                    .unwrap()
+                    .into_response(),
+            )
+            .await;
+            assert_eq!(empty["accounts"], json!([]));
+            assert_eq!(empty["unavailable_accounts"], json!([]));
+
+            store::firm_secrets::put(
+                &db,
+                store::firm_secrets::SecretPutRequest {
+                    actor_role: store::persons::Role::Admin,
+                    actor_person_id: Some(admin),
+                    firm_id: firm,
+                    provider: store::firm_secrets::IntegrationProvider::Stripe,
+                    kind: IntegrationSecretKind::StripeOperatingAppKey,
+                    value: &["sk_test_", "SyntheticCustomers"].concat(),
+                },
+                kms.as_ref(),
+            )
+            .await
+            .unwrap();
+            Mock::given(method("GET"))
+                .and(path("/v1/account"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"id": "acct_operating"})),
+                )
+                .mount(&server)
+                .await;
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Synthetic Client", "stripe-client@example.com"),
+            )
+            .await
+            .unwrap();
+            Mock::given(method("POST"))
+                .and(path("/v1/customers"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": "cus_Managed", "livemode": false})),
+                )
+                .mount(&server)
+                .await;
+
+            let pg = billing_api::postgres_db().await.unwrap();
+            let key = account_key(&db, kms.as_ref(), firm, None)
+                .await
+                .unwrap()
+                .unwrap();
+            let stripe = billing_api::stripe_client(&key, None).await.unwrap();
+            assert_eq!(
+                ensure_customer(&pg, &stripe, firm, "acct_operating", client.id)
+                    .await
+                    .unwrap(),
+                "cus_Managed"
+            );
+            assert_eq!(
+                stripe_customers::linked_accounts(&pg, client.id)
+                    .await
+                    .unwrap(),
+                [(firm, "acct_operating".to_string())]
+            );
+
+            Mock::given(method("GET"))
+                .and(path("/v1/customers"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "has_more": false,
+                    "data": [
+                        {"id": "cus_Managed", "livemode": false, "name": "Synthetic Client",
+                         "email": "stripe-client@example.com",
+                         "metadata": {"navigator_person_id": client.id}},
+                        {"id": "cus_Manual", "livemode": false, "name": "Walk-in",
+                         "email": "STRIPE-CLIENT@example.com"}
+                    ]
+                })))
+                .mount(&server)
+                .await;
+            let reported = body(
+                run(session(store::persons::Role::Admin), firm)
+                    .await
+                    .unwrap()
+                    .into_response(),
+            )
+            .await;
+            assert_eq!(reported["accounts"][0]["account"], "acct_operating");
+            assert_eq!(
+                reported["accounts"][0]["customers_without_person"],
+                json!(["cus_Manual"])
+            );
+            assert_eq!(reported["accounts"][0]["people_with_drift"], json!([]));
+            assert_eq!(
+                reported["accounts"][0]["duplicate_email_groups"],
+                json!([["cus_Managed", "cus_Manual"]])
+            );
+
+            // A Person edit pushes the saved name and email to the linked Customer.
+            Mock::given(method("GET"))
+                .and(path("/v1/customers/cus_Managed"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "cus_Managed", "livemode": false, "name": "Old Name",
+                    "email": "stripe-client@example.com",
+                    "metadata": {"navigator_person_id": client.id}
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/customers/cus_Managed"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "cus_Managed", "livemode": false, "name": "Synthetic Client",
+                    "email": "stripe-client@example.com",
+                    "metadata": {"navigator_person_id": client.id}
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            sync_account(&db, &pg, kms.as_ref(), firm, "acct_operating", client.id)
+                .await
+                .unwrap();
+            // Another account under the same key is refused, and an unlinked Person has nothing to push.
+            assert!(matches!(
+                sync_account(&db, &pg, kms.as_ref(), firm, "acct_other", client.id).await,
+                Err(InvoiceGenerationError::StripeUnavailable)
+            ));
+            // The environment's KMS cannot open this key; the edit stays saved and is reported for reconciliation.
+            sync_linked(&db, client.id).await;
+            sync_linked(&db, admin).await;
+        })
+        .await;
     }
 }

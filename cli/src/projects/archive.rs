@@ -62,10 +62,15 @@ impl ForgeStates {
     fn verify(&self, expected: &str) -> Result<()> {
         ensure!(
             self.forgejo.main.eq_ignore_ascii_case(expected)
-                && self.github.as_ref().is_none_or(|state| state.main.eq_ignore_ascii_case(expected)),
+                && self
+                    .github
+                    .as_ref()
+                    .is_none_or(|state| state.main.eq_ignore_ascii_case(expected)),
             "Project archive main differs: checkout or filed commit {expected}, Forgejo {}, GitHub {}",
             self.forgejo.main,
-            self.github.as_ref().map_or("not configured", |state| state.main.as_str())
+            self.github
+                .as_ref()
+                .map_or("not configured", |state| state.main.as_str())
         );
         Ok(())
     }
@@ -379,7 +384,9 @@ pub(crate) async fn retry(host: Option<&str>, code: &str, root: &Path, dry_run: 
 fn outcome(result: Result<()>, code: &str) -> ExitCode {
     if let Err(error) = result {
         eprintln!("Project repository archive failed: {error:#}");
-        eprintln!("After fixing the failure for a closed Project, retry from its checkout with `navigator project repository archive {code}`");
+        eprintln!(
+            "After fixing the failure for a closed Project, retry from its checkout with `navigator project repository archive {code}`"
+        );
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -403,6 +410,11 @@ mod tests {
 
     async fn forge(repo: &str, sha: &str, github: bool, mutations: u64) -> MockServer {
         let server = MockServer::start().await;
+        mount_forge(&server, repo, sha, github, mutations).await;
+        server
+    }
+
+    async fn mount_forge(server: &MockServer, repo: &str, sha: &str, github: bool, mutations: u64) {
         let archived = Arc::new(AtomicBool::new(false));
         let state = Arc::clone(&archived);
         let provider = if github { "/repos" } else { "/api/v1/repos" };
@@ -418,7 +430,7 @@ mod tests {
                     "full_name": full_name,
                 }))
             })
-            .mount(&server)
+            .mount(server)
             .await;
         let commit = if github {
             serde_json::json!({"sha":sha})
@@ -431,7 +443,7 @@ mod tests {
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"name":"main","commit":commit})),
             )
-            .mount(&server)
+            .mount(server)
             .await;
         Mock::given(method("PATCH"))
             .and(path(&base))
@@ -441,9 +453,8 @@ mod tests {
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"archived":true}))
             })
             .expect(mutations)
-            .mount(&server)
+            .mount(server)
             .await;
-        server
     }
 
     #[tokio::test]
@@ -503,6 +514,62 @@ mod tests {
         }
     }
 
+    fn remotes(value: serde_json::Value) -> workspace::Remotes {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn document(kind: &str, metadata: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "id": uuid::Uuid::new_v4(), "byte_size": 1, "sha256_hex": "00",
+            "filename": null, "kind": kind, "visibility": "internal", "slug": null,
+            "inserted_at": "2026-01-01T00:00:00Z", "metadata": metadata,
+        })
+    }
+
+    #[tokio::test]
+    async fn forge_binding_refuses_an_unusable_inventory_before_any_credential() {
+        let dir = Path::new(".");
+        for (inventory, reason) in [
+            (
+                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
+                    "github_unavailable": true, "forgejo": null, "forgejo_status": "verified"}),
+                "unavailable to this login",
+            ),
+            (
+                serde_json::json!({"origin": null, "github": null, "forgejo": null,
+                    "forgejo_status": "verified"}),
+                "no recorded repository",
+            ),
+            (
+                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
+                    "forgejo": "https://forge.example.test/firm/matter", "forgejo_status": "missing"}),
+                "unverified (missing)",
+            ),
+            (
+                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
+                    "forgejo": null, "forgejo_status": "verified"}),
+                "mirror URL is missing",
+            ),
+            (
+                serde_json::json!({"origin": "https://github.com/firm/other", "github": null,
+                    "forgejo": "https://forge.example.test/firm/matter", "forgejo_status": "verified"}),
+                "GitHub repository name differs",
+            ),
+            (
+                serde_json::json!({"origin": "https://forge.example.test/firm/matter",
+                    "github": "https://example.test/not-github", "forgejo": null,
+                    "forgejo_status": "verified"}),
+                "invalid recorded GitHub mirror",
+            ),
+        ] {
+            let error = Forges::connect(dir, "matter", remotes(inventory))
+                .await
+                .err()
+                .expect("refused");
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+        }
+    }
+
     #[test]
     fn a_rearchive_keeps_the_newest_closed_repository_slug() {
         let current_id = uuid::Uuid::from_u128(2);
@@ -521,5 +588,288 @@ mod tests {
         let filed = filed_archive_from(chosen).unwrap();
         assert_eq!(filed.commit, OTHER);
         assert_eq!(filed.slug, "closed_repository.zip");
+    }
+
+    #[test]
+    fn only_an_exact_main_commit_is_a_forge_state() {
+        let branch = |name: &str, sha: &str| -> MainBranch {
+            serde_json::from_value(serde_json::json!({"name": name, "commit": {"sha": sha}}))
+                .unwrap()
+        };
+        assert!(branch("main", HEAD).state(false).is_ok());
+        assert!(branch("trunk", HEAD).state(false).is_err());
+        assert!(branch("main", "abc").state(false).is_err());
+        assert!(branch("main", &"z".repeat(40)).state(false).is_err());
+    }
+
+    fn checkout(manifest: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.test"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            git_text(root, args).unwrap();
+        }
+        std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
+        git_text(root, &["add", "navigator.yaml"]).unwrap();
+        git_text(root, &["commit", "-qm", "base"]).unwrap();
+        // The checkout is its own origin, so `origin/main` is the published HEAD.
+        git_text(root, &["remote", "add", "origin", "."]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_archive_files_only_a_clean_checkout_root() {
+        let dir = checkout("project: matter\n");
+        let root = dir.path();
+        assert_eq!(
+            checkout_head(root).unwrap(),
+            git_text(root, &["rev-parse", "HEAD"]).unwrap()
+        );
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/file"), "x").unwrap();
+        let error = checkout_head(&root.join("nested")).unwrap_err();
+        assert!(error.to_string().contains("checkout root"), "{error:#}");
+        let error = checkout_head(root).unwrap_err();
+        assert!(error.to_string().contains("dirty"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn close_and_retry_refuse_a_project_in_the_wrong_state() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{ "id": id, "code": "matter" }]))
+                .await;
+        let project = |status: &str| {
+            serde_json::json!({
+                "code": "matter", "status": status, "firm_id": null, "brand": "neon",
+                "repository_remotes": { "origin": null, "github": null, "forgejo": null,
+                    "forgejo_status": "verified" },
+            })
+        };
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            project("closed"),
+        )
+        .await;
+        let dir = checkout(&format!("host: {}\nproject: matter\n", server.uri()));
+        let root = dir.path();
+        let host = server.uri();
+        let options = || CloseOptions {
+            reason: ClosureReason::EngagementCompleted,
+            effective_at: None,
+            no_archive: false,
+            dry_run: true,
+            deadlines: None,
+        };
+        assert_eq!(
+            close(Some(&host), "matter", root, options()).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            close(Some(&host), "other", root, options()).await,
+            ExitCode::FAILURE
+        );
+        // A closed Project passes the state check and stops at its missing repository.
+        assert_eq!(
+            retry(Some(&host), "matter", root, true).await,
+            ExitCode::FAILURE
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            retry(Some(&host), "matter", empty.path(), true).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(outcome(Ok(()), "matter"), ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn the_filed_archive_commit_is_read_from_the_one_closed_repository_revision() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{ "id": id, "code": "matter" }]))
+                .await;
+        let documents = format!("/app/api/projects/{id}/documents");
+        let client = DocumentClient::connect(Some(&server.uri()), "matter")
+            .await
+            .unwrap();
+        let reply = |body: serde_json::Value| {
+            Mock::given(method("GET"))
+                .and(path(documents.clone()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+        };
+        reply(serde_json::json!([document(
+            "pleading",
+            &serde_json::json!({})
+        )]))
+        .mount(&server)
+        .await;
+        assert_eq!(filed_commit(&client).await.unwrap(), None);
+        reply(serde_json::json!([document(
+            "closed_repository",
+            &serde_json::json!({"commit_sha": HEAD})
+        )]))
+        .mount(&server)
+        .await;
+        assert_eq!(filed_commit(&client).await.unwrap().as_deref(), Some(HEAD));
+        reply(serde_json::json!([document(
+            "closed_repository",
+            &serde_json::json!({})
+        )]))
+        .mount(&server)
+        .await;
+        assert!(filed_commit(&client).await.is_err());
+
+        let status = status(
+            &server.uri(),
+            "matter",
+            remotes(
+                serde_json::json!({"origin": null, "github": null, "forgejo": null,
+                "forgejo_status": "verified"}),
+            ),
+        )
+        .await;
+        assert!(status["error"]
+            .as_str()
+            .unwrap()
+            .contains("no recorded repository"));
+    }
+
+    /// A short-lived Git credential for one Forgejo root, through the
+    /// environment's Git configuration, removed when dropped.
+    struct ForgeCredential;
+
+    impl ForgeCredential {
+        fn for_root(root: &str) -> Self {
+            std::env::set_var("GIT_CONFIG_COUNT", "1");
+            std::env::set_var("GIT_CONFIG_KEY_0", format!("credential.{root}.helper"));
+            std::env::set_var(
+                "GIT_CONFIG_VALUE_0",
+                "!f() { echo username=navigator; echo password=forge-token; \
+                 echo password_expiry_utc=$(( $(date +%s) + 600 )); }; f",
+            );
+            Self
+        }
+    }
+
+    impl Drop for ForgeCredential {
+        fn drop(&mut self) {
+            for name in ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"] {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    /// A clean checkout bound to a signed-in site whose Project `matter` has
+    /// `status` and a Forgejo primary that reports the checkout's head.
+    async fn bound(
+        status: &str,
+        filed: impl FnOnce(&str) -> serde_json::Value,
+        mutations: u64,
+    ) -> (
+        tempfile::TempDir,
+        MockServer,
+        MockServer,
+        crate::projects::test_login::Login,
+        ForgeCredential,
+    ) {
+        let forgejo = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        let (site, login) =
+            crate::projects::test_login::site(serde_json::json!([{ "id": id, "code": "matter" }]))
+                .await;
+        let dir = checkout(&format!("host: {}\nproject: matter\n", site.uri()));
+        let head = git_text(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        mount_forge(&forgejo, "firm/matter", &head, false, mutations).await;
+        let answer = crate::projects::test_login::answer;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            serde_json::json!({
+                "code": "matter", "status": status, "firm_id": null, "brand": "neon",
+                "repository_remotes": { "origin": format!("{}/firm/matter.git", forgejo.uri()),
+                    "github": null, "forgejo": null, "forgejo_status": "verified" },
+            }),
+        )
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/documents"),
+            200,
+            filed(&head),
+        )
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/deadlines"),
+            200,
+            serde_json::json!([]),
+        )
+        .await;
+        let credential = ForgeCredential::for_root(&forgejo.uri());
+        (dir, site, forgejo, login, credential)
+    }
+
+    fn filed_at(head: &str) -> serde_json::Value {
+        serde_json::json!([document(
+            "closed_repository",
+            &serde_json::json!({"commit_sha": head})
+        )])
+    }
+
+    #[tokio::test]
+    async fn a_closed_project_retry_archives_its_forgejo_primary_at_the_filed_commit() {
+        let (dir, site, forgejo, _login, _credential) = bound("closed", filed_at, 1).await;
+        let root = dir.path();
+        let host = site.uri();
+        assert_eq!(
+            retry(Some(&host), "matter", root, true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            retry(Some(&host), "matter", root, false).await,
+            ExitCode::SUCCESS
+        );
+        forgejo.verify().await;
+    }
+
+    #[tokio::test]
+    async fn an_open_project_dry_run_reads_both_states_and_refuses_a_second_filing() {
+        let (dir, site, forgejo, _login, _credential) = bound("open", filed_at, 0).await;
+        let root = dir.path();
+        let host = site.uri();
+        let options = |dry_run| CloseOptions {
+            reason: ClosureReason::EngagementCompleted,
+            effective_at: None,
+            no_archive: false,
+            dry_run,
+            deadlines: None,
+        };
+        assert_eq!(
+            close(Some(&host), "matter", root, options(true)).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            close(Some(&host), "matter", root, options(false)).await,
+            ExitCode::FAILURE
+        );
+        let remotes = remotes(serde_json::json!({
+            "origin": format!("{}/firm/matter.git", forgejo.uri()), "github": null,
+            "forgejo": null, "forgejo_status": "verified"}));
+        let report = status(&host, "matter", remotes).await;
+        assert_eq!(report["matches_filed_commit"], true, "{report}");
+        assert_eq!(report["forges"]["forgejo"]["archived"], false);
+        forgejo.verify().await;
     }
 }
