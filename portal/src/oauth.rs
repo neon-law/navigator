@@ -1251,15 +1251,32 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
 /// The Project code a `return_to` names when it points into a Project
 /// portal (`/app/projects/<code>/portal` or beneath), else `None`.
 ///
-/// Only the portal subtree qualifies. A firm-side deep link into the matter
-/// workbench (`/app/projects/<code>`), the team home, or an admin page keeps
-/// the immediate provider redirect: the interstitial exists for a client who
-/// arrived cold from a portal link, and every other sign-in is one click
-/// shorter without it.
+/// Only the portal subtree qualifies on every host: the interstitial exists
+/// for a client who arrived cold from a portal link, and every other sign-in
+/// is one click shorter without it. Firm-side deep links earn the welcome
+/// too — but only on a brand host, where the sign-in is the firm's own door.
 fn portal_project_code(return_to: &str) -> Option<&str> {
     let mut segments = return_to.strip_prefix("/app/projects/")?.split('/');
     let code = segments.next().filter(|code| !code.is_empty())?;
     (segments.next() == Some(cloud::workspace::PORTAL_MOUNT_SEGMENT)).then_some(code)
+}
+
+/// The Project code a `return_to` names when it points anywhere into a
+/// Project (`/app/projects/<code>` or beneath), else `None`.
+fn project_code(return_to: &str) -> Option<&str> {
+    let code = return_to
+        .strip_prefix("/app/projects/")?
+        .split('/')
+        .next()?;
+    (!code.is_empty()).then_some(code)
+}
+
+/// Whether a return destination is an authenticated surface of the app
+/// itself (`/app` or beneath). On a brand host these firm-side deep links
+/// widen the branded welcome: a lawyer arriving from a workbench link meets
+/// the same firm-branded sign-in a portal link shows.
+fn is_firm_side_return(return_to: &str) -> bool {
+    return_to == "/app" || return_to.starts_with("/app/")
 }
 
 async fn login(
@@ -1278,24 +1295,36 @@ async fn login(
     // Hold the resolved notice so the borrowed `LoginNotice` it lends the
     // view outlives the render call.
     let notice = login_notice(q.notice.as_deref());
+    // A brand host keeps its own sign-in door; the callback origin does not.
+    let brand_host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| s.canonical_host.is_handoff_host(host));
 
-    // A portal link's sign-in is a page of ours before it is anyone else's:
-    // it names the firm and the matter, says access is by invitation, and
-    // offers a person to contact beside the provider button. The Project's
-    // name is read from its code in the link; a code with no live row, or a
-    // store that cannot answer, renders the firm-only copy rather than a
-    // bare redirect.
-    if let Some(code) = portal_project_code(return_to) {
-        let project_name = match store::projects::find_by_code(&s.application_store, code).await {
-            Ok(project) => project.map(|project| project.name),
-            Err(error) => {
-                tracing::warn!(
-                    target: "auth",
-                    %error,
-                    "portal sign-in could not resolve the project; rendering firm-only copy",
-                );
-                None
-            }
+    // A sign-in with intent is a page of ours before it is anyone else's:
+    // it names the firm, says access is by invitation, and offers a person
+    // to contact beside the provider button. A portal link triggers it on
+    // every host; on a brand host every firm-side deep link does too, so a
+    // lawyer arriving from a workbench link meets the same branded door. The
+    // Project's name is read from its code in the link; a link with no code,
+    // a code with no live row, or a store that cannot answer renders the
+    // firm-only copy rather than a bare redirect.
+    let portal_code = portal_project_code(return_to);
+    let firm_side_widened = portal_code.is_none() && brand_host && is_firm_side_return(return_to);
+    if portal_code.is_some() || firm_side_widened {
+        let project_name = match portal_code.or_else(|| project_code(return_to)) {
+            Some(code) => match store::projects::find_by_code(&s.application_store, code).await {
+                Ok(project) => project.map(|project| project.name),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "auth",
+                        %error,
+                        "portal sign-in could not resolve the project; rendering firm-only copy",
+                    );
+                    None
+                }
+            },
+            None => None,
         };
         return login_chooser_response(
             &s,
@@ -1327,10 +1356,6 @@ async fn login(
     // A brand host never starts a provider itself: the provider returns only
     // to the callback origin, which would arrive without this host's
     // pre-auth cookie. Its provider path detours there and is handed back.
-    let brand_host = headers
-        .get(axum::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| s.canonical_host.is_handoff_host(host));
     if brand_host {
         return provider_buttons(&s, return_to)
             .into_iter()
@@ -3639,18 +3664,24 @@ pub(crate) fn expired_cookie(name: &'static str) -> Cookie<'static> {
 }
 
 #[cfg(test)]
+#[path = "oauth_login_tests.rs"]
+mod login_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         authorize_url, bootstrap_owner_email, bootstrap_owner_email_from_env, constant_time_eq,
         decode_unverified_payload, default_return_to, fetch_discovery, login_notice,
         oauth_error_fields, pkce_challenge, pkce_verifier, portal_project_code, post_login_landing,
-        reconcile_bootstrap_owner, resolve_existing_after_race, resolve_person_from_claims,
-        session_cookie, urlencode, AppleClientSecret, AppleClientSecretClaims, IdTokenClaims,
-        IdTokenError, IdTokenVerifier, IdentityPasswordConfig, IssuerPolicy, JwksDocument,
-        NoticeText, OAuthConfig, PreAuth, ProviderId, ResolveError, APPLE_CLIENT_SECRET_TTL_SECS,
+        project_code, reconcile_bootstrap_owner, resolve_existing_after_race,
+        resolve_person_from_claims, session_cookie, urlencode, AppleClientSecret,
+        AppleClientSecretClaims, IdTokenClaims, IdTokenError, IdTokenVerifier,
+        IdentityPasswordConfig, IssuerPolicy, JwksDocument, NoticeText, OAuthConfig, PreAuth,
+        ProviderId, ResolveError, APPLE_CLIENT_SECRET_TTL_SECS,
     };
     use super::{
-        pre_auth_cookie, scope_foreign_tenant_identity, token_endpoint_is_confidential, SameSite,
+        is_firm_side_return, pre_auth_cookie, scope_foreign_tenant_identity,
+        token_endpoint_is_confidential, SameSite,
     };
     use crate::auth::JwksKey;
     use crate::session::{now_unix_secs, random_token_32, DEFAULT_SESSION_TTL_SECS};
@@ -3807,6 +3838,41 @@ mod tests {
             "/app/admin/entities",
         ] {
             assert_eq!(portal_project_code(other), None, "{other}");
+        }
+    }
+
+    /// The widened welcome reads a Project code from any Project
+    /// destination — the portal segment that [`portal_project_code`]
+    /// demands is not required.
+    #[test]
+    fn project_code_reads_any_project_destination() {
+        assert_eq!(
+            project_code("/app/projects/sample-estate"),
+            Some("sample-estate")
+        );
+        assert_eq!(
+            project_code("/app/projects/sample-estate/people/new"),
+            Some("sample-estate")
+        );
+        assert_eq!(
+            project_code("/app/projects/sample-estate/portal/engagement/"),
+            Some("sample-estate")
+        );
+        for other in ["", "/app/projects", "/app/projects/", "/app/team", "/app"] {
+            assert_eq!(project_code(other), None, "{other}");
+        }
+    }
+
+    /// A firm-side deep link is any path into the signed-in app. Anything
+    /// else — the bare entry, a public page, or a foreign authority — is
+    /// not, and keeps the fast path.
+    #[test]
+    fn firm_side_returns_are_app_paths() {
+        for path in ["/app", "/app/", "/app/team", "/app/projects/sample-estate"] {
+            assert!(is_firm_side_return(path), "{path}");
+        }
+        for other in ["", "/contact", "/app/projects//portal/", "/appx", "//app"] {
+            assert!(!is_firm_side_return(other), "{other}");
         }
     }
 
