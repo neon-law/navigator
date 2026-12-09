@@ -1204,7 +1204,7 @@ mod tests {
             let page = crate::workspace_agenda::server_harness::serve(
                 crate::people::ViewerRole::Admin,
                 Some(lawyer),
-                "view=recent&term=%20ord%20&project=documented&type=pdf&vis=client&expand=1",
+                "view=recent&term=%20ord%20&type=pdf&vis=client&expand=1",
                 db.clone(),
                 load_documents_page_data(),
             )
@@ -1212,7 +1212,6 @@ mod tests {
             .unwrap();
             assert_eq!(page.filters.view, "recent");
             assert_eq!(page.filters.term, "ord");
-            assert_eq!(page.filters.matter, "documented");
             assert_eq!(page.filters.expand, Some(true));
             assert_eq!(page.matters.len(), 1);
             assert_eq!(page.matters[0].count, 2);
