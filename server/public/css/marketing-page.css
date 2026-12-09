@@ -879,6 +879,19 @@
   stroke-dasharray: none;
 }
 
+/* What a stage's fee covers and leaves out, revealed while the node is
+   hovered or focused. The reveal toggles opacity and visibility only — no
+   transitions, so the reduced-motion block below stays untouched. */
+.stage-graph__detail {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible)) .stage-graph__detail {
+  opacity: 1;
+  visibility: visible;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stage-graph__node,
   .stage-graph__edge {
