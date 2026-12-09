@@ -1636,6 +1636,9 @@ pub enum ProjectsCmd {
         /// Close and file the repository snapshot while leaving the forges writable.
         #[arg(long)]
         no_archive: bool,
+        /// Close a Project with no checkout (or a retired Brand host) and file no repository snapshot.
+        #[arg(long, conflicts_with_all = ["no_archive"])]
+        no_repository: bool,
         /// Resolve every open Deadline the same way. Required when the close is not interactive.
         #[arg(long, value_enum)]
         deadlines: Option<DeadlineCloseArg>,
@@ -3354,7 +3357,7 @@ pub enum DeadlineCloseArg {
 }
 
 impl DeadlineCloseArg {
-    const fn into_choice(self) -> crate::projects::deadline::DeadlineChoice {
+    pub(crate) const fn into_choice(self) -> crate::projects::deadline::DeadlineChoice {
         match self {
             Self::Complete => crate::projects::deadline::DeadlineChoice::Complete,
             Self::Cancel => crate::projects::deadline::DeadlineChoice::Cancel,
@@ -3376,7 +3379,7 @@ pub enum ClosureReasonArg {
 }
 
 impl ClosureReasonArg {
-    const fn into_reason(self) -> model::projects::ClosureReason {
+    pub(crate) const fn into_reason(self) -> model::projects::ClosureReason {
         match self {
             Self::PitchDeclined => model::projects::ClosureReason::PitchDeclined,
             Self::PitchLapsed => model::projects::ClosureReason::PitchLapsed,
@@ -4545,6 +4548,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             dry_run,
             no_archive,
+            no_repository,
             deadlines,
             host,
         } => {
@@ -4558,6 +4562,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     no_archive,
                     dry_run,
                     deadlines: deadlines.map(DeadlineCloseArg::into_choice),
+                    no_repository,
                 },
             )
             .await

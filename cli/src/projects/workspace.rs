@@ -66,13 +66,11 @@ pub(super) async fn checkout_remotes(dir: &Path) -> Result<(String, Remotes)> {
 pub(super) async fn checkout_project(dir: &Path, host: Option<&str>) -> Result<Project> {
     let manifest = manifest::read(dir).context("this command needs a Project manifest")?;
     let manifest_host = manifest.host.as_deref().context("manifest needs a host")?;
-    if let Some(host) = host {
-        ensure!(
-            crate::credentials::base_url(host) == crate::credentials::base_url(manifest_host),
-            "selected host differs from the Project manifest"
-        );
-    }
-    let host = manifest_host;
+    // The session host is where the live Project is read, so it, not the
+    // manifest host alone, decides which Brand the Project must wear.
+    let host = host.unwrap_or(manifest_host);
+    let mut session_manifest = manifest.clone();
+    session_manifest.host = Some(host.to_string());
     let code = manifest
         .project
         .as_deref()
@@ -80,7 +78,7 @@ pub(super) async fn checkout_project(dir: &Path, host: Option<&str>) -> Result<P
     let (base, token) = crate::remote::resolve(Some(host))?;
     let id = surfaces::resolve_project_id(&base, &token, code).await?;
     let project = get(&base, &token, id).await?;
-    manifest
+    session_manifest
         .check_live_ownership(project.firm_id, Some(&project.brand))
         .map_err(anyhow::Error::msg)?;
     ensure!(

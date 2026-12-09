@@ -59,6 +59,12 @@ pub enum Action<'a> {
     Delete {
         slug: &'a str,
     },
+    /// Empty a Firm of every Project, then delete it.
+    Retire {
+        slug: &'a str,
+        mode: RetireMode<'a>,
+        dry_run: bool,
+    },
     AddMember {
         slug: &'a str,
         email: &'a str,
@@ -76,6 +82,20 @@ pub enum Action<'a> {
     },
     DeleteBrand {
         key: &'a str,
+    },
+}
+
+/// What `firm retire` does with each Project the Firm owns.
+pub enum RetireMode<'a> {
+    /// Reassign every Project to another Firm, wearing one of its Brands.
+    MoveTo {
+        firm: &'a str,
+        brand: Option<&'a str>,
+    },
+    /// Close every open Project.
+    Close {
+        reason: model::projects::ClosureReason,
+        deadlines: Option<crate::commands::DeadlineCloseArg>,
     },
 }
 
@@ -203,6 +223,108 @@ impl Site {
         Ok("Firm Mail Provider saved.".into())
     }
 
+    /// Move or close every Project the Firm owns, then delete the Firm and
+    /// read the directory back. `dry_run` prints the plan and writes nothing.
+    async fn retire(&self, slug: &str, mode: &RetireMode<'_>, dry_run: bool) -> Result<String> {
+        use reqwest::Method;
+        let firm = self.firm(slug).await?;
+        if !firm.brands.is_empty() {
+            bail!(
+                "{slug} still wears Brand(s) {}; `navigator site brand move` or `detach` each first",
+                firm.brands.join(", ")
+            );
+        }
+        let owned = |projects: Vec<crate::projects::surfaces::VisibleProject>| {
+            let mut owned: Vec<_> = projects
+                .into_iter()
+                .filter(|project| project.firm_id == Some(firm.id))
+                .collect();
+            owned.sort_by(|a, b| a.code.cmp(&b.code));
+            owned
+        };
+        let projects =
+            owned(crate::projects::surfaces::list_visible_projects(&self.base, &self.token).await?);
+        let target = match mode {
+            RetireMode::MoveTo { firm: to, brand } => {
+                let target = self.firm(to).await?;
+                if target.id == firm.id {
+                    bail!("a Firm cannot be retired into itself");
+                }
+                let brand = match (*brand, target.brands.as_slice()) {
+                    (Some(key), brands) if brands.iter().any(|b| b == key) => key.to_string(),
+                    (Some(key), _) => bail!("{} does not wear Brand {key}", target.slug),
+                    (None, [only]) => only.clone(),
+                    (None, _) => bail!("{} wears no single Brand; pass --brand", target.slug),
+                };
+                Some((target, brand))
+            }
+            RetireMode::Close { .. } => None,
+        };
+        let mut report = Vec::new();
+        for project in &projects {
+            let status = project.status.as_deref().unwrap_or("unknown");
+            let closed = status == "closed";
+            let verb = match (&target, closed) {
+                (Some((target, brand)), _) => format!("move to {} ({brand})", target.slug),
+                (None, true) => "already closed".to_string(),
+                (None, false) => "close".to_string(),
+            };
+            report.push(format!(
+                "{}{}\t{status}\t{verb}",
+                if dry_run { "would: " } else { "" },
+                project.code
+            ));
+            if dry_run {
+                continue;
+            }
+            match (&target, mode) {
+                (Some((target, brand)), _) => {
+                    let body = serde_json::json!({ "firm_id": target.id, "brand": brand });
+                    let path = format!("/app/api/projects/{}", project.id);
+                    self.send(Method::PATCH, &path, &body, "move Project")
+                        .await?;
+                }
+                (None, RetireMode::Close { reason, deadlines }) if !closed => {
+                    crate::projects::archive::plan_deadlines(
+                        Some(&self.base),
+                        &project.code,
+                        deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
+                        false,
+                    )
+                    .await?;
+                    let body = serde_json::json!({ "transition": "close", "reason": reason });
+                    let path = format!("/app/api/projects/{}/lifecycle", project.id);
+                    self.send(Method::POST, &path, &body, "close Project")
+                        .await?;
+                }
+                _ => {}
+            }
+        }
+        if dry_run {
+            report.push(format!("would: delete Firm {slug}; nothing was written"));
+            return Ok(report.join("\n"));
+        }
+        if let RetireMode::MoveTo { .. } = mode {
+            let left = owned(
+                crate::projects::surfaces::list_visible_projects(&self.base, &self.token).await?,
+            );
+            if !left.is_empty() {
+                bail!("{slug} still owns {} Project(s) after the move", left.len());
+            }
+        }
+        let path = format!("/app/api/firms/{}", firm.id);
+        self.send(Method::DELETE, &path, &serde_json::json!({}), "delete Firm")
+            .await
+            .context(
+                "the Firm still owns the Projects it closed; retire with --to to reassign them instead",
+            )?;
+        if self.firms().await?.iter().any(|f| f.id == firm.id) {
+            bail!("{slug} still appears in the Firm directory after delete");
+        }
+        report.push(format!("{slug}: retired and deleted {:?}", firm.name));
+        Ok(report.join("\n"))
+    }
+
     async fn send(
         &self,
         method: reqwest::Method,
@@ -244,6 +366,7 @@ fn listing(firms: &[Firm]) -> String {
         .join("\n")
 }
 
+#[allow(clippy::too_many_lines)] // One arm per administrative verb.
 async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     use reqwest::Method;
     let site = Site {
@@ -311,6 +434,11 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 .await?;
             Ok(format!("{}: deleted {:?}", firm.slug, firm.name))
         }
+        Action::Retire {
+            slug,
+            mode,
+            dry_run,
+        } => site.retire(slug, &mode, dry_run).await,
         Action::AddMember { slug, email } => site.add_member(slug, email).await,
         Action::RemoveMember { slug, email } => site.remove_member(slug, email).await,
         Action::MoveBrand { key, to } => {
@@ -647,6 +775,110 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("no Firm with the slug"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn retire_lists_every_project_then_moves_them_and_deletes_the_firm() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use wiremock::{Request, ResponseTemplate};
+        let moved = Arc::new(AtomicBool::new(false));
+        let deleted = Arc::new(AtomicBool::new(false));
+        let server = MockServer::start().await;
+        let (open_id, closed_id) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let flag = Arc::clone(&moved);
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(move |_: &Request| {
+                let owner = if flag.load(Ordering::SeqCst) {
+                    TARGET
+                } else {
+                    SOURCE
+                };
+                ResponseTemplate::new(200).set_body_json(json!([
+                    {"id": open_id, "code": "a-open", "firm_id": owner, "status": "open"},
+                    {"id": closed_id, "code": "b-closed", "firm_id": owner, "status": "closed"}
+                ]))
+            })
+            .mount(&server)
+            .await;
+        let gone = Arc::clone(&deleted);
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(move |_: &Request| {
+                let mut firms = vec![json!({"id": TARGET, "name": "Example Survivor",
+                    "slug": "example-survivor", "brands": ["example-brand"]})];
+                if !gone.load(Ordering::SeqCst) {
+                    firms.push(json!({"id": SOURCE, "name": "Example Duplicate",
+                        "slug": "example-duplicate", "brands": []}));
+                }
+                ResponseTemplate::new(200).set_body_json(firms)
+            })
+            .mount(&server)
+            .await;
+        for id in [open_id, closed_id] {
+            let flag = Arc::clone(&moved);
+            Mock::given(method("PATCH"))
+                .and(path(format!("/app/api/projects/{id}")))
+                .and(body_json(
+                    json!({"firm_id": TARGET, "brand": "example-brand"}),
+                ))
+                .respond_with(move |_: &Request| {
+                    flag.store(true, Ordering::SeqCst);
+                    ResponseTemplate::new(200)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let gone = Arc::clone(&deleted);
+        Mock::given(method("DELETE"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .respond_with(move |_: &Request| {
+                gone.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(204)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let retire = |dry_run| Action::Retire {
+            slug: "example-duplicate",
+            mode: super::RetireMode::MoveTo {
+                firm: "example-survivor",
+                brand: None,
+            },
+            dry_run,
+        };
+        let plan = run_at(&server.uri(), "t", retire(true)).await.unwrap();
+        assert!(plan.contains("a-open\topen\tmove"), "{plan}");
+        assert!(plan.contains("b-closed\tclosed\tmove"), "{plan}");
+        assert!(!moved.load(Ordering::SeqCst) && !deleted.load(Ordering::SeqCst));
+        let report = run_at(&server.uri(), "t", retire(false)).await.unwrap();
+        assert!(report.contains("retired and deleted"), "{report}");
+        assert!(deleted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn retire_refuses_a_firm_that_still_wears_a_brand_before_writing() {
+        let server = directory().await;
+        let error = run_at(
+            &server.uri(),
+            "t",
+            Action::Retire {
+                slug: "example-duplicate",
+                mode: super::RetireMode::MoveTo {
+                    firm: "example-survivor",
+                    brand: None,
+                },
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("still wears Brand"), "{error}");
     }
 
     #[derive(clap::Parser)]
@@ -1054,6 +1286,35 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Empty a Firm and delete it: list every Project it owns, then move each
+    /// to another Firm (`--to`) or close each open one (`--close`), with no
+    /// checkout needed. The Firm must wear no Brand. `--dry-run` prints the
+    /// plan and writes nothing.
+    #[command(group(clap::ArgGroup::new("retire_mode").required(true).args(["to", "close"])))]
+    Retire {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// The slug of the Firm that takes every Project.
+        #[arg(long)]
+        to: Option<String>,
+        /// The target Firm's Brand for the moved Projects; optional when it wears one.
+        #[arg(long, requires = "to")]
+        brand: Option<String>,
+        /// Close every open Project instead of moving it.
+        #[arg(long, requires = "reason")]
+        close: bool,
+        /// Why the matters closed.
+        #[arg(long, value_enum, requires = "close")]
+        reason: Option<crate::commands::ClosureReasonArg>,
+        /// Resolve every open Deadline the same way when closing.
+        #[arg(long, value_enum, requires = "close")]
+        deadlines: Option<crate::commands::DeadlineCloseArg>,
+        /// Print the plan and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1117,6 +1378,7 @@ async fn set_hearing_policy(
     run(host, Action::HearingPolicy { slug, policy }).await
 }
 
+#[allow(clippy::too_many_lines)] // One arm per Firm verb.
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
         SiteFirmCmd::MailProvider {
@@ -1210,6 +1472,37 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
         }
         SiteFirmCmd::Delete { slug, host } => {
             run(host.host.as_deref(), Action::Delete { slug: &slug }).await
+        }
+        SiteFirmCmd::Retire {
+            slug,
+            to,
+            brand,
+            close: _,
+            reason,
+            deadlines,
+            dry_run,
+            host,
+        } => {
+            let mode = match (to.as_deref(), reason) {
+                (Some(firm), _) => RetireMode::MoveTo {
+                    firm,
+                    brand: brand.as_deref(),
+                },
+                (None, Some(reason)) => RetireMode::Close {
+                    reason: reason.into_reason(),
+                    deadlines,
+                },
+                (None, None) => unreachable!("clap requires --to or --close with --reason"),
+            };
+            run(
+                host.host.as_deref(),
+                Action::Retire {
+                    slug: &slug,
+                    mode,
+                    dry_run,
+                },
+            )
+            .await
         }
     }
 }

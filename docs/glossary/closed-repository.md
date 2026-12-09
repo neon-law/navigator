@@ -19,6 +19,11 @@ project repository archive <code> --dir <checkout>` to resume filing and archivi
 `--dry-run` also works on this command. `navigator project status <code>` reports the archived flag and commit on each
 configured forge when the site and forge sessions can verify them.
 
+`project close <code> --no-repository` closes a Project that has no checkout, or whose Brand host is retired, reading
+the live Project through the signed-in session. It files no snapshot and no Closed Repository; a note on the Project
+records that none was filed. `navigator site firm retire <slug> --to <firm>` or `--close --reason <reason>` empties a
+Firm of every Project without checkouts, then deletes it; `--dry-run` prints the plan.
+
 Deleting the repository from its forge is a separate, deliberate step an operator (or `delete_closed_repository`) takes
 only after this document exists and its recorded commit SHA is checked against the live repository's current HEAD. A
 Closed Repository is a working-tree snapshot, not the recovery record: deletion also waits until a committed [Project

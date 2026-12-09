@@ -268,6 +268,80 @@ pub(crate) struct CloseOptions {
     pub no_archive: bool,
     pub dry_run: bool,
     pub deadlines: Option<super::deadline::DeadlineChoice>,
+    /// Close the live Project with no checkout and file no repository snapshot.
+    pub no_repository: bool,
+}
+
+/// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
+pub(crate) async fn plan_deadlines(
+    host: Option<&str>,
+    code: &str,
+    choice: Option<super::deadline::DeadlineChoice>,
+    dry_run: bool,
+) -> Result<()> {
+    let open = super::deadline::fetch_open_deadlines(host, code).await?;
+    let plan = match choice {
+        Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
+        None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
+            super::deadline::prompt_deadline_plan(&open)?
+        }
+        None => super::deadline::scripted_deadline_plan(&open, None)?,
+    };
+    if !dry_run {
+        super::deadline::apply_deadline_plan(host, code, &plan).await?;
+    }
+    for (id, choice) in &plan {
+        println!("Deadline {id}: {}", choice.as_str());
+    }
+    Ok(())
+}
+
+/// Close a Project that has no checkout, or whose checkout can never match the
+/// live Brand (a retired host). The live Project, read through the signed-in
+/// session, is the authority. No snapshot is filed; an internal note on the
+/// Project says so.
+async fn close_without_repository(
+    host: Option<&str>,
+    code: &str,
+    options: CloseOptions,
+) -> Result<()> {
+    let (base, token) = remote::resolve(host)?;
+    let project = super::surfaces::resolve_visible_project(&base, &token, code).await?;
+    let status = project.status.as_deref().unwrap_or("open");
+    ensure!(
+        matches!(status, "pitch" | "open"),
+        "Project is not open or in pitch (status {status})"
+    );
+    plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
+    if options.dry_run {
+        println!(
+            "dry run: would close {code} ({}) and file no repository snapshot",
+            options.reason.as_str()
+        );
+        return Ok(());
+    }
+    let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
+    ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
+    let client = DocumentClient::connect(host, code).await?;
+    client
+        .upload_bytes(
+            &format!("{code}-closed-without-repository.txt"),
+            format!(
+                "{code} was closed ({}) with no repository snapshot: no checkout was available.\n",
+                options.reason.as_str()
+            )
+            .as_bytes(),
+            rules::kind::Kind::Unclassified.as_str(),
+            None,
+            Some("Closed without a repository snapshot"),
+            Some("text/plain"),
+            Some("closed_without_repository.txt"),
+            Some(serde_json::json!({ "repository_snapshot": "not_filed" })),
+        )
+        .await
+        .context("the Project closed, but the no-snapshot record could not be filed")?;
+    println!("closed {code}; no repository snapshot was filed");
+    Ok(())
 }
 
 pub(crate) async fn close(
@@ -276,6 +350,10 @@ pub(crate) async fn close(
     root: &Path,
     options: CloseOptions,
 ) -> ExitCode {
+    if options.no_repository {
+        let result = close_without_repository(host, code, options).await;
+        return outcome(result, code);
+    }
     let result = async {
         checkout_head(root)?;
         let commit = published_main(root)?;
@@ -290,20 +368,7 @@ pub(crate) async fn close(
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
-            let open = super::deadline::fetch_open_deadlines(host, code).await?;
-            let plan = match options.deadlines {
-                Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
-                None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
-                    super::deadline::prompt_deadline_plan(&open)?
-                }
-                None => super::deadline::scripted_deadline_plan(&open, None)?,
-            };
-            if !options.dry_run {
-                super::deadline::apply_deadline_plan(host, code, &plan).await?;
-            }
-            for (id, choice) in &plan {
-                println!("Deadline {id}: {}", choice.as_str());
-            }
+            plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
         }
         if options.dry_run {
             println!("{}", serde_json::to_string(&states)?);
@@ -637,6 +702,39 @@ mod tests {
         assert!(error.to_string().contains("dirty"), "{error:#}");
     }
 
+    /// ENG-1488: no checkout and no forge are consulted; the live Project is
+    /// closed and a no-snapshot note is filed.
+    #[tokio::test]
+    async fn no_repository_closes_the_live_project_without_a_checkout() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = crate::projects::test_login::site(
+            serde_json::json!([{ "id": id, "code": "matter", "status": "open" }]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/deadlines"),
+            200,
+            serde_json::json!([]),
+        )
+        .await;
+        let not_a_checkout = tempfile::tempdir().unwrap();
+        let host = server.uri();
+        let options = || CloseOptions {
+            reason: ClosureReason::FirmWithdrew,
+            effective_at: None,
+            no_archive: false,
+            dry_run: true,
+            deadlines: Some(super::super::deadline::DeadlineChoice::Cancel),
+            no_repository: true,
+        };
+        assert_eq!(
+            close(Some(&host), "matter", not_a_checkout.path(), options()).await,
+            ExitCode::SUCCESS
+        );
+    }
+
     #[tokio::test]
     async fn close_and_retry_refuse_a_project_in_the_wrong_state() {
         let id = uuid::Uuid::new_v4();
@@ -667,6 +765,7 @@ mod tests {
             no_archive: false,
             dry_run: true,
             deadlines: None,
+            no_repository: false,
         };
         assert_eq!(
             close(Some(&host), "matter", root, options()).await,
@@ -855,6 +954,7 @@ mod tests {
             no_archive: false,
             dry_run,
             deadlines: None,
+            no_repository: false,
         };
         assert_eq!(
             close(Some(&host), "matter", root, options(true)).await,
