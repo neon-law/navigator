@@ -461,16 +461,16 @@ async fn deliver<'a>(
                 Err(err) => json!({"status":"held","error":format!("{err:#}")}),
             }
         };
-        match row["status"].as_str() {
-            Some("already_current" | "review") if row.get("error").is_none() => {
+        match classify(&row) {
+            RowOutcome::Verified => {
                 verified += 1;
                 collect_mirror_warnings(code, &row, &mut warnings);
             }
-            Some("draft") => {
+            RowOutcome::Draft => {
                 drafts.insert(code, row);
             }
-            _ => {
-                paused |= row.get("error").is_some();
+            RowOutcome::Attention { pauses } => {
+                paused |= pauses;
                 attention.insert(code.clone(), row);
             }
         }
@@ -558,6 +558,31 @@ fn not_checked_sessions(hosts: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<
             )
         })
         .collect()
+}
+
+/// What `deliver` does with one Project's release row.
+#[derive(Debug, PartialEq, Eq)]
+enum RowOutcome {
+    /// Counted toward the verified total; mirror warnings are collected.
+    Verified,
+    /// A draft review URL, kept out of the attention map.
+    Draft,
+    /// Reported under `attention`; `pauses` holds later repositories.
+    Attention { pauses: bool },
+}
+
+/// ENG-1416: an empty repository reports `needs scaffold resume`, a distinct
+/// attention status that names its fix and never pauses the fleet; a generic
+/// held repository (any row carrying an error) still pauses delivery.
+fn classify(row: &Value) -> RowOutcome {
+    match row["status"].as_str() {
+        Some("already_current" | "review") if row.get("error").is_none() => RowOutcome::Verified,
+        Some("draft") => RowOutcome::Draft,
+        Some("needs scaffold resume") => RowOutcome::Attention { pauses: false },
+        _ => RowOutcome::Attention {
+            pauses: row.get("error").is_some(),
+        },
+    }
 }
 
 /// A delivered release can still leave a mirror behind; the warning is the
@@ -1248,6 +1273,45 @@ mod tests {
             &mut warnings,
         );
         assert_eq!(warnings.keys().collect::<Vec<_>>(), ["c"]);
+    }
+
+    /// ENG-1416 (A1): across the fleet, the empty repository lands in
+    /// attention with its exact resume command and never pauses delivery;
+    /// later Projects proceed, and only a generic held repository pauses.
+    #[test]
+    fn the_fleet_names_needs_scaffold_resume_and_other_projects_proceed() {
+        let empty = json!({
+            "status":"needs scaffold resume",
+            "reason":"no tracked files on any branch",
+            "resume":"navigator project scaffold --resume sample",
+        });
+        let healthy =
+            json!({"status":"review","url":"https://forge.example.test/pull/1","head":"abc"});
+        let broken = json!({"status":"held","error":"forge unavailable"});
+        let rows = [("sample", empty), ("healthy", healthy), ("broken", broken)];
+        let mut attention = BTreeMap::new();
+        let mut paused = false;
+        for (code, row) in rows {
+            match classify(&row) {
+                RowOutcome::Verified => {}
+                RowOutcome::Draft => unreachable!("no drafts in this fleet"),
+                RowOutcome::Attention { pauses } => {
+                    paused |= pauses;
+                    attention.insert(code, row);
+                }
+            }
+            if code == "broken" {
+                assert!(paused, "a generic held repository pauses the fleet");
+            } else {
+                assert!(!paused, "an empty repository never pauses later Projects");
+            }
+        }
+        assert_eq!(
+            attention["sample"]["resume"],
+            "navigator project scaffold --resume sample"
+        );
+        assert_eq!(attention["sample"]["status"], "needs scaffold resume");
+        assert_eq!(attention["broken"]["status"], "held");
     }
 
     /// A signing Project checkout of `canary` at its base commit.
