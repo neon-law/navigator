@@ -1908,6 +1908,13 @@ html:has(.site-header--sticky) {
   gap: 0.5rem;
 }
 
+/* On a phone the button reads as just the GitHub mark and the star count. */
+@media (max-width: 40rem) {
+  .star-repo__label {
+    display: none;
+  }
+}
+
 /* The per-attorney bar licenses: one line per attorney, each jurisdiction
    linked to that bar's own public record. */
 .site-footer__licenses {
