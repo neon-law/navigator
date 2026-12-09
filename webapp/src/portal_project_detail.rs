@@ -379,14 +379,6 @@ pub struct ProjectDetailView {
     /// matter view alone wears this mark rather than the deployment's mark.
     #[serde(default)]
     pub brand_name: String,
-    /// The Project brand's firm of record, rendered in the matter page's
-    /// copyright notice.
-    #[serde(default)]
-    pub legal_entity: String,
-    /// The calendar year for the Project-brand copyright notice, resolved on
-    /// the server so the browser bundle needs no clock dependency.
-    #[serde(default)]
-    pub copyright_year: i32,
     /// The resolved brand's tokens stylesheet href, so the page wears
     /// its own palette rather than the firm's on a non-default host.
     #[serde(default)]
@@ -499,7 +491,6 @@ pub(crate) fn format_usd(cents: i64) -> String {
 #[server]
 #[cfg_attr(feature = "server", allow(clippy::too_many_lines))]
 pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
-    use chrono::Datelike;
     use std::sync::Arc;
 
     let axum::extract::Path(code) =
@@ -581,8 +572,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         }
     }
     let tokens_href = crate::brand_style::brand_tokens_href(&project.brand);
-    let (logo, brand_name, legal_entity) =
-        project_brand_chrome(&application_store, &project.brand).await;
+    let (logo, brand_name) = project_brand_chrome(&application_store, &project.brand).await;
     let client_dri = store::projects::participation_for_person(
         &application_store,
         client_person.unwrap_or_default(),
@@ -800,8 +790,6 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         preview,
         logo,
         brand_name,
-        legal_entity,
-        copyright_year: chrono::Utc::now().year(),
         tokens_href,
         pending_intake,
         testimonial,
@@ -814,21 +802,17 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
 
 /// Resolve the Project's brand after the client-scope gate succeeds. The
 /// project row carries a closed compiled key, while the store row supplies an
-/// uploaded logo or a firm-specific legal entity when either has changed.
+/// uploaded logo or a renamed brand when either has changed.
 #[cfg(feature = "server")]
 pub(crate) async fn project_brand_chrome(
     application_store: &store::application_store::ApplicationStore,
     project_brand: &str,
-) -> (Option<crate::components::AppLogo>, String, String) {
+) -> (Option<crate::components::AppLogo>, String) {
     let compiled = views::brand::BrandKey::parse(project_brand);
     let branding = compiled.map(|key| key.resolve_branding(&views::brand::DEFAULT_BRANDING));
     let fallback_name = branding.map_or_else(
         || project_brand.to_string(),
         |branding| branding.firm.site_name.to_string(),
-    );
-    let fallback_legal_entity = branding.map_or_else(
-        || project_brand.to_string(),
-        |branding| branding.firm.legal_entity.to_string(),
     );
     let brand = store::brands::find_by_key(application_store, project_brand)
         .await
@@ -837,10 +821,6 @@ pub(crate) async fn project_brand_chrome(
     let brand_name = brand
         .as_ref()
         .map_or(fallback_name, |brand| brand.name.clone());
-    let legal_entity = brand
-        .as_ref()
-        .and_then(|brand| brand.legal_entity.clone())
-        .unwrap_or(fallback_legal_entity);
     let logo = brand
         .and_then(|brand| {
             brand
@@ -861,7 +841,7 @@ pub(crate) async fn project_brand_chrome(
             })
         });
 
-    (logo, brand_name, legal_entity)
+    (logo, brand_name)
 }
 
 /// Queue the Project Slack notice after the client passes the Project visibility check.
@@ -1462,14 +1442,6 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
 
         }
         }
-        if !view.legal_entity.is_empty() {
-            crate::firm_footer::ClientPortalFooter {
-                model: crate::firm_footer::ClientPortalFooterModel {
-                    legal_entity: view.legal_entity.clone(),
-                    copyright_year: view.copyright_year,
-                }
-            }
-        }
     }
 }
 
@@ -1822,13 +1794,11 @@ mod render_tests {
     }
 
     #[test]
-    fn client_portal_wears_the_project_brand_and_names_only_the_firm_in_its_footer() {
+    fn client_portal_wears_the_project_brand_and_carries_no_footer() {
         let html = render_page(ProjectDetailView {
             code: "abhaya-case".into(),
             name: "Sample Matter".into(),
             brand_name: "Abhaya Immigration".into(),
-            legal_entity: "Guieb & Shook P.C.".into(),
-            copyright_year: 2026,
             logo: Some(crate::components::AppLogo {
                 src: "/public/brand/abhaya/logo.svg".into(),
                 href: "/".into(),
@@ -1837,12 +1807,7 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         assert!(html.contains("/public/brand/abhaya/logo.svg"), "{html}");
-        assert!(
-            html.contains(r#"<p class="app-footer__copyright">© 2026 Guieb &#38; Shook P.C.</p>"#),
-            "{html}"
-        );
-        assert!(!html.contains("powered by"), "{html}");
-        assert!(html.contains("app-footer--client-portal"), "{html}");
+        assert!(!html.contains("<footer"), "{html}");
     }
 
     fn agreement(id: &str, title: &str, phase: AgreementPhase) -> NotationRow {

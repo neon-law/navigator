@@ -58,7 +58,6 @@ use crate::components::{
 use crate::components::resource_mark::{
     GitRepositoryGlyph, ResourceMark, ResourceMarkGlyph, WebGraphGlyph,
 };
-use crate::firm_footer::FirmFooter;
 use crate::public_chrome::PublicChrome;
 
 /// The demo table's advertised sort keys — the JSON:API contract's allow-list.
@@ -817,7 +816,6 @@ fn DesignGalleryContent(chrome: PublicChrome, aster_asset_href: String) -> Eleme
             PeopleListShowcase {}
             AppNavbarShowcase {}
             AppProfileMenuShowcase {}
-            FirmFooterShowcase { chrome }
             NavigatorChromeShowcase {}
             NavigationShowcase {}
             SnippetsSection {}
@@ -937,32 +935,6 @@ fn AppProfileMenuShowcase() -> Element {
     }
 }
 
-/// The footer every `/app` page carries, injected once into every response by
-/// `portal::dioxus_app::dioxus_document_head` rather than rendered by each of
-/// the eight real `/app` pages — see the component's own module docs for why.
-/// It carries a single centered copyright line naming the resolved Firm's
-/// legal entity, with no navigation.
-#[component]
-fn FirmFooterShowcase(chrome: PublicChrome) -> Element {
-    rsx! {
-        section {
-            h2 { "Application footer" }
-            p {
-                "The one footer every authenticated /app page carries: a centered copyright "
-                "line naming the resolved Firm's legal entity, and nothing else."
-            }
-            FirmFooter {
-                model: crate::firm_footer::FirmFooterModel {
-                    compiled_identity_allowed: true,
-                    legal_entity: chrome.legal_entity.clone(),
-                    firm_home_href: String::new(),
-                    copyright_year: chrome.copyright_year,
-                },
-            }
-        }
-    }
-}
-
 /// The current operator's verified public affiliations.
 fn demo_memberships(chrome: &PublicChrome) -> Vec<FooterMembership> {
     chrome
@@ -979,8 +951,7 @@ fn demo_memberships(chrome: &PublicChrome) -> Vec<FooterMembership> {
 
 /// The unified Navigator shell — prepared, but not yet adopted by any real
 /// `/app` page. The eight real pages render `AppNavbar` (see
-/// `AppNavbarShowcase` above) and get `FirmFooter` injected once per response
-/// instead; this shell exists so a page migrating onto it has something to
+/// `AppNavbarShowcase` above) instead; this shell exists so a page migrating onto it has something to
 /// render against. The gallery supplies a synthetic host-aware footer and a
 /// selected lawyer destination; an adopting route would resolve the same
 /// model from the authenticated request.
@@ -993,9 +964,7 @@ fn NavigatorChromeShowcase() -> Element {
                 "A prepared global navbar and footer for authenticated surfaces — not what the "
                 "real /app pages render today. Those render "
                 code { "AppNavbar" }
-                " directly and get "
-                code { "FirmFooter" }
-                " injected once per response (shown above). A page that adopts this shell would "
+                " directly and carry no footer. A page that adopts this shell would "
                 "supply the same destinations, active state, and host-specific legal/release "
                 "footer content."
             }
@@ -2616,33 +2585,6 @@ mod tests {
             "the gallery's YAML snippet is not a verbatim substring of {}:\n{}",
             path.display(),
             super::YAML_SNIPPET,
-        );
-    }
-
-    #[test]
-    fn app_footer_showcase_renders_only_the_copyright_line() {
-        use super::{FirmFooterShowcase, PublicChrome};
-        use dioxus::prelude::*;
-
-        fn app() -> Element {
-            rsx! { FirmFooterShowcase {
-                chrome: PublicChrome {
-                    legal_entity: "Guieb & Shook P.C.".to_string(),
-                    copyright_year: 2026,
-                    ..PublicChrome::default()
-                }
-            } }
-        }
-        let mut dom = VirtualDom::new(app);
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(
-            html.contains("© 2026 Guieb &#38; Shook P.C."),
-            "the copyright line renders: {html}"
-        );
-        assert!(
-            !html.contains("Powered by"),
-            "the platform line must not render: {html}"
         );
     }
 

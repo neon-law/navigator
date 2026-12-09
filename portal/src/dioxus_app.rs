@@ -301,18 +301,9 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // shell's opening `<html>` tag here — whether that shell is bare or already
     // carries the template's `lang="en"`.
     let lang = "en";
-    // Captured before `next.run` consumes `req`: the footer below is gated on
-    // the request path, not on anything the render produced. The resolved
-    // footer model rides the request extension the portal-wide
-    // `inject_firm_footer_model` layer inserts (outside every route), so it
-    // is here whether or not this specific route also applies its own
-    // per-request layers.
+    // Captured before `next.run` consumes `req`.
     let path = req.uri().path().to_string();
     let workspace = workspace_appearance(&req, &path);
-    let footer_model = req
-        .extensions()
-        .get::<webapp::firm_footer::FirmFooterModel>()
-        .cloned();
     // Tests inject an analytics site here; production resolves the
     // brand's compiled site when this is the real production deployment.
     let injected_analytics = req
@@ -387,23 +378,6 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         None => html,
     };
 
-    // The `/app` footer — one centered copyright line naming the resolved
-    // Firm's legal entity (ENG-589). Gated on the request path rather than
-    // on the rendered shell: unlike the public/authenticated split above,
-    // the eight real `/app` pages render their navbar directly rather than
-    // through a shared `NavigatorShell`, so there is no shell marker to key
-    // off. See `webapp::firm_footer`.
-    let html = if renders_app_footer(&path) && !page_supplies_app_footer(&html) {
-        let model = footer_model.unwrap_or_else(|| {
-            webapp::firm_footer::compiled_firm_footer_model(views::brand::brand_key(), {
-                use chrono::Datelike;
-                chrono::Utc::now().year()
-            })
-        });
-        close_with_script(&html, &webapp::firm_footer::render_firm_footer(model))
-    } else {
-        html
-    };
     // Markdown code is HTML, not a Dioxus component, so it cannot hoist
     // `document::Script` itself. A page that already hoisted the script (a
     // `CodeBlock`) is left alone.
@@ -666,26 +640,6 @@ fn attach_mermaid_script(html: &str) -> String {
 /// per request.
 static SAMPLE_MATTERS_BANNER: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(webapp::components::render_sample_matters_banner);
-
-/// Whether the rendered document is an authenticated `/app` page, which is
-/// what the resolved [`webapp::firm_footer::FirmFooterModel`] renders onto.
-///
-/// Decided from the request path rather than the rendered shell: unlike
-/// [`is_public_page`], the eight real `/app` pages render `AppNavbar` and
-/// their own `main` directly rather than through a shared `NavigatorShell`
-/// (issue tracked, not yet adopted), so there is no shell marker in the HTML
-/// to key off. `/app/` is a prefix, not an exact match, so it covers every
-/// page this middleware layers onto — `/app/projects`, `/app/projects/{code}`,
-/// `/app/team`, and the rest — without naming each one.
-fn renders_app_footer(path: &str) -> bool {
-    path.starts_with("/app/")
-}
-
-/// The client matter component supplies a Project-branded footer itself. The
-/// response wrapper retains the generic footer for every other `/app` page.
-fn page_supplies_app_footer(html: &str) -> bool {
-    html.contains("app-footer--client-portal")
-}
 
 /// Insert `banner` as the first child of the document body.
 ///
@@ -6273,43 +6227,6 @@ mod tests {
             "{banner}"
         );
         assert!(banner.contains("Sample matters"), "{banner}");
-    }
-
-    /// Only a request path under `/app/` gets the footer — the public
-    /// marketing, blog, docs, and template routes this middleware also layers
-    /// onto must not.
-    #[test]
-    fn only_app_paths_render_the_footer() {
-        assert!(renders_app_footer("/app/projects"));
-        assert!(renders_app_footer("/app/projects/libra-formation"));
-        assert!(renders_app_footer("/app/team"));
-        assert!(!renders_app_footer("/blog"));
-        assert!(!renders_app_footer("/docs"));
-        assert!(renders_app_footer("/app/admin/entity-types"));
-        assert!(renders_app_footer("/app/lawyer/notations"));
-        assert!(!renders_app_footer("/app"));
-    }
-
-    /// The rendered footer is the one that actually reaches a response — the
-    /// compiled fallback `dioxus_document_head` renders when no
-    /// `FirmFooterModel` extension is on the request (every direct unit test,
-    /// matching how `views::brand::brand_key()` itself falls back).
-    #[test]
-    fn the_rendered_footer_names_the_firm_of_record() {
-        let model = webapp::firm_footer::compiled_firm_footer_model(
-            views::brand::BrandKey::default(),
-            2026,
-        );
-        let footer = webapp::firm_footer::render_firm_footer(model);
-        assert!(footer.contains("Guieb &#38; Shook P.C."), "{footer}");
-        assert!(footer.contains('©'), "{footer}");
-    }
-
-    #[test]
-    fn a_client_matter_footer_is_not_replaced_by_the_application_footer() {
-        let page = r#"<footer class=\"app-footer app-footer--client-portal\"></footer>"#;
-        assert!(page_supplies_app_footer(page));
-        assert!(!page_supplies_app_footer("<main>matter</main>"));
     }
 
     /// The route-scoped policy widens `img-src`/`font-src` to the deployment
