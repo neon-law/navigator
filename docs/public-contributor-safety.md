@@ -74,6 +74,9 @@ privately.
 - Reno box `5150 Mae Anne Ave Ste 405-9002`, 89523 (`neon/Address.yaml`): the firm website footer.
 - `nick@neonlaw.com` with the admin role (`Person.yaml`, `User.yaml`): the firm-domain login that keys the
   administrator role; it carries no client data.
+- `jev-e2e-bot@neonlaw.com` with the lawyer role (`Person.yaml`, `User.yaml`): a nonidentifying machine identity the CI
+  token-minting door binds short-lived staging-test sessions to. It never signs in through the IdP, admits no human, and
+  carries no client data.
 - `NeonLawUSA` and the Vesta handles (`neon/SocialHandle.yaml`): the profiles themselves.
 - Posts (`neon/Post.yaml`): published on the firm website.
 
