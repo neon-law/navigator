@@ -82,15 +82,13 @@ Notes, call summaries, and research that belong on the Project's private Notion 
 
 Never paste matter notes into a Firm planning page or another matter's page to get them into Notion.
 
-## 4. Gmail off: draft in the Firm's own mail, else an `.eml`
+## 4. Gmail off: draft with the CLI, else an `.eml`
 
 Use the first tool that works, and follow the `email-draft` skill for voice and structure in every case:
 
 1. **Gmail connector**, when connected.
 2. **`navigator mail draft`**, when a Gmail login is stored but the connector is absent.
-3. **The Firm's own mail client**, when the Firm runs Outlook: leave an unsent draft there as the `outlook-triage`
-   skill does.
-4. **An `.eml` file** otherwise, written by `navigator mail draft --eml`, which needs no Gmail login:
+3. **An `.eml` file** otherwise, written by `navigator mail draft --eml`, which needs no Gmail login:
 
    ```bash
    navigator mail draft --eml ~/Downloads/acme-auto-ny-2026-12-02-draft-agreement.eml \

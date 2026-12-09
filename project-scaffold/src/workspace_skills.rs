@@ -153,10 +153,6 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         "onboarding-retainer",
         include_str!("../../.agents/skills/onboarding-retainer/SKILL.md"),
     ),
-    (
-        "outlook-triage",
-        include_str!("../../.agents/skills/outlook-triage/SKILL.md"),
-    ),
     super::PUSH_CHANGES,
     (
         "records-subpoena",
