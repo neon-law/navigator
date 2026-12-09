@@ -1553,7 +1553,9 @@ pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
-        .filter(|key| !BrandKey::LEX_TECNICA_FAMILY.contains(key) && !BrandKey::RETIRED.contains(key))
+        .filter(|key| {
+            !BrandKey::LEX_TECNICA_FAMILY.contains(key) && !BrandKey::RETIRED.contains(key)
+        })
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
         .collect()
 }
