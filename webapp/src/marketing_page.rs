@@ -2292,7 +2292,7 @@ mod tests {
             out.contains("The best case is the one that never gets filed."),
             "{out}"
         );
-        assert!(out.contains(r##"href="/contact""##), "entry: {out}");
+        assert!(out.contains(r#"href="/contact""#), "entry: {out}");
         assert!(
             out.contains(r##"href="#prices-agree""##),
             "anchored entry: {out}"
