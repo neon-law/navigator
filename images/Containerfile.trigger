@@ -111,7 +111,7 @@ COPY skills             skills
 COPY assumptions        assumptions
 
 RUN if [ "$CRATE" = "billing-workflows" ] && [ "$BIN" = "trigger" ]; then BIN=billing-canary-trigger; fi \
-    && cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
+    && CARGO_BUILD_JOBS=2 cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
     && cp "target/x86_64-unknown-linux-musl/release/${BIN}" /trigger-bin
 
 # ---------- Stage 2: runtime ----------
