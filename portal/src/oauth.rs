@@ -1276,7 +1276,7 @@ fn project_code(return_to: &str) -> Option<&str> {
 /// widen the branded welcome: a lawyer arriving from a workbench link meets
 /// the same firm-branded sign-in a portal link shows.
 fn is_firm_side_return(return_to: &str) -> bool {
-    return_to == "/app" || return_to.starts_with("/app/")
+    return_to == "/app" || (return_to.starts_with("/app/") && !return_to.contains("//"))
 }
 
 async fn login(
