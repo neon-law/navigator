@@ -46,16 +46,7 @@ pub const KNOWN_PAGES: &[&str] = &[
     "gateway-delete-your-debt",
     "gateway-divorce",
     "gateway-estate-planning",
-    "gateway-immigration",
     "home",
-    "immigration-citizenship",
-    "immigration-consular-processing",
-    "immigration-employment-visas",
-    "immigration-family-green-cards",
-    "immigration-free-support",
-    "immigration-humanitarian-relief",
-    "immigration-removal-defense",
-    "immigration-uscis-notices",
     "lawyers",
     "legal-aid",
     "litigation",
@@ -750,15 +741,6 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "gateway-delete-your-debt"
         | "gateway-divorce"
         | "gateway-estate-planning"
-        | "gateway-immigration"
-        | "immigration-citizenship"
-        | "immigration-consular-processing"
-        | "immigration-employment-visas"
-        | "immigration-family-green-cards"
-        | "immigration-free-support"
-        | "immigration-humanitarian-relief"
-        | "immigration-removal-defense"
-        | "immigration-uscis-notices"
         | "home-marketing"
         | "private-estate-plan"
         | "apple-estate-plan"

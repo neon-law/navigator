@@ -3173,13 +3173,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#8A5A2B",
     },
     CompiledBrand {
-        key: "abhaya",
-        website_url: "https://www.abhayaimmigration.com",
-        name: "Abhaya Immigration",
-        typeface: "mukta",
-        primary_hex: "#1F4E79",
-    },
-    CompiledBrand {
         key: "daybridge",
         website_url: "https://www.daybridgedivorce.com",
         name: "Daybridge Divorce",

@@ -6845,14 +6845,6 @@ mod tests {
                 "/notations/irs-form-990",
                 "Neon Law | Notations | IRS Form 990",
             ),
-            (
-                "/immigration/family-green-cards",
-                "Neon Law | Immigration | Family Green Cards",
-            ),
-            (
-                "/immigration/uscis-notices",
-                "Neon Law | Immigration | USCIS Notices",
-            ),
         ];
 
         for (path, expected) in cases {

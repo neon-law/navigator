@@ -1058,10 +1058,13 @@ impl BrandKey {
         Self::DeleteYourData,
         Self::DeleteYourDebt,
         Self::Vesta,
-        Self::Abhaya,
         Self::Daybridge,
         Self::GuiebShook,
     ];
+
+    /// Brands taken off the public hosts, the certificate, and the ingress.
+    /// Their copy stays compiled for local previews.
+    pub const RETIRED: &'static [Self] = &[Self::Abhaya];
 
     /// Whether Guieb & Shook P.C. is the firm behind this key. Lex Tecnica's
     /// brands are another firm's, so Guieb & Shook surfaces (its services
@@ -1550,7 +1553,9 @@ pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
-        .filter(|key| !BrandKey::LEX_TECNICA_FAMILY.contains(key))
+        .filter(|key| {
+            !BrandKey::LEX_TECNICA_FAMILY.contains(key) && !BrandKey::RETIRED.contains(key)
+        })
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
         .collect()
 }
