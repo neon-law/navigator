@@ -572,8 +572,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         }
     }
     let tokens_href = crate::brand_style::brand_tokens_href(&project.brand);
-    let (logo, brand_name) =
-        project_brand_chrome(&application_store, &project.brand).await;
+    let (logo, brand_name) = project_brand_chrome(&application_store, &project.brand).await;
     let client_dri = store::projects::participation_for_person(
         &application_store,
         client_person.unwrap_or_default(),
