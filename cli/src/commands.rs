@@ -1350,6 +1350,12 @@ pub enum ProjectsCmd {
         /// A Legal Plan matter's disengagement letter, sent copy, and delivery.
         #[command(flatten)]
         plan: projects::lifecycle::Disengagement,
+        /// Finish the close from an offboarding PDF already filed on the Project.
+        #[arg(long, conflicts_with = "cancel")]
+        filed: bool,
+        /// Retire an offboarding Notation that is still at BEGIN.
+        #[arg(long, conflicts_with = "filed")]
+        cancel: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1614,6 +1620,9 @@ pub enum ProjectsCmd {
         /// Close and file the repository snapshot while leaving the forges writable.
         #[arg(long)]
         no_archive: bool,
+        /// Resolve every open Deadline the same way. Required when the close is not interactive.
+        #[arg(long, value_enum)]
+        deadlines: Option<DeadlineCloseArg>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -3320,6 +3329,24 @@ pub enum ReopenReasonArg {
     NewMatterEvent,
 }
 
+/// One choice applied to every open Deadline during `project close`.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum DeadlineCloseArg {
+    Complete,
+    Cancel,
+    Keep,
+}
+
+impl DeadlineCloseArg {
+    const fn into_choice(self) -> crate::projects::deadline::DeadlineChoice {
+        match self {
+            Self::Complete => crate::projects::deadline::DeadlineChoice::Complete,
+            Self::Cancel => crate::projects::deadline::DeadlineChoice::Cancel,
+            Self::Keep => crate::projects::deadline::DeadlineChoice::Keep,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum ClosureReasonArg {
@@ -4327,10 +4354,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::Offboard {
             effective_at,
             plan,
+            filed,
+            cancel,
             host,
         } => {
-            projects::lifecycle::offboard(host.host.as_deref(), Path::new("."), effective_at, &plan)
-                .await
+            projects::lifecycle::offboard(
+                host.host.as_deref(),
+                Path::new("."),
+                effective_at,
+                &plan,
+                &projects::lifecycle::OffboardOptions { filed, cancel },
+            )
+            .await
         }
         ProjectsCmd::MigrateLetter {} => {
             match projects::lifecycle::migrate_letter(Path::new(".")) {
@@ -4494,6 +4529,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             dry_run,
             no_archive,
+            deadlines,
             host,
         } => {
             projects::archive::close(
@@ -4505,6 +4541,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     effective_at,
                     no_archive,
                     dry_run,
+                    deadlines: deadlines.map(DeadlineCloseArg::into_choice),
                 },
             )
             .await

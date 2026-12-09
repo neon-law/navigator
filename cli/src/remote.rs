@@ -3936,7 +3936,14 @@ pub async fn archive_repository(host: Option<&str>, project_code: &str, dir: &Pa
     run(async {
         let commit_sha = git_head_commit_sha(dir)?;
         let client = DocumentClient::connect(host, project_code).await?;
-        file_archive_at(&client, project_code, dir, &commit_sha).await
+        file_archive_at(
+            &client,
+            project_code,
+            dir,
+            &commit_sha,
+            "closed_repository.zip",
+        )
+        .await
     })
     .await
 }
@@ -3946,10 +3953,10 @@ pub(crate) async fn file_archive_at(
     project_code: &str,
     dir: &Path,
     commit_sha: &str,
+    slug: &str,
 ) -> Result<()> {
     let zip_bytes = git_archive_zip(dir, commit_sha)?;
     let kind = rules::kind::Kind::ClosedRepository.as_str();
-    let slug = format!("{kind}.zip");
     let pointer = client
         .upload_bytes(
             &format!("{project_code}-closed-repository.zip"),
@@ -3960,7 +3967,7 @@ pub(crate) async fn file_archive_at(
                 "Repository archive for {project_code} at commit {commit_sha}"
             )),
             Some("application/zip"),
-            Some(&slug),
+            Some(slug),
             Some(serde_json::json!({ "commit_sha": commit_sha })),
         )
         .await?;

@@ -7,8 +7,13 @@ The codebase term for the notation that **closes a matter** — `rules::kind::Ki
 [`Kind::closes_a_matter`](../../rules/src/kind.rs), the mirror of
 [`Kind::opens_a_matter`](../../templates/notations/neon_law/onboarding__letter.md). In conversation and with clients
 this is the **closing letter**: the firm-signed letter that confirms the representation is concluded, seeded as
-`notations/neon_law/offboarding__letter.md`. The filename stem is its stable template code. A closed matter's repository
-is archived afterward as a [Closed Repository](closed-repository.md) — a separate step this close never gates.
+`notations/neon_law/offboarding__letter.md`. The filename stem is its stable template code. Completing the questionnaire
+parks the Notation at [Lawyer Review](lawyer-review.md) for the Project's lawyer [Directly Responsible
+Individual](directly-responsible-individual-dri.md). The firm signature records the firm's signature. The Project closes
+when the lawyer confirms delivery. `navigator project offboard --filed` finishes that close from an offboarding PDF
+already on the Project, and `navigator project offboard --cancel` retires a Notation still at BEGIN. A closed matter's
+repository is archived afterward as a [Closed Repository](closed-repository.md) — a separate step this close never
+gates.
 
 An open Project with no Notations is a pitch; its offboarding letter may be the first Notation so the Project can be
 closed without an engagement.

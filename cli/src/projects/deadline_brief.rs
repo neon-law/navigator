@@ -304,6 +304,7 @@ fn deadline_value(base: &str, project: &Project, row: &Deadline, zone: Tz) -> Va
         "hearing_daily_cap": mode.and(row.hearing_policy).map(|policy| policy.daily_cap),
         "id": row.id,
         "project_code": project.code,
+        "project_status": project.status,
         "project_name": project.name,
         "project_href": format!("{base}/app/projects/{}", project.code),
         "deadline_href": source_href(base, project, row),
@@ -601,7 +602,13 @@ fn render_console(
         failures
             .iter()
             .filter(|failure| project_is_selected(&failure.project, filters))
-            .map(|failure| format!("  FAILED {}: {}", failure.project.code, failure.message)),
+            .map(|failure| {
+                format!(
+                    "  FAILED {}: {}",
+                    project_label(&failure.project.code, &failure.project.status),
+                    failure.message
+                )
+            }),
     );
     if failures.is_empty() && data.rows.is_empty() {
         lines.push("No deadlines match the selected filters.".into());
@@ -617,7 +624,7 @@ fn render_console(
                 .map(|(project, row)| {
                     format!(
                         "  {} · {} · {} · {}",
-                        project.code,
+                        project_label(&project.code, &project.status),
                         format_due(row, zone),
                         row.category.as_deref().unwrap_or("uncategorized"),
                         title(row)
@@ -632,7 +639,7 @@ fn render_console(
     lines.extend(data.next_by_project.iter().map(|(project, row)| {
         format!(
             "  {} · {} · {}",
-            project.code,
+            project_label(&project.code, &project.status),
             format_due(row, zone),
             row.title.as_deref().unwrap_or("Deadline")
         )
@@ -646,6 +653,15 @@ fn render_console(
         count(BANDS[3])
     ));
     lines.join("\n")
+}
+
+/// The Project cell. A closed Project stays on the list and is marked as closed.
+pub(super) fn project_label(code: &str, status: &str) -> String {
+    if status == "closed" {
+        format!("{code} (closed Project)")
+    } else {
+        code.to_string()
+    }
 }
 
 pub(super) fn format_due(row: &Deadline, zone: Tz) -> String {
@@ -705,7 +721,7 @@ fn render_table(base: &str, rows: &[(Project, Deadline)], zone: Tz) -> String {
             _ => context,
         };
         table.add_row([
-            Cell::new(&project.code),
+            Cell::new(project_label(&project.code, &project.status)),
             Cell::new(format_due(row, zone)),
             Cell::new(row.category.as_deref().unwrap_or("uncategorized")),
             Cell::new(title(row)),
@@ -908,7 +924,7 @@ async fn read_host(
         token,
     )
     .await
-    .context("read the open Project Deadline batch")?;
+    .context("read the Project Deadline batch")?;
     let scope_confirmed = match scope {
         HostScope::Dashboard => true,
         HostScope::Participating => batch.confirms_participation_scope(),
@@ -917,10 +933,7 @@ async fn read_host(
     let mut projects = partition_batch(batch)?;
     if let Some(code) = project {
         projects.retain(|(row, _)| row.code == code);
-        anyhow::ensure!(
-            !projects.is_empty(),
-            "no visible open Project has code `{code}`"
-        );
+        anyhow::ensure!(!projects.is_empty(), "no visible Project has code `{code}`");
     }
     Ok(HostDeadlines {
         projects,
@@ -1819,7 +1832,7 @@ mod tests {
         .unwrap_err();
         assert!(error
             .to_string()
-            .contains("no visible open Project has code `synthetic-absent`"));
+            .contains("no visible Project has code `synthetic-absent`"));
         let unknown_zone = BriefOptions {
             timezone: Some("Mars/Olympus".into()),
             ..options(&server.uri())
@@ -1843,5 +1856,20 @@ mod tests {
         })
         .unwrap_err();
         assert!(format!("{error:#}").contains("unreadable due_at"));
+    }
+
+    #[test]
+    fn a_closed_project_is_marked_on_the_deadline_brief() {
+        let mut project = project("sample-estate");
+        project.status = "closed".into();
+        let row = deadline("2026-06-01T15:00:00Z", "open");
+        let table = render_table(
+            "https://example.test",
+            &[(project.clone(), row.clone())],
+            chrono_tz::UTC,
+        );
+        assert!(table.contains("sample-estate (closed Project)"), "{table}");
+        let value = deadline_value("https://example.test", &project, &row, chrono_tz::UTC);
+        assert_eq!(value["project_status"], "closed");
     }
 }

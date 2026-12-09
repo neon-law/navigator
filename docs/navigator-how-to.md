@@ -121,8 +121,9 @@ navigator jj push
 ```
 
 The command opens or resumes a pull request to `main` on the configured forge, follows the required check and merge, and
-reports the deployment run for the exact merge commit. Re-run with the same revision to resume after an interruption.
-Review client-facing Matter Page lenses and document Pointer visibility before pushing.
+reports the deployment run for the exact merge commit. Once that merge is on `origin/main`, the working copy rests on
+it. Re-run with the same revision to resume after an interruption. Review client-facing Matter Page lenses and document
+Pointer visibility before pushing.
 
 ## Give agents the Project rules
 

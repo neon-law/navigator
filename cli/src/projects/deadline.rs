@@ -194,6 +194,7 @@ fn due_upper_bound(
 #[derive(Clone, Debug)]
 struct ListRow {
     project_code: String,
+    project_status: String,
     due_at: String,
     due: DateTime<Utc>,
     id: Uuid,
@@ -224,6 +225,7 @@ fn collect_rows(
         rows.extend(matching.into_iter().map(|row| {
             ListRow {
                 project_code: project.code.clone(),
+                project_status: project.status.clone(),
                 due_at: row.due_at.clone(),
                 due: deadline_brief::due_utc(row).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
                 id: row.id,
@@ -254,7 +256,10 @@ fn render_list_table(rows: &[ListRow]) -> String {
     for row in rows {
         table.add_row([
             Cell::new(triage::short_id(row.id)),
-            Cell::new(&row.project_code),
+            Cell::new(deadline_brief::project_label(
+                &row.project_code,
+                &row.project_status,
+            )),
             Cell::new(&row.due_local),
             Cell::new(&row.category),
             Cell::new(&row.title),
@@ -268,6 +273,7 @@ fn list_row_value(row: &ListRow) -> Value {
         "id": row.id,
         "short_id": triage::short_id(row.id),
         "project_code": row.project_code,
+        "project_status": row.project_status,
         "due_at": row.due_at,
         "due_local": row.due_local,
         "category": row.category,
@@ -325,7 +331,7 @@ pub(super) fn stored_hosts() -> Result<Vec<String>> {
     Ok(credentials.hosts.into_keys().collect())
 }
 
-/// List deadlines across every visible open matter and exit 0 on a complete
+/// List deadlines across every visible matter and exit 0 on a complete
 /// read (even with zero rows), 1 when any host could not be read.
 pub async fn list(options: ListOptions) -> ExitCode {
     match cross_matter_list(options).await {
@@ -418,7 +424,7 @@ fn cross_matter_report(
             host_results
                 .iter()
                 .any(|(_, result)| matches!(result, Ok(grouped) if !grouped.is_empty())),
-            "no visible open Project has code `{code}`"
+            "no visible Project has code `{code}`"
         );
     }
 
@@ -1176,6 +1182,141 @@ pub async fn update(
     )
 }
 
+/// One open Deadline a close has to resolve.
+pub(crate) struct OpenDeadline {
+    pub id: Uuid,
+    pub title: String,
+}
+
+/// What `project close` does with each open Deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeadlineChoice {
+    Complete,
+    Cancel,
+    Keep,
+}
+
+impl DeadlineChoice {
+    fn verb(self) -> Option<&'static str> {
+        match self {
+            Self::Complete => Some("complete"),
+            Self::Cancel => Some("cancel"),
+            Self::Keep => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Cancel => "cancel",
+            Self::Keep => "keep",
+        }
+    }
+}
+
+/// Open rows from a Project deadline list. Other statuses are already resolved.
+pub(crate) fn open_deadlines_from(rows: &[Value]) -> Vec<OpenDeadline> {
+    rows.iter()
+        .filter(|row| row.get("status").and_then(Value::as_str) == Some("open"))
+        .filter_map(|row| {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok())?;
+            let title = row
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+                .unwrap_or("Deadline")
+                .to_string();
+            Some(OpenDeadline { id, title })
+        })
+        .collect()
+}
+
+/// A non-interactive close applies one choice to every open Deadline. With no
+/// choice, the close is refused and the open rows are named.
+pub(crate) fn scripted_deadline_plan(
+    open: &[OpenDeadline],
+    choice: Option<DeadlineChoice>,
+) -> Result<Vec<(Uuid, DeadlineChoice)>> {
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(choice) = choice else {
+        let listed = open
+            .iter()
+            .map(|row| format!("  {} {}", row.id, row.title))
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "open Deadlines need a choice before this Project can close. Pass --deadlines complete, --deadlines cancel, or --deadlines keep.\n{listed}"
+        );
+    };
+    Ok(open.iter().map(|row| (row.id, choice)).collect())
+}
+
+pub(crate) async fn fetch_open_deadlines(
+    host: Option<&str>,
+    code: &str,
+) -> Result<Vec<OpenDeadline>> {
+    let (base, token, id, _) = coordinates_with_code(host, Some(code)).await?;
+    let rows = call(
+        reqwest::Client::new()
+            .get(format!("{base}/app/api/projects/{id}/deadlines"))
+            .bearer_auth(token),
+        "list",
+    )
+    .await?;
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| anyhow!("deadline list is not an array"))?;
+    Ok(open_deadlines_from(rows))
+}
+
+pub(crate) async fn apply_deadline_plan(
+    host: Option<&str>,
+    code: &str,
+    plan: &[(Uuid, DeadlineChoice)],
+) -> Result<()> {
+    if plan.iter().all(|(_, choice)| choice.verb().is_none()) {
+        return Ok(());
+    }
+    let (base, token, project_id, _) = coordinates_with_code(host, Some(code)).await?;
+    for (id, choice) in plan {
+        if let Some(verb) = choice.verb() {
+            post_transition(&base, &token, project_id, *id, verb).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Ask for complete, cancel, or keep on each open Deadline.
+pub(crate) fn prompt_deadline_plan(open: &[OpenDeadline]) -> Result<Vec<(Uuid, DeadlineChoice)>> {
+    use std::io::{BufRead, Write};
+    let mut input = std::io::stdin().lock();
+    let mut plan = Vec::new();
+    for row in open {
+        eprint!(
+            "Deadline {} {} is open. complete, cancel, or keep? ",
+            row.id, row.title
+        );
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            anyhow::bail!("deadline choice ended before {}", row.id);
+        }
+        let choice = match line.trim() {
+            "complete" => DeadlineChoice::Complete,
+            "cancel" => DeadlineChoice::Cancel,
+            "keep" => DeadlineChoice::Keep,
+            other => anyhow::bail!("deadline choice `{other}` is not complete, cancel, or keep"),
+        };
+        plan.push((row.id, choice));
+    }
+    Ok(plan)
+}
+
 pub async fn complete(host: Option<&str>, project: Option<&str>, id: Uuid) -> ExitCode {
     transition(host, project, id, "complete").await
 }
@@ -1227,6 +1368,28 @@ mod tests {
     use uuid::Uuid;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn a_scripted_close_names_open_deadlines_until_a_choice_is_given() {
+        let id = Uuid::now_v7();
+        let rows = vec![
+            serde_json::json!({"id": id, "status": "open", "title": "Answer"}),
+            serde_json::json!({"id": Uuid::now_v7(), "status": "complete", "title": "Done"}),
+        ];
+        let open = super::open_deadlines_from(&rows);
+        assert_eq!(open.len(), 1);
+        let error = super::scripted_deadline_plan(&open, None).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(&id.to_string())
+                && message.contains("Answer")
+                && message.contains("--deadlines"),
+            "{message}"
+        );
+        let plan = super::scripted_deadline_plan(&open, Some(super::DeadlineChoice::Keep)).unwrap();
+        assert_eq!(plan, vec![(id, super::DeadlineChoice::Keep)]);
+        assert!(super::scripted_deadline_plan(&[], None).unwrap().is_empty());
+    }
 
     /// A front end that refuses a POST without `Content-Length`, the way the
     /// production load balancer does, must still let every transition through.
@@ -1862,6 +2025,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_closed_project_stays_on_the_deadline_list_and_is_marked() {
+        let mut project = list_project("sample-estate");
+        project.status = "closed".into();
+        let deadline = list_deadline("2026-06-01T15:00:00Z", "open");
+        let (rows, no_match) = super::collect_rows(
+            &[(project, vec![deadline])],
+            &open_filter(None),
+            chrono_tz::UTC,
+        );
+        assert_eq!(no_match, 0);
+        let table = super::render_list_table(&rows);
+        assert!(table.contains("sample-estate (closed Project)"), "{table}");
+        assert_eq!(super::list_row_value(&rows[0])["project_status"], "closed");
+    }
+
     fn options(host: Option<String>, as_json: bool) -> ListOptions {
         ListOptions {
             hosts: match host {
@@ -2117,7 +2296,7 @@ mod tests {
         let error = super::cross_matter_list(absent).await.unwrap_err();
         assert!(error
             .to_string()
-            .contains("no visible open Project has code `synthetic-absent`"));
+            .contains("no visible Project has code `synthetic-absent`"));
     }
 
     #[tokio::test]

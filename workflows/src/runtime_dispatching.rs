@@ -142,9 +142,8 @@ impl StateMachineRuntime for DispatchingRuntime {
             .signal(kind, notation_id, condition, payload)
             .await?;
         self.maybe_dispatch(notation_id, &next, payload).await?;
-        // The firm signing the closing letter closes the matter. Mirror
-        // of the `workflows-service` worker, so the dev/KIND/test path
-        // flips `projects.status` too.
+        // Delivery confirmation closes the Project. Mirror of the
+        // `workflows-service` worker. Firm signature does not.
         if matches!(kind, MachineKind::Workflow) {
             if let Some(from) = from.as_ref().filter(|s| crate::closes_matter(s)) {
                 let application_store = self.application_store.as_ref().ok_or_else(|| {

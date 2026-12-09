@@ -3569,7 +3569,8 @@ async fn lawyer_deadline_projects(
     let firm_id = firm_id.ok_or_else(|| ApiError::Db("host brand has no Firm".into()))?;
     if query.participating {
         projects.retain(|project| {
-            project.status == "open" || (query.include_pitch && project.status == "pitch")
+            matches!(project.status.as_str(), "open" | "closed")
+                || (query.include_pitch && project.status == "pitch")
         });
     } else {
         let firm_brands = store::firms::brand_keys_for_firm(&state.application_store, firm_id)
@@ -3707,7 +3708,7 @@ fn deadline_project_in_dashboard_scope(
     let Some(firm_id) = firm_id else {
         return false;
     };
-    status == "open"
+    matches!(status, "open" | "closed")
         && (project_firm_id == Some(firm_id)
             || (project_firm_id.is_none()
                 && firm_brands.iter().any(|brand| brand == project_brand)))
@@ -13691,8 +13692,15 @@ mod tests {
             None,
             &brands
         ));
-        assert!(!super::deadline_project_in_dashboard_scope(
+        assert!(super::deadline_project_in_dashboard_scope(
             "closed",
+            Some(current),
+            "house-brand",
+            Some(current),
+            &brands
+        ));
+        assert!(!super::deadline_project_in_dashboard_scope(
+            "archived",
             Some(current),
             "house-brand",
             Some(current),

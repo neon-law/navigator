@@ -119,7 +119,8 @@ and `sync-skills` restores them. A push to `main` runs three jobs:
    sits on its step, because Forgejo reports a job marked `continue-on-error` as failed all the same. The notice links
    the commit and the pull request that Forgejo records for the exact merged commit.
 
-`navigator jj push` follows the `cd.yml` push run and its jobs for the exact merge commit.
+`navigator jj push` follows the `cd.yml` push run and its jobs for the exact merge commit, then rests the working copy
+on that merged `main`.
 
 A pull request's `gate.yml` also dry-runs `seeds/`. Forgejo ignores `.github/workflows/`, so a checkout that carries
 `.forgejo/` no longer needs `ci.yml`, `cd.yml` or `automerge.yml`. The gate still checks any of them it finds.

@@ -812,7 +812,7 @@ async fn agreements_list_existing_runs_and_filings_only_on_participating_project
 // The Firm-scope, filter, and timezone-boundary checks share one fixture
 // seeding; splitting them would re-run the walk for each.
 #[allow(clippy::too_many_lines)]
-async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
+async fn deadline_inventory_matches_dashboard_firm_scope_for_open_and_closed_projects() {
     let Some(fx) = Fixture::new(None).await else {
         return;
     };
@@ -891,7 +891,14 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
         .map(|row| row["code"].as_str().unwrap())
         .collect::<Vec<_>>();
     codes.sort_unstable();
-    assert_eq!(codes, ["synthetic-no-checkout", "synthetic-onboarding"]);
+    assert_eq!(
+        codes,
+        [
+            "synthetic-closed",
+            "synthetic-no-checkout",
+            "synthetic-onboarding"
+        ]
+    );
 
     assert_deadline_batch_is_firm_scoped(&fx, sibling, outside, inaccessible).await;
     assert_deadline_batch_includes_only_participating_projects(
@@ -924,7 +931,14 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
         .map(|row| row["code"].as_str().unwrap())
         .collect::<Vec<_>>();
     codes.sort_unstable();
-    assert_eq!(codes, ["synthetic-no-checkout", "synthetic-onboarding"]);
+    assert_eq!(
+        codes,
+        [
+            "synthetic-closed",
+            "synthetic-no-checkout",
+            "synthetic-onboarding"
+        ]
+    );
 
     // Filters: a complete row is invisible at the open default and appears
     // when the status set names it. Only the open row survives the default,
@@ -973,8 +987,8 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     )
     .await;
     assert_eq!(batch["deadlines"].as_array().unwrap().len(), 0);
-    // A Project whose rows all miss the filter stays in the inventory.
-    assert_eq!(batch["projects"].as_array().unwrap().len(), 2);
+    // A Project whose rows all miss the filter stays in the inventory, including a closed Project.
+    assert_eq!(batch["projects"].as_array().unwrap().len(), 3);
 
     // An unknown status fails the request instead of widening it, and an
     // unknown parameter is ignored.
@@ -1075,7 +1089,7 @@ async fn assert_deadline_batch_is_firm_scoped(
         .await,
     )
     .await;
-    assert_eq!(batch["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(batch["projects"].as_array().unwrap().len(), 3);
     let deadline_projects = batch["deadlines"]
         .as_array()
         .unwrap()

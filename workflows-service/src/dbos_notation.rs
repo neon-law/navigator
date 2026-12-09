@@ -849,8 +849,8 @@ async fn signal(
             }
         }
 
-        // The firm signing the closing letter closes the matter — the
-        // symmetric bookend to the client-signed retainer that opened it.
+        // Delivery confirmation closes the Project. Leaving firm signature
+        // does not.
         if workflows::closes_matter(&from_state) {
             let application_store = context.application_store.clone();
             dbos::step_with("close-matter", retryable_steps(), move || {

@@ -180,7 +180,38 @@ async fn run_jj(
         review.head_sha == head,
         "the review head differs from the selected Jujutsu commit; retry after inspecting the branch"
     );
-    land_review(dir, mirror, target, forge, review, tokio::time::sleep).await
+    let report = land_review(dir, mirror, target, forge, review, tokio::time::sleep).await?;
+    if dir.join(".jj").is_dir() {
+        rest_on_merged_main(dir, &report.merge_commit)?;
+    }
+    Ok(report)
+}
+
+/// After the merge lands, the working copy sits on the published main.
+///
+/// A checkout left on the pre-merge parent archives that parent. `jj new
+/// main@origin` is the move onto the commit `origin/main` now names.
+pub(super) fn rest_on_merged_main(dir: &Path, merge_commit: &str) -> Result<()> {
+    anyhow::ensure!(
+        dir.join(".jj").is_dir(),
+        "navigator jj push rests a Jujutsu working copy"
+    );
+    super::jj::output(dir, &["git", "fetch", "--remote", "origin"])?;
+    let main = git_text(dir, &["rev-parse", "--verify", "origin/main^{commit}"])?;
+    anyhow::ensure!(
+        main.eq_ignore_ascii_case(merge_commit),
+        "origin/main {main} differs from the merged commit {merge_commit}"
+    );
+    let head = git_text(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    if !head.eq_ignore_ascii_case(&main) {
+        super::jj::output(dir, &["new", "main@origin"])?;
+    }
+    let head = git_text(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    anyhow::ensure!(
+        head.eq_ignore_ascii_case(&main),
+        "working copy {head} is not on merged main {main}"
+    );
+    Ok(())
 }
 
 /// Check the live document ledger before the push lane can create a branch,
@@ -1613,6 +1644,35 @@ mod tests {
         assert!(super::require_secondary_remote(checkout.path()).is_err());
         checkout.dual_remote();
         assert!(super::require_secondary_remote(checkout.path()).is_ok());
+    }
+
+    #[test]
+    fn a_merged_push_rests_the_working_copy_on_origin_main() {
+        let checkout = TempCheckout::new();
+        let dir = checkout.path();
+        git_sh(Some(dir), &["push", "--quiet", "-u", "origin", "main"]);
+        git_sh(
+            Some(dir),
+            &["commit", "--quiet", "--allow-empty", "-m", "merged"],
+        );
+        let merged = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
+        git_sh(Some(dir), &["push", "--quiet", "origin", "main"]);
+        git_sh(Some(dir), &["reset", "--quiet", "--hard", "HEAD~1"]);
+        let stale = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(stale, merged);
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let previous = std::env::var_os("PATH");
+        let _jj = super::super::test_login::jj_stand_in();
+        let restored = super::rest_on_merged_main(dir, &merged);
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        restored.unwrap();
+        assert_eq!(
+            super::git_text(dir, &["rev-parse", "HEAD"]).unwrap(),
+            merged
+        );
     }
 
     #[test]

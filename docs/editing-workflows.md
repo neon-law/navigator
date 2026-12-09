@@ -63,7 +63,7 @@ The `workflow:` block is a state machine whose state-name **prefix** selects the
 | `generate_pdf__*` | `GeneratePdf` | render + persist a PDF (the signal carries a `DocumentPayload`) |
 | `document_intake__*` | `DocumentIntake` | ingest an uploaded document (carries an `IntakePayload`) |
 | `sent_for_signature__*` | `System` | wait for the e-signature ceremony |
-| `firm_signature__*` | `FirmSignature` | the firm signs — on the closing letter, this closes the matter |
+| `firm_signature__*` | `FirmSignature` | the firm signs; delivery confirmation closes the Project |
 | `mailroom_send` / `certified_mail__*` / `e_filing__*` / `filing__*` | submission kinds | record a `filings` row |
 
 Entering `lawyer_review` sends the lawyer DRI, or every firm-side lawyer participant when no DRI is set, a durable email
@@ -102,8 +102,8 @@ in dev/tests and `workflows-service` in production. Journeys call `worker().sign
 ## Pricing a matter
 
 Nothing here prices or bills a matter. Every matter is priced bespoke: lawyers agree the figure with the client and
-review the draft before sending it through [Stripe billing](stripe-billing.md). A closing letter closes the matter and
-raises nothing.
+review the draft before sending it through [Stripe billing](stripe-billing.md). The Project closes when the lawyer
+confirms delivery of the closing letter, and the letter raises nothing.
 
 ## Verifying a change
 

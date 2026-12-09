@@ -1952,8 +1952,9 @@ async fn drive_post_questionnaire_workflow(
 ///
 /// Two shapes, branched on the bound template rather than on the caller:
 ///
-/// * A **closing** letter is firm-signed and ends the matter, so it drives
-///   its own workflow through to END ([`drive_closing_workflow`]).
+/// * A **closing** letter parks at `lawyer_review` for the Project's lawyer
+///   DRI ([`drive_closing_workflow`]). Approving it renders the letter; the
+///   Project closes when a lawyer confirms delivery.
 /// * Everything else — the retainer, the engagement, any future signed
 ///   template — advances to the `lawyer_review` human gate and stops there
 ///   ([`drive_post_questionnaire_workflow`]). Nothing is sent, and no PDF
@@ -2319,6 +2320,55 @@ async fn acroform_payload(
     .map_err(WorkflowDriveError::Payload)
 }
 
+/// POST `/app/lawyer/notations/:id/confirm-delivery` — the lawyer closes the
+/// Project after the firm has signed the closing letter.
+pub async fn confirm_delivery_post(
+    State(state): State<AdminState>,
+    AxumPath(notation_id): AxumPath<Uuid>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    let Some(notation) = store::notations::find_by_id(&state.application_store, notation_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return (StatusCode::NOT_FOUND, "notation not found").into_response();
+    };
+    let acting = resolve_lawyer_actor(&state.application_store, session.as_deref()).await;
+    let role = session
+        .as_deref()
+        .map_or(store::persons::Role::Lawyer, |session| session.role);
+    if !store::access::can_see_project_as_lawyer(
+        &state.application_store,
+        acting,
+        role,
+        notation.project_id,
+    )
+    .await
+    .unwrap_or(false)
+    {
+        return (StatusCode::NOT_FOUND, "notation not found").into_response();
+    }
+    let offboarding = store::templates::find_by_id(&state.application_store, notation.template_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|template| template.kind.as_deref() == Some("offboarding"));
+    if !offboarding || notation.state != "END" {
+        return (
+            StatusCode::CONFLICT,
+            "delivery confirmation waits until the closing letter is signed",
+        )
+            .into_response();
+    }
+    if let Err(error) =
+        store::projects::close_for_notation(&state.application_store, notation_id).await
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
+    }
+    back_to_review(notation_id)
+}
+
 /// POST `/app/lawyer/notations/:id/approve-send` — the attorney
 /// approves a notation parked at `lawyer_review` (it carried custom
 /// content). This now renders + parks only: it fires `approved` so the
@@ -2654,6 +2704,8 @@ pub(crate) async fn resolve_intake_review(
         .map(|(code, label)| webapp::intake_review::ReaskQuestion { code, label })
         .collect();
 
+    let (offboarding_title, confirm_delivery) = offboarding_review_for(state, &notation_row).await;
+
     let answers = store::answers::current_for_notation(
         &state.application_store,
         notation_row.project_id,
@@ -2686,6 +2738,8 @@ pub(crate) async fn resolve_intake_review(
         reask_questions,
         envelope,
         approve_send_label: "Approve and render PDF".to_string(),
+        document_title: offboarding_title,
+        confirm_delivery,
     })
 }
 
@@ -3382,81 +3436,28 @@ async fn notation_template_code(
 /// `code` and the spec file moved to `offboarding__letter`; these two
 /// journal keys did not, and they are the reason the spec's `workflow:`
 /// block still reads `closing_letter` under an `offboarding__letter` file.
-/// Nothing branches on the suffix — `workflows::closing::closes_matter`
-/// keys off the `firm_signature__*` *prefix* — so the stale word costs
-/// nothing but a comment like this one.
+/// Nothing branches on the suffix, so the stale word costs nothing but a
+/// comment like this one. Confirming delivery closes the Project.
 ///
-/// The mirror of [`drive_post_questionnaire_workflow`], but the closing
-/// letter is signed by the *firm*, not the client — there is no
-/// e-signature send. The status flip `open` → `closed` is the runtime's
-/// `close_matter` side effect on the firm-signature transition. Returns
-/// the terminal state (END).
+/// The mirror of [`drive_post_questionnaire_workflow`]. The closing letter
+/// parks at `lawyer_review` for the Project's lawyer DRI. The firm signature
+/// records the firm's signature and does not close the Project; a lawyer
+/// confirms delivery to close it. Returns `lawyer_review`.
 async fn drive_closing_workflow(
     deps: &RenderDeps<'_>,
     notation_id: Uuid,
     acting: Option<Uuid>,
 ) -> Result<StateName, WorkflowDriveError> {
-    let yaml = workflows::catalog_spec_yaml("offboarding__letter")
-        .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
-    let spec = workflows::workflow_spec_from_yaml(yaml)
-        .map_err(|e| WorkflowDriveError::Spec(e.to_string()))?;
-    let runtime = deps.runtime;
-
-    StateMachineRuntime::start(runtime, MachineKind::Workflow, notation_id, &spec).await?;
-    let s = signal_workflow(runtime, notation_id, "close_requested", None, acting).await?;
-    sync_notation_state(deps.application_store, notation_id, s.as_str()).await?;
-
-    // Render the closing letter from the answers the walker just landed.
-    let notation_row = store::notations::find_by_id(deps.application_store, notation_id)
-        .await?
-        .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
-    let template_row =
-        store::templates::find_by_id(deps.application_store, notation_row.template_id)
-            .await?
-            .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
-    let template_body =
-        store::templates::body(deps.application_store, deps.storage, &template_row).await?;
-    let (keys, ctx) =
-        build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
-    require_matter_page_bindings(&template_body, &keys)?;
-
-    // Lawyer review short-circuits to `approved` in the dev loop (a real
-    // lawyer-review handler swaps in for prod). The `approved` signal
-    // threads the closing letter's Typst source + storage key; the
-    // worker renders and persists the PDF on entering
-    // `generate_pdf__closing_letter`.
-    let format = template_output(template_row.kind.as_deref());
-    let letterhead = project_letterhead(
+    let state = advance_to_lawyer_review(
         deps.application_store,
-        notation_row.project_id,
-        &template_body,
-        &format,
-    )
-    .await?;
-    let document_payload = serde_json::to_string(&workflows::DocumentPayload::Typst {
-        storage_key: closing_letter_storage_key(notation_id),
-        typst_source: typst_body_with_letterhead(&template_body, &keys, &ctx, &format, &letterhead),
-    })
-    .map_err(WorkflowDriveError::Payload)?;
-    let s = signal_workflow(
-        runtime,
+        deps.runtime,
+        deps.storage,
         notation_id,
-        "approved",
-        Some(&document_payload),
         acting,
     )
     .await?;
-    sync_notation_state(deps.application_store, notation_id, s.as_str()).await?;
-
-    let s = signal_workflow(runtime, notation_id, "pdf_persisted", None, acting).await?;
-    sync_notation_state(deps.application_store, notation_id, s.as_str()).await?;
-
-    // The firm signs the closing letter; this transition lands on END
-    // and closes the matter (the runtime's `close_matter` side effect).
-    let s = signal_workflow(runtime, notation_id, "signed", None, acting).await?;
-    sync_notation_state(deps.application_store, notation_id, s.as_str()).await?;
-
-    Ok(s)
+    render_assembled_document(deps, notation_id).await?;
+    Ok(state)
 }
 
 /// Evaluate data placeholders in the markdown body with the same grammar
@@ -3818,6 +3819,8 @@ pub(crate) async fn build_answer_context(
         Some(client_dri_id) => store::persons::find_by_id(application_store, client_dri_id).await?,
         None => None,
     };
+    let declared_template =
+        declared_template_body(application_store, storage, notation.template_id).await;
     for (ctx, rendering) in [
         (&mut keys, ChoiceRendering::Keys),
         (&mut labels, ChoiceRendering::Labels),
@@ -3859,6 +3862,9 @@ pub(crate) async fn build_answer_context(
         }
         if let Some(url) = &portal_url {
             ctx.insert("firm.portal_url".to_string(), url.clone());
+        }
+        if let Some(body) = declared_template.as_deref() {
+            honor_draft_jurisdiction(ctx, body, rendering);
         }
         if !projection.declares_state(GOVERNING_LAW_CONTEXT_KEY)
             || projection.includes_state(GOVERNING_LAW_CONTEXT_KEY)
@@ -3941,6 +3947,68 @@ fn firm_legal_name_for_brand(brand: &str) -> Option<String> {
     } else {
         Some(name.to_string())
     }
+}
+
+async fn offboarding_review_for(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+) -> (Option<String>, bool) {
+    let template = store::templates::find_by_id(&state.application_store, notation.template_id)
+        .await
+        .ok()
+        .flatten();
+    offboarding_review(template.as_ref(), &notation.state)
+}
+
+fn offboarding_review(
+    template: Option<&store::templates::Template>,
+    state: &str,
+) -> (Option<String>, bool) {
+    let offboarding =
+        template.is_some_and(|template| template.kind.as_deref() == Some("offboarding"));
+    let title = template.and_then(|template| {
+        (offboarding && !template.title.is_empty()).then(|| template.title.clone())
+    });
+    (title, offboarding && state == "END")
+}
+
+async fn declared_template_body(
+    application_store: &store::application_store::ApplicationStore,
+    storage: Option<&Arc<dyn cloud::StorageService>>,
+    template_id: Uuid,
+) -> Option<String> {
+    let storage = storage?;
+    let template = store::templates::find_by_id(application_store, template_id)
+        .await
+        .ok()
+        .flatten()?;
+    store::templates::body(application_store, storage, &template)
+        .await
+        .ok()
+}
+
+/// A draft's `jurisdiction` is the governing law when intake stored none.
+/// The value is the draft's choice, so it carries no Nevada-default marker.
+fn honor_draft_jurisdiction(
+    ctx: &mut BTreeMap<String, String>,
+    template: &str,
+    rendering: ChoiceRendering,
+) {
+    if ctx.contains_key(GOVERNING_LAW_CONTEXT_KEY) {
+        return;
+    }
+    let Some(code) = rules::frontmatter::extract(template)
+        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "jurisdiction"))
+        .map(|code| code.trim().to_string())
+        .filter(|code| !code.is_empty())
+    else {
+        return;
+    };
+    let value = match rendering {
+        ChoiceRendering::Keys => code.to_ascii_lowercase(),
+        ChoiceRendering::Labels => store::courts::jurisdiction_name(&code).unwrap_or(code),
+    };
+    ctx.insert(GOVERNING_LAW_CONTEXT_KEY.to_string(), value);
 }
 
 fn default_governing_law(ctx: &mut BTreeMap<String, String>, rendering: ChoiceRendering) {
@@ -4456,6 +4524,28 @@ mod tests {
             Some("Nevada"),
         );
         assert!(!chosen_nevada.contains_key("custom_single_choice__governing_law.defaulted"));
+    }
+
+    #[test]
+    fn a_draft_jurisdiction_is_governing_law_without_the_nevada_default() {
+        use super::{honor_draft_jurisdiction, ChoiceRendering};
+        let template = "---\njurisdiction: WA\n---\nDear client\n";
+        let mut labels = BTreeMap::new();
+        honor_draft_jurisdiction(&mut labels, template, ChoiceRendering::Labels);
+        assert_eq!(
+            labels
+                .get("custom_single_choice__governing_law")
+                .map(String::as_str),
+            Some("Washington")
+        );
+        assert!(!labels.contains_key("custom_single_choice__governing_law.defaulted"));
+        let mut keys = BTreeMap::new();
+        honor_draft_jurisdiction(&mut keys, template, ChoiceRendering::Keys);
+        assert_eq!(
+            keys.get("custom_single_choice__governing_law")
+                .map(String::as_str),
+            Some("wa")
+        );
     }
 
     #[test]

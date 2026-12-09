@@ -15,8 +15,8 @@ rendered through `navigator notation pdf`.
 - `letter` — A letter the firm sends on the client's behalf (demand, notice, settlement, closing). Default output:
   `letter`, firm letterhead, even with no `output:`.
 - `onboarding` — The engagement that opens a matter and may be its first notation. Default output: `letter`.
-- `offboarding` — The firm-signed letter that closes a matter; it may be a pitch's first notation. Default output:
-  `letter`.
+- `offboarding` — The firm-signed letter for ending a matter. The Project closes when the lawyer confirms delivery, and
+  the letter may be a pitch's first notation. Default output: `letter`.
 - `memo` — An analytical work product the firm delivers, such as a review memo or opinion. Default output: `letter`.
 - `filing` — A document filed with a government body (formation, annual report, tax return, application). Default
   output: `form`, AcroForm fill.
