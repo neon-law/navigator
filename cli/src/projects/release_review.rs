@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
 
 #[derive(Deserialize)]
 pub(super) struct Source {
@@ -444,20 +444,53 @@ async fn review_checkout(
 }
 
 fn verify_git_destinations(dir: &Path, destinations: &[String]) -> Result<()> {
+    // A command-line remote is not a repository-defined remote, so
+    // `git remote get-url` will not resolve it. Ask Git to resolve a URL
+    // directly for fetch and read its push-only rewrite rules separately.
+    let rewrites = Command::new("git")
+        .current_dir(dir)
+        .env_remove("GIT_CONFIG")
+        .args([
+            "config",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            r"^url\..*\.pushinsteadof$",
+        ])
+        .output()
+        .context("read Git push URL rewrite rules")?;
+    ensure!(
+        rewrites.status.success()
+            || (rewrites.status.code() == Some(1)
+                && rewrites.stdout.is_empty()
+                && rewrites.stderr.is_empty()),
+        "could not read Git push URL rewrite rules"
+    );
+    let rules = std::str::from_utf8(&rewrites.stdout)
+        .context("Git push URL rewrite rules are not UTF-8")?
+        .split_terminator('\0')
+        .map(|record| {
+            let (key, prefix) = record
+                .split_once('\n')
+                .context("invalid Git push URL rewrite rule")?;
+            let base = key
+                .strip_prefix("url.")
+                .and_then(|key| key.strip_suffix(".pushinsteadof"))
+                .context("invalid Git push URL rewrite key")?;
+            Ok((prefix, base))
+        })
+        .collect::<Result<Vec<_>>>()?;
     for url in destinations {
-        // A URL-based push can still be redirected by Git's pushInsteadOf.
-        // Verify the effective endpoints before querying their provider identities.
-        let remote = format!("navigator-release-{}", uuid::Uuid::now_v7());
-        let config = format!("remote.{remote}.url={url}");
-        for option in [vec!["--all"], vec!["--push", "--all"]] {
-            let mut args = vec!["-c", &config, "remote", "get-url"];
-            args.extend(option);
-            args.push(&remote);
-            ensure!(
-                git_text(dir, &args)? == *url,
-                "release destination is rewritten by Git"
-            );
-        }
+        // Git uses the longest matching prefix. Refuse a rewrite when
+        // equally specific rules disagree, regardless of config ordering.
+        let mut matching = rules.iter().filter(|(prefix, _)| url.starts_with(prefix));
+        let longest = matching.clone().map(|(prefix, _)| prefix.len()).max();
+        let push_rewritten =
+            matching.any(|(prefix, base)| Some(prefix.len()) == longest && prefix != base);
+        ensure!(
+            !push_rewritten && git_text(dir, &["ls-remote", "--get-url", "--", url])? == *url,
+            "release destination is rewritten by Git"
+        );
     }
     Ok(())
 }
@@ -1043,6 +1076,40 @@ mod tests {
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[test]
+    fn release_destination_checks_direct_urls_and_rejects_rewrites() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        git_text(dir.path(), &["init", "--quiet"])?;
+        let url = "https://release-destination.example.invalid/owner/project";
+        let destinations = [url.to_owned()];
+        verify_git_destinations(dir.path(), &destinations)?;
+
+        let prefix = "https://release-destination.example.invalid/";
+        let fetch_rule = "url.https://other.example.invalid/.insteadOf";
+        git_text(dir.path(), &["config", "--local", fetch_rule, prefix])?;
+        assert!(verify_git_destinations(dir.path(), &destinations).is_err());
+        git_text(dir.path(), &["config", "--local", "--unset", fetch_rule])?;
+
+        let push_rule = "url.https://other.example.invalid/.pushInsteadOf";
+        git_text(dir.path(), &["config", "--local", push_rule, prefix])?;
+        assert!(verify_git_destinations(dir.path(), &destinations).is_err());
+
+        let longer_prefix = "https://release-destination.example.invalid/owner/";
+        let preserving_rule = format!("url.{longer_prefix}.pushInsteadOf");
+        git_text(
+            dir.path(),
+            &["config", "--local", &preserving_rule, longer_prefix],
+        )?;
+        verify_git_destinations(dir.path(), &destinations)?;
+
+        git_text(
+            dir.path(),
+            &["config", "--local", "--add", push_rule, longer_prefix],
+        )?;
+        assert!(verify_git_destinations(dir.path(), &destinations).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_forgejo_audience_mismatch_holds_the_review() -> Result<()> {
