@@ -551,6 +551,7 @@ pub(crate) async fn upload(
 }
 
 pub mod object_store;
+pub mod receipt;
 pub mod verify;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

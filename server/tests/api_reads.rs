@@ -3230,3 +3230,83 @@ async fn retainer_usage_reads_only_the_callers_open_matters() {
     })
     .await;
 }
+
+/// `POST /app/api/archive-receipts` and `GET /app/api/archive-receipts/{rollout}/{phase}`: admin tier only, the
+/// deployment names the environment, and a repeated request returns the same attempt.
+#[tokio::test]
+async fn archive_receipts_are_admin_requests_that_repeat_safely() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let rollout = format!("navigator-fleet-{}", Uuid::now_v7().simple());
+        let post = |auth: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/app/api/archive-receipts")
+                .header("authorization", auth)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            fx.app.clone().oneshot(request)
+        };
+        let body = serde_json::json!({"release": "26.12.9", "rollout_id": rollout, "phase": "pre"});
+        for refused in [&fx.lawyer, &fx.clerk, &fx.client] {
+            assert_eq!(
+                post(refused, body.clone()).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        let first = post(&fx.unassigned_admin, body.clone()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        let first: serde_json::Value =
+            serde_json::from_slice(&first.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(first["state"], "pending");
+        assert_eq!(first["environment"], "production");
+        assert!(first.get("verified").is_none());
+        let again = post(&fx.unassigned_owner, body.clone()).await.unwrap();
+        let again: serde_json::Value =
+            serde_json::from_slice(&again.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(again, first, "a retry returns the same attempt");
+
+        let mut other_release = body.clone();
+        other_release["release"] = "26.12.10".into();
+        assert_eq!(
+            post(&fx.unassigned_admin, other_release)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let mut malformed = body;
+        malformed["rollout_id"] = "Not A Rollout".into();
+        assert_eq!(
+            post(&fx.unassigned_admin, malformed)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let read = get(
+            &fx,
+            &format!("/app/api/archive-receipts/{rollout}/pre"),
+            Some(&fx.unassigned_admin),
+        )
+        .await;
+        assert_eq!(read.status(), StatusCode::OK);
+        for (path, auth, status) in [
+            (
+                format!("/app/api/archive-receipts/{rollout}/post"),
+                &fx.unassigned_admin,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                format!("/app/api/archive-receipts/{rollout}/pre"),
+                &fx.lawyer,
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            assert_eq!(get(&fx, &path, Some(auth)).await.status(), status);
+        }
+    })
+    .await;
+}

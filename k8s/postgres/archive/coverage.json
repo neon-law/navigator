@@ -305,6 +305,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "archive_receipt",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "archived_object_purge",
         "kind": "table",
         "accessible": true

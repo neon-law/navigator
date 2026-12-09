@@ -1,0 +1,158 @@
+# The Archive Receipts worker (docs/glossary/archive-receipt.md). Each run claims at most one capture an operator
+# requested through `POST /app/api/archive-receipts`, takes the paired Navigator and Forgejo capture with the
+# release's own `hudson ops archives` code, verifies the sealed generation, and records the immutable receipt.
+#
+# The Deployment Operator provides two per-deployment ConfigMaps: `navigator-archive-coverage` (the reviewed paired
+# coverage) and `navigator-archive-receipts` (`settings.json`: an object store or `"local_root": "/archive"`, the
+# offsite destinations, and the source project number). Until both exist, the run exits and requests stay pending,
+# which blocks the rollout step they gate. The claim keeps a durable local root for deployments whose tables exceed
+# the object-backed bounds.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: navigator-archive-receipts
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: standard-rwo-regional
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: navigator-archive-receipts
+  labels:
+    app: navigator-archive-receipts
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2400
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: navigator-archive-receipts
+            navigator.neonlaw.org/postgres-client: "true"
+        spec:
+          restartPolicy: Never
+          # GKE metadata identifies the pod by this KSA for object-backed capture; no token is mounted.
+          serviceAccountName: navigator-web
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: worker
+              image: navigator-ops # pin-exempt: placeholder the operator replaces with the release image
+              imagePullPolicy: IfNotPresent
+              args:
+                - ops
+                - archives
+                - receipts-worker
+                - --settings
+                - /etc/navigator/archive-receipts/settings.json
+                - --coverage
+                - /etc/navigator/archive-coverage/coverage.json
+              env:
+                - name: NAVIGATOR_POSTGRES_HOST
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-client
+                      key: host
+                - name: NAVIGATOR_POSTGRES_PORT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-client
+                      key: port
+                - name: NAVIGATOR_POSTGRES_DATABASE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-client
+                      key: database
+                - name: NAVIGATOR_POSTGRES_SSLMODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-client
+                      key: sslmode
+                - name: NAVIGATOR_POSTGRES_ROOT_CERT
+                  value: /etc/navigator/postgres/ca.crt
+                - name: NAVIGATOR_POSTGRES_USER
+                  value: navigator_app
+                - name: NAVIGATOR_POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: navigator-postgres-app
+                      key: password
+                - name: NAVIGATOR_ARCHIVE_POSTGRES_USER
+                  value: navigator_archive
+                - name: NAVIGATOR_ARCHIVE_FORGEJO_USER
+                  value: navigator_archive
+                - name: NAVIGATOR_ARCHIVE_POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: navigator-postgres-archive
+                      key: password
+                      optional: true
+                - name: NAVIGATOR_ARCHIVE_FORGEJO_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: navigator-postgres-archive
+                      key: password
+                      optional: true
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 1Gi
+                limits:
+                  memory: 4Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: settings
+                  mountPath: /etc/navigator/archive-receipts
+                  readOnly: true
+                - name: coverage
+                  mountPath: /etc/navigator/archive-coverage
+                  readOnly: true
+                - name: postgres-ca
+                  mountPath: /etc/navigator/postgres
+                  readOnly: true
+                - name: archive
+                  mountPath: /archive
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: settings
+              configMap:
+                name: navigator-archive-receipts
+                optional: true
+            - name: coverage
+              configMap:
+                name: navigator-archive-coverage
+                optional: true
+            - name: postgres-ca
+              secret:
+                secretName: navigator-postgres-app
+                items:
+                  - key: ca.crt
+                    path: ca.crt
+            - name: archive
+              persistentVolumeClaim:
+                claimName: navigator-archive-receipts
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi

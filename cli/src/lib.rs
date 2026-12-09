@@ -7,6 +7,7 @@
 //! than keep second copies.
 
 pub mod answers_file;
+pub(crate) mod archive_receipts;
 pub mod atomic_directory;
 pub mod attorney_rates;
 pub mod authorities;

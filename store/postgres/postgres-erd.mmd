@@ -24,6 +24,30 @@ erDiagram
         datetime updated_at
         json value
     }
+    archive_receipt {
+        int attempt
+        datetime claimed_at
+        datetime completed_at
+        string environment
+        string failure
+        datetime forgejo_cutoff_at
+        uuid generation_id
+        uuid id
+        string inventory_sha256
+        datetime navigator_cutoff_at
+        int object_count
+        string phase
+        string release
+        datetime requested_at
+        uuid requested_by_person_id
+        string rollout_id
+        int row_count
+        json sealed_report
+        string state
+        int table_count
+        string verification_scope
+        datetime verified_at
+    }
     archived_object_purge {
         uuid expunge_record_id
         uuid project_id
@@ -2741,6 +2765,7 @@ erDiagram
     notation }o--|| answer : references
     person }o--|| answer : references
     question }o--|| answer : references
+    person }o--|| archive_receipt : references
     person }o--|| asset : references
     project }o--|| asset : references
     person }o--|| assistant_chat : references

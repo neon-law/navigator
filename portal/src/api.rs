@@ -829,6 +829,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(crate::source_imports_api::status),
         ),
         (
+            "POST",
+            "/app/api/archive-receipts",
+            post(crate::archive_receipts_api::request),
+        ),
+        (
+            "GET",
+            "/app/api/archive-receipts/{rollout_id}/{phase}",
+            get(crate::archive_receipts_api::read),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/recovery-archives",
             get(crate::recovery_archives_api::list),
