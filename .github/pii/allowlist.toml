@@ -58,6 +58,10 @@ reason = "The public Guieb Shook firm name and the contact link label used on Ne
 values = ["Guieb Shook", "Contact Guieb Shook"]
 
 [[names]]
+reason = "A sitting federal judge named in published opinions and on the court's public Individual Practices; the adversarial-review skill uses the judge's published writing as a style lens."
+values = ["Arun Subramanian", "Subramanian"]
+
+[[names]]
 reason = "Birth Time is the glossary's calculation-input concept, not a person's name."
 values = ["Birth Time"]
 
