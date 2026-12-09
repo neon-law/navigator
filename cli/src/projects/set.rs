@@ -118,6 +118,40 @@ pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<St
     Box::pin(set_coordinates(dir, request)).await
 }
 
+/// A reassignment needs both DRIs in the manifest; a throwaway checkout lacks
+/// them, so take the missing ones from the live row.
+async fn live_dris_for_reassignment(
+    host: &str,
+    project: &str,
+    parsed: &manifest::Manifest,
+    (reassigning, lawyer, client): (bool, Option<&str>, Option<&str>),
+) -> Result<(Option<String>, Option<String>)> {
+    let missing =
+        |declared: &Option<String>| declared.as_deref().is_none_or(manifest::is_placeholder);
+    if !reassigning
+        || !((lawyer.is_none() && missing(&parsed.lawyer_dri))
+            || (client.is_none() && missing(&parsed.client_dri)))
+    {
+        return Ok((None, None));
+    }
+    let (base, token) = remote::resolve(Some(host))?;
+    let id = surfaces::resolve_project_id(&base, &token, project).await?;
+    let live = surfaces::get_handles(&base, &token, id).await?;
+    Ok((
+        live.lawyer_dri.first().cloned(),
+        live.client_dri.first().cloned(),
+    ))
+}
+
+fn request_dris<'a>(request: &SetRequest<'a>) -> (bool, Option<&'a str>, Option<&'a str>) {
+    (
+        request.firm.is_some() && !request.from_live,
+        request.supplied[0],
+        request.supplied[1],
+    )
+}
+
+#[allow(clippy::too_many_lines)] // One pass reads, plans, then writes every coordinate.
 async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
     let SetRequest {
         host_override,
@@ -142,6 +176,15 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
     let live_fields = live_fields.with_drive_folder(drive_folder.as_deref());
     let live_patch = live_patch(live_fields, private_slack_channel.filter(|_| !clear_slack))?;
     let path = dir.join(manifest::FILE);
+    if let (Some(firm), Some(brand), false, Some(host), Some(project)) =
+        (firm, brand, path.exists(), host_override, project_override)
+    {
+        // No manifest: the live row is the only thing to reassign.
+        if !dry_run {
+            remote::set_project_firm_brand(host, project, firm, brand).await?;
+        }
+        return Ok(vec!["live Project Firm and brand".into()]);
+    }
     let contents = std::fs::read_to_string(&path).context("read navigator.yaml")?;
     let parsed = manifest::parse(&contents).map_err(|error| anyhow!(error))?;
     let (host, project) = manifest_target(&parsed, host_override, project_override)?;
@@ -156,9 +199,23 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         return apply_manifest_plan(host, project, &parsed, dry_run).await;
     }
     let ownership = manifest_ownership(host, project, firm.zip(brand), from_live).await?;
+    let live_dris =
+        live_dris_for_reassignment(host, project, &parsed, request_dris(&request)).await?;
+    let missing_dri =
+        |declared: &Option<String>| declared.as_deref().is_none_or(manifest::is_placeholder);
     let values = [
-        lawyer_dri,
-        client_dri,
+        lawyer_dri.or_else(|| {
+            live_dris
+                .0
+                .as_deref()
+                .filter(|_| missing_dri(&parsed.lawyer_dri))
+        }),
+        client_dri.or_else(|| {
+            live_dris
+                .1
+                .as_deref()
+                .filter(|_| missing_dri(&parsed.client_dri))
+        }),
         private_slack_channel.filter(|_| !clear_slack),
         private_notion_page.filter(|_| !clear_notion),
         live_fields.calendar_id,
@@ -1589,6 +1646,59 @@ mod tests {
         let owned = crate::projects::manifest::parse(&written).unwrap();
         assert_eq!(owned.firm.as_deref(), Some(FIRM));
         assert_eq!(owned.brand.as_deref(), Some("sample"));
+    }
+
+    /// ENG-1488: a throwaway checkout has no DRIs, and none of it exists in a
+    /// bare directory; `--firm --brand` still reassigns, filling the manifest's
+    /// DRIs from the live row.
+    #[tokio::test]
+    async fn firm_and_brand_fill_missing_dris_from_live_and_need_no_manifest() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let host = server.uri();
+        let firms = json!([{"id": FIRM, "name": "Sample Firm", "brands": ["sample"]}]);
+        answer(&server, "GET", "/app/api/firms", 200, firms).await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/projects/{id}")))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let handles = json!({
+            "code": CODE, "repository_url": null,
+            "lawyer_dri": ["lawyer@example.com"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null,
+            "calendar_id": null, "dangling_dri_person_ids": [],
+        });
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            handles,
+        )
+        .await;
+        let owned = || SetRequest {
+            project_override: Some(CODE),
+            firm: Some("sample firm"),
+            brand: Some("sample"),
+            ..request(&host)
+        };
+        let bare = tempfile::tempdir().unwrap();
+        assert_eq!(
+            outcome(bare.path(), owned()).await.unwrap(),
+            "live Project Firm and brand"
+        );
+        let (dir, path) = checkout(
+            &manifest_on("site.example.test")
+                .replace("  lawyer_dri: lawyer@example.com\n", "  lawyer_dri: todo\n")
+                .replace("  client_dri: client@example.com\n", ""),
+        );
+        outcome(dir.path(), owned()).await.unwrap();
+        let written =
+            crate::projects::manifest::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written.lawyer_dri.as_deref(), Some("lawyer@example.com"));
+        assert_eq!(written.client_dri.as_deref(), Some("client@example.com"));
     }
 
     /// ENG-1417: `--from-live` is the reconcile, so a manifest whose Firm and
