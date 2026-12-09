@@ -260,7 +260,7 @@ mod tests {
     use super::{move_body, FirmMoveQuery, IdChoice, MoveBrandView};
     use crate::people::ViewerRole;
 
-    const BRAND_KEY: &str = "iep";
+    const BRAND_KEY: &str = "daybridge";
     const FIRM_ID: &str = "00000000-0000-0000-0000-000000000001";
 
     fn view(query: FirmMoveQuery) -> MoveBrandView {
@@ -270,11 +270,11 @@ mod tests {
             found: true,
             brands: vec![IdChoice {
                 id: BRAND_KEY.to_string(),
-                label: "IEP (iep)".to_string(),
+                label: "Daybridge (daybridge)".to_string(),
             }],
             firms: vec![IdChoice {
                 id: FIRM_ID.to_string(),
-                label: "Lex Tecnica, Ltd.".to_string(),
+                label: "Example Firm, Ltd.".to_string(),
             }],
             csrf_token: "CSRF-TOKEN".to_string(),
             query,
@@ -332,13 +332,13 @@ mod tests {
     fn a_successful_move_reports_the_new_attribution() {
         let html = render(&view(FirmMoveQuery {
             moved: Some(BRAND_KEY.to_string()),
-            firm: Some("Lex Tecnica, Ltd.".to_string()),
+            firm: Some("Example Firm, Ltd.".to_string()),
             ..FirmMoveQuery::default()
         }));
         assert!(
             // Server-side rendering escapes the apostrophe (`&#39;`).
             html.contains(
-                "Moved iep. Its public pages now name Lex Tecnica, Ltd.&#39;s legal entity."
+                "Moved daybridge. Its public pages now name Example Firm, Ltd.&#39;s legal entity."
             ),
             "{html}"
         );

@@ -213,10 +213,11 @@ mod firm_copy_tests {
     /// page reports green on the half it cannot see.
     fn band_text(band: &Band) -> String {
         match band {
-            Band::Photos(items) => items.iter().map(|item| item.alt.as_str()).collect::<Vec<_>>().join(" "),
-            Band::Enrollment { heading, body, steps, next_label, back_label, submit_label, booking_label, booking_body, .. } =>
-                format!("{heading} {body} {} {next_label} {back_label} {submit_label} {booking_label} {booking_body}", steps.join(" ")),
-
+            Band::Photos(items) => items
+                .iter()
+                .map(|item| item.alt.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
             Band::Statement {
                 heading,
                 lead,
@@ -259,7 +260,6 @@ mod firm_copy_tests {
                     saas_tools.join(" ")
                 )
             }
-            Band::AppPreview { .. } => app_preview_text(band),
             Band::Downloads { .. } => downloads_text(band),
             Band::Services(services) => services_text(services),
             Band::Stats { .. } => stats_text(band),
@@ -364,45 +364,11 @@ mod firm_copy_tests {
         format!("{overline} {heading} {description} {reviews}")
     }
 
-    fn app_preview_text(band: &Band) -> String {
-        let Band::AppPreview {
-            overline,
-            heading,
-            description,
-            app_name,
-            app_subtitle,
-            price,
-            checks_heading,
-            checks,
-            android_heading,
-            android_items,
-            app_store_label,
-            play_store_label,
-            availability,
-            ..
-        } = band
-        else {
-            return String::new();
-        };
-        let checks = checks
-            .iter()
-            .chain(android_items)
-            .map(|check| format!("{} {}", check.title, check.detail))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = description.clone().unwrap_or_default();
-        format!(
-            "{overline} {heading} {description} {app_name} {app_subtitle} {price} \
-             {checks_heading} {android_heading} {checks} {app_store_label} {play_store_label} \
-             {availability}"
-        )
-    }
-
     /// Bands the published catalogs do not use still flatten the words a reader would see.
     #[test]
     fn unpublished_band_shapes_flatten_the_words_a_reader_sees() {
         use webapp::components::StatEntry;
-        use webapp::marketing_page::{AppCheck, TestimonialEntry};
+        use webapp::marketing_page::TestimonialEntry;
         use webapp::services_search::{PlanPrice, Service, ServicePackageQuote, ServicesBand};
 
         let service = Service {
@@ -472,33 +438,6 @@ mod firm_copy_tests {
             }],
         });
         assert!(reviews.contains("A. Client 2026 The firm wrote back."));
-
-        let preview = band_text(&Band::AppPreview {
-            anchor: "app".into(),
-            overline: "App".into(),
-            heading: "On the phone".into(),
-            description: Some("The listing.".into()),
-            app_name: "Navigator".into(),
-            app_subtitle: "for the firm".into(),
-            price: "Included".into(),
-            install_label: "Install".into(),
-            checks_heading: "It checks".into(),
-            checks: vec![AppCheck {
-                title: "Deadlines".into(),
-                detail: "on the matter".into(),
-            }],
-            android_heading: "Android".into(),
-            android_items: vec![AppCheck {
-                title: "Inbox".into(),
-                detail: "for the lawyer".into(),
-            }],
-            app_store_label: "App Store".into(),
-            play_store_label: "Play".into(),
-            availability: "For clients of the firm.".into(),
-        });
-        assert!(preview.contains("Deadlines on the matter"));
-        assert!(preview.contains("Inbox for the lawyer"));
-        assert!(preview.contains("For clients of the firm."));
     }
 
     fn page_text(bands: &[Band]) -> String {

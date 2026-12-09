@@ -150,12 +150,6 @@ mod tests {
             views::brand::BrandKey::GuiebShook.public_home_href(),
             "the compiled fallback resolves the compiled firm brand's production home"
         );
-        let other = compiled_firm_footer_model(views::brand::BrandKey::LexTecnica, 2026);
-        assert_eq!(other.legal_entity, "Lex Tecnica, Ltd.");
-        assert_eq!(
-            other.firm_home_href, "",
-            "a Lex Tecnica brand links no Guieb home"
-        );
     }
 
     /// The seeded `brand` row wears the same wordmark the compiled
@@ -211,11 +205,11 @@ mod tests {
         views::brand::scope(custom, async {
             let model = compiled_firm_footer_model(views::brand::BrandKey::Neon, 2026);
             assert_eq!(model.legal_entity, "Synthetic Custom Entity LLC");
-            let other = compiled_firm_footer_model(views::brand::BrandKey::IepDefenders, 2026);
-            assert_eq!(other.legal_entity, "Lex Tecnica, Ltd.");
+            let other = compiled_firm_footer_model(views::brand::BrandKey::Vesta, 2026);
+            assert_eq!(other.legal_entity, "Guieb & Shook P.C.");
         })
         .await;
-        let other = compiled_firm_footer_model(views::brand::BrandKey::IepDefenders, 2026);
-        assert_eq!(other.legal_entity, "Lex Tecnica, Ltd.");
+        let other = compiled_firm_footer_model(views::brand::BrandKey::Vesta, 2026);
+        assert_eq!(other.legal_entity, "Guieb & Shook P.C.");
     }
 }

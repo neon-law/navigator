@@ -1,7 +1,6 @@
 //! Anonymous lead capture for the firm's public pages.
 //!
-//! Stores inquiries before account creation. IEP intake returns validation feedback
-//! and offers signup after a successful write. Public page middleware issues the
+//! Stores inquiries before account creation. Public page middleware issues the
 //! CSRF token, and the write route enforces the rate limit.
 
 use axum::{
@@ -15,7 +14,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use tower_cookies::Cookies;
-use views::brand::{is_vesta_plan_path, BrandKey, SAME_DAY_LEGAL_APP_PATH, VESTA_APPLE_PLAN_PATH};
+use views::brand::{is_vesta_plan_path, BrandKey, VESTA_APPLE_PLAN_PATH};
 
 use crate::{password_reset, rate_limit::RateLimit, AppState, SessionStore};
 
@@ -38,13 +37,7 @@ struct LeadForm {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    district: String,
-    #[serde(default)]
-    relationship: String,
-    #[serde(default)]
     concern: String,
-    #[serde(default)]
-    next_date: String,
     #[serde(default)]
     website: String,
     #[serde(default, alias = "_csrf")]
@@ -58,32 +51,6 @@ struct LeadForm {
 }
 
 impl LeadForm {
-    fn intake_answers(&self) -> Option<store::leads::LeadIntake<'_>> {
-        let district = self.district.trim();
-        let relationship = self.relationship.trim();
-        let concern = self.concern.trim();
-        if [(district, 160), (relationship, 80), (concern, 600)]
-            .iter()
-            .any(|(value, limit)| value.is_empty() || value.chars().count() > *limit)
-        {
-            return None;
-        }
-        let next_date = if self.next_date.is_empty() {
-            None
-        } else {
-            Some(chrono::NaiveDate::parse_from_str(&self.next_date, "%Y-%m-%d").ok()?)
-        };
-        Some(store::leads::LeadIntake {
-            submission_key: store::assets::sha256_hex(self.csrf_token.as_bytes()),
-            concern,
-            details: store::leads::LeadIntakeDetails::Iep {
-                district,
-                relationship,
-                next_date,
-            },
-        })
-    }
-
     fn contact_answers(&self) -> Option<store::leads::LeadIntake<'_>> {
         let name = self.name.trim();
         let concern = self.concern.trim();
@@ -156,8 +123,7 @@ async fn submit(
         return neutral_redirect();
     };
 
-    let source_path = submission_source(brand, uri.path(), &form.source_path);
-    let iep_intake = brand == BrandKey::IepDefenders && source_path == "/contact";
+    let source_path = submission_source(uri.path(), &form.source_path);
     let contact_intake = brand == BrandKey::GuiebShook && source_path == "/contact";
     if let Some(response) = reject_invalid_submission(
         &state,
@@ -166,7 +132,7 @@ async fn submit(
         &headers,
         &form,
         &source_path,
-        iep_intake || contact_intake || is_vesta_plan_path(&source_path),
+        contact_intake || is_vesta_plan_path(&source_path),
     )
     .await
     {
@@ -201,16 +167,7 @@ async fn submit(
         call_consent_version: webapp::lead_capture::server_call_consent_version(site_name),
         call_opt_in,
     };
-    let saved = if iep_intake {
-        let Some(answers) = form.intake_answers() else {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Please go back and check the school, relationship, concern, and date fields.",
-            )
-                .into_response();
-        };
-        store::leads::record_intake(&new_lead, &consent_event, &answers).await
-    } else if contact_intake {
+    let saved = if contact_intake {
         let Some(answers) = form.contact_answers() else {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -233,7 +190,7 @@ async fn submit(
             ));
             let lead_id = lead.id.to_string();
             audit(brand, &source_path, &lead_id, "accepted");
-            if !iep_intake && !contact_intake {
+            if !contact_intake {
                 crate::lead_confirm::spawn_send(state.clone(), lead.id, lead.email.clone());
             }
             record_conversion(&state, brand, &source_path, &headers, &lead_id, sms_opt_in).await;
@@ -243,10 +200,7 @@ async fn submit(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    if iep_intake {
-        return Redirect::to("/contact/sent#signup").into_response();
-    }
-    accepted_redirect(brand, &source_path)
+    neutral_redirect()
 }
 
 async fn record_conversion(
@@ -335,15 +289,6 @@ async fn reject_invalid_submission(
     None
 }
 
-fn accepted_redirect(brand: BrandKey, source_path: &str) -> Response {
-    if brand == BrandKey::SameDayLegal && matches!(source_path, "/" | SAME_DAY_LEGAL_APP_PATH) {
-        let return_to =
-            crate::policy::percent_encode_path(&format!("{SAME_DAY_LEGAL_APP_PATH}#enrollment"));
-        return Redirect::to(&format!("/auth/login?return_to={return_to}")).into_response();
-    }
-    neutral_redirect()
-}
-
 /// Whether the submission passes hCaptcha. Always true when the deployment
 /// has not configured it.
 async fn captcha_passes(state: &AppState, headers: &axum::http::HeaderMap, token: &str) -> bool {
@@ -375,7 +320,7 @@ fn valid_phone(phone: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')'))
 }
 
-fn submission_source(brand: BrandKey, endpoint: &str, reported_path: &str) -> String {
+fn submission_source(endpoint: &str, reported_path: &str) -> String {
     if is_vesta_plan_path(endpoint) {
         return endpoint.to_owned();
     }
@@ -383,8 +328,7 @@ fn submission_source(brand: BrandKey, endpoint: &str, reported_path: &str) -> St
     if matches!(
         path,
         "/" | "/contact" | "/navigator" | "/lawyers" | "/services"
-    ) || (brand == BrandKey::SameDayLegal && path == SAME_DAY_LEGAL_APP_PATH)
-    {
+    ) {
         path.to_string()
     } else {
         "/leads".to_string()
@@ -506,70 +450,27 @@ mod tests {
     #[test]
     fn source_path_accepts_only_routes_that_mount_the_lead_form() {
         for path in ["/", "/contact", "/navigator", "/lawyers", "/services"] {
-            assert_eq!(submission_source(BrandKey::Neon, "/leads", path), path);
+            assert_eq!(submission_source("/leads", path), path);
         }
-
-        assert_eq!(
-            submission_source(BrandKey::SameDayLegal, "/leads", SAME_DAY_LEGAL_APP_PATH),
-            SAME_DAY_LEGAL_APP_PATH
-        );
 
         for path in [
             views::brand::VESTA_PLAN_PATH,
             views::brand::VESTA_APPLE_PLAN_PATH,
         ] {
-            assert_eq!(submission_source(BrandKey::Vesta, "/leads", path), "/leads");
-            assert_eq!(submission_source(BrandKey::Vesta, path, "/services"), path);
+            assert_eq!(submission_source("/leads", path), "/leads");
+            assert_eq!(submission_source(path, "/services"), path);
         }
         for path in [
-            SAME_DAY_LEGAL_APP_PATH,
             "/client-name",
             "/services?utm_source=campaign",
             "/services/client@example.com",
         ] {
             assert_eq!(
-                submission_source(BrandKey::Neon, "/leads", path),
+                submission_source("/leads", path),
                 "/leads",
                 "browser-selected source path must not enter a lead or telemetry record: {path}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn iep_intake_validates_before_saving_and_offers_signup_after_commit() {
-        store::test_support::with_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            store::test_support::seed_firm_with_new_brand(&db, "iep-defenders").await;
-            let (app, sessions) = test_app(db.clone(), RateLimit::disabled()).await;
-            let token = "synthetic-intake-token";
-            let submit = |date| {
-                let fields = [
-                    ("email", "family@example.test"),
-                    ("source_path", "/contact"),
-                    ("consent_version", CONSENT),
-                    ("csrf_token", token),
-                    ("district", "Example District"),
-                    ("relationship", "Parent"),
-                    ("concern", "Missed services"),
-                    ("next_date", date),
-                ];
-                let mut req = request(encoded(&fields), Some(csrf_cookie(&sessions, token)));
-                req.extensions_mut().insert(BrandKey::IepDefenders);
-                app.clone().oneshot(req)
-            };
-            assert_eq!(
-                submit("invalid").await.unwrap().status(),
-                StatusCode::UNPROCESSABLE_ENTITY
-            );
-            assert!(store::leads::list(&db).await.unwrap().is_empty());
-            let response = submit("").await.unwrap();
-            assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            assert_eq!(response.headers()["location"], "/contact/sent#signup");
-            let leads = store::leads::list(&db).await.unwrap();
-            assert_eq!(leads.len(), 1);
-            assert!(leads[0].person_id.is_none());
-        })
-        .await;
     }
 
     #[tokio::test]
@@ -649,34 +550,6 @@ mod tests {
             let leads = store::leads::list(&db).await.unwrap();
             assert_eq!(leads.len(), 1);
             assert_eq!(leads[0].email_lower, "visitor@example.com");
-            assert!(store::persons::find_by_email_ci(&db, "visitor@example.com")
-                .await
-                .unwrap()
-                .is_none());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn same_day_legal_records_contact_before_redirecting_to_sign_in() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-
-            let (app, sessions) = test_app(db.clone(), RateLimit::disabled()).await;
-            let token = "same-day-csrf";
-            let payload = body(token, "visitor@example.com", "", false)
-                .replace("source_path=%2Fservices", "source_path=%2Fapp");
-            let mut req = request(payload, Some(csrf_cookie(&sessions, token)));
-            req.extensions_mut().insert(BrandKey::SameDayLegal);
-            let response = app.oneshot(req).await.unwrap();
-            assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            assert_eq!(
-                response.headers()["location"],
-                "/auth/login?return_to=/app%23enrollment"
-            );
-            let leads = store::leads::list(&db).await.unwrap();
-            assert_eq!(leads.len(), 1);
-            assert_eq!(leads[0].source_path, "/app");
             assert!(store::persons::find_by_email_ci(&db, "visitor@example.com")
                 .await
                 .unwrap()

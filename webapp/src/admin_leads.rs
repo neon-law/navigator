@@ -243,7 +243,7 @@ async fn lead_intake_history(
     lead: &store::leads::Lead,
     role: ViewerRole,
 ) -> Result<Vec<String>, ServerFnError> {
-    if !matches!(lead.brand_key.as_str(), "iep-defenders" | "guieb-shook") {
+    if lead.brand_key != "guieb-shook" {
         return Ok(Vec::new());
     }
     let Some(viewer) = crate::admin_listing::injected_person_id().await else {
@@ -551,7 +551,7 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
                     }
                 }
             }
-            {intake_section(&view.intake, &lead.brand_key)}
+            {intake_section(&view.intake)}
             FormCard {
                 title: "Change status".to_string(),
                 action: status_action,
@@ -566,15 +566,11 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
     }
 }
 
-fn intake_section(intake: &[String], brand_key: &str) -> Element {
+fn intake_section(intake: &[String]) -> Element {
     if intake.is_empty() {
         return rsx! {};
     }
-    let heading = if brand_key == "iep-defenders" {
-        "IEP intake"
-    } else {
-        "Contact intake"
-    };
+    let heading = "Contact intake";
     rsx! {
         section {
             h2 { "{heading}" }
@@ -730,7 +726,7 @@ mod tests {
     #[test]
     fn contact_intake_shows_the_name_and_inquiry_as_text() {
         let intake = vec!["2026-01-01\nName: Example Visitor\nInquiry: Review <terms>".to_string()];
-        let html = dioxus_ssr::render_element(super::intake_section(&intake, "guieb-shook"));
+        let html = dioxus_ssr::render_element(super::intake_section(&intake));
         assert!(html.contains("<h2>Contact intake</h2>"), "{html}");
         assert!(html.contains("Name: Example Visitor"), "{html}");
         assert!(html.contains("Inquiry: Review &#60;terms&#62;"), "{html}");

@@ -25,26 +25,11 @@ public API is first-party work under the licence above. A provider's own SDKs,
 documentation, assets, and terms are not part of this project, are not reproduced in it,
 and stay under that provider's terms.
 
-Lex Tecnica, Ltd. brands. [Draft — pending review by counsel.] DeleteYourData.com,
-DeleteYourDebt.com, Vesta Estate Planning, Abhaya Immigration, Daybridge Divorce, Lex
-Tecnica, IEP Defenders, and Same Day Legal material belongs to Lex Tecnica, Ltd.: the
-page copy under neon/locales/en/delete-your-data/, neon/locales/en/delete-your-debt/,
-neon/locales/en/vesta/, neon/locales/en/abhaya/, neon/locales/en/daybridge/,
-neon/locales/en/lex-tecnica/, neon/locales/en/iep-defenders/, and
-neon/locales/en/same-day-legal/, the logos under server/public/brand/delete-your-data/,
-server/public/brand/delete-your-debt/, server/public/brand/vesta.svg,
-server/public/brand/abhaya/, server/public/brand/daybridge/,
-server/public/brand/lex-tecnica/, server/public/brand/iep-defenders/, and
-server/public/brand/same-day-legal/, and the names, marks, contact details, disclaimers,
-and brand presentation for those brands in views/src/brand.rs and
-views/src/brand_presentation.rs. The licence above does not cover that material and
-grants no right to copy or use it, or the names DELETEYOURDATA.COM, DELETEYOURDEBT.COM,
-VESTA ESTATE PLANNING, ABHAYA IMMIGRATION, DAYBRIDGE DIVORCE, LEX TECNICA, IEP
-DEFENDERS, or SAME DAY LEGAL. Permission must come from Lex Tecnica, Ltd. in writing.
-
-Guieb & Shook P.C. brands. Guieb & Shook P.C. trades under these names: Guieb & Shook.
-Whatever rights Guieb & Shook P.C. or its affiliates hold in those names are reserved,
-and this project grants none. NEON LAW is addressed in NOTICE.
+Guieb & Shook P.C. brands. Guieb & Shook P.C. trades under these names:
+DeleteYourData.com, DeleteYourDebt.com, Vesta Estate Planning, Abhaya Immigration,
+Daybridge Divorce, and Guieb & Shook. Whatever rights Guieb & Shook P.C. or its
+affiliates hold in those names are reserved, and this project grants none. NEON LAW is
+addressed in NOTICE.
 
 Other organizations. Justice Technology Association appears as a membership badge, and
 PandA Law as a firm to which DeleteYourDebt.com refers visitors. Both names belong to

@@ -177,9 +177,6 @@ fn every_indexed_page_is_one_the_brand_publishes() {
             .collect()
     };
     assert!(paths(BrandKey::GuiebShook).contains(&"/team".to_owned()));
-    assert!(
-        paths(BrandKey::SameDayLegal).contains(&views::brand::SAME_DAY_LEGAL_APP_PATH.to_owned())
-    );
     assert!(paths(BrandKey::DeleteYourData).contains(&"/contact".to_owned()));
     assert!(!paths(BrandKey::Vesta).contains(&"/team".to_owned()));
 }

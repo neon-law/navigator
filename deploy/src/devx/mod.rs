@@ -45,8 +45,6 @@ mod host_setup;
 mod lifecycle;
 mod native_profile;
 // `navigator jj setup` installs jj with the same Homebrew seam.
-// `hudson same-day preview` serves the bundle this module stages, so
-// its staging helper is crate-reachable.
 mod observability;
 mod orchestrate;
 mod postgres_fixture;
@@ -55,7 +53,6 @@ pub(crate) mod project_slack_reconcile;
 mod quickstart;
 pub(crate) mod registry;
 mod runtime;
-pub(crate) mod same_day;
 mod sample_project;
 mod seaweedfs;
 mod serve;
@@ -893,7 +890,6 @@ fn dispatch_with_dns_provider(
         crate::Command::Dev(crate::DevCmd::Serve) => serve::run(),
         crate::Command::Quickstart => quickstart::run(&cfg),
         crate::Command::Dev(crate::DevCmd::BuildWebapp { release }) => webapp::build(release),
-        crate::Command::Dev(crate::DevCmd::BuildSameDay { release }) => same_day::build(release),
         crate::Command::Dev(crate::DevCmd::Staging(action)) => staging::dispatch_kind(action, &cfg),
         crate::Command::Dev(crate::DevCmd::Kind(crate::KindCmd::Up)) => kind_up_only(&cfg),
         crate::Command::Dev(crate::DevCmd::Kind(crate::KindCmd::Down)) => kind_down_only(&cfg),

@@ -319,8 +319,8 @@ verification and orphan-scan contracts.
 | `gorp-serif` | GORP Serif | Neon Law |
 | `plus-jakarta-sans` | Plus Jakarta Sans | DeleteYourData.com |
 | `eb-garamond` | EB Garamond | Vesta Estate Planning and Guieb & Shook (headings and body) |
-| `source-sans-3` | Source Sans 3 | IEP Defenders (body) |
-| `source-serif-4` | Source Serif 4 | IEP Defenders (display); Daybridge |
+| `source-sans-3` | Source Sans 3 | Vesta Estate Planning (body) |
+| `source-serif-4` | Source Serif 4 | Daybridge Divorce |
 | `mukta` | Mukta | Abhaya Immigration |
 | `public-sans` | Public Sans | DeleteYourDebt.com |
 | `libre-franklin` | Libre Franklin | catalog typeface |

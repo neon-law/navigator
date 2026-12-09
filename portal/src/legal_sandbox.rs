@@ -1,4 +1,4 @@
-//! The Same Day Legal sandbox.
+//! The Delete Your Data sandbox.
 //!
 //! `/app/sandbox` is the subscriber's private workspace promised by the
 //! [Legal Sandbox](https://www.neonlaw.com/glossary/legal-sandbox) glossary
@@ -14,7 +14,7 @@
 //! deployment with an enforced OIDC verifier — by the [`AuthClaims`] a raw
 //! bearer JWT carries. Either way the identity resolves to a `persons` row,
 //! and the caller's verified Purchases answer the question: an active
-//! Purchase of a Same Day Legal offering opens the composer, anything else sees the
+//! Purchase of a Delete Your Data offering opens the composer, anything else sees the
 //! preview. The decision itself is pure: [`access_for`] over the caller's
 //! Purchases.
 //!
@@ -58,11 +58,11 @@ pub const SANDBOX_PATH: &str = "/app/sandbox";
 /// a reload never re-submits an exchange.
 pub const MESSAGES_PATH: &str = "/app/sandbox/messages";
 
-/// The offerings whose active Purchase is a Same Day Legal subscription. Neon sells
-/// the one subscription under two names — DeleteYourData.com and Same Day Legal —
+/// The offerings whose active Purchase is a Delete Your Data subscription. Neon sells
+/// the one subscription under two names — DeleteYourData.com and Delete Your Data —
 /// and the services catalog records both as offerings of the same price pair,
 /// so a gate keyed on either name would drift when a third name is published.
-pub const SAME_DAY_LEGAL_OFFERINGS: [&str; 2] =
+pub const DELETE_YOUR_DATA_OFFERINGS: [&str; 2] =
     ["delete-your-data-monthly", "delete-your-data-annual"];
 
 /// The bounded number of tool passes one exchange may spend before the loop
@@ -75,7 +75,7 @@ const MAX_TOOL_PASSES: usize = 3;
 /// the request extension this middleware inserts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxAccess {
-    /// An active Same Day Legal subscription backs this caller: the composer renders.
+    /// An active Delete Your Data subscription backs this caller: the composer renders.
     Subscribed,
     /// Authenticated without an active subscription: the preview renders —
     /// a read-only description of the sandbox, no composer, no credit.
@@ -87,21 +87,21 @@ pub enum SandboxAccess {
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxPerson(pub Option<uuid::Uuid>);
 
-/// Whether an offering id is one of the Same Day Legal subscription's own.
+/// Whether an offering id is one of the Delete Your Data subscription's own.
 #[must_use]
-pub fn is_same_day_offering(offering: &str) -> bool {
-    SAME_DAY_LEGAL_OFFERINGS.contains(&offering)
+pub fn is_delete_your_data_offering(offering: &str) -> bool {
+    DELETE_YOUR_DATA_OFFERINGS.contains(&offering)
 }
 
 /// The gate's decision over a caller's Purchases: the active Purchase of a
-/// Same Day Legal offering is the whole test. An `invoiced`-but-unpaid subscription
+/// Delete Your Data offering is the whole test. An `invoiced`-but-unpaid subscription
 /// is not in force. Provider-verified payment activates it; a Stripe plan also
 /// requires an unexpired verified paid period. Otherwise the preview renders.
 #[must_use]
 pub fn access_for(purchases: &[Purchase]) -> SandboxAccess {
     if purchases
         .iter()
-        .any(|p| p.is_active(chrono::Utc::now()) && is_same_day_offering(&p.offering))
+        .any(|p| p.is_active(chrono::Utc::now()) && is_delete_your_data_offering(&p.offering))
     {
         SandboxAccess::Subscribed
     } else {
@@ -189,7 +189,7 @@ pub fn routes_with(state: &AppState, pg: Option<PostgresDb>, backends: SandboxBa
             // runs, and the handlers read the result from the extensions.
             .route_layer(axum::middleware::from_fn_with_state(
                 gate.clone(),
-                require_same_day_subscription,
+                require_subscription,
             ))
             .with_state(gate),
     )
@@ -203,7 +203,7 @@ pub fn routes_with(state: &AppState, pg: Option<PostgresDb>, backends: SandboxBa
 /// so an anonymous request never reaches it. Should one misroute here anyway,
 /// it answers with the same login door the boundary uses rather than
 /// rendering a state for a caller it cannot name.
-pub async fn require_same_day_subscription(
+pub async fn require_subscription(
     State(state): State<SandboxGateState>,
     mut req: Request,
     next: Next,
@@ -760,7 +760,9 @@ async fn execute_tool(search: &SearchBackends, call: &gateway::ToolCall) -> Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{access_for, is_same_day_offering, request_messages, SAME_DAY_LEGAL_OFFERINGS};
+    use super::{
+        access_for, is_delete_your_data_offering, request_messages, DELETE_YOUR_DATA_OFFERINGS,
+    };
     use crate::legal_sandbox::SandboxAccess;
     use gateway::Role;
     use store::assistant_turns::{AssistantTurn, TurnKind};
@@ -792,14 +794,14 @@ mod tests {
     #[test]
     fn the_published_subscription_offerings_are_the_gate() {
         assert_eq!(
-            SAME_DAY_LEGAL_OFFERINGS,
+            DELETE_YOUR_DATA_OFFERINGS,
             ["delete-your-data-monthly", "delete-your-data-annual"]
         );
-        assert!(is_same_day_offering("delete-your-data-monthly"));
-        assert!(is_same_day_offering("delete-your-data-annual"));
+        assert!(is_delete_your_data_offering("delete-your-data-monthly"));
+        assert!(is_delete_your_data_offering("delete-your-data-annual"));
         // A lookalike id, and an unrelated offering, are not the subscription.
-        assert!(!is_same_day_offering("delete-your-data"));
-        assert!(!is_same_day_offering("consultation"));
+        assert!(!is_delete_your_data_offering("delete-your-data"));
+        assert!(!is_delete_your_data_offering("consultation"));
     }
 
     #[test]

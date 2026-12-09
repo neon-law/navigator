@@ -59,10 +59,6 @@ is served by the redirect service, which sends both its apex and `www` host to t
 | `staging.neonlaw.com` / `workflows-staging.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
 | `staging.deleteyourdata.com` | the staging deployment | its `<prefix>-gateway-ip` |
 | `staging.guiebshook.com` | the staging deployment | its `<prefix>-gateway-ip` |
-| `iep.neonlaw.com` / `lex-tecnica.neonlaw.com` | the production deployment | its `<prefix>-gateway-ip` |
-| `sameday.neonlaw.com` | the production deployment | its `<prefix>-gateway-ip` |
-| `staging-iep.neonlaw.com` / `staging-lex-tecnica.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
-| `staging-sameday.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
 | `neonlaw.org` / `www.neonlaw.org` | the redirect service | `https://www.neonlaw.com` (path-preserving 301) |
 
 The `neonlaw.com` apex is not a deployment entry: it carries a `URL` record that 301s to `https://www.neonlaw.com`,

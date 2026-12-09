@@ -189,13 +189,6 @@ pub struct PackageInstall {
     pub commands: Vec<String>,
 }
 
-/// One check a subscription runs, as its phone app lists it.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
-pub struct AppCheck {
-    pub title: String,
-    pub detail: String,
-}
-
 /// One attributed client review in a [`Band::Testimonials`] run.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct TestimonialEntry {
@@ -216,18 +209,6 @@ pub struct TestimonialEntry {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum Band {
     Photos(Vec<StepImage>),
-    /// Anonymous contact intake followed by the signed-in booking handoff.
-    Enrollment {
-        heading: String,
-        body: String,
-        steps: Vec<String>,
-        next_label: String,
-        back_label: String,
-        submit_label: String,
-        booking_label: String,
-        booking_body: String,
-        booking_href: String,
-    },
     /// A centred statement: a large lead line over supporting prose. The
     /// mission band on the home page, and the opening argument on each
     /// audience page.
@@ -331,27 +312,6 @@ pub enum Band {
     /// carries the whole schedule, which would otherwise make every `Band` —
     /// and so every `Vec<Band>` — as large as the largest one.
     Services(Box<ServicesBand>),
-    /// A subscription's phone app: an iPhone, at an iPhone Pro's screen
-    /// proportions, showing its store listing and the checks it runs, and —
-    /// when `android_items` is authored — a Pixel showing a second screen,
-    /// beside the two store badges.
-    AppPreview {
-        anchor: String,
-        overline: String,
-        heading: String,
-        description: Option<String>,
-        app_name: String,
-        app_subtitle: String,
-        price: String,
-        install_label: String,
-        checks_heading: String,
-        checks: Vec<AppCheck>,
-        android_heading: String,
-        android_items: Vec<AppCheck>,
-        app_store_label: String,
-        play_store_label: String,
-        availability: String,
-    },
     /// The closing call to action: an explicit action, or the firm's inquiry form.
     Cta {
         heading: String,
@@ -453,8 +413,6 @@ pub enum PageSkin {
     /// The firm's practice look — the serif statement, the glow, and the carded
     /// body the `/disputes` and `/business` pages wear.
     Practice,
-    /// Same Day Legal: the shared practice components in the Lex Tecnica brand kit.
-    SameDayLegal,
     /// Neon's home: the practice components on the light surface, with a short
     /// hero so the first band sits under the question it asks.
     Home,
@@ -467,7 +425,6 @@ impl PageSkin {
         match self {
             Self::Marketing => "",
             Self::Practice => " fm-page--practice",
-            Self::SameDayLegal => " fm-page--practice fm-page--same-day-legal",
             Self::Home => " fm-page--practice fm-page--home",
         }
     }
@@ -656,8 +613,7 @@ pub fn MarketingPage(
 ) -> Element {
     // Neon Law's home leads with the source repository instead of the phone.
     let hero_stars = chrome.star_repo && !hero_phone.is_empty();
-    let hero_calls = content.skin != PageSkin::SameDayLegal
-        && !hero_stars
+    let hero_calls = !hero_stars
         && !hero_phone.is_empty()
         && !content
             .hero_cta
@@ -824,28 +780,6 @@ pub(crate) fn Bands(
     rsx! {
         for band in items.iter() {
             match band {
-                Band::Enrollment { heading, body, steps, next_label, back_label, submit_label, booking_label, booking_body, booking_href } => rsx! {
-                    section { id: "enrollment", class: "fm-band fm-band--enrollment",
-                        div { class: "fm-band__inner",
-                            h2 { class: "fm-band__title", "{heading}" }
-                            p { "{body}" }
-                            if signed_in {
-                                p { "{booking_body}" }
-                                a { class: "nav-btn nav-btn--primary", href: "{booking_href}", "{booking_label}" }
-                            } else {
-                                div {
-                                    "data-enrollment-intake": "true",
-                                    "data-steps": steps.join("|"),
-                                    "data-next": next_label,
-                                    "data-back": back_label,
-                                    "data-submit": submit_label,
-                                    LeadCaptureForm { copy: lead_copy.clone(), context: lead_context.clone(), submit_label: submit_label.clone() }
-                                }
-                                document::Script { src: "/public/js/enrollment-intake.js", defer: true }
-                            }
-                        }
-                    }
-                },
                 Band::Photos(items) => rsx! {
                     div { class: "fm-photos",
                         for photo in items.iter() {
@@ -1294,106 +1228,6 @@ pub(crate) fn Bands(
                         }
                     }
                 },
-                Band::AppPreview {
-                    anchor,
-                    overline,
-                    heading,
-                    description,
-                    app_name,
-                    app_subtitle,
-                    price,
-                    install_label,
-                    checks_heading,
-                    checks,
-                    android_heading,
-                    android_items,
-                    app_store_label,
-                    play_store_label,
-                    availability,
-                } => rsx! {
-                    section { class: "fm-band fm-band--app", id: "{anchor}",
-                        div { class: "fm-band__inner fm-app",
-                            div { class: "fm-app__copy",
-                                BandHeading {
-                                    overline: overline.clone(),
-                                    heading: heading.clone(),
-                                    description: description.clone(),
-                                }
-                                ul { class: "fm-app__stores",
-                                    li { class: "fm-store-badge", "data-store": "ios",
-                                        span { class: "fm-store-badge__availability", "{availability}" }
-                                        span { class: "fm-store-badge__label", "{app_store_label}" }
-                                    }
-                                    li { class: "fm-store-badge", "data-store": "android",
-                                        span { class: "fm-store-badge__availability", "{availability}" }
-                                        span { class: "fm-store-badge__label", "{play_store_label}" }
-                                    }
-                                }
-                            }
-                            div { class: "fm-app__phones",
-                                div { class: "fm-phone", "data-phone": "ios",
-                                    div { class: "fm-phone__screen",
-                                        div { class: "fm-phone__status",
-                                            span { "9:41" }
-                                            span { class: "fm-phone__camera" }
-                                        }
-                                        div { class: "fm-phone__listing",
-                                            img { class: "fm-phone__icon", src: "/public/brand/same-day-legal/icon.svg", alt: "", width: "56", height: "56" }
-                                            div { class: "fm-phone__name",
-                                                p { class: "fm-phone__app", "{app_name}" }
-                                                p { class: "fm-phone__subtitle", "{app_subtitle}" }
-                                            }
-                                            span { class: "fm-phone__install", "{install_label}" }
-                                        }
-                                        p { class: "fm-phone__price", "{price}" }
-                                        h3 { class: "fm-phone__heading", "{checks_heading}" }
-                                        ul { class: "fm-phone__checks",
-                                            for check in checks.iter() {
-                                                li { class: "fm-phone__check",
-                                                    span { class: "fm-phone__tick" }
-                                                    span { class: "fm-phone__check-text",
-                                                        strong { "{check.title}" }
-                                                        if !check.detail.is_empty() {
-                                                            span { "{check.detail}" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if !android_items.is_empty() {
-                                    div { class: "fm-phone", "data-phone": "android",
-                                        div { class: "fm-phone__screen",
-                                            div { class: "fm-phone__status",
-                                                span { "9:41" }
-                                                span { class: "fm-phone__camera" }
-                                            }
-                                            div { class: "fm-phone__appbar",
-                                                img { class: "fm-phone__icon", src: "/public/brand/same-day-legal/icon.svg", alt: "", width: "40", height: "40" }
-                                                p { class: "fm-phone__app", "{app_name}" }
-                                            }
-                                            h3 { class: "fm-phone__heading", "{android_heading}" }
-                                            ul { class: "fm-phone__checks",
-                                                for item in android_items.iter() {
-                                                    li { class: "fm-phone__check",
-                                                        span { class: "fm-phone__tick" }
-                                                        span { class: "fm-phone__check-text",
-                                                            strong { "{item.title}" }
-                                                            if !item.detail.is_empty() {
-                                                                span { "{item.detail}" }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
                 Band::Cta { heading, body, email, action } => rsx! {
                     section { class: "fm-band fm-band--cta",
                         div { class: "fm-band__inner",
@@ -1546,97 +1380,6 @@ mod tests {
             }
         }
         render(app)
-    }
-
-    #[test]
-    fn enrollment_uses_shared_contact_form_before_sign_in_and_booking_after_it() {
-        let band = Band::Enrollment {
-            heading: "Start".into(),
-            body: "Contact first".into(),
-            steps: vec!["Details".into(), "Choices".into(), "Review".into()],
-            next_label: "Continue".into(),
-            back_label: "Back".into(),
-            submit_label: "Send and sign in".into(),
-            booking_label: "Book".into(),
-            booking_body: "Confirm before signing".into(),
-            booking_href: "https://booking.example.test/".into(),
-        };
-        let render = |signed_in| {
-            dioxus_ssr::render_element(rsx! {
-                Bands {
-                    items: vec![band.clone()], signed_in,
-                    lead_context: LeadCaptureContext { csrf_token: "synthetic-csrf".into(), source_path: "/".into(), ..LeadCaptureContext::default() },
-                }
-            })
-        };
-        let anonymous = render(false);
-        assert!(anonymous.contains(r#"action="/leads""#));
-        assert!(anonymous.contains("synthetic-csrf"));
-        assert!(anonymous.contains("data-enrollment-intake"));
-        assert!(!anonymous.contains("https://booking.example.test/"));
-        crate::components::assert_forms_accessible(&anonymous, "enrollment intake");
-        let signed_in = render(true);
-        assert!(!signed_in.contains(r#"action="/leads""#));
-        assert!(signed_in.contains("https://booking.example.test/"));
-        assert!(signed_in.contains("Confirm before signing"));
-    }
-
-    fn app_band(android_items: Vec<AppCheck>) -> Band {
-        Band::AppPreview {
-            anchor: "app".into(),
-            overline: "Coming soon".into(),
-            heading: "In your pocket".into(),
-            description: None,
-            app_name: "Same Day Legal".into(),
-            app_subtitle: "Checks".into(),
-            price: "$29/mo".into(),
-            install_label: "Get".into(),
-            checks_heading: "Your checks".into(),
-            checks: vec![AppCheck {
-                title: "Data removal".into(),
-                detail: "Requests".into(),
-            }],
-            android_heading: "This month".into(),
-            android_items,
-            app_store_label: "App Store".into(),
-            play_store_label: "Google Play".into(),
-            availability: "Coming soon to".into(),
-        }
-    }
-
-    /// Without a second screen authored, one iPhone lists every check.
-    #[test]
-    fn app_preview_draws_one_iphone_listing_the_checks() {
-        let html = dioxus_ssr::render_element(rsx! { Bands { items: vec![app_band(Vec::new())] } });
-        assert_eq!(html.matches("Data removal").count(), 1, "{html}");
-        assert_eq!(html.matches("<h3").count(), 1, "{html}");
-        assert_eq!(html.matches(r#"class="fm-phone""#).count(), 1, "{html}");
-        assert!(html.contains(r#"data-phone="ios""#), "{html}");
-        assert!(!html.contains(r#"data-phone="android""#), "{html}");
-        assert!(html.contains(r#"data-store="ios""#) && html.contains(r#"data-store="android""#));
-        assert!(
-            !html.contains("<a "),
-            "unpublished apps link nowhere: {html}"
-        );
-    }
-
-    /// An authored second screen draws a Pixel beside the iPhone, showing
-    /// that screen rather than repeating the checks.
-    #[test]
-    fn app_preview_draws_a_pixel_with_its_own_screen() {
-        let html = dioxus_ssr::render_element(rsx! {
-            Bands {
-                items: vec![app_band(vec![AppCheck {
-                    title: "LLC formation".into(),
-                    detail: "Articles ready".into(),
-                }])],
-            }
-        });
-        assert_eq!(html.matches(r#"class="fm-phone""#).count(), 2, "{html}");
-        assert!(html.contains(r#"data-phone="android""#), "{html}");
-        assert_eq!(html.matches("Data removal").count(), 1, "{html}");
-        assert_eq!(html.matches("LLC formation").count(), 1, "{html}");
-        assert!(html.contains("This month"), "{html}");
     }
 
     /// Each box is one anchor at the version's real GitHub Release asset, in

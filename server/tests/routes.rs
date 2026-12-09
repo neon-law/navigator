@@ -11,7 +11,6 @@ mod intake_stack;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use http_body_util::BodyExt;
 use portal::{AppState, CanonicalHost};
 
 use tower::ServiceExt;
@@ -32,11 +31,6 @@ fn ensure_repo_root() {
 
 #[path = "common/bearer.rs"]
 mod bearer_common;
-
-async fn body_string(resp: axum::http::Response<Body>) -> String {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
 
 // ---- PATCH /app/api/projects/{id} (descriptive update) ----
 
@@ -85,32 +79,7 @@ async fn former_firm_sites_and_redirects_are_not_published() {
     };
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
 
-    for key in views::brand::BrandKey::LEX_TECNICA_FAMILY {
-        let name = key
-            .resolve_branding(&views::brand::DEFAULT_BRANDING)
-            .firm
-            .site_name;
-        for host in key.hosts() {
-            for path in [
-                "/",
-                "/contact",
-                "/auth/signup",
-                "/app",
-                "/app/",
-                "/sitemap.xml",
-                "/llms.txt",
-            ] {
-                let response = get_on_host(&app, path, host).await;
-                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}{path}");
-                assert!(
-                    !response.headers().contains_key(header::LOCATION),
-                    "{host}{path}"
-                );
-                assert!(!body_string(response).await.contains(name), "{host}{path}");
-            }
-        }
-    }
-    for path in ["/same-day-legal", "/nautilus"] {
+    for path in ["/nautilus"] {
         let response = get_on_host(&app, path, "www.neonlaw.com").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
         assert!(!response.headers().contains_key(header::LOCATION), "{path}");

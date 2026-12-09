@@ -172,105 +172,6 @@ fn bundle_assets_router(dir: &std::path::Path) -> Router {
     router
 }
 
-/// The environment variable naming the staged Same Day Legal web-preview bundle —
-/// the `same-day-preview` crate's client bundle that `navigator dev
-/// build-same-day` stages at `server/public/same-day` in a Navigator
-/// checkout. The override points a server running anywhere else (and every
-/// test) at a bundle built anywhere at all.
-const SAME_DAY_PUBLIC_PATH_ENV: &str = "SAME_DAY_DIOXUS_PUBLIC_PATH";
-
-/// The Same Day Legal mobile-shell preview's single path: the root of the dedicated
-/// `hudson same-day preview` server, where the shell *is* the page. A
-/// deployment mounting this router picks its own admission path by nesting it.
-pub const SAME_DAY_PREVIEW_PATH: &str = "/";
-
-/// The staged Same Day Legal web bundle, or `None` when it is unset or has no
-/// `index.html` — the degraded, SSR-only mode the preview server reports
-/// honestly rather than an error to surface.
-fn same_day_bundle_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os(SAME_DAY_PUBLIC_PATH_ENV)?);
-    dir.join("index.html").is_file().then_some(dir)
-}
-
-/// `ServeConfig::new` reads the staged bundle's document from this path.
-const DIOXUS_PUBLIC_PATH_ENV: &str = "DIOXUS_PUBLIC_PATH";
-
-/// The Same Day Legal preview's browser-visible provenance notice. The terminal
-/// banner cannot reach a browser tab, and the served page itself must say it
-/// is a local render — with or without a staged bundle, and across the
-/// shell's client-side navigation, which is why the notice sits outside the
-/// hydrated root.
-const SAME_DAY_PREVIEW_BANNER: &str = "<div data-same-day-preview-banner style=\"position:fixed;bottom:0;left:0;right:0;z-index:2147483647;padding:6px 12px;background:#101020;color:#e8e8f0;font:500 12px/1.4 sans-serif;text-align:center\">Same Day Legal preview — a local render, not the Project's portal.</div>";
-
-/// Layers the provenance notice onto the preview's HTML responses, outside
-/// [`dioxus_document_head`] so it marks the document after every other
-/// head-level rewrite.
-pub(crate) async fn preview_provenance_notice(req: Request, next: Next) -> Response {
-    let response = next.run(req).await;
-    let is_html = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|content_type| content_type.starts_with("text/html"));
-    if !is_html {
-        return response;
-    }
-    let (mut parts, body) = response.into_parts();
-    // A render that errors mid-stream or overruns the buffer is a real
-    // failure, not a page missing its notice: surface it as a 500.
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_RENDER_BYTES).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let html = open_with_banner(&String::from_utf8_lossy(&bytes), SAME_DAY_PREVIEW_BANNER);
-    // The body length changed; drop any stale content-length so axum recomputes.
-    parts.headers.remove(header::CONTENT_LENGTH);
-    Response::from_parts(parts, Body::from(html))
-}
-
-/// The Same Day Legal mobile-shell preview router — the hydration mechanics for
-/// `hudson same-day preview`, owned here as for every other Dioxus page:
-/// a server-side render of [`webapp::mobile::MobileApp`] at
-/// [`SAME_DAY_PREVIEW_PATH`], the payload the wasm client binds to on load.
-///
-/// The SSR shell always mounts — a page with no staged bundle is the
-/// designed degraded mode, not a refusal — and a staged bundle's wasm and
-/// glue are served alongside it, layered on with the same
-/// [`bundle_assets_router`] shape the `/dioxus-demo` mount uses.
-pub fn same_day_preview_router() -> Router {
-    // One bundle root drives both the hydration template and the assets:
-    // the documented override reaches dioxus-server's template knob here,
-    // at the router, so pointing `SAME_DAY_DIOXUS_PUBLIC_PATH` at a staged
-    // bundle is the whole contract — callers need not know dioxus-server's
-    // internals to serve a hydrated page.
-    let bundle = same_day_bundle_dir();
-    let config = if let Some(dir) = &bundle {
-        // Safe on this edition, and read once below at `ServeConfig::new`:
-        // one server process builds one preview router.
-        std::env::set_var(DIOXUS_PUBLIC_PATH_ENV, dir);
-        ServeConfig::new()
-    } else {
-        // An exported webapp bundle must not supply another app's document
-        // or scripts to the preview's intentionally unhydrated shell.
-        // A device file cannot contain index.html on either supported host
-        // platform. An explicit path prevents Dioxus's executable-directory
-        // fallback from selecting another application's bundle as well.
-        std::env::set_var(DIOXUS_PUBLIC_PATH_ENV, "/dev/null");
-        ServeConfig::new()
-    };
-    let mut router = Router::<FullstackState>::new()
-        .route(
-            SAME_DAY_PREVIEW_PATH,
-            get(render_handler)
-                .layer(from_fn(dioxus_document_head))
-                .layer(from_fn(preview_provenance_notice)),
-        )
-        .with_state(fullstack_state(config, webapp::mobile::MobileApp));
-    if let Some(dir) = bundle {
-        router = router.merge(bundle_assets_router(&dir));
-    }
-    router
-}
-
 /// Middleware for the rendered page. It owns the head-level concerns the
 /// SSR'd component tree cannot express itself:
 ///
@@ -340,9 +241,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // must stay within the document's first 1024 bytes, and a face block
     // carrying two absolute bucket URLs is large enough to push it out.
     let rendered = String::from_utf8_lossy(&bytes);
-    let same_day_app = path == views::brand::SAME_DAY_LEGAL_APP_PATH
-        && views::brand::brand_key() == views::brand::BrandKey::SameDayLegal;
-    let brand_assets = document_brand_assets(&rendered, &path, workspace, same_day_app);
+    let brand_assets = document_brand_assets(&rendered, &path, workspace);
     let viewport = viewport_if_missing(&rendered);
     let html = stamp_html_lang(&rendered, lang);
     let html = if let Some(workspace) = workspace {
@@ -354,11 +253,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     } else {
         html
     };
-    let html = if same_day_app {
-        html
-    } else {
-        stamp_document_title(&html, &path, views::brand::FIRM_BRAND.site_name)
-    };
+    let html = stamp_document_title(&html, &path, views::brand::FIRM_BRAND.site_name);
     let html = html
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
         .replacen(
@@ -547,13 +442,8 @@ fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
 }
 
 /// Choose the favicon and any public-site font declarations for a rendered document.
-fn document_brand_assets(
-    rendered: &str,
-    path: &str,
-    workspace: Option<&str>,
-    same_day_app: bool,
-) -> String {
-    let navigator_favicon = if is_navigator_page(path) && !same_day_app {
+fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) -> String {
+    let navigator_favicon = if is_navigator_page(path) {
         navigator_favicon_fragment(if workspace == Some("firm") {
             views::brand::BrandKey::Neon
         } else {
@@ -733,35 +623,9 @@ fn bucket_font_head(family: &str, dir_and_stem: &str) -> String {
 static GUIEB_SHOOK_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("EB Garamond", "eb-garamond/EBGaramond"));
 
-static LEX_TECNICA_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "{}{}",
-        bucket_font_head("Cormorant SC", "cormorant-sc/CormorantSC"),
-        font_head_fragment(
-            "Tinos",
-            "/public/fonts/tinos/Tinos-Regular.woff2",
-            "/public/fonts/tinos/Tinos-Bold.woff2",
-        ),
-    )
-});
-
-static SAME_DAY_LEGAL_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    two_face_head(
-        ("Cormorant SC", "cormorant-sc/CormorantSC"),
-        ("Nunito Sans", "nunito-sans/NunitoSans"),
-    )
-});
-
 static VESTA_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     two_face_head(
         ("EB Garamond", "eb-garamond/EBGaramond"),
-        ("Source Sans 3", "source-sans-3/SourceSans3"),
-    )
-});
-
-static IEP_DEFENDERS_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    two_face_head(
-        ("Source Serif 4", "source-serif-4/SourceSerif4"),
         ("Source Sans 3", "source-sans-3/SourceSans3"),
     )
 });
@@ -790,13 +654,10 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
         views::brand::BrandKey::Neon => &GORP_HEAD,
         views::brand::BrandKey::DeleteYourData => &PLUS_JAKARTA_SANS_HEAD,
         views::brand::BrandKey::GuiebShook => &GUIEB_SHOOK_HEAD,
-        views::brand::BrandKey::LexTecnica => &LEX_TECNICA_HEAD,
-        views::brand::BrandKey::SameDayLegal => &SAME_DAY_LEGAL_HEAD,
         views::brand::BrandKey::Vesta => &VESTA_HEAD,
         views::brand::BrandKey::Abhaya => &ABHAYA_HEAD,
         views::brand::BrandKey::DeleteYourDebt => &DELETE_YOUR_DEBT_HEAD,
         views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
-        views::brand::BrandKey::IepDefenders => &IEP_DEFENDERS_HEAD,
     }
 }
 
@@ -5980,7 +5841,7 @@ mod tests {
     #[test]
     fn authenticated_workspaces_declare_the_complete_gorp_family() {
         for workspace in ["firm", "client"] {
-            let head = document_brand_assets("", "/app/projects", Some(workspace), false);
+            let head = document_brand_assets("", "/app/projects", Some(workspace));
             assert_eq!(head.matches("font-family:'GORP Serif'").count(), 6);
             assert_eq!(head.matches("rel=\"preload\"").count(), 1);
             assert!(head.contains("GORPSerif-Regular.woff2\">"));

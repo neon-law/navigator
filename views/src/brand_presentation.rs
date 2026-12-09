@@ -125,63 +125,11 @@ pub const TYPEFACES: &[Typeface] = &[
         stack: "\"Libre Franklin\", ui-sans-serif, system-ui, sans-serif",
         operator_licence_required: false,
     },
-    // The Lex Tecnica brand kit's small-capital display face.
-    Typeface {
-        id: "cormorant-sc",
-        label: "Cormorant SC",
-        stack: "\"Cormorant SC\", \"Times New Roman\", serif",
-        operator_licence_required: false,
-    },
-    // The brand kit sets Avenir, which is licensed per site and cannot be
-    // self-hosted from this repository; Nunito Sans is the nearest OFL face.
-    // A visitor who has Avenir installed still sees it.
-    Typeface {
-        id: "nunito-sans",
-        label: "Nunito Sans",
-        stack: "Avenir, \"Avenir Next\", \"Nunito Sans\", ui-sans-serif, system-ui, sans-serif",
-        operator_licence_required: false,
-    },
 ];
 
 /// Primaries and accents taken from the compiled house-brand token
 /// sheets, named so a select can refuse free text.
 pub const PALETTE: &[Palette] = &[
-    Palette {
-        id: "lex-tecnica",
-        label: "Lex Tecnica brand-kit monochrome",
-        light: PaletteScheme {
-            primary: "#000000",
-            primary_hover: "#2B2B2B",
-            primary_active: "#3F3F3F",
-            on_primary: "#FFFFFF",
-            on_brand: "#FFFFFF",
-            link: "#000000",
-            link_hover: "#3F3F3F",
-            surface_subtle: "#ECECEC",
-            bg: Some("#ECECEC"),
-            surface: Some("#FFFFFF"),
-            surface_raised: Some("#FFFFFF"),
-            text: Some("#2B2B2B"),
-            text_muted: Some("#555555"),
-            border: Some("#767676"),
-        },
-        dark: PaletteScheme {
-            primary: "#FFFFFF",
-            primary_hover: "#ECECEC",
-            primary_active: "#D4D4D4",
-            on_primary: "#000000",
-            on_brand: "#000000",
-            link: "#FFFFFF",
-            link_hover: "#D4D4D4",
-            surface_subtle: "#1A1A1A",
-            bg: Some("#000000"),
-            surface: Some("#0D0D0D"),
-            surface_raised: Some("#1A1A1A"),
-            text: Some("#ECECEC"),
-            text_muted: Some("#B3B3B3"),
-            border: Some("#8A8A8A"),
-        },
-    },
     Palette {
         id: "neon-teal",
         label: "Neon teal",
@@ -485,45 +433,6 @@ pub const PALETTE: &[Palette] = &[
             border: Some("#9C7A3C"),
         },
     },
-    // Deep violet — clarity and advocacy for the special-education practice,
-    // deliberately unlike any sibling palette so a directory card is
-    // recognizable without reading the label.
-    Palette {
-        id: "iep-defenders",
-        label: "IEP Defenders violet",
-        light: PaletteScheme {
-            primary: "#5B21B6",
-            primary_hover: "#4C1D95",
-            primary_active: "#3B1178",
-            on_primary: "#ffffff",
-            on_brand: "#ffffff",
-            link: "#5B21B6",
-            link_hover: "#3B1178",
-            surface_subtle: "#f4f0fb",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-        dark: PaletteScheme {
-            primary: "#C4B5FD",
-            primary_hover: "#D2C4FE",
-            primary_active: "#E0D3FE",
-            on_primary: "#0d1117",
-            on_brand: "#0d1117",
-            link: "#C4B5FD",
-            link_hover: "#E0D3FE",
-            surface_subtle: "#26183d",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-    },
 ];
 
 /// Look up a typeface by the id stored on a brand row.
@@ -543,20 +452,12 @@ impl BrandKey {
     #[must_use]
     pub fn default_typeface(self) -> &'static Typeface {
         match self {
-            // The brand kit's Times New Roman body, self-hosted as Tinos.
-            Self::LexTecnica => typeface_by_id("tinos").expect("tinos is catalogued"),
-            // The brand kit's Avenir, self-hosted as Nunito Sans: an app's
-            // face for a subscription people manage from their phone.
-            Self::SameDayLegal => typeface_by_id("nunito-sans").expect("nunito-sans is catalogued"),
             Self::Neon => typeface_by_id("gorp-serif").expect("gorp-serif is catalogued"),
             Self::DeleteYourData => {
                 typeface_by_id("plus-jakarta-sans").expect("plus-jakarta-sans is catalogued")
             }
             Self::GuiebShook | Self::Vesta => {
                 typeface_by_id("eb-garamond").expect("eb-garamond is catalogued")
-            }
-            Self::IepDefenders => {
-                typeface_by_id("source-sans-3").expect("source-sans-3 is catalogued")
             }
             Self::Abhaya => typeface_by_id("mukta").expect("mukta is catalogued"),
             Self::DeleteYourDebt => {
@@ -572,21 +473,12 @@ impl BrandKey {
     /// it wears two.
     ///
     /// `None` means headings and body share one face, so a single
-    /// `--nav-font-family` is the whole typographic contract. A brand such as
-    /// IEP Defenders pairs a serif display face with a separate sans body face,
-    /// so this returns the *display* half and `default_typeface` keeps meaning
-    /// body.
+    /// `--nav-font-family` is the whole typographic contract. A brand that
+    /// pairs a display face with a separate body face returns the *display*
+    /// half here and `default_typeface` keeps meaning body.
     #[must_use]
     pub fn display_typeface(self) -> Option<&'static Typeface> {
         match self {
-            // IEP Defenders pairs serif headings with a sans body.
-            Self::IepDefenders => {
-                Some(typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued"))
-            }
-            // The Lex Tecnica brand kit's small-capital headings.
-            Self::LexTecnica | Self::SameDayLegal => {
-                Some(typeface_by_id("cormorant-sc").expect("cormorant-sc is catalogued"))
-            }
             // One face throughout. For most of these that is simply how the
             // brand was drawn; for Abhaya it is the point of the choice,
             // since Mukta carries Devanagari as well as Latin and a second
@@ -610,16 +502,10 @@ impl BrandKey {
                 palette_by_id("delete-your-data").expect("delete-your-data is catalogued")
             }
             Self::GuiebShook => palette_by_id("guieb-shook").expect("guieb-shook is catalogued"),
-            Self::LexTecnica | Self::SameDayLegal => {
-                palette_by_id("lex-tecnica").expect("lex-tecnica is catalogued")
-            }
             Self::Vesta => palette_by_id("vesta").expect("vesta is catalogued"),
             Self::Abhaya => palette_by_id("abhaya").expect("abhaya is catalogued"),
             Self::DeleteYourDebt => {
                 palette_by_id("delete-your-debt").expect("delete-your-debt is catalogued")
-            }
-            Self::IepDefenders => {
-                palette_by_id("iep-defenders").expect("iep-defenders is catalogued")
             }
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
         }
@@ -706,7 +592,7 @@ fn tokens_stylesheet_for_selector(
         css.push('\n');
     }
     // A brand whose display face differs from its body face carries both
-    // sets of `@font-face` rules, as IEP Defenders does. A brand that
+    // sets of `@font-face` rules. A brand that
     // sets one face for everything emits one set.
     if let Some(display) = display.filter(|d| d.id != face.id) {
         if let Some(faces) = webfont_css(display) {
@@ -772,8 +658,6 @@ pub fn webfont_css_at(face: &Typeface, origin: &str) -> Option<String> {
             "SourceSerif4",
         )),
         "mukta" => Some(bucket_face("Mukta", "mukta", "Mukta")),
-        "cormorant-sc" => Some(bucket_face("Cormorant SC", "cormorant-sc", "CormorantSC")),
-        "nunito-sans" => Some(bucket_face("Nunito Sans", "nunito-sans", "NunitoSans")),
         "public-sans" => Some(bucket_face("Public Sans", "public-sans", "PublicSans")),
         "libre-franklin" => Some(bucket_face(
             "Libre Franklin",
@@ -1065,10 +949,7 @@ mod tests {
                 "source-serif-4",
                 "mukta",
                 "public-sans",
-                "libre-franklin",
-                // The Lex Tecnica brand kit.
-                "cormorant-sc",
-                "nunito-sans"
+                "libre-franklin"
             ]
         );
         assert!(
@@ -1182,18 +1063,6 @@ mod tests {
         );
         assert_eq!(BrandKey::GuiebShook.default_typeface().id, "eb-garamond");
         assert_eq!(BrandKey::GuiebShook.default_palette().id, "guieb-shook");
-        assert_eq!(
-            BrandKey::IepDefenders.default_typeface().id,
-            "source-sans-3"
-        );
-        assert_eq!(
-            BrandKey::IepDefenders
-                .display_typeface()
-                .expect("IEP Defenders pairs a display face")
-                .id,
-            "source-serif-4"
-        );
-        assert_eq!(BrandKey::IepDefenders.default_palette().id, "iep-defenders");
     }
 
     #[test]
@@ -1346,13 +1215,7 @@ mod tests {
     /// is drawn against, which single-scheme checking misses entirely.
     #[test]
     fn practice_brand_primaries_clear_aa_against_their_own_canvas() {
-        for id in [
-            "vesta",
-            "abhaya",
-            "delete-your-debt",
-            "oath",
-            "iep-defenders",
-        ] {
+        for id in ["vesta", "abhaya", "delete-your-debt", "oath"] {
             let palette = palette_by_id(id).expect("practice brand is catalogued");
 
             let light = contrast(palette.light.primary, "#ffffff");
@@ -1420,7 +1283,7 @@ mod tests {
     fn a_two_face_brand_emits_font_faces_for_both() {
         let body = typeface_by_id("source-sans-3").expect("catalogued");
         let display = typeface_by_id("source-serif-4").expect("catalogued");
-        let palette = palette_by_id("iep-defenders").expect("catalogued");
+        let palette = palette_by_id("vesta").expect("catalogued");
         let css = tokens_stylesheet(body, Some(display), palette);
 
         assert!(css.contains("font-family:'Source Sans 3'"), "{css}");

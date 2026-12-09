@@ -183,12 +183,12 @@ const COLUMNS: &str = "id, person_id, email, offering, offering_name, cadence, a
      stripe_customer_id, stripe_subscription_id, stripe_period_end, stripe_cancel_at_period_end, \
      renewal_terms, renewal_consented_at, renewal_cancelled_at, access_ends_at";
 
-/// The offerings whose Purchase is a Same Day Legal subscription: the one
-/// subscription sold under two names, DeleteYourData.com and Same Day Legal. The
+/// The offerings whose Purchase is a Delete Your Data subscription: the one
+/// subscription sold under two names, DeleteYourData.com and Delete Your Data. The
 /// canonical catalog anchor — the portal's subscription gate and the monthly
 /// sandbox credit reset both key on these ids, so they live next to the
 /// Purchase model rather than in either caller.
-pub const SAME_DAY_LEGAL_OFFERINGS: [&str; 2] =
+pub const DELETE_YOUR_DATA_OFFERINGS: [&str; 2] =
     ["delete-your-data-monthly", "delete-your-data-annual"];
 
 fn from_row(row: &sqlx::postgres::PgRow) -> Result<Purchase, PurchaseError> {

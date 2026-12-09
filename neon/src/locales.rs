@@ -59,9 +59,6 @@ const DELETE_YOUR_DATA_HOME_YAML: &str = include_str!("../locales/en/delete-your
 const VESTA_HOME_YAML: &str = include_str!("../locales/en/vesta/home.yaml");
 const VESTA_FREE_RESOURCES_YAML: &str = include_str!("../locales/en/vesta/free-resources.yaml");
 const VESTA_SERVICES_YAML: &str = include_str!("../locales/en/vesta/services.yaml");
-const IEP_DEFENDERS_HOME_MARKETING_YAML: &str =
-    include_str!("../locales/en/iep-defenders/home-marketing.yaml");
-const IEP_DEFENDERS_SERVICES_YAML: &str = include_str!("../locales/en/iep-defenders/services.yaml");
 const ABHAYA_HOME_YAML: &str = include_str!("../locales/en/abhaya/home.yaml");
 const ABHAYA_SERVICES_YAML: &str = include_str!("../locales/en/abhaya/services.yaml");
 const ABHAYA_SERVICES_CATALOG_YAML: &str =
@@ -118,8 +115,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
         (BrandKey::Daybridge, "home") => Some(DAYBRIDGE_HOME_YAML),
         (BrandKey::Daybridge, "services") => Some(DAYBRIDGE_SERVICES_YAML),
-        (BrandKey::IepDefenders, "home-marketing") => Some(IEP_DEFENDERS_HOME_MARKETING_YAML),
-        (BrandKey::IepDefenders, "services") => Some(IEP_DEFENDERS_SERVICES_YAML),
         (BrandKey::Neon, "litigation") => Some(NEON_LITIGATION_YAML),
         (BrandKey::Neon, "fractional-gc") => Some(NEON_FRACTIONAL_GC_YAML),
         (BrandKey::Neon, "notations") => Some(NEON_NOTATIONS_YAML),
@@ -135,26 +130,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         }
         (BrandKey::DeleteYourData, "home") => Some(DELETE_YOUR_DATA_HOME_YAML),
         (BrandKey::DeleteYourData, "services") => Some(DELETE_YOUR_DATA_SERVICES_YAML),
-        _ => lex_tecnica_catalog_yaml(key, page),
-    }
-}
-
-/// Lex Tecnica's own site, kept apart from the Guieb & Shook family's
-/// catalogs.
-fn lex_tecnica_catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
-    match (key, page) {
-        (BrandKey::LexTecnica, "home-marketing") => Some(include_str!(
-            "../locales/en/lex-tecnica/home-marketing.yaml"
-        )),
-        (BrandKey::LexTecnica, "services") => {
-            Some(include_str!("../locales/en/lex-tecnica/services.yaml"))
-        }
-        (BrandKey::SameDayLegal, "home-marketing") => Some(include_str!(
-            "../locales/en/same-day-legal/home-marketing.yaml"
-        )),
-        (BrandKey::SameDayLegal, "mobile-app") => {
-            Some(include_str!("../locales/en/same-day-legal/mobile-app.yaml"))
-        }
         _ => None,
     }
 }
@@ -360,7 +335,6 @@ fn page_skin(skin: PageSkin) -> webapp::marketing_page::PageSkin {
     match skin {
         PageSkin::Marketing => webapp::marketing_page::PageSkin::Marketing,
         PageSkin::Practice => webapp::marketing_page::PageSkin::Practice,
-        PageSkin::SameDayLegal => webapp::marketing_page::PageSkin::SameDayLegal,
         PageSkin::Home => webapp::marketing_page::PageSkin::Home,
     }
 }
@@ -591,7 +565,6 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
         BandCopy::Photos { items } => {
             Band::Photos(items.into_iter().map(marketing_image).collect())
         }
-        copy @ BandCopy::Enrollment { .. } => enrollment_band(copy),
         BandCopy::Statement {
             heading,
             lead,
@@ -669,7 +642,6 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
                  `the_services_band_only_ships_where_a_catalog_does` is the gate",
             ),
         ),
-        copy @ BandCopy::AppPreview { .. } => app_preview_band(copy),
         BandCopy::Cta {
             heading,
             body,
@@ -681,82 +653,6 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             email,
             action: action.map(|HeroCtaCopy { href, label }| HeroCta { href, label }),
         },
-    }
-}
-
-fn enrollment_band(copy: BandCopy) -> Band {
-    let BandCopy::Enrollment {
-        heading,
-        body,
-        steps,
-        next_label,
-        back_label,
-        submit_label,
-        booking_label,
-        booking_body,
-    } = copy
-    else {
-        unreachable!("enrollment helper receives only enrollment copy")
-    };
-    Band::Enrollment {
-        heading,
-        body,
-        steps,
-        next_label,
-        back_label,
-        submit_label,
-        booking_label,
-        booking_body,
-        booking_href: String::new(),
-    }
-}
-
-fn app_preview_band(copy: BandCopy) -> Band {
-    let BandCopy::AppPreview {
-        anchor,
-        overline,
-        heading,
-        description,
-        app_name,
-        app_subtitle,
-        price,
-        install_label,
-        checks_heading,
-        checks,
-        android_heading,
-        android_items,
-        app_store_label,
-        play_store_label,
-        availability,
-    } = copy
-    else {
-        unreachable!("app preview helper receives only app preview copy")
-    };
-    let app_checks = |items: Vec<views::locales::AppCheckCopy>| {
-        items
-            .into_iter()
-            .map(|check| webapp::marketing_page::AppCheck {
-                title: check.title,
-                detail: check.detail,
-            })
-            .collect()
-    };
-    Band::AppPreview {
-        anchor,
-        overline,
-        heading,
-        description,
-        app_name,
-        app_subtitle,
-        price,
-        install_label,
-        checks_heading,
-        checks: app_checks(checks),
-        android_heading,
-        android_items: app_checks(android_items),
-        app_store_label,
-        play_store_label,
-        availability,
     }
 }
 
@@ -1439,80 +1335,9 @@ pub fn delete_your_data_gateway(
     content
 }
 
-/// Lex Tecnica's home is a marketing-page band sequence mirroring the
-/// firm's published lextecnica.com structure — the `#SaveTheTrees` case
-/// banner, the three pillars, and the closing "Let's Go Change the World"
-/// statement — served through the same `HomeContent.marketing_page` seam
-/// as the other band-built homes.
-pub fn lex_tecnica_home(
-    branding: &views::brand::Branding,
-    _deployment_host: Option<&str>,
-) -> PageContent {
-    marketing_page(load_page(branding, "home-marketing"), None, branding)
-}
-
-/// IEP Defenders' home is a marketing-page band sequence mirroring the
-/// firm's published iepdefenders.com structure, served through the same
-/// `HomeContent.marketing_page` seam as the other band-built homes.
-pub fn iep_home(branding: &views::brand::Branding, deployment_host: Option<&str>) -> PageContent {
-    let mut page = marketing_page(load_page(branding, "home-marketing"), None, branding);
-    // The photo originals are published to the staging asset origin.
-    if deployment_host.is_some_and(|host| !views::brand::is_staging_host(host)) {
-        page.bands.retain(|band| !matches!(band, Band::Photos(_)));
-    }
-    page
-}
-
-/// Same Day Legal's free MCP setup and optional attorney services.
-pub fn same_day_legal_home(
-    branding: &views::brand::Branding,
-    _deployment_host: Option<&str>,
-) -> PageContent {
-    marketing_page(load_page(branding, "home-marketing"), None, branding)
-}
-
-/// Same Day Legal’s app, subscription, and enrollment.
-pub fn same_day_legal_app() -> PageContent {
-    subscription_page(&views::brand::SAME_DAY_LEGAL_BRANDING, "mobile-app")
-}
-
 /// Neon's home is the consumer Navigator page, from `home-marketing.yaml`.
 pub fn neon_home(branding: &views::brand::Branding, _deployment_host: Option<&str>) -> PageContent {
     marketing_page(load_page(branding, "home-marketing"), None, branding)
-}
-
-fn subscription_page(branding: &views::brand::Branding, page: &str) -> PageContent {
-    let mut content = marketing_page(load_page(branding, page), None, branding);
-    let privacy = home(&views::brand::DELETE_YOUR_DATA_BRANDING).privacy;
-    for band in &mut content.bands {
-        match band {
-            Band::Cards {
-                pricing_style: true,
-                items,
-                ..
-            } => {
-                if let Some(privacy) = privacy.as_ref() {
-                    for (card, (price, term)) in items.iter_mut().zip([
-                        (&privacy.price, &privacy.price_term),
-                        (&privacy.annual_price, &privacy.annual_term),
-                    ]) {
-                        card.chips = vec![price.clone()];
-                        card.cadence = (!term.is_empty()).then(|| term.clone());
-                    }
-                }
-            }
-            Band::AppPreview { price, .. } if price.is_empty() => {
-                if let Some(privacy) = privacy.as_ref() {
-                    price.clone_from(&privacy.price);
-                }
-            }
-            Band::Enrollment { booking_href, .. } => {
-                *booking_href = branding.consultation_url.to_string();
-            }
-            _ => {}
-        }
-    }
-    content
 }
 
 /// `/estate-planning` — Neon's own gateway page naming Vesta Estate Planning
@@ -1566,36 +1391,12 @@ mod tests {
 
     #[test]
     fn contact_first_homepages_skip_the_signup_prompt() {
-        // Lex Tecnica, IEP Defenders, and Same Day Legal have band-built marketing-page
-        // homes, not the legacy home schema this invariant polices.
-        for key in views::brand::BrandKey::ALL.iter().filter(|key| {
-            !matches!(
-                key,
-                BrandKey::IepDefenders | BrandKey::LexTecnica | BrandKey::SameDayLegal
-            )
-        }) {
+        for key in views::brand::BrandKey::ALL {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             assert_eq!(
                 content.signup.is_none(),
                 matches!(key, BrandKey::Daybridge | BrandKey::Vesta),
                 "{key:?}"
-            );
-        }
-    }
-
-    /// The Lex Tecnica home is band data, and band data never names a
-    /// colour: the gold-on-parchment palette resolves through the
-    /// `lex-tecnica` token stylesheet, so a hex literal in the catalog
-    /// would be a theme escape hatch the token system forbids.
-    #[test]
-    fn the_lex_tecnica_home_band_data_names_no_color() {
-        let yaml = include_str!("../locales/en/lex-tecnica/home-marketing.yaml");
-        let hex_run = |rest: &str| rest.chars().take_while(char::is_ascii_hexdigit).count() >= 6;
-        for (index, fragment) in yaml.split('#').enumerate().skip(1) {
-            assert!(
-                !hex_run(fragment),
-                "band data names a hex literal at `#{}` (fragment {index})",
-                &fragment[..fragment.len().min(8)]
             );
         }
     }
@@ -2195,32 +1996,6 @@ mod tests {
     }
 
     #[test]
-    fn iep_staging_home_places_its_photo_before_results() {
-        let brand = &views::brand::IEP_DEFENDERS_BRANDING;
-        let page = super::iep_home(brand, Some(brand.brand_key.staging_host()));
-        let photos: Vec<_> = page
-            .bands
-            .windows(2)
-            .filter_map(|pair| {
-                let [Band::Photos(images), following] = pair else {
-                    return None;
-                };
-                Some((images, following))
-            })
-            .collect();
-        let [(hero, Band::Stats { .. })] = photos.as_slice() else {
-            panic!("the photo should introduce the results");
-        };
-        assert_eq!(hero.len(), 1);
-        assert!(hero[0].src.ends_with("/classroom.jpg"));
-        let production = super::iep_home(brand, Some(brand.brand_key.canonical_host()));
-        assert!(!production
-            .bands
-            .iter()
-            .any(|band| matches!(band, Band::Photos(_))));
-    }
-
-    #[test]
     fn vesta_home_resolves_all_six_photos_through_the_asset_origin() {
         let estate = home(&views::brand::VESTA_BRANDING)
             .estate
@@ -2288,10 +2063,6 @@ mod tests {
                 include_str!("../locales/en/neon/gateway-delete-your-data.yaml"),
             ),
             (
-                "Same Day Legal",
-                include_str!("../locales/en/same-day-legal/mobile-app.yaml"),
-            ),
-            (
                 "mission",
                 views::brand::DELETE_YOUR_DATA_BRANDING.mission_description,
             ),
@@ -2343,7 +2114,6 @@ mod tests {
                 "{host:?}"
             );
             assert!(death_check.body.contains("triggers"), "{host:?}");
-            assert!(death_check.body.contains("Same Day Legal"), "{host:?}");
             assert!(!death_check.body.contains("guarantee"), "{host:?}");
             // The life-insurance note carries a linked source for each claim.
             assert!(death_check.note.contains("life insurer"), "{host:?}");
@@ -2368,41 +2138,6 @@ mod tests {
                     .all(|[_, url]| url.starts_with("https://")),
                 "{host:?}: every citation carries its link"
             );
-        }
-    }
-
-    /// Same Day Legal’s app keeps enrollment on the current host.
-    #[test]
-    fn same_day_legal_app_prices_the_subscription_and_the_single_review() {
-        let content = same_day_legal_app();
-        assert_eq!(
-            content.hero_cta.as_ref().expect("hero CTA").href,
-            "#enrollment"
-        );
-        let text = serde_yaml::to_string(&content).expect("page serializes");
-        for required in [
-            "$29/mo",
-            "$290/year",
-            "forming an LLC",
-            "Data removal",
-            "Privacy protection",
-            "Credit monitoring",
-            "Dark web monitoring",
-            "Identity theft insurance",
-            "Unclaimed property",
-            "Estate planning",
-            "Vesta Estate Planning",
-            "From $50",
-            "Lex Tecnica, Ltd.",
-            "App Store",
-            "Google Play",
-            "https://github.com/neon-law/navigator",
-            "written engagement",
-        ] {
-            assert!(text.contains(required), "missing {required}");
-        }
-        for retired in ["Nautilus", "DeleteYourData", "From $20", "non-legal"] {
-            assert!(!text.contains(retired), "{retired} survives");
         }
     }
 
@@ -2449,14 +2184,7 @@ mod tests {
         ] {
             assert!(!text.contains(retired), "the home still markets {retired}");
         }
-        for retired in [
-            "/nautilus",
-            "Nautilus",
-            "#enrollment",
-            "$29",
-            "consultation",
-            "Book",
-        ] {
+        for retired in ["/nautilus", "Nautilus", "$29", "consultation", "Book"] {
             assert!(!text.contains(retired), "the home publishes {retired}");
         }
     }
@@ -2483,50 +2211,6 @@ mod tests {
         assert!(!text.contains("href: /navigator"));
         assert_eq!(content.tagline, "One connected Project");
         assert_ne!(content.tagline, "Exacting Agentic Lawyering");
-    }
-
-    #[test]
-    fn same_day_legal_prices_and_billing_periods_match_delete_your_data() {
-        let privacy = home(&views::brand::DELETE_YOUR_DATA_BRANDING)
-            .privacy
-            .expect("privacy");
-        let content = same_day_legal_app();
-        let cards = content
-            .bands
-            .iter()
-            .find_map(|band| match band {
-                Band::Cards {
-                    items,
-                    pricing_style: true,
-                    ..
-                } => Some(items),
-                _ => None,
-            })
-            .expect("pricing cards");
-        assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].chips, vec![privacy.price.clone()]);
-        assert_eq!(
-            cards[0].cadence.as_deref(),
-            (!privacy.price_term.is_empty()).then_some(privacy.price_term.as_str())
-        );
-        assert_eq!(cards[1].chips, vec![privacy.annual_price]);
-        assert_eq!(
-            cards[1].cadence.as_deref(),
-            (!privacy.annual_term.is_empty()).then_some(privacy.annual_term.as_str())
-        );
-        let listing_price = content
-            .bands
-            .iter()
-            .find_map(|band| match band {
-                Band::AppPreview { price, .. } => Some(price),
-                _ => None,
-            })
-            .expect("app preview");
-        assert_eq!(listing_price, &privacy.price);
-        let text = serde_yaml::to_string(&content).expect("serialize");
-        assert!(text.contains("does not") || text.contains("do not"));
-        assert!(text.contains("Guieb & Shook P.C."));
-        assert!(text.contains("attorney-client privilege"));
     }
 
     /// Vesta Estate Planning links back to DeleteYourData.com, resolved for
@@ -2931,11 +2615,7 @@ mod tests {
     fn every_public_brand_names_the_firm_behind_it() {
         for key in views::brand::BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            let firm = if key.is_guieb_shook() {
-                "Guieb & Shook P.C."
-            } else {
-                views::brand::LEX_TECNICA_LEGAL_ENTITY
-            };
+            let firm = "Guieb & Shook P.C.";
             assert_eq!(
                 branding.firm.legal_entity,
                 firm,

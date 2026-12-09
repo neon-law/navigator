@@ -194,7 +194,7 @@ mod tests {
         with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
             let (firm_id, admin_id) = seed_firm_with_new_brand(&db, "neon").await;
-            let (_, other_admin) = seed_firm_with_new_brand(&db, "iep-defenders").await;
+            let (_, other_admin) = seed_firm_with_new_brand(&db, "synthetic-brand").await;
             let lawyer = ensure_person(
                 &db,
                 &NewPerson::with_role("Test Counsel", "counsel@example.com", Role::Lawyer),

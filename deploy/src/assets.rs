@@ -101,7 +101,7 @@ pub const EB_GARAMOND: FontFamily = FontFamily {
     weights: REGULAR_AND_BOLD,
 };
 
-/// IEP Defenders' body face.
+/// Vesta Estate Planning's body face.
 pub const SOURCE_SANS_3: FontFamily = FontFamily {
     label: "Source Sans 3",
     dir: "source-sans-3",
@@ -109,7 +109,7 @@ pub const SOURCE_SANS_3: FontFamily = FontFamily {
     weights: REGULAR_AND_BOLD,
 };
 
-/// IEP Defenders' display face; also Daybridge's single face.
+/// Daybridge Divorce's single face.
 pub const SOURCE_SERIF_4: FontFamily = FontFamily {
     label: "Source Serif 4",
     dir: "source-serif-4",
@@ -144,23 +144,6 @@ pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     weights: REGULAR_AND_BOLD,
 };
 
-/// The Lex Tecnica brand kit's small-capital display face, worn by Lex
-/// Tecnica and Same Day Legal.
-pub const CORMORANT_SC: FontFamily = FontFamily {
-    label: "Cormorant SC",
-    dir: "cormorant-sc",
-    stem: "CormorantSC",
-    weights: REGULAR_AND_BOLD,
-};
-
-/// Same Day Legal's body face, the OFL stand-in for the brand kit's Avenir.
-pub const NUNITO_SANS: FontFamily = FontFamily {
-    label: "Nunito Sans",
-    dir: "nunito-sans",
-    stem: "NunitoSans",
-    weights: REGULAR_AND_BOLD,
-};
-
 /// Every family this binary publishes and verifies — the one list both halves
 /// of the font lane read.
 ///
@@ -179,8 +162,6 @@ pub const BUCKET_FONT_FAMILIES: &[&FontFamily] = &[
     &MUKTA,
     &PUBLIC_SANS,
     &LIBRE_FRANKLIN,
-    &CORMORANT_SC,
-    &NUNITO_SANS,
 ];
 
 /// Slide markdown is embedded in the release binary so `ops ship` can discover

@@ -228,9 +228,6 @@ fn plan(path: &str) -> AuditPlan {
     if views::brand::is_vesta_plan_path(path) {
         return AuditPlan::Skip("requires a private invitation on the Vesta origin");
     }
-    if path == views::brand::SAME_DAY_LEGAL_APP_PATH {
-        return AuditPlan::Skip("published on the Same Day Legal origin");
-    }
     if path == "/leads" {
         return AuditPlan::Skip("the POST-only lead-capture write handler");
     }

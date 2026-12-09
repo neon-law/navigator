@@ -85,9 +85,9 @@ mod tests {
             pitches,
         };
         assert_eq!(
-            open_matters_message(&[line("Neon Law", 3, 1), line("Same Day Legal", 0, 0)]),
+            open_matters_message(&[line("Neon Law", 3, 1), line("Widget Works", 0, 0)]),
             "Total open matters: 3, pitches: 1\n• Neon Law: 3 open, pitches: 1\n\
-             • Same Day Legal: 0 open, pitches: 0"
+             • Widget Works: 0 open, pitches: 0"
         );
         assert_eq!(
             open_matters_message(&[]),

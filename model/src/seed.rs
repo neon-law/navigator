@@ -570,10 +570,6 @@ mod firm_entity_name_tests {
         );
         assert_eq!(current_firm_entity_name(FIRM_ENTITY_NAME), FIRM_ENTITY_NAME);
         assert_eq!(
-            current_firm_entity_name("Lex Tecnica, Ltd."),
-            "Lex Tecnica, Ltd."
-        );
-        assert_eq!(
             current_firm_entity_name("Example Law PLLC"),
             "Example Law PLLC"
         );

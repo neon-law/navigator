@@ -55,18 +55,11 @@ pub(crate) async fn record(
             .execute(&mut *tx).await.map_err(PgError::from)?;
     }
     if let Some(answers) = intake {
-        let (district, relationship, next_date, name) = match answers.details {
-            LeadIntakeDetails::Iep {
-                district,
-                relationship,
-                next_date,
-            } => (Some(district), Some(relationship), next_date, None),
-            LeadIntakeDetails::Contact { name } => (None, None, None, Some(name)),
-        };
+        let LeadIntakeDetails::Contact { name } = answers.details;
         sqlx::query("INSERT INTO lead_intake (id,lead_id,firm_id,school_district,relationship,concern,next_date,contact_name)
             VALUES ($1,$2,(SELECT firm_id FROM firm_brand WHERE brand_key=$3),$4,$5,$6,$7,$8)")
             .bind(&answers.submission_key).bind(id).bind(&new.brand_key)
-            .bind(district).bind(relationship).bind(answers.concern).bind(next_date).bind(name)
+            .bind(None::<&str>).bind(None::<&str>).bind(answers.concern).bind(None::<chrono::NaiveDate>).bind(name)
             .execute(&mut *tx).await.map_err(PgError::from)?;
     }
     let lead = serde_json::from_value(row).map_err(PgError::from)?;

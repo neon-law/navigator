@@ -1164,9 +1164,7 @@ pub fn bootstrap_with_forgejo_oidc(
     host_dioxus: Vec<Router>,
     forgejo_oidc: forgejo_oidc::ForgejoOidc,
 ) -> Result<Router, MountError> {
-    // The public Dioxus composition can publish the Same Day Legal landing
-    // at the bare root. All shared application routes below it are reserved.
-    validate_host_paths(host_paths, !host_dioxus.is_empty())?;
+    validate_host_paths(host_paths)?;
     let branding = state
         .brand_bundle
         .as_ref()
@@ -2477,7 +2475,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // composition is merged behind this same boundary.
     let boundary_sessions = state.sessions.clone();
     let boundary_auth = state.auth.clone();
-    // The Same Day Legal sandbox rides the same boundary plus its own
+    // The Legal Sandbox rides the same boundary plus its own
     // active-subscription layer; build it before `state` moves into the
     // chain below.
     let sandbox = legal_sandbox::routes(&state);
@@ -2949,9 +2947,8 @@ async fn redirect_trailing_slash(req: Request<axum::body::Body>, next: Next) -> 
 /// Where `/app` lands when nothing on the host serves it.
 const BARE_APP_LANDING: &str = "/app/start";
 
-/// `/app` is where a person types to reach Navigator (Waleed, 2026-12-05). A host that serves its own page there, such
-/// as Same Day Legal's public pricing and enrollment page, keeps it; on any other host the address would be "Not
-/// found", so it lands on the signed-in landing instead, which sends each person to their own home. The redirect is
+/// `/app` is where a person types to reach Navigator (Waleed, 2026-12-05). A host that serves its own page there keeps
+/// it; on any other host the address would be "Not found", so it lands on the signed-in landing instead, which sends each person to their own home. The redirect is
 /// temporary, so a browser never caches it for a host that later serves the page.
 fn bare_app_address(method: &Method, path: &str) -> bool {
     (method == Method::GET || method == Method::HEAD) && path == "/app"
@@ -3271,11 +3268,8 @@ fn is_reserved_host_path(path: &str) -> bool {
     })
 }
 
-fn validate_host_paths(host_paths: &[&str], has_public_dioxus: bool) -> Result<(), MountError> {
-    if let Some(host_path) = host_paths.iter().find(|&&path| {
-        is_reserved_host_path(path)
-            && !(has_public_dioxus && path == views::brand::SAME_DAY_LEGAL_APP_PATH)
-    }) {
+fn validate_host_paths(host_paths: &[&str]) -> Result<(), MountError> {
+    if let Some(host_path) = host_paths.iter().find(|&&path| is_reserved_host_path(path)) {
         return Err(MountError {
             host_path: (*host_path).to_owned(),
         });
@@ -3291,7 +3285,7 @@ fn validate_host_paths(host_paths: &[&str], has_public_dioxus: bool) -> Result<(
 /// inspection, and allowing its duplicate-route panic would turn a host
 /// configuration error into an opaque boot failure.
 pub fn mount(state: AppState, host: Router, host_paths: &[&str]) -> Result<Router, MountError> {
-    validate_host_paths(host_paths, false)?;
+    validate_host_paths(host_paths)?;
     Ok(host.merge(router(state)))
 }
 

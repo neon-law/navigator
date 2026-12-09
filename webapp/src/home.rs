@@ -1108,38 +1108,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marketing_home_uses_the_root_enrollment_context() {
-        fn page() -> Element {
-            rsx! { HomePage {
-                chrome: PublicChrome { canonical_origin: "https://www.example.com".into(), ..Default::default() },
-                content: HomeContent {
-                    marketing_page: Some(crate::marketing_page::PageContent {
-                        title: "Same Day Legal".into(),
-                        tagline: "Your shell in a connected world.".into(),
-                        bands: vec![crate::marketing_page::Band::Enrollment {
-                            heading: "Start".into(), body: String::new(), steps: vec![],
-                            next_label: "Next".into(), back_label: "Back".into(),
-                            submit_label: "Submit".into(), booking_label: String::new(),
-                            booking_body: String::new(), booking_href: String::new(),
-                        }],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                lead_context: LeadCaptureContext { csrf_token: "synthetic-csrf".into(), source_path: "/".into(), ..Default::default() },
-            } }
-        }
-        let mut dom = VirtualDom::new(page);
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Your shell in a connected world."), "{html}");
-        assert!(html.contains("data-enrollment-intake"), "{html}");
-        assert!(html.contains("synthetic-csrf"), "{html}");
-        assert!(html.contains(r#"name="source_path" value="/""#), "{html}");
-        assert!(!html.contains("company-pricing"), "{html}");
-    }
-
-    #[test]
     fn signed_in_visitors_are_not_prompted_to_create_an_account() {
         fn page() -> Element {
             rsx! { HomePage {
