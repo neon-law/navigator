@@ -1084,18 +1084,37 @@ mod tests {
         fleet(&root)?;
         let hosts = ["https://staging.example.test", "https://firm.example.test"];
         let _login = sessions_for(&hosts, 7_200).await;
-        assert!(bump(Some(&root), "26.12.3", false, true, &[], None).await?);
+        assert!(
+            bump(
+                Some(&root),
+                "26.12.3",
+                false,
+                true,
+                &[],
+                None,
+                "navigator-fleet-26.12.3"
+            )
+            .await?
+        );
         assert_eq!(
-            run(Some(&root), "26.12.3", false, true, &[], None).await,
+            run(Some(&root), "26.12.3", false, true, &[], None, None).await,
             ExitCode::SUCCESS
         );
         // Outside a dry run, a Navigator other than the tag refuses to generate files.
-        let error = bump(Some(&root), "1.0.0", false, false, &[], None)
-            .await
-            .unwrap_err();
+        let error = bump(
+            Some(&root),
+            "1.0.0",
+            false,
+            false,
+            &[],
+            None,
+            "navigator-fleet-1.0.0",
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("Navigator 1.0.0"), "{error:#}");
         assert_eq!(
-            run(Some(&root), "not-a-tag", false, true, &[], None).await,
+            run(Some(&root), "not-a-tag", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
         Ok(())
@@ -1107,9 +1126,20 @@ mod tests {
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
         let _login = sessions_for(&["https://staging.example.test"], 7_200).await;
-        assert!(!bump(Some(&root), "26.12.3", false, true, &[], None).await?);
+        assert!(
+            !bump(
+                Some(&root),
+                "26.12.3",
+                false,
+                true,
+                &[],
+                None,
+                "navigator-fleet-26.12.3"
+            )
+            .await?
+        );
         assert_eq!(
-            run(Some(&root), "26.12.3", false, true, &[], None).await,
+            run(Some(&root), "26.12.3", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
         let error = recheck_sessions(&root.join("matter"), &[]).unwrap_err();
