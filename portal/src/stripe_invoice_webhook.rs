@@ -599,7 +599,7 @@ mod tests {
         });
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some("in_sample"))
+            Ok(InvoiceRef::Invoice("in_sample"))
         );
         for kind in [
             "invoice.created",

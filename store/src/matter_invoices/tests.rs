@@ -580,15 +580,15 @@ async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
 
         let draft = manual(Source::Stripe, "in_DraftStatus", Status::Draft, 4_000);
         let draft = record(project, None, &draft).await.unwrap();
-        reconcile_stripe_status(&draft, Status::Uncollectible, false)
+        reconcile_stripe_status(&draft, Status::Uncollectible, false, false)
             .await
             .unwrap();
-        reconcile_stripe_status(&draft, Status::Sent, false)
+        reconcile_stripe_status(&draft, Status::Sent, false, false)
             .await
             .unwrap();
         let still = find(project, draft.id).await.unwrap().unwrap();
         assert_eq!(still.status, Status::Uncollectible);
-        reconcile_stripe_status(&still, Status::Paid, false)
+        reconcile_stripe_status(&still, Status::Paid, false, false)
             .await
             .unwrap();
         assert_eq!(
@@ -597,7 +597,7 @@ async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
         );
         let open = manual(Source::Stripe, "in_Open", Status::Sent, 2_000);
         let open = record(project, None, &open).await.unwrap();
-        reconcile_stripe_status(&open, Status::Paid, false)
+        reconcile_stripe_status(&open, Status::Paid, false, false)
             .await
             .unwrap();
         assert_eq!(
@@ -1449,7 +1449,7 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
     let project = matter.project_id;
     let today = Utc::now().date_naive();
     crate::postgres::accounting::with_test_db(pg.clone(), async move {
-        let store = crate::application_store::ApplicationStore::uninitialized();
+        let _store = crate::application_store::ApplicationStore::uninitialized();
         let invoice =
             record(project, None, &manual(Source::Stripe, "in_refund", Status::Sent, 8_000))
                 .await
