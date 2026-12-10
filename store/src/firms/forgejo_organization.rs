@@ -46,6 +46,10 @@ pub struct ForgejoOrganization {
 
 /// What one [`reconcile`] did on the forge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// Each bool is one reconciliation side effect, mirroring the cloud
+// organizations API's own create/adopt results; a state machine would
+// obscure that the effects are independent.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Reconciled {
     pub firm_id: Uuid,
     pub organization: String,
