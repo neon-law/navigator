@@ -47,7 +47,6 @@ jobs:
       WEB_DEPLOYMENT: navigator-web
       NAVIGATOR_HOST: https://staging.neonlaw.com
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      STAGING_E2E_TOKEN: ${{ secrets.STAGING_E2E_TOKEN }}
       STAGING_GCP_PROJECT_ID: ${{ secrets.STAGING_GCP_PROJECT_ID }}
       # The preflight loop reads every secret it drives from the environment;
       # the ship identity's secrets are therefore exported here as well, not
@@ -61,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in STAGING_E2E_TOKEN STAGING_SHIP_WIF_PROVIDER STAGING_SHIP_SERVICE_ACCOUNT STAGING_GCP_PROJECT_ID; do
+          for name in STAGING_SHIP_WIF_PROVIDER STAGING_SHIP_SERVICE_ACCOUNT STAGING_GCP_PROJECT_ID; do
             if [ -z "${!name:-}" ]; then
               echo "::error::${name} is unset in the staging-deploy environment; add it and dispatch this workflow again"
               missing=1
@@ -78,6 +77,32 @@ jobs:
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
         with:
           install_components: gke-gcloud-auth-plugin
+
+      # The run mints its own staging session through the OIDC-bound E2E
+      # door: the runner's Actions identity is exchanged for a short-lived
+      # Cli session for the seeded bot person, so no human pastes a session
+      # token into the environment. The door derives its OIDC audience from
+      # the deployment's canonical host, so the token is requested for
+      # exactly $NAVIGATOR_HOST.
+      - name: mint the per-run E2E session
+        id: mint
+        run: |
+          set -euo pipefail
+          oidc="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${NAVIGATOR_HOST}" | jq -r '.value')"
+          response="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors \
+            -X POST -H 'Content-Type: application/json' \
+            -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
+            "${NAVIGATOR_HOST}/auth/ci/e2e-token")"
+          token="$(jq -r '.token' <<<"${response}")"
+          exp="$(jq -r '.exp' <<<"${response}")"
+          # Mask the minted session so a stray echo cannot leak it into logs.
+          echo "::add-mask::${token}"
+          {
+            echo "NAVIGATOR_TOKEN=${token}"
+            echo "NAVIGATOR_TOKEN_EXP=${exp}"
+          } >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/slack-progress
         with:
@@ -123,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/e2e
-          export NAVIGATOR_TOKEN="$STAGING_E2E_TOKEN" OUT_DIR=/tmp/e2e
+          export OUT_DIR=/tmp/e2e
           scripts/staging-jev-e2e.sh precheck
 
       - uses: ./.github/actions/slack-progress
@@ -148,7 +173,7 @@ jobs:
       - name: seed, import, and run the assignment preview
         run: |
           set -euo pipefail
-          export NAVIGATOR_TOKEN="$STAGING_E2E_TOKEN" OUT_DIR=/tmp/e2e
+          export OUT_DIR=/tmp/e2e
           scripts/staging-jev-e2e.sh seed
           scripts/staging-jev-e2e.sh import-threads
           scripts/staging-jev-e2e.sh run-assignment
@@ -176,7 +201,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          export NAVIGATOR_TOKEN="$STAGING_E2E_TOKEN" OUT_DIR=/tmp/e2e
+          export OUT_DIR=/tmp/e2e
           scripts/staging-jev-e2e.sh merge-evidence
           if [ -n "${GATE_OPEN_AT:-}" ]; then
             echo "- Gate open at: ${GATE_OPEN_AT} UTC; closed by the step that follows" >> /tmp/e2e/run-log.md
@@ -215,7 +240,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          export NAVIGATOR_TOKEN="$STAGING_E2E_TOKEN" OUT_DIR=/tmp/e2e
+          export OUT_DIR=/tmp/e2e
           scripts/staging-jev-e2e.sh cleanup
 
       - name: upload the run log and fixtures
