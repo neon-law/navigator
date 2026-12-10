@@ -23,10 +23,52 @@ use dioxus::prelude::*;
 /// One state in the declared workflow, with its own outgoing `(event, to)`
 /// transitions — the plain-data mirror of
 /// `views::workflow_preview::WorkflowState`.
-#[derive(Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowStateView {
     pub name: String,
     pub transitions: Vec<(String, String)>,
+}
+
+/// One Notation Run's progress over its workflow: the state it stands in,
+/// and for each state it entered, when and what it produced.
+#[derive(Clone, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RunProgress {
+    pub current: String,
+    pub steps: Vec<RunStep>,
+}
+
+/// A state the run entered, or the state its next action advances.
+#[derive(Clone, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RunStep {
+    pub state: String,
+    /// RFC 3339, when the run entered the state, where the journal says.
+    #[serde(default)]
+    pub entered_at: Option<String>,
+    /// What the state produced: a document digest, an envelope id.
+    #[serde(default)]
+    pub artifact: Option<String>,
+    /// Whether the page offers this state's next action, at `#run-step-{state}`.
+    #[serde(default)]
+    pub has_action: bool,
+}
+
+impl RunProgress {
+    fn step(&self, state: &str) -> Option<&RunStep> {
+        self.steps.iter().find(|step| step.state == state)
+    }
+
+    fn node_class(&self, node: &GraphNode) -> &'static str {
+        if node.name == self.current {
+            " notation-workflow__node--current"
+        } else if self
+            .step(&node.name)
+            .is_some_and(|step| step.entered_at.is_some())
+        {
+            " notation-workflow__node--done"
+        } else {
+            ""
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -210,17 +252,27 @@ impl WorkflowStateView {
 
 /// The client-side-only workflow definition graph. Renders nothing for a
 /// notation with no declared `workflow:` block.
+///
+/// With `run`, the graph is one Notation Run's progress: the current state is
+/// highlighted, each state the run entered shows when and what it produced,
+/// and a state with a next action links to it.
 #[component]
-pub fn WorkflowDiagram(states: Vec<WorkflowStateView>) -> Element {
+pub fn WorkflowDiagram(
+    states: Vec<WorkflowStateView>,
+    #[props(default)] run: Option<RunProgress>,
+) -> Element {
     let Some(graph) = graph_layout(&states) else {
         return rsx! {};
     };
     let view_box = format!("0 0 {} {}", graph.width, graph.height);
+    let caption = if run.is_some() {
+        "This Notation's own workflow, with where its run stands."
+    } else {
+        "Definition graph — generated directly from this notation's workflow."
+    };
     rsx! {
         section { class: "notation-workflow", "aria-label": "Workflow graph",
-            p { class: "nav-muted",
-                "Definition graph — generated directly from this notation's workflow."
-            }
+            p { class: "nav-muted", "{caption}" }
             div { class: "notation-workflow__viewport",
             svg {
                 class: "notation-workflow__graph",
@@ -263,10 +315,18 @@ pub fn WorkflowDiagram(states: Vec<WorkflowStateView>) -> Element {
                 }
                 for node in graph.nodes.iter() {
                     g {
-                        class: if node.name == "BEGIN" { "notation-workflow__node notation-workflow__node--start" } else if node.terminal { "notation-workflow__node notation-workflow__node--end" } else { "notation-workflow__node" },
+                        class: {
+                            let base = if node.name == "BEGIN" { "notation-workflow__node notation-workflow__node--start" } else if node.terminal { "notation-workflow__node notation-workflow__node--end" } else { "notation-workflow__node" };
+                            format!("{base}{}", run.as_ref().map_or("", |run| run.node_class(node)))
+                        },
+                        "aria-current": if run.as_ref().is_some_and(|run| run.current == node.name) { "step" },
                         transform: "translate({node.x}, {node.y})",
                         rect { x: -150, y: -30, width: 300, height: 60, rx: 12 }
-                        text { x: 0, y: 5, text_anchor: "middle", "{node.name}" }
+                        if let Some(step) = run.as_ref().and_then(|run| run.step(&node.name)) {
+                            {node_progress(&node.name, step)}
+                        } else {
+                            text { x: 0, y: 5, text_anchor: "middle", "{node.name}" }
+                        }
                         if node.name == "BEGIN" {
                             text { class: "notation-workflow__node-role", x: 0, y: -40, text_anchor: "middle", "Start" }
                         } else if node.terminal {
@@ -275,6 +335,32 @@ pub fn WorkflowDiagram(states: Vec<WorkflowStateView>) -> Element {
                     }
                 }
             }
+            }
+        }
+    }
+}
+
+/// A run's node: its name, when the run entered it and what it produced,
+/// and a link to its next action.
+fn node_progress(name: &str, step: &RunStep) -> Element {
+    let detail = [
+        step.entered_at
+            .as_deref()
+            .map(|at| at.get(..16).unwrap_or(at).replace('T', " ")),
+        step.artifact.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    rsx! {
+        text { x: 0, y: if detail.is_empty() { 5 } else { -3 }, text_anchor: "middle", "{name}" }
+        if !detail.is_empty() {
+            text { class: "notation-workflow__node-detail", x: 0, y: 16, text_anchor: "middle", "{detail}" }
+        }
+        if step.has_action {
+            a { href: "#run-step-{name}",
+                text { class: "notation-workflow__node-action", x: 0, y: 48, text_anchor: "middle", "Next action" }
             }
         }
     }
@@ -330,7 +416,12 @@ mod tests {
     }
 
     fn render(states: Vec<WorkflowStateView>) -> String {
-        let mut dom = VirtualDom::new_with_props(WorkflowDiagram, WorkflowDiagramProps { states });
+        render_run(states, None)
+    }
+
+    fn render_run(states: Vec<WorkflowStateView>, run: Option<RunProgress>) -> String {
+        let mut dom =
+            VirtualDom::new_with_props(WorkflowDiagram, WorkflowDiagramProps { states, run });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -393,5 +484,82 @@ mod tests {
         assert!(out.contains("lawyer_review"), "{out}");
         assert!(out.contains("signature_declined"), "{out}");
         assert!(out.contains("generated directly"), "{out}");
+    }
+
+    fn onboarding() -> Vec<WorkflowStateView> {
+        vec![
+            state("BEGIN", &[("intake_submitted", "lawyer_review")]),
+            state(
+                "lawyer_review",
+                &[
+                    ("approved", "generate_pdf__engagement_pdf"),
+                    ("rejected", "END"),
+                ],
+            ),
+            state(
+                "generate_pdf__engagement_pdf",
+                &[("pdf_persisted", "sent_for_signature__pending")],
+            ),
+            state(
+                "sent_for_signature__pending",
+                &[("signature_received", "END"), ("signature_declined", "END")],
+            ),
+            state("END", &[]),
+        ]
+    }
+
+    #[test]
+    fn a_run_highlights_its_current_state_and_shows_what_each_entered_state_produced() {
+        for (workflow, current, done) in [
+            (
+                onboarding(),
+                "generate_pdf__engagement_pdf",
+                "lawyer_review",
+            ),
+            (
+                naturalization(),
+                "e_filing__uscis",
+                "sent_for_signature__pending",
+            ),
+        ] {
+            let run = RunProgress {
+                current: current.to_string(),
+                steps: vec![
+                    RunStep {
+                        state: done.to_string(),
+                        entered_at: Some("2026-12-10T09:30:00+00:00".into()),
+                        artifact: Some("sha256 abc123".into()),
+                        has_action: false,
+                    },
+                    RunStep {
+                        state: current.to_string(),
+                        entered_at: Some("2026-12-10T10:00:00+00:00".into()),
+                        artifact: None,
+                        has_action: true,
+                    },
+                ],
+            };
+            let out = render_run(workflow.clone(), Some(run));
+            for node in &workflow {
+                assert!(out.contains(&node.name), "{} missing: {out}", node.name);
+            }
+            assert_eq!(
+                out.matches("notation-workflow__node--current").count(),
+                1,
+                "{out}"
+            );
+            assert_eq!(
+                out.matches("notation-workflow__node--done").count(),
+                1,
+                "{out}"
+            );
+            assert!(out.contains("aria-current=\"step\""), "{out}");
+            assert!(out.contains("2026-12-10 09:30 · sha256 abc123"), "{out}");
+            assert!(
+                out.contains(&format!("href=\"#run-step-{current}\"")),
+                "{out}"
+            );
+            assert!(out.contains("where its run stands"), "{out}");
+        }
     }
 }

@@ -6838,9 +6838,13 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
             println!("{}", serde_json::to_string_pretty(&st)?);
         } else {
             println!(
-                "{} state {}{} (delivery {}, document_ready {})",
+                "{} state {}{}{} (delivery {}, document_ready {})",
                 palette::dim(format!("notation {notation_id}")),
                 palette::highlight(&st.state),
+                st.reviewer
+                    .as_ref()
+                    .map(|reviewer| format!(" (reviewer: {} <{}>)", reviewer.name, reviewer.email))
+                    .unwrap_or_default(),
                 st.signature_request_id
                     .as_deref()
                     .map(|id| format!(", signature request {id}"))
@@ -6848,6 +6852,9 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
                 st.delivery.as_deref().unwrap_or("—"),
                 st.document_ready,
             );
+            if let Some(render) = &st.render {
+                println!("{}", render_line(render));
+            }
         }
         Ok(())
     })
@@ -6867,6 +6874,52 @@ struct NotationStatus {
     /// server that doesn't yet emit the field.
     #[serde(default)]
     document_ready: bool,
+    /// What the rendered document was assembled from; absent before a render
+    /// and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render: Option<RenderProvenance>,
+    /// The lawyer whose session moved the Notation into review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<NotationReviewer>,
+}
+
+/// The review status body's `reviewer` object.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct NotationReviewer {
+    name: String,
+    email: String,
+}
+
+/// The review status body's `render` object.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct RenderProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brand_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letterhead_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rendered_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<String>,
+}
+
+/// One line naming a render's source revision, letterhead Brand and
+/// revision, and why it is stale when it is.
+fn render_line(render: &RenderProvenance) -> String {
+    let field = |value: &Option<String>| value.clone().unwrap_or_else(|| "—".to_string());
+    let line = format!(
+        "rendered {} from source {} on the {} letterhead (revision {})",
+        field(&render.rendered_at),
+        field(&render.source_revision),
+        field(&render.brand_key),
+        field(&render.letterhead_revision),
+    );
+    match &render.stale {
+        Some(stale) => format!("{line} — stale: {stale}; supersede it and re-render"),
+        None => line,
+    }
 }
 
 /// Render a non-2xx server response into an actionable line. The app's
@@ -14978,5 +15031,27 @@ mod tests {
 
         let exit = super::notation_envelope_status_in(dir.path(), None, notation_id).await;
         assert_eq!(exit, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn notation_status_names_the_render_letterhead_and_a_stale_reason() {
+        let render: super::RenderProvenance = serde_json::from_value(serde_json::json!({
+            "source_revision": "abc1234",
+            "brand_key": "daybridge",
+            "letterhead_revision": "rev-1",
+            "rendered_at": "2026-12-10T01:00:00+00:00",
+        }))
+        .unwrap();
+        assert_eq!(
+            super::render_line(&render),
+            "rendered 2026-12-10T01:00:00+00:00 from source abc1234 on the daybridge letterhead \
+             (revision rev-1)"
+        );
+        let stale = super::RenderProvenance {
+            stale: Some("rendered on neon, not daybridge".into()),
+            ..render
+        };
+        assert!(super::render_line(&stale)
+            .ends_with("— stale: rendered on neon, not daybridge; supersede it and re-render"));
     }
 }

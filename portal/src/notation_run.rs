@@ -1,0 +1,444 @@
+//! The Notation Run: one pass through a Notation's own embedded workflow,
+//! resolved for `/app/lawyer/notations/{id}/run` and the review page header.
+//!
+//! The run reads the Notation's pinned workflow, its Notation Events (when
+//! each state was entered and who acted), its render provenance, and its
+//! envelope, and names the next action on the state it advances. Re-rendering
+//! a stale render supersedes this attempt and opens the next one on the same
+//! Draft; the superseded attempt stays in the run's history.
+
+use std::collections::BTreeMap;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Extension;
+use uuid::Uuid;
+
+use crate::admin::AdminState;
+use crate::session::SessionData;
+use webapp::notation_run::{MatterHeader, NotationRunData, Reviewer, RunAction, RunAttempt};
+use webapp::notation_workflow::{RunProgress, RunStep, WorkflowStateView};
+
+/// The matter a Notation belongs to: its Project, client, and Brand.
+pub(crate) async fn matter_header(
+    application_store: &store::application_store::ApplicationStore,
+    notation: &store::notations::Notation,
+) -> Option<MatterHeader> {
+    let project = store::projects::find_by_id(application_store, notation.project_id)
+        .await
+        .ok()
+        .flatten()?;
+    let client_id = project.client_dri_person_id.unwrap_or(notation.person_id);
+    let client = store::persons::find_by_id(application_store, client_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|person| person.name);
+    Some(MatterHeader {
+        brand_key: views::brand::letterhead_brand_key(&project.brand).to_owned(),
+        project_name: project.name,
+        project_code: project.code,
+        client,
+    })
+}
+
+/// The workflow transitions into `state`, newest last: the durable Notation
+/// Event journal's and the runtime's own log, each carrying its actor.
+async fn actors_into(
+    application_store: &store::application_store::ApplicationStore,
+    runtime: &dyn workflows::StateMachineRuntime,
+    notation: &store::notations::Notation,
+    state: &str,
+) -> Vec<Uuid> {
+    let journal = store::notation_events::for_notation(application_store, notation.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| {
+            event.machine_kind == store::notation_events::MACHINE_WORKFLOW
+                && event.to_state == state
+        })
+        .map(|event| event.acting_person_id);
+    let log = runtime
+        .events(workflows::MachineKind::Workflow, notation.id)
+        .await
+        .into_iter()
+        .filter(|event| event.to.as_str() == state)
+        .filter_map(|event| event.acting_person_id);
+    journal.chain(log).collect()
+}
+
+/// The lawyer a Notation's review is routed to: the lawyer-tier Person whose
+/// session last moved it into `lawyer_review`, the identity
+/// `navigator site whoami` reports for that session. `None` while no lawyer
+/// has moved it there.
+pub(crate) async fn reviewer(
+    application_store: &store::application_store::ApplicationStore,
+    runtime: &dyn workflows::StateMachineRuntime,
+    notation: &store::notations::Notation,
+) -> Option<Reviewer> {
+    let actors = actors_into(application_store, runtime, notation, "lawyer_review").await;
+    for actor in actors.into_iter().rev() {
+        let Some(person) = store::persons::find_by_id(application_store, actor)
+            .await
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        if person.role.is_lawyer_tier() {
+            return Some(Reviewer {
+                name: person.name,
+                email: person.email,
+            });
+        }
+    }
+    None
+}
+
+/// The workflow states the run entered, and when, where the durable journal
+/// recorded it.
+async fn entered_states(
+    application_store: &store::application_store::ApplicationStore,
+    runtime: &dyn workflows::StateMachineRuntime,
+    notation: &store::notations::Notation,
+) -> BTreeMap<String, Option<String>> {
+    let mut entered = BTreeMap::new();
+    entered.insert("BEGIN".to_string(), Some(notation.inserted_at.to_rfc3339()));
+    for event in runtime
+        .events(workflows::MachineKind::Workflow, notation.id)
+        .await
+    {
+        entered.entry(event.to.0).or_insert(None);
+    }
+    let events = store::notation_events::for_notation(application_store, notation.id)
+        .await
+        .unwrap_or_default();
+    for event in events
+        .into_iter()
+        .filter(|event| event.machine_kind == store::notation_events::MACHINE_WORKFLOW)
+    {
+        entered.insert(event.to_state, Some(event.recorded_at));
+    }
+    entered.entry(notation.state.clone()).or_insert(None);
+    entered
+}
+
+/// The rendered PDF's digest, when the worker persisted it.
+async fn document_digest(state: &AdminState, notation_id: Uuid) -> Option<String> {
+    let key = store::notations::document_pdf_storage_key(notation_id);
+    let object = state.storage.get(&key).await.ok()?;
+    let digest = model::documents::sha256_hex(&object.bytes);
+    Some(format!(
+        "PDF sha256 {}",
+        digest.get(..12).unwrap_or(&digest)
+    ))
+}
+
+/// What a state produced, by the state's workflow prefix.
+fn artifact_for(
+    state_name: &str,
+    document: Option<&str>,
+    envelope: &crate::signature_status::EnvelopeStatusReport,
+) -> Option<String> {
+    let prefix = workflows::StateName(state_name.to_string())
+        .prefix()
+        .to_string();
+    match prefix.as_str() {
+        "generate_pdf" => document.map(str::to_owned),
+        "sent_for_signature" => envelope
+            .signature_request_id
+            .as_deref()
+            .map(|id| format!("envelope {id}")),
+        "END" if envelope.state.as_deref() == Some("completed") => {
+            Some("signed PDF and Certificate of Completion filed".to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The next action on the state it advances.
+fn next_actions(
+    notation: &store::notations::Notation,
+    stale: bool,
+    document_ready: bool,
+    envelope: &crate::signature_status::EnvelopeStatusReport,
+) -> Vec<(String, RunAction)> {
+    let base = format!("/app/lawyer/notations/{}", notation.id);
+    let post = |label: &str, action: &str| RunAction::Post {
+        label: label.to_string(),
+        action: format!("{base}/{action}"),
+    };
+    let current = notation.state.clone();
+    let no_envelope = envelope.signature_request_id.is_none();
+    let prefix = workflows::StateName(current.clone()).prefix().to_string();
+    let mut actions = Vec::new();
+    if stale && no_envelope && current != "END" {
+        actions.push((
+            current.clone(),
+            post("Re-render from the published Draft", "rerender"),
+        ));
+    } else if current == "lawyer_review" && no_envelope {
+        actions.push((
+            current.clone(),
+            post("Approve and render PDF", "approve-send"),
+        ));
+    } else if prefix == "generate_pdf" && no_envelope && document_ready {
+        actions.push((
+            current.clone(),
+            post("Prepare and send for signature", "send"),
+        ));
+    }
+    if let Some(href) = envelope
+        .sender_view_href
+        .clone()
+        .filter(|_| envelope.state.as_deref() != Some("completed"))
+    {
+        actions.push((
+            current,
+            RunAction::Link {
+                label: "Open the DocuSign sender view".to_string(),
+                href,
+            },
+        ));
+    }
+    actions
+}
+
+/// Every attempt at this Notation's Draft on its Project, newest first.
+async fn attempts(
+    application_store: &store::application_store::ApplicationStore,
+    notation: &store::notations::Notation,
+    template_code: &str,
+) -> Vec<RunAttempt> {
+    let mut codes = BTreeMap::new();
+    let mut attempts = Vec::new();
+    let siblings = store::notations::list_by_project(application_store, notation.project_id)
+        .await
+        .unwrap_or_default();
+    for sibling in siblings {
+        if let std::collections::btree_map::Entry::Vacant(entry) = codes.entry(sibling.template_id)
+        {
+            let code = store::templates::find_by_id(application_store, sibling.template_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|template| template.code);
+            entry.insert(code);
+        }
+        if codes[&sibling.template_id].as_deref() == Some(template_code) {
+            attempts.push((
+                sibling.inserted_at,
+                RunAttempt {
+                    notation_id: sibling.id.to_string(),
+                    state: sibling.state,
+                    opened_at: sibling.inserted_at.to_rfc3339(),
+                    superseded_at: sibling.superseded_at.map(|at| at.to_rfc3339()),
+                },
+            ));
+        }
+    }
+    attempts.sort_by_key(|attempt| std::cmp::Reverse(attempt.0));
+    attempts.into_iter().map(|(_, attempt)| attempt).collect()
+}
+
+/// Resolve the run page for a lawyer session, or the response that replaces it.
+pub(crate) async fn resolve(
+    state: &AdminState,
+    notation_id: Uuid,
+    session: &SessionData,
+) -> Result<NotationRunData, Response> {
+    let notation = crate::retainer_walk::review_notation(state, notation_id, session).await?;
+    let db = &state.application_store;
+    let template = store::templates::find_by_id(db, notation.template_id)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "template not found").into_response())?;
+    let spec = crate::retainer_walk::review_workflow_spec(db, &state.storage, &notation)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, %notation_id, "run: workflow spec unreadable");
+            (
+                StatusCode::CONFLICT,
+                "this Notation's workflow cannot be read",
+            )
+                .into_response()
+        })?;
+    let workflow = spec
+        .states
+        .iter()
+        .map(|(name, transitions)| WorkflowStateView {
+            name: name.0.clone(),
+            transitions: transitions
+                .0
+                .iter()
+                .map(|(condition, to)| (condition.clone(), to.0.clone()))
+                .collect(),
+        })
+        .collect();
+    let render = crate::retainer_walk::render_provenance(state, &notation).await;
+    let render_stale = render.as_ref().is_some_and(|render| render.stale.is_some());
+    let envelope =
+        crate::signature_status::status_for_notation(db, &state.storage, &notation).await;
+    let document = document_digest(state, notation_id).await;
+    let actions = next_actions(&notation, render_stale, document.is_some(), &envelope);
+    let runtime = state.workflow_runtime.as_ref();
+    let order: Vec<&str> = spec
+        .states
+        .keys()
+        .map(workflows::StateName::as_str)
+        .collect();
+    let mut steps: Vec<RunStep> = entered_states(db, runtime, &notation)
+        .await
+        .into_iter()
+        .map(|(name, at)| RunStep {
+            artifact: artifact_for(&name, document.as_deref(), &envelope),
+            has_action: actions.iter().any(|(state, _)| *state == name),
+            state: name,
+            entered_at: at,
+        })
+        .collect();
+    steps.sort_by_key(|step| {
+        (
+            step.entered_at.is_none(),
+            step.entered_at.clone(),
+            order.iter().position(|state| *state == step.state),
+        )
+    });
+    Ok(NotationRunData {
+        notation_id: notation_id.to_string(),
+        header: matter_header(db, &notation).await,
+        reviewer: reviewer(db, runtime, &notation).await,
+        attempts: attempts(db, &notation, &template.code).await,
+        template_code: template.code,
+        workflow,
+        progress: RunProgress {
+            current: notation.state.clone(),
+            steps,
+        },
+        actions,
+        render,
+        signature_request_id: envelope.signature_request_id.clone(),
+        envelope_status: envelope.state.clone(),
+    })
+}
+
+/// `POST /app/lawyer/notations/{id}/rerender`: supersede a stale render with
+/// no envelope out and open the next attempt on the same Draft for the same
+/// client, then land on the new attempt's run.
+pub async fn rerender_post(
+    State(state): State<AdminState>,
+    AxumPath(notation_id): AxumPath<Uuid>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match rerender(&state, notation_id, &session).await {
+        Ok(next) => Redirect::to(&format!("/app/lawyer/notations/{next}/run")).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn rerender(
+    state: &AdminState,
+    notation_id: Uuid,
+    session: &SessionData,
+) -> Result<Uuid, Response> {
+    let notation = crate::retainer_walk::review_notation(state, notation_id, session).await?;
+    let db = &state.application_store;
+    let conflict = |message: &str| (StatusCode::CONFLICT, message.to_string()).into_response();
+    let internal = |error: String| {
+        tracing::error!(%error, %notation_id, "rerender failed");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    };
+    if store::signatures::latest_for_notation(db, notation_id)
+        .await
+        .map_err(|error| internal(error.to_string()))?
+        .is_some_and(|signature| {
+            !matches!(
+                signature.state,
+                store::signatures::SignatureState::Voided
+                    | store::signatures::SignatureState::Declined
+                    | store::signatures::SignatureState::Expired
+            )
+        })
+    {
+        return Err(conflict(
+            "An envelope is recorded on this Notation; void it before re-rendering",
+        ));
+    }
+    let template = store::templates::find_by_id(db, notation.template_id)
+        .await
+        .map_err(|error| internal(error.to_string()))?
+        .ok_or_else(|| conflict("This Notation's Draft is gone"))?;
+    let client = store::persons::find_by_id(db, notation.person_id)
+        .await
+        .map_err(|error| internal(error.to_string()))?
+        .ok_or_else(|| conflict("This Notation's client is gone"))?;
+    store::notations::supersede(db, notation_id)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let delivery = if notation.delivery == store::notations::SigningDelivery::Emailed.as_str() {
+        store::notations::SigningDelivery::Emailed
+    } else {
+        store::notations::SigningDelivery::Embedded
+    };
+    let opened = crate::project_notation::create_project_notation(
+        db,
+        state.questionnaire_runtime.as_ref(),
+        &state.storage,
+        session.person_id,
+        session.role,
+        notation.project_id,
+        &template.code,
+        &client.email,
+        delivery,
+        None,
+    )
+    .await;
+    // A deployment that cannot read the Project's repository opens the next
+    // attempt from the store's current Draft version, the version its
+    // staleness was judged against.
+    let opened = match opened {
+        Err(crate::project_notation::CreateProjectNotationError::RepoUnconfigured) => {
+            workflows::notation_session::start_notation_with_delivery(
+                db,
+                state.questionnaire_runtime.as_ref(),
+                Some(&state.storage),
+                &template.code,
+                notation.person_id,
+                notation.project_id,
+                notation.entity_id,
+                delivery,
+            )
+            .await
+            .map(|started| {
+                crate::project_notation::ProjectNotationStart::Created(started.notation_id)
+            })
+            .map_err(crate::project_notation::CreateProjectNotationError::Session)
+        }
+        other => other,
+    };
+    let next = match opened {
+        Ok(
+            crate::project_notation::ProjectNotationStart::Created(id)
+            | crate::project_notation::ProjectNotationStart::Existing(id),
+        ) if id != notation_id => id,
+        other => {
+            // Nothing new opened: the attempt stays current.
+            store::notations::reinstate(db, notation_id)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
+            if let Err(error) = other {
+                tracing::warn!(error = ?error, %notation_id, "rerender: next attempt refused");
+            }
+            return Err(conflict(
+                "The next attempt could not be opened; this attempt is still current",
+            ));
+        }
+    };
+    Ok(next)
+}

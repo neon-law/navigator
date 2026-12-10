@@ -306,7 +306,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         None => Arc::new(provider),
     };
     let state = AppState {
-        storage,
+        storage: storage.clone(),
         workflow_runtime,
         questionnaire_runtime: runtime.clone(),
         signature_provider,
@@ -381,6 +381,71 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         assert!(docusign.received_requests().await.unwrap().is_empty());
     }
 
+    // The review is routed to the lawyer whose session moved the Notation
+    // into review, and the run page draws this Notation's own workflow with
+    // that state current and its next action offered on it.
+    let status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/app/lawyer/notations/{nid}/review?format=json"))
+                .header("authorization", &lawyer_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    let status: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(status.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status["state"], "lawyer_review");
+    assert_eq!(status["reviewer"]["email"], "signature-lawyer@example.test");
+    let run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/app/lawyer/notations/{nid}/run"))
+                .header("authorization", &lawyer_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(run.status() != StatusCode::NOT_FOUND && run.status() != StatusCode::FORBIDDEN);
+    let run = String::from_utf8(
+        axum::body::to_bytes(run.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let workflow = workflows::workflow_spec_from_template(
+        &store::templates::body(&application_store, &storage, &tmpl)
+            .await
+            .unwrap(),
+    )
+    .or_else(|_| {
+        workflows::workflow_spec_from_yaml(workflows::catalog_spec_yaml(&tmpl.code).unwrap())
+    })
+    .unwrap();
+    for state in workflow.states.keys() {
+        assert!(
+            run.contains(state.as_str()),
+            "{} missing from the run",
+            state.as_str()
+        );
+    }
+    assert_eq!(run.matches("notation-workflow__node--current").count(), 1);
+    assert!(run.contains(&format!("href=\"/app/projects/{}\"", proj.code)));
+    assert!(run.contains("Synthetic Lawyer"));
+    assert!(run.contains(&format!(
+        "action=\"/app/lawyer/notations/{nid}/approve-send\""
+    )));
+
     // The client's final answer parks at `lawyer_review` — no render on the
     // completion request. Lawyer then approves (renders + persists the PDF at
     // `generate_pdf__*`) and sends (creates the real provider's envelope).
@@ -418,10 +483,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .unwrap()
                 .rendered_brand_key
                 .expect("a letter records its letterhead Brand");
-            assert_eq!(
-                rendered,
-                views::brand::server_letterhead_brand(brand.as_str()).as_str()
-            );
+            assert_eq!(rendered, views::brand::letterhead_brand_key(brand.as_str()));
             store::notations::record_render(&application_store, nid, Some("other-brand"), None)
                 .await
                 .unwrap();
@@ -440,6 +502,72 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .unwrap();
             assert_eq!(refused.status(), StatusCode::CONFLICT);
             assert!(body_string(refused).await.contains("render_stale"));
+            // Re-rendering the stale render supersedes this attempt and opens
+            // the next on the same Draft, keeping this one in the history.
+            let rerender = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/app/lawyer/notations/{nid}/rerender"))
+                        .header("authorization", &lawyer_bearer)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = rerender.status();
+            let location = rerender
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            assert_eq!(
+                status,
+                StatusCode::SEE_OTHER,
+                "{}",
+                body_string(rerender).await
+            );
+            let next: Uuid = location
+                .as_deref()
+                .and_then(|location| location.strip_prefix("/app/lawyer/notations/"))
+                .and_then(|rest| rest.strip_suffix("/run"))
+                .and_then(|id| id.parse().ok())
+                .expect("the re-render lands on the next attempt's run");
+            assert_ne!(next, nid);
+            let superseded = store::notations::find_by_id(&application_store, nid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(superseded.superseded_at.is_some());
+            let attempt = store::notations::find_by_id(&application_store, next)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(attempt.template_id, superseded.template_id);
+            assert_eq!(attempt.person_id, superseded.person_id);
+            assert!(attempt.superseded_at.is_none());
+            let history = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/app/lawyer/notations/{next}/run"))
+                        .header("authorization", &lawyer_bearer)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let history = body_string(history).await;
+            assert!(history.contains(&format!("href=\"/app/lawyer/notations/{nid}/run\"")));
+            assert!(history.contains("superseded"));
+            // The rest of this loop drives the first attempt.
+            store::notations::supersede(&application_store, next)
+                .await
+                .unwrap();
+            store::notations::reinstate(&application_store, nid)
+                .await
+                .unwrap();
             store::notations::record_render(&application_store, nid, Some(&rendered), None)
                 .await
                 .unwrap();

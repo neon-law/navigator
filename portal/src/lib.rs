@@ -218,6 +218,7 @@ pub(crate) mod nef_pipeline;
 pub mod notation_draft;
 pub mod notation_pdf;
 pub mod notation_preview_doc;
+pub(crate) mod notation_run;
 pub mod oauth;
 pub mod openapi;
 pub mod password_reset;
@@ -1545,6 +1546,13 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    // The Notation Run page: the Notation's own workflow as a flow diagram.
+    let dioxus_notation_run = dioxus_app::notation_run_router(
+        admin_state.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     // #956 Phase 4: the lawyer re-ask screen renders through Dioxus at
     // /app/lawyer/notations/{id}/reask. Its pre-layer resolves the flagged set and
     // owns both the 404 and the bounce to review when nothing is parked; the
@@ -2600,6 +2608,8 @@ pub fn bootstrap_with_forgejo_oidc(
         // The notation review-and-send screen (#956 Phase 4) renders through
         // Dioxus at `/app/lawyer/notations/{id}/review`.
         dioxus_intake_review,
+        // The Notation Run page at `/app/lawyer/notations/{id}/run`.
+        dioxus_notation_run,
         // The lawyer re-ask screen (#956 Phase 4) renders through Dioxus at
         // `/app/lawyer/notations/{id}/reask`.
         dioxus_reask,
