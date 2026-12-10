@@ -155,3 +155,130 @@ pub fn PageFlow(
         section { id: "gs-contact", {closing} }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The flow rendered with the firm chrome's own data, as a composing
+    /// surface renders it: the furniture classes this module's stylesheets
+    /// must style, straight from the component.
+    fn flow_html() -> String {
+        let chrome = crate::public_chrome::firm_public_chrome(vec![]);
+        dioxus_ssr::render_element(rsx! {
+            PageFlow {
+                chrome: chrome.clone(),
+                copy: PageFlowCopy {
+                    callout_title: "Reduced fees".into(),
+                    callout_body: "Flat fees, reduced for the work a matter actually needs.".into(),
+                    callout_links: vec![crate::components::CalloutLink {
+                        label: "Daybridge Divorce".into(),
+                        href: "https://daybridgedivorce.com".into(),
+                    }],
+                    testimonials_heading: "Client testimonials".into(),
+                    process_heading: "How we work".into(),
+                    process_steps: vec![("Write to us".into(), "We listen.".into())],
+                    fees_heading: "Fees".into(),
+                    fees_body: "Flat fees, reduced where the work allows.".into(),
+                    social_heading: "Follow along".into(),
+                    social: vec![],
+                },
+                testimonials: rsx! {},
+                hero: rsx! {},
+                practice: rsx! {},
+                attorneys: rsx! {},
+                closing: rsx! {},
+            }
+        })
+    }
+
+    /// Every stylesheet `entry` pulls in, following `@import` within
+    /// `/public/css`: the style payload a page ships for that chain. A
+    /// `brand-{key}-tokens.css` import names the generated route, not a
+    /// tracked file, so the sheet is generated here exactly as
+    /// `portal::brand_tokens` serves it.
+    fn import_closure(css_dir: &std::path::Path, entry: &str) -> String {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = String::new();
+        let mut queue = vec![entry.to_string()];
+        while let Some(href) = queue.pop() {
+            let name = href
+                .rsplit('/')
+                .next()
+                .expect("invariant: the href names a file");
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            let generated = name
+                .strip_prefix("brand-")
+                .and_then(|rest| rest.strip_suffix("-tokens.css"))
+                .and_then(views::brand::BrandKey::parse);
+            let css = match generated {
+                Some(key) => views::brand_presentation::tokens_stylesheet(
+                    key.default_typeface(),
+                    key.display_typeface(),
+                    key.default_palette(),
+                ),
+                None => std::fs::read_to_string(css_dir.join(name))
+                    .unwrap_or_else(|error| panic!("read {name}: {error}")),
+            };
+            for line in css.lines().filter(|line| line.contains("@import")) {
+                if let Some((_, rest)) = line.split_once("url(\"") {
+                    if let Some((imported, _)) = rest.split_once("\")") {
+                        queue.push(imported.to_string());
+                    }
+                }
+            }
+            out.push_str(&css);
+        }
+        out
+    }
+
+    /// The rendered flow ships its furniture only with its styles: both
+    /// composing surfaces' stylesheet chains — the G&S home's own site
+    /// stylesheet and the shared theme the portal sign-in wears — define
+    /// rules for every class the flow renders. A component gaining a class
+    /// (or a stylesheet losing the import that styles it) fails here rather
+    /// than shipping an unstyled band, the defect PR #1483 shipped.
+    #[test]
+    fn the_flow_furniture_ships_with_its_styles() {
+        let html = flow_html();
+        let css_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/public/css");
+
+        for (surface, entry) in [
+            ("the Guieb & Shook home", crate::guieb_shook::CSS),
+            ("the portal sign-in", "/public/css/theme.css"),
+        ] {
+            let css = import_closure(&css_dir, entry);
+            for class in ["nav-affiliation-ribbon", "nav-reduced-fees-callout"] {
+                assert!(
+                    html.contains(class),
+                    "the flow never rendered {class}: {html}"
+                );
+                assert!(
+                    css.contains(&format!(".{class}")),
+                    "{surface} ships the {class} furniture without a rule for it"
+                );
+            }
+        }
+    }
+
+    /// The Guieb & Shook tokens sheet — generated from the palette PR #1477
+    /// catalogued — supplies the accent in both schemes, so the callout's
+    /// rule reads the gold in light and dark rather than falling back to
+    /// the brand's primary.
+    #[test]
+    fn the_guieb_shook_tokens_carry_the_accent_in_both_schemes() {
+        let key = views::brand::BrandKey::GuiebShook;
+        let css = views::brand_presentation::tokens_stylesheet(
+            key.default_typeface(),
+            key.display_typeface(),
+            key.default_palette(),
+        );
+        let (light, dark) = css
+            .split_once("@media (prefers-color-scheme: dark)")
+            .expect("the tokens sheet carries a dark-scheme block");
+        assert!(light.contains("--nav-color-accent: #8a6512"), "{light}");
+        assert!(dark.contains("--nav-color-accent: #e6c069"), "{dark}");
+    }
+}

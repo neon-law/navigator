@@ -1,4 +1,10 @@
 @import url("/public/css/guieb-shook-brand.css");
+/* The brand's generated tokens sheet supplies the `--nav-*` custom
+ * properties the shared page flow's furniture reads (its gold accent and
+ * its dark scheme among them), and the flow's stylesheet styles the two
+ * components the home renders through `page_flow.rs`. */
+@import url("/public/css/brand-guieb-shook-tokens.css");
+@import url("/public/css/page-flow.css");
 
 @font-face {
   font-family: "Instrument Sans";
@@ -93,6 +99,13 @@ section[id] {
   max-width: var(--max);
   margin: 0 auto;
   padding: 0 var(--gutter);
+}
+
+/* The composed home's first band is the flow's furniture, not the hero
+ * video, so the page's content starts below the sticky header instead of
+ * tucking beneath it (the site script keeps this page's header solid). */
+main.has-flow {
+  padding-top: var(--header-h);
 }
 
 .center {

@@ -77,6 +77,7 @@ pub struct PortalFlow {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // the Login arm carries the page's full state; built once per request
 enum Page {
     SignupAge {
         csrf: String,
@@ -146,6 +147,7 @@ pub fn login(
 /// The sign-in page framed as a Project portal's front door: the same doors
 /// as [`login`], under copy that names the firm and the Project and offers
 /// [`CONTACT_US`] beside them.
+#[allow(clippy::too_many_arguments)] // mirrors the render state the page needs
 pub fn portal_login(
     return_to: &str,
     csrf: &str,
@@ -168,6 +170,7 @@ pub fn portal_login(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the render state the page needs
 fn login_page(
     return_to: &str,
     csrf: &str,
@@ -501,7 +504,7 @@ fn SignInCardBody(
 }
 
 /// The non-login auth pages — signup, reset, confirm — rendered in the
-/// standalone card as before. AuthPage handles the Login arm itself, so it
+/// standalone card as before. `AuthPage` handles the Login arm itself, so it
 /// never reaches here.
 #[component]
 fn AuthFormPage(page: Page, chrome: PublicChrome, firm_name: String) -> Element {

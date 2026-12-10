@@ -34,6 +34,7 @@ fn app(secure_cookies: bool) -> Router {
         bootstrap_owner_email: None,
         identity_password: None,
         identity_admin: None,
+        page_flow: None,
         secure_cookies,
         canonical_host: crate::CanonicalHost::new(None),
     })

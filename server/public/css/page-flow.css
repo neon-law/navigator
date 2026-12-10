@@ -1,0 +1,87 @@
+/* The shared page flow's furniture (webapp/src/page_flow.rs): the
+ * affiliation ribbon and the reduced-fees callout, the two net-new
+ * components every composing surface renders. One rule set here, imported
+ * by the shared theme (portal surfaces) and by a brand site's own
+ * stylesheet (the Guieb & Shook home), styles both.
+ *
+ * Tokens only: every value resolves through a `--nav-*` custom property —
+ * tokens.css declares the shared defaults and a brand's generated tokens
+ * stylesheet overrides them per scheme — so the same rules wear the
+ * brand's palette in light and dark. Guieb & Shook's gold arrives as
+ * `--nav-color-accent` from its generated sheet; a brand without an
+ * accent falls back to its primary. */
+
+/* The thin band under the nav: the firm's attribution beside its
+ * memberships. */
+.nav-affiliation-ribbon {
+  background: var(--nav-color-surface-subtle);
+  border-bottom: 1px solid var(--nav-color-border);
+  color: var(--nav-color-text-muted);
+  font-size: 0.8125rem;
+}
+
+.nav-affiliation-ribbon__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1.5rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.nav-affiliation-ribbon__memberships {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-affiliation-ribbon__memberships a {
+  color: var(--nav-color-link);
+}
+
+/* The reduced-fees callout: the fee posture and the house brands that
+ * publish prices, in a raised band the accent rule crowns. */
+.nav-reduced-fees-callout {
+  background: var(--nav-color-surface-raised);
+  border-bottom: 1px solid var(--nav-color-border);
+  color: var(--nav-color-text);
+}
+
+.nav-reduced-fees-callout__inner {
+  padding-top: 2.5rem;
+  padding-bottom: 2.5rem;
+  text-align: center;
+}
+
+/* A short accent rule under the centered title — the brand accent's one
+ * appearance on the flow. */
+.nav-reduced-fees-callout__title {
+  margin: 0;
+}
+
+.nav-reduced-fees-callout__title::after {
+  content: "";
+  display: block;
+  width: 3rem;
+  height: 2px;
+  margin: 0.75rem auto 0;
+  background: var(--nav-color-accent, var(--nav-color-primary));
+}
+
+.nav-reduced-fees-callout__body {
+  max-width: 42rem;
+  margin: 0 auto;
+  color: var(--nav-color-text-muted);
+}
+
+.nav-reduced-fees-callout__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 1.5rem 0 0;
+}

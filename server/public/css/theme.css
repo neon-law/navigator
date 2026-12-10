@@ -3,6 +3,10 @@
  * custom properties without changing page markup. */
 @import url("/public/css/tokens.css");
 
+/* The shared page flow's furniture (page-flow.rs) — every surface that
+ * wears the theme renders the flow's ribbon and callout. */
+@import url("/public/css/page-flow.css");
+
 /* A reusable rail for portrait media on every house site. The rail scrolls,
  * while the page itself keeps its normal vertical flow. */
 .nav-video-rail {

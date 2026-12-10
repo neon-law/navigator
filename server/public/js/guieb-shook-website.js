@@ -22,6 +22,10 @@
         });
       });
       if (!document.querySelector('.hero')) return;
+      // The composed home's first band is the flow's furniture, not the
+      // hero video, so the transparent-at-top treatment would put the cream
+      // wordmark on the light ribbon: the header stays solid there.
+      if (document.querySelector('main.has-flow')) return;
       var ticking = false;
       function update() {
         ticking = false;
