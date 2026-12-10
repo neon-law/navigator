@@ -210,6 +210,8 @@ const ALLOWED_ROOTS: &[&str] = &[
     model::trademark::DIRECTORY,
     TEMPLATE_DIRECTORY,
     DRAFT_DIRECTORY,
+    // Unfinished source outside the published blueprint directories.
+    "draft-only",
     "tests",
     // Navigator's own agent skills, synced in by `sync_skills` from this
     // binary's compiled-in copies (see [`SYNCED_SKILLS`]). Refusing it would
@@ -6565,6 +6567,15 @@ jobs:
             std::fs::write(path, yaml).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn draft_only_onboarding_is_preserved_outside_the_blueprint_gate() {
+        let checkout = onboarding_checkout(&[]);
+        let root = checkout.path();
+        fs::rename(root.join("templates"), root.join("draft-only")).unwrap();
+        assert!(root.join("draft-only/onboarding__letter.md").is_file());
+        assert!(super::ALLOWED_ROOTS.contains(&"draft-only"));
     }
 
     /// An unexecuted onboarding fails N132 for a template without

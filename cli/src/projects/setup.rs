@@ -90,7 +90,7 @@ fn surface_results(
                 surface_outcome(surfaces.drive_status, surfaces.drive_detail),
             ),
             (
-                "github".to_string(),
+                repository_provider(surfaces.repository_url.as_deref()).to_owned(),
                 surface_outcome(surfaces.repository_status, surfaces.repository_detail),
             ),
         ],
@@ -102,12 +102,34 @@ fn surface_results(
                     resource_with_detail("request_failed", detail.clone()),
                 ),
                 (
-                    "github".to_string(),
+                    "repository".to_string(),
                     resource_with_detail("request_failed", detail),
                 ),
             ]
         }
     }
+}
+
+fn repository_provider(url: Option<&str>) -> &'static str {
+    match url {
+        Some(url) if super::lifecycle::github_owner_name(url).is_ok() => "github",
+        Some(url) if super::forge_forgejo::ForgejoForge::remote_root(url).is_ok() => "forgejo",
+        _ => "repository",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn setup_names_the_provider_returned_by_repository_reconciliation() {
+    assert_eq!(
+        repository_provider(Some("https://forge.example.test/firm/sample")),
+        "forgejo"
+    );
+    assert_eq!(
+        repository_provider(Some("https://github.com/example/sample")),
+        "github"
+    );
+    assert_eq!(repository_provider(None), "repository");
 }
 
 fn succeeded(outcome: &ResourceOutcome) -> bool {
@@ -148,8 +170,8 @@ fn print_report(report: &SetupReport, json: bool) {
 }
 
 #[derive(Clone, Copy)]
-enum WorkspaceMode {
-    Finish,
+pub(crate) enum WorkspaceMode<'a> {
+    Finish(Option<&'a Path>),
     Pending,
     Deferred,
 }
@@ -158,7 +180,7 @@ async fn setup_one(
     base: &str,
     token: &str,
     project: &VisibleProject,
-    workspace_mode: WorkspaceMode,
+    workspace_mode: WorkspaceMode<'_>,
 ) -> ProjectSetupOutcome {
     let mut resources = BTreeMap::new();
     let reconciled = surfaces::post_reconcile(base, token, project.id).await;
@@ -193,8 +215,19 @@ async fn setup_one(
     }
     if repository_attached {
         let workspace = match workspace_mode {
-            WorkspaceMode::Finish => match super::workspace::finish(base, token, project.id, &project.code).await {
-                Ok(true) => resource("verified"),
+            WorkspaceMode::Finish(root) => match super::workspace::finish_at(base, token, project.id, &project.code, root).await {
+                Ok(true) => {
+                    let checkout = super::workspace_root::selected(root).map(|root| root.join(&project.code));
+                    resources.insert("source".to_owned(), resource("verified"));
+                    resources.insert("branch_protection".to_owned(), resource("verified"));
+                    if resources.contains_key("github") {
+                        resources.insert("forgejo_mirror".to_owned(), resource("verified"));
+                    }
+                    match checkout {
+                        Ok(path) => resource_with_detail("verified", path.display().to_string()),
+                        Err(_) => resource("verified"),
+                    }
+                }
                 Ok(false) => resource("read_only"),
                 Err(error) => resource_with_detail("incomplete", format!("{error:#}")),
             },
@@ -224,7 +257,13 @@ fn one_integration_result(results: &[IntegrationOutcome]) -> Result<IntegrationO
 /// remembering a second command. It prints one line per resource and never
 /// fails the open: a resource whose runtime is not configured reports that,
 /// and the Project stays open. Returns whether every resource succeeded.
-pub async fn after_create(base: &str, token: &str, id: uuid::Uuid, code: &str) -> bool {
+pub(crate) async fn after_create(
+    base: &str,
+    token: &str,
+    id: uuid::Uuid,
+    code: &str,
+    workspace: WorkspaceMode<'_>,
+) -> bool {
     let project = VisibleProject {
         id,
         code: code.to_string(),
@@ -233,7 +272,7 @@ pub async fn after_create(base: &str, token: &str, id: uuid::Uuid, code: &str) -
         status: None,
     };
     let report = SetupReport {
-        results: vec![setup_one(base, token, &project, WorkspaceMode::Pending).await],
+        results: vec![setup_one(base, token, &project, workspace).await],
     };
     print_report(&report, false);
     let complete = report
@@ -349,7 +388,7 @@ pub async fn run(
     let workspace_mode = if all {
         WorkspaceMode::Deferred
     } else {
-        WorkspaceMode::Finish
+        WorkspaceMode::Finish(None)
     };
     for project in &projects {
         report

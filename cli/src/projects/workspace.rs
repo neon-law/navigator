@@ -90,8 +90,19 @@ pub(super) async fn checkout_project(dir: &Path, host: Option<&str>) -> Result<P
 
 /// A finished setup has an initialized main, the repository's normal forge
 /// policy, an exact secondary main where needed, and a usable local checkout.
+#[cfg(test)]
+async fn finish(base: &str, token: &str, id: Uuid, code: &str) -> Result<bool> {
+    finish_at(base, token, id, code, None).await
+}
+
 #[allow(clippy::too_many_lines)] // Verify each step before advancing the same Project.
-pub(super) async fn finish(base: &str, token: &str, id: Uuid, code: &str) -> Result<bool> {
+pub(super) async fn finish_at(
+    base: &str,
+    token: &str,
+    id: Uuid,
+    code: &str,
+    workspace: Option<&Path>,
+) -> Result<bool> {
     let project = get(base, token, id).await?;
     ensure!(
         project.code == code,
@@ -180,7 +191,7 @@ pub(super) async fn finish(base: &str, token: &str, id: Uuid, code: &str) -> Res
             .context("Forgejo primary review protection or Actions is incomplete")?;
         forgejo_run = Some((forge, main));
     }
-    watch::sync_project(Some(base), code, None)
+    watch::sync_project(Some(base), code, workspace)
         .await
         .context("local Jujutsu checkout is incomplete")?;
     verified_manifest

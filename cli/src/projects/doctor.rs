@@ -444,13 +444,18 @@ async fn session_checks(
         )
         .await;
         let check = match mirror {
-                Ok(report) => match report["results"].as_array().map(Vec::as_slice) {
-                    Some([row]) if row["project_code"] == code && row["outcome"] == "mirrored" => Check::ok("calendar write delegation","read-only sync plan succeeded"),
-                    Some([row]) => Check::fail("calendar write delegation",format!("{}: {}. Verify the delegated https://www.googleapis.com/auth/calendar grant.",row["outcome"],row["detail"])),
-                    _ => Check::fail("calendar write delegation","sync plan returned no verifiable result"),
-                },
-                Err(error) => Check::fail("calendar write delegation",error.to_string()),
-            };
+            Ok(report) => match report["results"].as_array().map(Vec::as_slice) {
+                Some([row]) if row["project_code"] == code && row["outcome"] == "mirrored" => {
+                    Check::ok("calendar write delegation", "read-only sync plan succeeded")
+                }
+                Some([row]) if row["project_code"] == code => calendar_mirror_failure(row),
+                _ => Check::fail(
+                    "calendar write delegation",
+                    "sync plan returned no verifiable result",
+                ),
+            },
+            Err(error) => Check::fail("calendar mirror", error.to_string()),
+        };
         checks.push(check);
     }
     let start = chrono::Utc::now();
@@ -483,6 +488,24 @@ async fn session_checks(
         Err(error) => Check::fail("personal calendar events", error.to_string()),
     });
     checks
+}
+
+fn calendar_mirror_failure(row: &serde_json::Value) -> Check {
+    let outcome = row["outcome"].as_str().unwrap_or("invalid response");
+    let detail = row["detail"].as_str().unwrap_or(outcome);
+    match row["provider_reason"].as_str() {
+        Some("authentication_failed" | "credential_rejected" | "provider_forbidden") => {
+            Check::fail(
+                "calendar write delegation",
+                format!("{detail}. Verify the delegated Google Calendar grant."),
+            )
+        }
+        _ if outcome == "mirror_incomplete" => Check::fail(
+            "calendar mirror",
+            format!("{detail}. Review the events in the read-only deadline mirror plan."),
+        ),
+        _ => Check::fail("calendar mirror", format!("{outcome}: {detail}")),
+    }
 }
 
 /// The Drive folder a checkout of `code` links in its `navigator.yaml`. A
@@ -1175,7 +1198,7 @@ mod tests {
 
 #[cfg(test)]
 mod session_tests {
-    use super::{run, session_checks, Status};
+    use super::{calendar_mirror_failure, run, session_checks, Status};
     use crate::projects::test_login::{answer, site};
     use serde_json::json;
 
@@ -1247,8 +1270,8 @@ mod session_tests {
             "POST",
             "/app/api/integrations/calendar/deadline-mirror",
             200,
-            json!({ "results": [{ "project_code": "sample-estate", "outcome": "refused",
-                                   "detail": "no grant" }] }),
+            json!({ "results": [{ "project_code": "sample-estate", "outcome": "provider_unauthorized",
+                                   "provider_reason": "provider_forbidden", "detail": "no grant" }] }),
         )
         .await;
         answer(
@@ -1277,6 +1300,18 @@ mod session_tests {
             checks[1].detail
         );
         assert!(checks[2].detail.contains("lawyer@example.test"));
+    }
+
+    #[test]
+    fn a_mirror_conflict_reports_the_event_without_delegation_advice() {
+        let check = calendar_mirror_failure(&json!({
+            "outcome": "mirror_incomplete",
+            "detail": "the event has no verified mirror baseline"
+        }));
+        assert_eq!(check.name, "calendar mirror");
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.detail.contains("no verified mirror baseline"));
+        assert!(!check.detail.contains("grant"));
     }
 
     #[tokio::test]

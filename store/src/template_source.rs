@@ -148,6 +148,19 @@ pub(crate) fn selected_blueprint(
     Ok(contents)
 }
 
+#[cfg(test)]
+#[test]
+fn an_unfinished_engagement_source_is_not_a_published_blueprint() {
+    let tree = vec![(
+        "draft-only/onboarding__letter.md".into(),
+        b"---\nkind: onboarding\n---\nDrafting reminder.\n".to_vec(),
+    )];
+    assert!(matches!(
+        selected_blueprint(tree, "onboarding__letter"),
+        Err(TemplateSourceError::TemplateNotFound { .. })
+    ));
+}
+
 /// The Draft files and the single revision from which they were read.
 pub struct PublishedDraftTree {
     pub revision: String,
