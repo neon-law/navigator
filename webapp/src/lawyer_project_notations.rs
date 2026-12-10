@@ -301,7 +301,7 @@ pub fn render_staleness(
     if store::templates::run_is_stale(pinned_sha, current_sha) {
         return Some(RenderStaleness::Source);
     }
-    let current = views::brand::server_letterhead_brand(project_brand).as_str();
+    let current = views::brand::letterhead_brand_key(project_brand);
     run.rendered_brand_key
         .as_deref()
         .filter(|rendered| *rendered != current)

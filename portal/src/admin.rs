@@ -616,6 +616,11 @@ fn register_firm_matter_routes(r: Router<AdminState>, prefix: &str) -> Router<Ad
             &format!("{prefix}/notations/{{id}}/approve-send"),
             post(crate::retainer_walk::approve_send_post),
         )
+        // Supersede a stale render and open the next attempt on its Draft.
+        .route(
+            &format!("{prefix}/notations/{{id}}/rerender"),
+            post(crate::notation_run::rerender_post),
+        )
         .route(
             &format!("{prefix}/notations/{{id}}/confirm-delivery"),
             post(crate::retainer_walk::confirm_delivery_post),

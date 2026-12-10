@@ -128,6 +128,7 @@ pub mod notation_draft;
 pub mod notation_outline;
 pub mod notation_preview;
 mod notation_preview_storage;
+pub mod notation_run;
 pub mod notation_show;
 pub mod notation_workflow;
 pub mod notations_about;
