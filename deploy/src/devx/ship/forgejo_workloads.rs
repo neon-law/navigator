@@ -66,22 +66,7 @@ pub(super) fn render(
     let path = root.join("kustomization.yaml");
     let mut kustomization = fs::read_to_string(&path)?;
     if let Some(teams) = teams {
-        let ids: BTreeMap<Uuid, i64> =
-            serde_json::from_str(teams).context("invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS")?;
-        ensure!(
-            ids.values().all(|id| *id > 0),
-            "Forgejo Project team IDs must be positive"
-        );
-        write_yaml(
-            &root.join("patches/forgejo-project-teams.yaml"),
-            &json!({
-                "apiVersion": "apps/v1", "kind": "Deployment",
-                "metadata": { "name": "navigator-web", "namespace": namespace },
-                "spec": { "template": { "spec": { "containers": [
-                    { "name": "web", "env": [{ "name": FORGEJO_PROJECT_TEAM_IDS, "value": teams }] }
-                ] } } }
-            }),
-        )?;
+        render_project_teams(root, namespace, teams)?;
         kustomization = kustomization.replace(
             "patches:\n",
             &format!(
@@ -158,6 +143,25 @@ pub(super) fn render(
     }
     fs::write(path, kustomization)?;
     Ok(())
+}
+
+fn render_project_teams(root: &Path, namespace: &str, teams: &str) -> Result<()> {
+    let ids: BTreeMap<Uuid, i64> =
+        serde_json::from_str(teams).context("invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS")?;
+    ensure!(
+        ids.values().all(|id| *id > 0),
+        "Forgejo Project team IDs must be positive"
+    );
+    write_yaml(
+        &root.join("patches/forgejo-project-teams.yaml"),
+        &json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": "navigator-web", "namespace": namespace },
+            "spec": { "template": { "spec": { "containers": [
+                { "name": "web", "env": [{ "name": FORGEJO_PROJECT_TEAM_IDS, "value": teams }] }
+            ] } } }
+        }),
+    )
 }
 
 fn valid_audience(audience: &str) -> bool {

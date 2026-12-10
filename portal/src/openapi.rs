@@ -1727,19 +1727,6 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "The release is available", "content": { "application/json": { "schema": { "type": "object", "required": ["uploaded"], "properties": { "uploaded": { "type": "boolean" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner role required" }, "422": { "description": "Invalid tag or Forgejo origin" }, "502": { "description": "The source or registry refused publication" }, "503": { "description": "The deployment Forgejo or publisher projection is unavailable" } }
           }
         },
-        "/app/api/project-forgejo-team/{id}": {
-          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-          "get": {
-            "summary": "Check membership of the Project repository in the Firm's Forgejo team",
-            "description": "Requires an unscoped Owner or an Admin of the owning Firm. Reports membership for an explicitly configured selected-repository team.",
-            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
-          },
-          "post": {
-            "summary": "Reconcile the Firm's Forgejo provisioning team",
-            "description": "Requires an unscoped Owner or an Admin of the owning Firm. The dedicated team grants access to private, unarchived repositories corresponding to the Firm's open or pitch Projects.",
-            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
-          }
-        },
         "/app/api/firms/{id}/forgejo-organization": {
           "post": {
             "operationId": "provisionFirmForgejoOrganization",
@@ -3328,6 +3315,19 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
             }
+          }
+        },
+        "/app/api/project-forgejo-team/{id}": {
+          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+          "get": {
+            "summary": "Check membership of the Project repository in the Firm's Forgejo team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. Reports membership for an explicitly configured selected-repository team.",
+            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+          },
+          "post": {
+            "summary": "Reconcile the Firm's Forgejo provisioning team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. The dedicated team grants access to private, unarchived repositories corresponding to the Firm's open or pitch Projects.",
+            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
           }
         },
         "/app/api/project-forgejo-mirrors/{id}": {

@@ -296,16 +296,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
-            "/app/api/project-forgejo-team/{id}",
-            get(project_forgejo_team_door),
-        ),
-        (
-            "POST",
-            "/app/api/project-forgejo-team/{id}",
-            post(project_forgejo_team_door),
-        ),
-        (
-            "GET",
             "/app/api/firm-libraries",
             get(crate::firm_forgejo_api::libraries),
         ),
@@ -718,6 +708,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/project-forgejo-mirrors/{id}",
             post(repair_project_forgejo_mirror_door),
+        ),
+        (
+            "GET",
+            "/app/api/project-forgejo-team/{id}",
+            get(project_forgejo_team_door),
+        ),
+        (
+            "POST",
+            "/app/api/project-forgejo-team/{id}",
+            post(project_forgejo_team_door),
         ),
         (
             "GET",

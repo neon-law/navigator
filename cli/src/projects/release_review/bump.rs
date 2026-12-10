@@ -482,25 +482,27 @@ async fn bump_approved(
     )?;
     ledger.start_scratch()?;
     ledger.approved_head = approved_head.map(str::to_owned);
-    let mut attention = BTreeMap::new();
-    for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
-        let code = dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("missing Project name")?;
-        if let Err(error) = project_team_preflight(dir, code, true).await {
-            attention.insert(
-                code.to_owned(),
-                json!({"issue":"ENG-1498","error":format!("{error:#}")}),
-            );
+    if !draft {
+        let mut attention = BTreeMap::new();
+        for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+            let code = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("missing Project name")?;
+            if let Err(error) = project_team_preflight(dir, code, true).await {
+                attention.insert(
+                    code.to_owned(),
+                    json!({"issue":"ENG-1498","error":format!("{error:#}")}),
+                );
+            }
         }
-    }
-    if !attention.is_empty() {
-        println!(
-            "{}",
-            json!({"release":tag,"rollout_id":rollout_id,"attention":attention})
-        );
-        return Ok(false);
+        if !attention.is_empty() {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"attention":attention})
+            );
+            return Ok(false);
+        }
     }
     let mut attention = synchronize(&fleet).await?;
     let staging_code = fleet
