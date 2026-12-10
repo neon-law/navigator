@@ -555,24 +555,19 @@ async fn rpc_handler(
     body: String,
 ) -> impl IntoResponse {
     let principal = principal.map(|Extension(p)| p);
-    let parsed: Value = match serde_json::from_str(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return rpc_reply(RpcResponse::err(
-                Value::Null,
-                codes::PARSE_ERROR,
-                format!("parse error: {e}"),
-            ));
-        }
-    };
-    let request: RpcRequest = match serde_json::from_value(parsed) {
+    // One typed parse: serde_json's own error classification distinguishes
+    // malformed JSON (syntax/EOF → PARSE_ERROR) from well-formed JSON that
+    // doesn't match the RpcRequest shape (data → INVALID_REQUEST).
+    let request: RpcRequest = match serde_json::from_str(&body) {
         Ok(r) => r,
         Err(e) => {
-            return rpc_reply(RpcResponse::err(
-                Value::Null,
-                codes::INVALID_REQUEST,
-                format!("invalid request: {e}"),
-            ));
+            let parse_error = e.is_syntax() || e.is_eof();
+            let (code, label) = if parse_error {
+                (codes::PARSE_ERROR, "parse error")
+            } else {
+                (codes::INVALID_REQUEST, "invalid request")
+            };
+            return rpc_reply(RpcResponse::err(Value::Null, code, format!("{label}: {e}")));
         }
     };
     if request.jsonrpc != "2.0" {
@@ -2032,5 +2027,90 @@ mod tests {
             ]
         });
         assert_eq!(extract_user_text(&msg), "first\nsecond");
+    }
+
+    /// The RPC router with an uninitialized store: enough for the parse
+    /// paths, which run before any store access.
+    fn rpc_router() -> axum::Router {
+        let state = A2aState {
+            mcp: McpState::new(
+                store::test_support::uninitialized_store(),
+                std::sync::Arc::new(workflows::InMemoryRuntime::new()),
+            ),
+            canonical_host: CanonicalHost::new(None),
+            router: std::sync::Arc::new(crate::agent_router::NullRouter),
+            pending: PendingConfirmations::new(),
+        };
+        let (_, rpc) = routes(state);
+        rpc
+    }
+
+    async fn rpc_call(body: &str) -> (axum::http::StatusCode, Value) {
+        use tower::ServiceExt;
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/app/api/mcp/rpc")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap();
+        let resp = rpc_router().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn malformed_json_is_a_parse_error() {
+        let (status, body) = rpc_call("{not json").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["jsonrpc"], "2.0");
+        assert_eq!(body["id"], Value::Null);
+        assert_eq!(body["error"]["code"], codes::PARSE_ERROR);
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parse error:"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_is_a_parse_error_not_an_invalid_request() {
+        // EOF while parsing: malformed JSON, so PARSE_ERROR (-32700).
+        let (_, body) = rpc_call("").await;
+        assert_eq!(body["error"]["code"], codes::PARSE_ERROR);
+    }
+
+    #[tokio::test]
+    async fn well_formed_json_with_the_wrong_shape_is_an_invalid_request() {
+        let (_, body) = rpc_call(r#"{"no": "method field"}"#).await;
+        assert_eq!(body["error"]["code"], codes::INVALID_REQUEST);
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid request:"));
+    }
+
+    #[tokio::test]
+    async fn a_valid_request_parses_and_dispatches() {
+        // `tasks/get` is unimplemented by design (METHOD_NOT_FOUND), which
+        // proves the request parsed and dispatched with its id intact.
+        let (_, body) = rpc_call(r#"{"jsonrpc":"2.0","id":9,"method":"tasks/get"}"#).await;
+        assert_eq!(body["jsonrpc"], "2.0");
+        assert_eq!(body["id"], 9);
+        assert_eq!(body["error"]["code"], codes::METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn parse_error_responses_keep_the_json_rpc_envelope_shape() {
+        let (_, body) = rpc_call("not json at all").await;
+        assert_eq!(body["jsonrpc"], "2.0");
+        assert_eq!(body["id"], Value::Null);
+        assert!(body["result"].is_null());
+        let error = &body["error"];
+        assert_eq!(error["code"], codes::PARSE_ERROR);
+        assert!(!error["message"].as_str().unwrap().is_empty());
+        assert!(error["data"].is_null());
     }
 }

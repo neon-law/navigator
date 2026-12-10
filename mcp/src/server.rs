@@ -135,19 +135,25 @@ async fn rpc_handler(
 }
 
 fn parse_request(body: &str) -> Result<Request, Box<Response>> {
-    // Parse JSON first to distinguish malformed JSON from invalid JSON-RPC.
-    let parsed: Value = serde_json::from_str(body).map_err(|error| {
+    // One typed parse: serde_json's own error classification distinguishes
+    // malformed JSON (syntax/EOF → PARSE_ERROR) from well-formed JSON that
+    // doesn't match the Request shape (data → INVALID_REQUEST).
+    let request: Request = serde_json::from_str(body).map_err(|error| {
+        let parse_error = error.is_syntax() || error.is_eof();
+        let code = if parse_error {
+            codes::PARSE_ERROR
+        } else {
+            codes::INVALID_REQUEST
+        };
+        let label = if parse_error {
+            "parse error"
+        } else {
+            "invalid request"
+        };
         Box::new(Response::err(
             Value::Null,
-            codes::PARSE_ERROR,
-            format!("parse error: {error}"),
-        ))
-    })?;
-    let request: Request = serde_json::from_value(parsed).map_err(|error| {
-        Box::new(Response::err(
-            Value::Null,
-            codes::INVALID_REQUEST,
-            format!("invalid request: {error}"),
+            code,
+            format!("{label}: {error}"),
         ))
     })?;
     if request.jsonrpc != "2.0" {
@@ -297,7 +303,8 @@ fn tool_error_payload(err: &ToolError) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_router, tool_call_outcome, McpState};
+    use super::{build_router, parse_request, tool_call_outcome, McpState};
+    use crate::protocol::codes;
     use crate::tools::ToolError;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
@@ -855,5 +862,42 @@ mod tests {
 
         let err: Result<Value, ToolError> = Err(ToolError::Unknown("nope".into()));
         assert_eq!(tool_call_outcome(&err), "error");
+    }
+
+    #[test]
+    fn malformed_json_parses_as_parse_error() {
+        let err = parse_request("{not json").unwrap_err();
+        assert_eq!(err.error.as_ref().unwrap().code, codes::PARSE_ERROR);
+        assert!(err.error.unwrap().message.starts_with("parse error:"));
+    }
+
+    #[test]
+    fn well_formed_json_with_the_wrong_shape_is_an_invalid_request() {
+        // Well-formed JSON that is not a JSON-RPC request object: the
+        // single typed parse must still classify it as INVALID_REQUEST,
+        // not PARSE_ERROR.
+        let err = parse_request(r#"{"no": "method field"}"#).unwrap_err();
+        assert_eq!(err.error.as_ref().unwrap().code, codes::INVALID_REQUEST);
+        assert!(err.error.unwrap().message.starts_with("invalid request:"));
+    }
+
+    #[test]
+    fn a_valid_request_parses_with_its_fields_intact() {
+        let request =
+            parse_request(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}"#).unwrap();
+        assert_eq!(request.method, "tools/list");
+        assert_eq!(request.id, Some(json!(7)));
+    }
+
+    #[test]
+    fn error_responses_keep_the_json_rpc_envelope_shape() {
+        let err = parse_request("not json at all").unwrap_err();
+        assert_eq!(err.jsonrpc, "2.0");
+        assert_eq!(err.id, Value::Null);
+        assert!(err.result.is_none());
+        let error = err.error.as_ref().unwrap();
+        assert_eq!(error.code, codes::PARSE_ERROR);
+        assert!(!error.message.is_empty());
+        assert!(error.data.is_none());
     }
 }
