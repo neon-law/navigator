@@ -12,7 +12,10 @@ use crate::public_chrome::{copy_from_request_or_context, ChromeNavLink, PublicUt
 mod clips;
 
 const ASSETS: &str = "/assets/img/guieb-shook";
-const CSS: &str = "/public/css/guieb-shook-website.css";
+/// The site stylesheet, and the root of the import chain the regression
+/// test walks: every style the home ships — the flow furniture included —
+/// must be reachable from this file.
+pub(crate) const CSS: &str = "/public/css/guieb-shook-website.css";
 const SCRIPT: &str = "/public/js/guieb-shook-website.js";
 const CONTACT: &str = "/contact";
 const STORY: &str = "/our-story";
@@ -214,6 +217,11 @@ pub fn WebsitePage(
         Page::Contact | Page::ContactSent => CONTACT,
     };
     let origin = "https://www.guiebshook.com";
+    // The composed home's first band is the flow's furniture, not the hero
+    // video, so its header wears the solid treatment (the site script keeps
+    // its own hands off this page) and its content starts below the sticky
+    // header instead of tucked beneath it.
+    let flow_home = page == Page::Home && site.gs_flow.is_some();
     rsx! {
         document::Title { "{title}" }
         document::Meta { name: "description", content: "{description}" }
@@ -232,8 +240,8 @@ pub fn WebsitePage(
         }
         div { class: "guieb-shook-website", id: "guieb-shook-website",
             a { class: "skip-link", href: "#top", "Skip to content" }
-            Header { site: site.clone(), home: page == Page::Home, utility }
-            main { id: "top", class: if page == Page::Story { "story-page" },
+            Header { site: site.clone(), home: page == Page::Home && !flow_home, utility }
+            main { id: "top", class: if flow_home { "has-flow" } else if page == Page::Story { "story-page" },
                 match page {
                     Page::Home => rsx! { Home { site: site.clone(), chrome: chrome.clone() } },
                     Page::Story => rsx! { Story { site: site.clone() } },
