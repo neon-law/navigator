@@ -42,7 +42,7 @@ pub mod ics;
 pub mod invite;
 pub mod invoice;
 pub mod jj;
-pub mod jj_billing;
+mod jj_changes;
 pub mod jj_commands;
 pub mod jj_log;
 pub mod labels;

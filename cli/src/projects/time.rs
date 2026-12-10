@@ -208,7 +208,7 @@ impl TimeCmd {
             Self::Delete { entry_id } => (
                 Method::POST,
                 format!("time-entries/{entry_id}/delete"),
-                None,
+                Some(json!({})),
             ),
             Self::Edit {
                 id,

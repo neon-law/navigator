@@ -81,10 +81,10 @@ async fn checkout_forge(dir: &Path) -> Result<(bool, Box<dyn Forge>)> {
 }
 
 /// Deliver exactly one selected Jujutsu head and the changes it introduces.
-/// Pin the commit before reading its trailers and use the full change ID
+/// Pin the commit and use the full change ID
 /// for the topic so a rewrite keeps the same review branch.
 pub async fn dispatch_jj(dir: &Path, revision: &str) -> Result<()> {
-    let selected = super::jj_billing::change(dir, revision)?;
+    let selected = super::jj_changes::change(dir, revision)?;
     let (github, forge) = checkout_forge(dir).await?;
     run_jj(dir, selected, github, forge.as_ref()).await?;
     Ok(())
@@ -92,7 +92,7 @@ pub async fn dispatch_jj(dir: &Path, revision: &str) -> Result<()> {
 
 async fn run_jj(
     dir: &Path,
-    selected: super::jj_billing::JujutsuChange,
+    selected: super::jj_changes::JujutsuChange,
     github: bool,
     forge: &dyn Forge,
 ) -> Result<LaneReport> {
@@ -127,7 +127,7 @@ async fn run_jj(
         run_document_preflight(dir).await?;
 
         super::jj::output(dir, &["git", "fetch", "--remote", "origin"])?;
-        let outgoing = super::jj_billing::changes(
+        let outgoing = super::jj_changes::changes(
             dir,
             &format!("ancestors({head}) ~ ancestors(main@origin)"),
         )?;
@@ -144,7 +144,6 @@ async fn run_jj(
         }
 
         super::jj::push_revision(dir, &head, true)?;
-        super::jj_billing::stage_outgoing(dir, outgoing).await?;
         super::jj::push_revision(dir, &head, false)?;
         if let Some(review) = forge.find_merged_review(&target, "main", &head).await? {
             review
