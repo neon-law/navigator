@@ -8243,9 +8243,8 @@ CREATE TRIGGER archive_receipt_immutable
 -- LAW-654: a lawyer's attestation records how the retainer was executed
 -- outside a provider workflow, and the client's own signing date, which can
 -- differ from the Firm's countersignature date stored in `signed_on`.
-ALTER TABLE onboarding_signature_evidence
-    ADD COLUMN method text,
-    ADD COLUMN client_signed_on date;
+ALTER TABLE onboarding_signature_evidence ADD COLUMN method text;
+ALTER TABLE onboarding_signature_evidence ADD COLUMN client_signed_on date;
 
 -- Migration: 20261210120000_notation_render_provenance.sql
 -- The Brand whose letterhead framed a Notation's rendered document, that letterhead's revision, and when the render was
