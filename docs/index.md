@@ -61,6 +61,7 @@ cannot decay the way the old seven-line stub did.
 - [Self-hosting](self-hosting.md) — fresh clone to a running local `web` without private credentials, then images,
   migrations, tenancy, backups, durable workflows, and upgrades.
 - [`oss-install.md`](oss-install.md) — installing Navigator on your own cloud.
+- [`release-notes.md`](release-notes.md) — shipped behavior and remaining release acceptance.
 - [`release-automation.md`](release-automation.md) — the scheduled release cut and the staging-then-production
   rollout: gate, identities, settings, rollback, and how to turn each on.
 - [`public-snapshot.md`](public-snapshot.md) — building, verifying, and publishing the fresh public root commit.

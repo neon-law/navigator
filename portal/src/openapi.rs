@@ -3318,16 +3318,17 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/project-forgejo-team/{id}": {
-          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
           "get": {
             "summary": "Check membership of the Project repository in the Firm's Forgejo team",
             "description": "Requires an unscoped Owner or an Admin of the owning Firm. Reports membership for an explicitly configured selected-repository team.",
-            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
           },
           "post": {
             "summary": "Reconcile the Firm's Forgejo provisioning team",
             "description": "Requires an unscoped Owner or an Admin of the owning Firm. The dedicated team grants access to private, unarchived repositories corresponding to the Firm's open or pitch Projects.",
-            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
           }
         },
         "/app/api/project-forgejo-mirrors/{id}": {
