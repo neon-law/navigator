@@ -197,19 +197,18 @@ impl DocuSignJwtAuth {
     /// `http://` base is refused — the JWT assertion must not cross the
     /// network in cleartext — so the misconfiguration is logged and the
     /// JWT grant skipped.
+    #[must_use]
     pub fn from_env() -> Option<Self> {
         let get = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-        Some(
-            Self::new(
-                get("DOCUSIGN_INTEGRATION_KEY")?,
-                get("DOCUSIGN_USER_ID")?,
-                get("DOCUSIGN_OAUTH_BASE")
-                    .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
-                get("DOCUSIGN_PRIVATE_KEY")?.into_bytes(),
-            )
-            .map_err(|reason| tracing::error!("{reason}; skipping the JWT grant"))
-            .ok()?,
+        Self::new(
+            get("DOCUSIGN_INTEGRATION_KEY")?,
+            get("DOCUSIGN_USER_ID")?,
+            get("DOCUSIGN_OAUTH_BASE")
+                .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
+            get("DOCUSIGN_PRIVATE_KEY")?.into_bytes(),
         )
+        .map_err(|reason| tracing::error!("{reason}; skipping the JWT grant"))
+        .ok()
     }
 
     /// The `aud` claim: the OAuth host without scheme or trailing slash.
