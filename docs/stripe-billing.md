@@ -113,30 +113,14 @@ Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/even
 Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
 `project invoice link-cost` to associate each item with the registered invoice.
 
-## Staging time from Jujutsu
+## Record time using Project history
 
-When you choose to record actual work, run `navigator jj stage-time --hours 0.2 --date 2026-11-20` in the Project
-checkout. This example stages twelve minutes for lawyer review. Use `--revision` to select another change. Navigator
-writes a Billing-Time trailer in the change description, which is visible to anyone who can read the repository.
+In **Time entries**, choose a matter and a billing period. Open **View Git history for this period** and use a commit to
+fill the matter, date, and description. Edit the description for the client, enter the actual time, and save.
 
-Your Jujutsu author email must match your Navigator sign-in email. The checkout's `navigator.yaml` identifies the
-Project and site. Each work block retains its original change ID and UUID through a rebase. A retry with changed hours,
-date, timekeeper, or change identity requires review. `navigator jj stage-time` also accepts an existing trailer.
-
-`navigator jj push` stages the signed-in author's outgoing Billing Annotations for review. Changes with no annotation,
-including routine filing on a flat-fee matter, create no Time Entry.
-
-To catch up a span of work, run `navigator jj stage-time --since last-week` in the Project checkout. It stages every
-Billing Annotation you authored in the span and lists your changes that have no hours, so you can add them with
-`--revision`, `--hours`, and `--date`. `--since` takes a date, `today`, `yesterday`, `this-week`, `last-week` (Monday to
-Sunday), or a count such as `7d` or `2w`; `--until` ends the span on another day. From the folder that holds your
-Project checkouts, add `--all` to stage every Jujutsu checkout there. Re-running a span is safe: each annotation's UUID
-is recorded once.
-
-On the Project's Finances tab, review the time against the engagement and check for overlap with manual or timer
-entries. Enter the client-facing description and approve the time, record it at no charge, or deny it with an internal
-reason. An active contingency term permits hourly approval only at its agreed hybrid rate. Record eligible court fees as
-receipt-backed Project Costs. Review the signed agreement for when each reimbursement is due.
+A verified Jujutsu push creates a Project Task with a cutoff of 5 p.m. Eastern on the next weekday. The Project's
+private Slack notice asks the lawyer to record time in Navigator. During the daily update, DBOS checks the previous
+day's saved manual entries and posts the count with a link to review history and add missing time.
 
 The invoice preview contains approved billable work and confirmed costs. A lawyer reviews its lines and destination
 before generating the batch. Review an unsent Stripe draft in the mapped account before release. To apply an advance,

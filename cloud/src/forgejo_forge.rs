@@ -163,6 +163,42 @@ pub struct CommitStats {
     pub deletions: i64,
 }
 
+/// A commit from the Project's Git history.
+#[derive(Debug, Clone, Deserialize)]
+pub struct HistoryCommit {
+    pub sha: String,
+    commit: HistoryCommitBody,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HistoryCommitBody {
+    message: String,
+    author: HistoryAuthor,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HistoryAuthor {
+    date: chrono::DateTime<chrono::Utc>,
+    name: String,
+}
+
+impl HistoryCommit {
+    #[must_use]
+    pub fn date(&self) -> chrono::DateTime<chrono::Utc> {
+        self.commit.author.date
+    }
+
+    #[must_use]
+    pub fn author(&self) -> &str {
+        &self.commit.author.name
+    }
+
+    #[must_use]
+    pub fn subject(&self) -> &str {
+        self.commit.message.lines().next().unwrap_or("").trim()
+    }
+}
+
 #[derive(Deserialize)]
 struct BranchBody {
     commit: BranchCommit,
@@ -609,6 +645,35 @@ impl ForgejoForge {
             "{}/git/commits/{sha}{suffix}",
             self.repo_url(project_code)?
         ))
+    }
+
+    /// Read one page of the Project's main-branch history through the Firm credential.
+    ///
+    /// # Errors
+    /// Returns the provider error if the read fails.
+    pub async fn commit_history_page(
+        &self,
+        project_code: &str,
+        page: u16,
+        limit: u16,
+    ) -> Result<Vec<HistoryCommit>, ForgeError> {
+        let action = "reading Project commit history";
+        let url = format!("{}/commits", self.repo_url(project_code)?);
+        let request = self
+            .http
+            .get(url)
+            .query(&[
+                ("sha", DEFAULT_BRANCH),
+                ("stat", "false"),
+                ("verification", "false"),
+                ("files", "false"),
+            ])
+            .query(&[("page", page), ("limit", limit)]);
+        let response = Self::checked(self.request(request).await?.send().await, action)?;
+        response
+            .json::<Vec<HistoryCommit>>()
+            .await
+            .map_err(|source| ForgeError::Response { action, source })
     }
 
     /// One commit's analysis-relevant facts — author, message, and the

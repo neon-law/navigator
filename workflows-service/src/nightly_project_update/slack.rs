@@ -179,6 +179,31 @@ pub async fn post_notice(
         .await
         .map_err(WorkflowStepError::retryable)?;
     let mut text = notice(ran_on);
+    // Check the last completed day using the run key, so a replay after midnight reviews the same period.
+    let work_day = NaiveDate::parse_from_str(ran_on, "%Y-%m-%d")
+        .ok()
+        .and_then(|day| day.pred_opt())
+        .ok_or_else(|| WorkflowStepError::terminal("Invalid nightly time review date"))?;
+    let entries = store::time_entries::for_project_day(&pg, &[project_id], work_day)
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let manual_entries = entries
+        .iter()
+        .filter(|entry| entry.source == store::time_entries::TimeEntrySource::Manual)
+        .count();
+    if manual_entries == 0 {
+        let _ = write!(
+            text,
+            "\nNo manual time entries for {work_day}. What time did you spend on this matter?"
+        );
+    } else {
+        let _ = write!(text, "\nManual time entries for {work_day}: {manual_entries}. Review and add any missing time.");
+    }
+    if let Some(origin) = portal_origin {
+        let origin = origin.trim_end_matches('/');
+        let code = &project.code;
+        let _ = write!(text, " <{origin}/app/lawyer/billing?matter={code}&amp;day={work_day}&amp;history=true|Review commits and log time>.");
+    }
     if let Some(url) = project.repository_url.as_deref() {
         let activity = repository_activity(application_store, forge, &project, url).await;
         let _ = write!(
