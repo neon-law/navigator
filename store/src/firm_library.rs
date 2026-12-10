@@ -438,7 +438,8 @@ pub async fn locations_for_person(
     person_id: Uuid,
     forgejo_root: Option<&str>,
 ) -> Result<Vec<Location>, sqlx::Error> {
-    let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+    type LocationRow = (Uuid, String, String, Option<String>, Option<String>);
+    let rows: Vec<LocationRow> = sqlx::query_as(
         "SELECT f.id, f.name, f.slug, o.organization,
            CASE WHEN EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1)
                   OR EXISTS (SELECT 1 FROM person p WHERE p.id = $1 AND p.role = 'owner')
