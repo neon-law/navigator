@@ -943,9 +943,9 @@ mod tests {
 
     /// ENG-1292: the Git bundle lane resolves from its own flag pair, under
     /// the same rules as the offsite lane, and provisions a locked bucket
-    /// with a write-only grant — no delete anywhere in the plan.
+    /// with separate uploader and verifier grants.
     #[tokio::test]
-    async fn git_bundle_lane_is_provisioned_locked_with_a_write_only_grant() {
+    async fn git_bundle_lane_is_provisioned_locked_with_distinct_archive_grants() {
         let lane = super::LockedLane::GitBundles;
         let config = super::SetupConfig {
             forgejo_archives_project_id: Some("example-archive".into()),
@@ -985,17 +985,7 @@ mod tests {
             plan.contains("/storage/v1/b/example-deployment-bundles/lockRetentionPolicy"),
             "{plan}"
         );
-        assert!(
-            plan.contains("gs://example-deployment-bundles")
-                && plan.contains("roles/storage.objectCreator")
-                && plan.contains(
-                    "serviceAccount:navigator-web@example-deploy.iam.gserviceaccount.com"
-                ),
-            "{plan}"
-        );
-        for forbidden in ["roles/storage.objectAdmin", "roles/storage.objectUser"] {
-            assert!(!plan.contains(forbidden), "{forbidden} in the plan: {plan}");
-        }
+        assert_bundle_grants(&plan, "example-deploy", "example-deployment-bundles");
         // The offsite lane was declined, so nothing names it.
         assert!(!plan.contains("archives-offsite"), "{plan}");
     }
@@ -1022,22 +1012,43 @@ mod tests {
             assert!(create.contains(&format!("{deployment}-bundles")));
             assert!(create.contains("\"retentionPeriod\":\"220903200\""));
             assert!(create.contains("\"publicAccessPrevention\":\"enforced\""));
-            for call in &calls[1..] {
-                assert!(
-                    call.url.contains(&format!("{deployment}-bundles")),
-                    "{}",
-                    call.url
-                );
-            }
-            assert!(calls
-                .iter()
-                .any(|call| call.url.contains("lockRetentionPolicy")));
             assert!(calls.iter().any(|call| call.url.contains(&format!(
-                "serviceAccount:{deployment}-web@{deployment}.iam.gserviceaccount.com"
+                "/storage/v1/b/{deployment}-bundles/lockRetentionPolicy"
             ))));
-            assert!(calls
+            let plan = calls
                 .iter()
-                .all(|call| !call.url.contains("roles/storage.objectAdmin")));
+                .map(|call| call.url.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_bundle_grants(&plan, deployment, &format!("{deployment}-bundles"));
+        }
+    }
+
+    fn assert_bundle_grants(plan: &str, deployment: &str, bucket: &str) {
+        let grants: Vec<_> = plan
+            .lines()
+            .filter(|line| line.contains("add-iam-policy-binding"))
+            .collect();
+        assert_eq!(grants.len(), 3, "{plan}");
+        for (member, role) in [
+            ("navigator-bundle-uploader", "roles/storage.objectCreator"),
+            ("navigator-bundle-verifier", "roles/storage.objectViewer"),
+            (
+                "navigator-bundle-verifier",
+                "roles/storage.legacyBucketReader",
+            ),
+        ] {
+            assert!(grants.iter().any(|grant| grant.contains(&format!(
+                "gs://{bucket} --member serviceAccount:{member}@{deployment}.iam.gserviceaccount.com --role {role}"
+            ))), "{plan}");
+        }
+        for account in ["navigator-bundle-uploader", "navigator-bundle-verifier"] {
+            assert!(
+                plan.contains(&format!(
+                    "iam service-accounts create {account} --project {deployment}"
+                )),
+                "{plan}"
+            );
         }
     }
 
