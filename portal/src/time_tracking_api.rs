@@ -424,6 +424,97 @@ pub(crate) async fn write_off(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditInput {
+    performed_on: Option<NaiveDate>,
+    minutes: Option<i32>,
+    description: Option<String>,
+}
+
+/// Why an edit was refused, in the words the time screen uses.
+fn edit_refusal(reason: &'static str) -> Response {
+    let message = match reason {
+        "nothing changed" => "nothing changed",
+        "entry is no longer editable" => {
+            "this entry is on an invoice or a billing batch now, so it can no longer be edited"
+        }
+        "minutes" => "minutes must be 1 to 1440 (0 only for no-charge time)",
+        "description" => "the narrative must be 1 to 2000 characters",
+        _ => "the edit was refused",
+    };
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
+}
+
+/// `PATCH /app/api/projects/{id}/time-entries/{entry_id}` — change a saved
+/// entry's date, minutes, or narrative, the same edit the time screen makes
+/// (Waleed, 2026-12-10: Claude edits time the way it records it). The id may
+/// be the Time Entry's or, for time saved through `time add`, its review row's.
+/// Only the fields sent change. The attorney who did the work, or an Owner or Admin,
+/// may edit it until it is invoiced; its history keeps the earlier version.
+pub(crate) async fn edit(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, entry_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<EditInput>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    if input.performed_on.is_none() && input.minutes.is_none() && input.description.is_none() {
+        return Ok(edit_refusal("nothing changed"));
+    }
+    let pg = match postgres("edit_time_entry", Some(project_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    // `time add` prints the review id beside the Time Entry id; either names the saved entry.
+    let entry_id = match store::time_proposals::find(&pg, project_id, entry_id).await {
+        Ok(Some(saved)) => saved.entry_id.unwrap_or(entry_id),
+        Ok(None) | Err(_) => entry_id,
+    };
+    let entry = match time_entries::find_by_id(&pg, entry_id).await {
+        Ok(row) => row,
+        Err(e) => {
+            return Ok(entry_error(
+                &e,
+                "edit_time_entry",
+                project_id,
+                Some(entry_id),
+            ))
+        }
+    };
+    if entry.project_id != project_id {
+        return Err(ApiError::NotFound);
+    }
+    if entry.attorney_id != actor_id && !session.role.is_admin_tier() {
+        return Err(ApiError::Forbidden);
+    }
+    let change = time_entries::TimeEntryEdit {
+        performed_on: input.performed_on.unwrap_or(entry.performed_on),
+        minutes: input.minutes.unwrap_or(entry.minutes),
+        description: input
+            .description
+            .unwrap_or_else(|| entry.description.clone()),
+        activity: entry.activity.clone(),
+        billable: entry.billable,
+        rate_when_newly_billable: None,
+    };
+    match time_entries::edit(&pg, entry_id, actor_id, &change).await {
+        Ok(row) => Ok(Json(entry_view(&row)).into_response()),
+        Err(time_entries::TimeEntryError::Invalid(reason)) => Ok(edit_refusal(reason)),
+        Err(e) => Ok(entry_error(
+            &e,
+            "edit_time_entry",
+            project_id,
+            Some(entry_id),
+        )),
+    }
+}
+
 /// `POST /app/api/projects/{id}/time-entries/{entry_id}/delete` — delete time
 /// recorded by mistake before it is billed (Waleed, 2026-12-05). The attorney
 /// who did the work, or an Owner or Admin, may delete it; the entry leaves

@@ -224,7 +224,7 @@ pass `--project <code-or-uuid>` and `--host <host>`.
 ```bash
 navigator project time add --performed-on 2026-11-20 --minutes 30 --narrative "Call with opposing counsel"
 navigator project time list --status pending-review
-navigator project time edit <id> --minutes 18
+navigator project time edit <id> --hours 0.3
 navigator project time approve <id>
 navigator project time approve <id> --charge plan-claim --claim <claim-uuid>
 navigator project time discard <id>
@@ -236,6 +236,11 @@ may retry: the retry returns the first proposal instead of adding a second. `app
 Entry](glossary/time-entry.md) and is safe to repeat. Staged Jujutsu time appears in the same list; approving it needs
 `--narrative`, the invoice wording, and `--minutes` records less than the change attested. `list --status` reads
 `pending-review`, `approved`, `unbilled`, `billed`, or `discarded`.
+
+`edit` changes an entry's `--hours` (or `--minutes`), `--narrative`, or `--performed-on`, the same edit the time screen
+makes. It takes any id `list` prints: pending time is changed in review, and saved time is changed on its Time Entry, by
+the Time Entry id or the id `add` printed, until the entry is invoiced or written off. Only the attorney who did the
+work, or an Owner or Admin, may edit saved time, and its history keeps the earlier version.
 
 `navigator project time backfill` proposes entries from the Project's dated record: each Communication, filed document,
 completed Deadline, and e-filing not yet proposed. It prints the default minutes it used. Add `--since <date>` to limit

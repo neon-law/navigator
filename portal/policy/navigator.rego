@@ -583,7 +583,7 @@ route_allow if {
 
 # Time tracking: the Billing tab's time surface. GET/POST at
 # /app/api/projects/{id}/time-entries, POST .../time-entries/{entry_id}/
-# {invoice,write-off,delete} on one entry, the durable Timer at
+# {invoice,write-off,delete} and PATCH .../time-entries/{entry_id} on one entry, the durable Timer at
 # .../timer[/stop|/discard], and the matter's agreed flat fee. Lawyer tier,
 # the same gate the `LawyerSession` extractor applies; the handler resolves
 # `store::access::matter_viewer` and answers 404 for a caller with no
@@ -679,6 +679,19 @@ route_allow if {
     input.path[6] in {"invoice", "write-off", "delete"}
     count(input.path) == 7
     input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# PATCH one saved Time Entry: `navigator project time edit` changes its date,
+# minutes, or narrative until it is invoiced. Lawyer tier; the handler answers
+# 404 without firm-side participation and 403 for another attorney's entry.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "time-entries"
+    count(input.path) == 6
+    input.method == "PATCH"
     is_lawyer(input.session)
 }
 

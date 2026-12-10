@@ -4040,6 +4040,10 @@ test_time_entry_edit_and_delete_require_a_lawyer if {
     authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"POST","session":lawyer_session}
     not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"POST","session":client_session}
     not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1","delete"],"method":"DELETE","session":lawyer_session}
+    authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1"],"method":"PATCH","session":lawyer_session}
+    not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1"],"method":"PATCH","session":client_session}
+    not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1"],"method":"PATCH","session":clerk_session}
+    not authz.allow with input as {"path":["app","api","projects","p1","time-entries","e1"],"method":"DELETE","session":lawyer_session}
 }
 
 test_app_lands_any_signed_in_person_at_home if {
