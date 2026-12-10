@@ -128,6 +128,15 @@ stop every run at once, including manual dispatches:
 gh workflow disable release-deploy.yml --repo <owner>/<repository>
 ```
 
+## Forgejo registries in the fleet bump
+
+`navigator sync --bump <tag> --dry-run` checks the archive and checksum in each Forgejo registry in the selected fleet.
+A missing release is the one write the preview can make. It asks the matching Navigator site to publish using the stored
+Owner session. The preview opens no reviews. A registry hold lists the exact mirror command and the site's reason when
+publication cannot proceed. See [Forgejo deployment][forgejo-publisher] for the publisher projection.
+
+[forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry
+
 ## Empty repositories in the fleet bump
 
 `navigator sync --bump` reports a Project whose repository has no tracked files on any branch as `needs scaffold resume`

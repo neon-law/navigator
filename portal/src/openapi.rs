@@ -1719,6 +1719,14 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/forgejo/releases/mirror": {
+          "post": {
+            "summary": "Mirror an exact Navigator release to this site's Forgejo",
+            "description": "Requires an unscoped Navigator Owner session and a matching deployment Forgejo origin. Downloads the published archive and SHA-256, verifies the bytes, and publishes them with the dedicated release-publisher projection.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["forge", "version"], "properties": { "forge": { "type": "string", "format": "uri" }, "version": { "type": "string" } } } } } },
+            "responses": { "200": { "description": "The release is available", "content": { "application/json": { "schema": { "type": "object", "required": ["uploaded"], "properties": { "uploaded": { "type": "boolean" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner role required" }, "422": { "description": "Invalid tag or Forgejo origin" }, "502": { "description": "The source or registry refused publication" }, "503": { "description": "The deployment Forgejo or publisher projection is unavailable" } }
+          }
+        },
         "/app/api/firms/{id}/forgejo-organization": {
           "post": {
             "operationId": "provisionFirmForgejoOrganization",
