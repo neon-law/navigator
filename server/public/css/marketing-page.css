@@ -879,6 +879,31 @@
   stroke-dasharray: none;
 }
 
+/* What a stage's fee covers and leaves out, revealed while the node is
+   hovered or focused. The reveal toggles opacity and visibility only — no
+   transitions, so the reduced-motion block below stays untouched. */
+.stage-graph__detail {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible)) .stage-graph__detail {
+  opacity: 1;
+  visibility: visible;
+}
+
+.stage-graph__detail-box {
+  fill: var(--nav-color-surface);
+  stroke: var(--nav-color-primary);
+  stroke-width: 1;
+}
+
+.stage-graph__detail-line {
+  fill: var(--nav-color-text);
+  font-family: var(--nav-font-family);
+  font-size: 11px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stage-graph__node,
   .stage-graph__edge {
@@ -942,6 +967,66 @@
 
 .fm-steps--path .fm-step__body {
   grid-column: 2 / -1;
+}
+
+/* What a stage's fee covers and leaves out, beside the card in the ordered
+   list — the always-visible copy of the graph's hover panel. */
+.fm-step__details {
+  grid-column: 2 / -1;
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+/* ---- On-ramp panel ------------------------------------------------------- */
+
+.fm-onramp {
+  max-width: 52rem;
+  margin: 0 auto 2rem;
+  padding: 1.5rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: var(--nav-radius-lg);
+  background: color-mix(in srgb, var(--nav-color-primary) 5%, var(--nav-color-surface));
+}
+
+.fm-onramp__title {
+  margin: 0 0 0.5rem;
+  font-family: var(--nav-font-family);
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.fm-onramp__lead p {
+  margin: 0 0 0.75rem;
+  color: var(--nav-color-text);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.fm-onramp__entries {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+.fm-onramp__entry a {
+  color: var(--nav-color-primary);
+  font-weight: 600;
+}
+
+.fm-onramp__safety {
+  margin: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--nav-color-border);
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
 
 .fm-step__price {
@@ -1089,20 +1174,24 @@
   justify-self: center;
 }
 
-.public-shell__main:has(.fm-hero__artwork) {
+.public-shell__main:is(:has(.fm-hero__artwork), :has(.fm-band--steps--wide)) {
   width: min(100%, 88rem);
 }
 
-.fm-page--practice:has(.fm-hero__artwork) :where(#prices) :is(.fm-band__inner, .fm-steps) {
+/* A graph-bearing steps band opts into the widened column through the
+   renderer's modifier class, not the page anchor: the widening survives an
+   anchor rename and applies to every site's graph, hero artwork or not. */
+.fm-band--steps--wide .fm-band__inner,
+.fm-band--steps--wide .fm-steps {
   max-width: none;
 }
 
-.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .fm-band__heading {
+.fm-band--steps--wide .fm-band__heading {
   align-items: center;
   text-align: center;
 }
 
-.fm-page--practice:has(.fm-hero__artwork) :where(#prices) .stage-graph__svg {
+.fm-band--steps--wide .stage-graph__svg {
   width: 100%;
 }
 

@@ -26,11 +26,28 @@ bands:
       50%, 90%, or 100%. Court fees, document production costs, and discovery expenses,
       including expert fees, are separate. If you qualify, we prepare a court fee-waiver
       application at no charge.
+    on_ramp:
+      title: The best case is the one that never gets filed.
+      lead:
+        - - text: >-
+              We hope you never need us. If the two of you can work things out together, that is the better ending. Prenuptial and postnuptial agreements are how many couples never see this page at all. And if a divorce is happening, the agreed path below is the gentlest way through it.
+      entries:
+        - label: Work it out together
+          href: /contact
+        - label: "Planning ahead: prenups and postnups"
+          href: /contact
+        - label: "If divorce happens: the agreed path"
+          href: "#prices-uncontested"
+      safety: >-
+        If there is fear or control in your relationship, working it out together may not be safe. Mediation and joint representation both require that two people can negotiate freely; in that case, talk to a lawyer on your own side.
     items:
       - title: Uncontested
         id: uncontested
         price: "$500"
         cadence: flat fee
+        details:
+          - Covers preparing the agreement, the court papers, and the filing steps.
+          - Joint representation depends on conflict review and informed written consent.
         body:
           - - text: >-
                 You and your spouse agree on the terms of your divorce. We prepare your agreement
@@ -42,6 +59,10 @@ bands:
         id: contested
         price: "$10,000"
         cadence: flat fee
+        details:
+          - The flat fee covers the case through the final judgment.
+          - Includes motions, discovery, the parenting plan, and up to 5 remote hearings.
+          - Paid in installments set out in your retainer.
         body:
           - - text: >-
                 You and your spouse still disagree on one or more terms. One of you retains us
@@ -53,6 +74,9 @@ bands:
         after: [contested]
         price: "$1,000"
         cadence: per session
+        details:
+          - Covers preparing for and attending one mediation session.
+          - The mediator's charge is separate.
         body:
           - - text: >-
                 Preparing for and attending one mediation session. The mediator's charge is
@@ -62,12 +86,17 @@ bands:
         after: [contested]
         price: "$2,500"
         cadence: flat fee
+        details:
+          - Covers the trial brief, witness and exhibit lists, and the readiness hearing.
         body:
           - - text: >-
                 The trial brief, witness and exhibit lists, and the readiness hearing.
       - title: Settle at any time
         id: settle
         after: [contested, mediation, trialprep]
+        details:
+          - Available before or during trial in a contested case.
+          - The fee for the stages you reached covers the written settlement.
         body:
           - - text: >-
                 You can settle at any point in a contested case, before or during trial.
@@ -77,12 +106,17 @@ bands:
         after: [trialprep]
         price: "$2,500"
         cadence: per day
+        details:
+          - Each day in the courtroom, including preparation.
         body:
           - - text: >-
                 Each day in the courtroom, including preparation.
       - title: Final judgment
         id: judgment
         after: [uncontested, settle, trial]
+        details:
+          - Every path ends here.
+          - Included in the fee for the stage that reaches it.
         body:
           - - text: >-
                 Every path ends here. The judgment is included in the fee for the stage that
@@ -92,6 +126,9 @@ bands:
         after: [judgment]
         price: "$1,000"
         cadence: per plan
+        details:
+          - A court order dividing one retirement plan (a QDRO).
+          - Prepared after the judgment.
         body:
           - - text: >-
                 A court order dividing one retirement plan (a QDRO), prepared after the
@@ -101,6 +138,8 @@ bands:
         after: [judgment]
         price: "$1,500"
         cadence: per motion
+        details:
+          - A later request to change or enforce the judgment is a new engagement.
         body:
           - - text: >-
                 A later request to change or enforce the judgment is a new engagement.

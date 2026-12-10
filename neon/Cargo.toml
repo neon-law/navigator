@@ -42,6 +42,11 @@ webapp = { workspace = true, features = ["server"] }
 
 [dev-dependencies]
 rules.workspace = true
+# The live-YAML render tests SSR the real `legal_services` page through the
+# full `MarketingPage` component. Matches the pinned `dioxus` version; a
+# dev-dependency, so it reaches neither the brand binary nor any wasm bundle.
+dioxus.workspace = true
+dioxus-ssr.workspace = true
 # `tests/dbos_host.rs` drives the DBOS executor against a disposable
 # PostgreSQL database; none of these ship in the binary.
 sqlx.workspace = true

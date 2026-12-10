@@ -403,6 +403,7 @@ fn step(copy: StepCopy) -> Step {
         cadence: copy.cadence,
         id: copy.id,
         after: copy.after,
+        details: copy.details,
     }
 }
 
@@ -610,13 +611,8 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             heading,
             description,
             items,
-        } => Band::Steps {
-            anchor,
-            overline,
-            heading,
-            description,
-            items: items.into_iter().map(step).collect(),
-        },
+            on_ramp,
+        } => steps_band(anchor, overline, heading, description, items, on_ramp),
         copy @ BandCopy::Stats { .. } => stats_band(copy),
         copy @ BandCopy::Testimonials { .. } => testimonials_band(copy),
         copy @ BandCopy::ProjectNetwork { .. } => project_network_band(copy),
@@ -653,6 +649,36 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             email,
             action: action.map(|HeroCtaCopy { href, label }| HeroCta { href, label }),
         },
+    }
+}
+
+fn steps_band(
+    anchor: String,
+    overline: String,
+    heading: String,
+    description: Option<String>,
+    items: Vec<StepCopy>,
+    on_ramp: Option<views::locales::OnRampCopy>,
+) -> Band {
+    Band::Steps {
+        anchor,
+        overline,
+        heading,
+        description,
+        items: items.into_iter().map(step).collect(),
+        on_ramp: on_ramp.map(|ramp| webapp::marketing_page::OnRamp {
+            title: ramp.title,
+            lead: paragraphs_to_marketing(ramp.lead),
+            entries: ramp
+                .entries
+                .into_iter()
+                .map(|entry| webapp::marketing_page::OnRampEntry {
+                    label: entry.label,
+                    href: entry.href,
+                })
+                .collect(),
+            safety: ramp.safety,
+        }),
     }
 }
 
@@ -2725,5 +2751,80 @@ mod tests {
         };
         assert_eq!(items[0].author, "A. Client");
         assert_eq!(items[0].body, "The firm wrote back.");
+    }
+
+    /// The through-stack gate for the new copy fields: Daybridge's real
+    /// `services.yaml` parses, and its `on_ramp` block and per-stage
+    /// `details` reach the rendered `Band` — the fields `serde` would
+    /// otherwise drop silently (no `deny_unknown_fields` on the copy types).
+    #[test]
+    fn daybridge_onramp_and_details_flow_through_the_whole_stack() {
+        let branding = &views::brand::DAYBRIDGE_BRANDING;
+        let _yaml = catalog_yaml(branding.brand_key, "services")
+            .expect("invariant: daybridge publishes services");
+        let content = legal_services(branding);
+        let Some(RenderedBand::Steps { on_ramp, items, .. }) = content
+            .bands
+            .into_iter()
+            .find(|band| matches!(band, RenderedBand::Steps { .. }))
+        else {
+            panic!("daybridge services carries a steps band");
+        };
+        let on_ramp = on_ramp.expect("invariant: daybridge authors an on_ramp");
+        assert_eq!(
+            on_ramp.title,
+            "The best case is the one that never gets filed."
+        );
+        assert_eq!(on_ramp.entries.len(), 3);
+        assert!(on_ramp.safety.contains("may not be safe"));
+        assert_eq!(
+            items.iter().filter(|step| !step.details.is_empty()).count(),
+            9
+        );
+        assert!(
+            items
+                .iter()
+                .flat_map(|step| &step.details)
+                .all(|line| line.len() < 80),
+            "details are authored short lines, pre-wrapped for the SVG"
+        );
+    }
+
+    /// The on-ramp panel is Daybridge's alone: the real services page HTML
+    /// carries the panel, Vesta's carries none of it. Both brands' YAML must
+    /// stay parseable, because a parse failure panics at page build.
+    #[test]
+    fn daybridges_live_services_page_renders_the_onramp_and_vestas_does_not() {
+        fn render_services(branding: &'static views::brand::Branding) -> String {
+            let content = legal_services(branding);
+            let mut dom = dioxus::prelude::VirtualDom::new_with_props(
+                webapp::marketing_page::MarketingPage,
+                webapp::marketing_page::MarketingPageProps {
+                    chrome: webapp::public_chrome::PublicChrome {
+                        brand_name: branding.firm.site_name.to_string(),
+                        ..webapp::public_chrome::PublicChrome::default()
+                    },
+                    content,
+                    lead_capture: webapp::lead_capture::LeadCaptureContext::default(),
+                    query: String::new(),
+                    path: String::new(),
+                    hero_phone: String::new(),
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        }
+        let daybridge = render_services(&views::brand::DAYBRIDGE_BRANDING);
+        assert!(
+            daybridge.contains("The best case is the one that never gets filed."),
+            "daybridge renders the on-ramp: {}",
+            &daybridge[..daybridge.len().min(2000)]
+        );
+        let vesta = render_services(&views::brand::VESTA_BRANDING);
+        assert!(
+            !vesta.contains("fm-onramp"),
+            "vesta renders no on-ramp markup: {}",
+            &vesta[..vesta.len().min(2000)]
+        );
     }
 }

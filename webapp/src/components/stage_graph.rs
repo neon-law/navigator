@@ -22,6 +22,9 @@ pub(crate) struct StageNode {
     pub cadence: Option<String>,
     /// The ids of the stages this one can follow.
     pub after: Vec<String>,
+    /// Short lines the stage's hover panel names: what the fee covers, what
+    /// it leaves out, which hearings come after. Authored pre-wrapped.
+    pub details: Vec<String>,
 }
 
 const NODE_W: f64 = 256.0;
@@ -30,6 +33,13 @@ const GAP_X: f64 = 24.0;
 const GAP_Y: f64 = 56.0;
 const MARGIN: f64 = 48.0;
 const PAD: f64 = 16.0;
+
+/// The hover detail panel's geometry, derived from authored line counts
+/// rather than font metrics: an approximate glyph advance at the panel's
+/// 12px font size, the padding around the text, and one line's height.
+const DETAIL_CHAR_W: f64 = 6.6;
+const DETAIL_PAD: f64 = 12.0;
+const DETAIL_LINE_H: f64 = 18.0;
 
 /// Each node's row: 0 for a stage that follows nothing, otherwise one more
 /// than the deepest stage it follows. An unknown id, or a cycle, is ignored
@@ -89,6 +99,32 @@ fn runs_left(x: f64, width: f64, centred_left: bool) -> bool {
     } else {
         centre < width / 2.0
     }
+}
+
+/// A stage's hover detail panel as `(x, y, width, height)`, or `None` when
+/// the stage carries no details. Centred on the node, above it when there is
+/// room and below it when there is not, and clamped inside the graph's
+/// layout box so the panel never widens the scrollable area from inside.
+#[allow(clippy::cast_precision_loss)]
+fn detail_panel(
+    node: &StageNode,
+    (x, y): (f64, f64),
+    (width, height): (f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
+    if node.details.is_empty() {
+        return None;
+    }
+    let longest = node.details.iter().map(String::len).max()? as f64;
+    let panel_w = (longest * DETAIL_CHAR_W + 2.0 * DETAIL_PAD).min(width);
+    let panel_h = 2.0 * DETAIL_PAD + node.details.len() as f64 * DETAIL_LINE_H;
+    let panel_x = (x + NODE_W / 2.0 - panel_w / 2.0).clamp(0.0, (width - panel_w).max(0.0));
+    let above = y - GAP_Y / 4.0 - panel_h;
+    let panel_y = if above >= 0.0 {
+        above
+    } else {
+        (y + NODE_H + GAP_Y / 4.0).clamp(0.0, (height - panel_h).max(0.0))
+    };
+    Some((panel_x, panel_y, panel_w, panel_h))
 }
 
 /// The SVG path for the edge from `from` to `to`. A skipping edge runs down
@@ -193,6 +229,26 @@ pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
                         for d in paths {
                             path { d: "{d}", class: "stage-graph__edge", "marker-end": "url(#{marker})", "aria-hidden": "true" }
                         }
+                        if let Some((px, py, pw, ph)) = detail_panel(node, (*x, *y), (width, height)) {
+                            g { class: "stage-graph__detail",
+                                rect {
+                                    x: "{px}",
+                                    y: "{py}",
+                                    width: "{pw}",
+                                    height: "{ph}",
+                                    rx: "8",
+                                    class: "stage-graph__detail-box",
+                                }
+                                for (line, index) in node.details.iter().zip(0..) {
+                                    text {
+                                        x: "{px + DETAIL_PAD}",
+                                        y: "{py + DETAIL_PAD + DETAIL_LINE_H * (index as f64) + 9.0}",
+                                        class: "stage-graph__detail-line",
+                                        "{line}"
+                                    }
+                                }
+                            }
+                        }
                         a { class: "stage-graph__link", href: "#{id_prefix}-{node.id}",
                             rect {
                                 x: "{x}",
@@ -232,6 +288,7 @@ mod tests {
             price: Some("$1".to_string()),
             cadence: None,
             after: after.iter().map(ToString::to_string).collect(),
+            details: Vec::new(),
         }
     }
 
@@ -287,5 +344,73 @@ mod tests {
         let second = edge_path(positions[2], positions[3], Some((true, 1)), width);
         assert!(first.contains(&format!("H{}", MARGIN - 16.0)), "{first}");
         assert!(second.contains(&format!("H{}", MARGIN - 28.0)), "{second}");
+    }
+
+    fn detailed_node(id: &str, after: &[&str], details: &[&str]) -> StageNode {
+        let mut node = node(id, after);
+        node.details = details.iter().map(ToString::to_string).collect();
+        node
+    }
+
+    #[test]
+    fn a_stage_without_details_draws_no_detail_panel() {
+        let nodes = vec![node("agree", &[])];
+        let (width, height, positions, _) = layout(&nodes);
+        assert!(detail_panel(&nodes[0], positions[0], (width, height)).is_none());
+    }
+
+    #[test]
+    fn a_detail_panel_sits_above_its_stage_and_inside_the_graph_box() {
+        let nodes = vec![
+            node("agree", &[]),
+            detailed_node(
+                "judgment",
+                &["agree"],
+                &[
+                    "Covers the agreement and the papers.",
+                    "Five remote hearings included.",
+                ],
+            ),
+        ];
+        let (width, height, positions, _) = layout(&nodes);
+        let (px, py, pw, ph) =
+            detail_panel(&nodes[1], positions[1], (width, height)).expect("panel");
+        assert!(
+            py + ph <= positions[1].1,
+            "panel clears the node vertically"
+        );
+        assert!(
+            px >= 0.0 && px + pw <= width,
+            "panel inside the box horizontally"
+        );
+        assert!(ph > 2.0 * DETAIL_PAD, "panel height grows with its lines");
+    }
+
+    #[test]
+    fn a_top_row_stage_lacks_room_above_so_its_panel_drops_below() {
+        let nodes = vec![detailed_node("agree", &[], &["One line."])];
+        let (width, height, positions, _) = layout(&nodes);
+        let (_, py, _, _) = detail_panel(&nodes[0], positions[0], (width, height)).expect("panel");
+        assert!(py > positions[0].1, "panel below the node: {py}");
+        assert!(py <= height, "panel inside the box vertically");
+    }
+
+    #[test]
+    fn a_detail_panel_never_widens_the_scrollable_area() {
+        let nodes = vec![
+            node("agree", &[]),
+            detailed_node(
+                "contested",
+                &["agree"],
+                &["The flat fee covers the case through the final judgment."],
+            ),
+        ];
+        let (width, height, positions, _) = layout(&nodes);
+        let (px, _, pw, _) = detail_panel(&nodes[1], positions[1], (width, height)).expect("panel");
+        assert!(
+            px >= 0.0 && px + pw <= width,
+            "panel clamped into {width}: {px}..{}",
+            px + pw
+        );
     }
 }
