@@ -689,8 +689,11 @@ impl super::release_review::ReleaseForge for GitHubForge {
 
     async fn verify_protection(&self, base: &str) -> Result<()> {
         let rules = self.branch_rules(base).await?;
+        // A Project repository's thin caller of the shared gate workflow posts
+        // `ci / ci` (`<caller job> / <called job>`); an aggregating job posts `ci`.
         anyhow::ensure!(
-            Self::required_contexts(&rules).any(|check| check["context"] == "ci"),
+            Self::required_contexts(&rules)
+                .any(|check| matches!(check["context"].as_str(), Some("ci" | "ci / ci"))),
             "base branch {base} does not require ci"
         );
         anyhow::ensure!(
@@ -913,6 +916,48 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// The shared gate workflow reports `ci / ci`; an aggregating job reports
+    /// `ci`. Either passes, and protection still holds without a required
+    /// check, signed commits, or squash-only pull requests.
+    #[tokio::test]
+    async fn verify_protection_accepts_the_gate_context_and_holds_on_missing_rules() {
+        use crate::projects::release_review::ReleaseForge;
+        let signed = json!({"type": "required_signatures"});
+        let squash =
+            json!({"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}});
+        let check = |context: &str| json!({"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": context}]}});
+        for (rules, refusal) in [
+            (json!([check("ci / ci"), signed, squash]), None),
+            (json!([check("ci"), signed, squash]), None),
+            (
+                json!([check("ci / other"), signed, squash]),
+                Some("does not require ci"),
+            ),
+            (json!([signed, squash]), Some("does not require ci")),
+            (
+                json!([check("ci / ci"), squash]),
+                Some("does not require signed commits"),
+            ),
+            (
+                json!([check("ci / ci"), signed]),
+                Some("does not require squash-only"),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/repos/acme/nav/rules/branches/main"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rules))
+                .mount(&server)
+                .await;
+            let forge = GitHubForge::new(&server.uri(), "acme", "nav", "t").unwrap();
+            let outcome = forge.verify_protection("main").await;
+            match refusal {
+                None => outcome.unwrap(),
+                Some(refusal) => assert!(format!("{:#}", outcome.unwrap_err()).contains(refusal)),
+            }
+        }
+    }
 
     #[test]
     fn repository_item_path_has_no_trailing_slash() {
