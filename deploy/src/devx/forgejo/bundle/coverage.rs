@@ -689,6 +689,7 @@ mod tests {
 
     #[test]
     fn backup_verification_requires_a_current_login_for_the_named_host() {
+        let _credentials = super::super::CREDENTIALS_ENV_LOCK.blocking_lock();
         let empty = CredentialsFile::empty();
         let error = verify_backups("http://127.0.0.1:9", Uuid::nil()).unwrap_err();
         assert!(format!("{error:#}").contains("not logged in"), "{error:#}");
@@ -705,6 +706,7 @@ mod tests {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
+        let _credentials = super::super::CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let login = CredentialsFile::host(&server.uri(), chrono::Utc::now().timestamp() + 3_600);
         let firm = Uuid::from_u128(7);

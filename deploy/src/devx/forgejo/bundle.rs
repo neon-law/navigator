@@ -18,6 +18,9 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+static CREDENTIALS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const BUNDLE_CONTENT_TYPE: &str = "application/x-git-bundle";
 
 /// Private, durable facts needed to fetch and verify one exact archived object.
@@ -216,14 +219,21 @@ pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()
             .await?;
         let projects: Vec<ArchiveProject> =
             serde_json::from_str(&cli::remote::fetch_project_list(&client, &base, &token).await?)?;
-        let (writer, reader) = archive_clients().await?;
+        let mut archive = None;
         let mut report = Vec::new();
         for row in lifecycle.into_iter().filter(|row| row.status == "closed") {
             let matches: Vec<_> = projects.iter().filter(|project| {
                     project.code == row.code && project.firm_id == row.firm_id && project.status == "closed"
                 }).collect();
             let outcome = match matches.as_slice() {
-                [project] => backfill_one(&base, project, &receipts, &writer, &reader).await,
+                [project] if project.repository_url.is_some() => {
+                    if archive.is_none() {
+                        archive = Some(archive_clients().await?);
+                    }
+                    let (writer, reader) = archive.as_ref().context("initialize Git archive identities")?;
+                    backfill_one(&base, project, &receipts, writer, reader).await
+                }
+                [_] => "repository-unrecorded",
                 [] => "project-inaccessible",
                 _ => "ambiguous-project",
             };
@@ -1354,12 +1364,18 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             key.to_string(),
-            "use a Firm and Project Git bundle object key"
+            "use a Firm and Project Git bundle object key with a unique snapshot UUID"
         );
 
+        let object = format!(
+            "forgejo/{}/{}/{}.bundle",
+            uuid::Uuid::nil(),
+            uuid::Uuid::from_u128(1),
+            uuid::Uuid::from_u128(2)
+        );
         let archived = archive(
             Path::new("unused"),
-            "opaque-object-key",
+            &object,
             Path::new("receipt.json"),
             false,
         )
@@ -1437,9 +1453,6 @@ mod tests {
         }
         Ok(())
     }
-
-    static CREDENTIALS_ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     struct LoginFile {
         previous: Option<std::ffi::OsString>,
@@ -1530,22 +1543,11 @@ mod tests {
         });
         let uri = server.uri();
         drop(runtime);
-        let previous_bucket = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET");
-        std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", "synthetic-archives");
         let error = backfill_closed(&uri, receipts.path()).unwrap_err();
-        match previous_bucket {
-            Some(value) => std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", value),
-            None => std::env::remove_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET"),
-        }
-        let message = format!("{error:#}");
         assert!(
-            message.contains("some closed Projects require review")
-                || message.contains("Git archive"),
-            "{message}"
+            format!("{error:#}").contains("some closed Projects require review"),
+            "{error:#}"
         );
-        if !message.contains("some closed Projects require review") {
-            return;
-        }
         let report = std::fs::read_dir(receipts.path())
             .expect("report dir")
             .next()
