@@ -110,6 +110,9 @@ pub enum OrganizationError {
     ProjectTeam { id: i64, organization: String },
     #[error("organization {name} has no owners team")]
     NoOwnersTeam { name: String },
+    /// The organization has no `provisioning` team to add repositories to.
+    #[error("organization {name} has no provisioning team")]
+    NoProvisioningTeam { name: String },
     /// The forge answered for an organization of another name.
     #[error("Forgejo answered for organization {found}, not {expected}")]
     Mismatch { expected: String, found: String },
@@ -162,6 +165,10 @@ impl<'de> Deserialize<'de> for OrganizationBody {
 struct TeamBody {
     id: i64,
     permission: Option<String>,
+    /// Forgejo 9+ reports each team's repository units as a map; older
+    /// installations report only the coarse `permission`.
+    #[serde(default)]
+    units_map: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -562,6 +569,72 @@ impl ForgejoOrganizations {
             "adding the owners team member",
         )?;
         tracing::info!("Forgejo organization owner added");
+        Ok(true)
+    }
+
+    /// Make sure `login` belongs to the `provisioning` team of organization
+    /// `name` — the team whose repository units include `Code: Read` and
+    /// `Code: Write`, the membership a repository-provisioning account uses
+    /// to create and repair the Firm's Project repositories (ENG-1498).
+    /// Returns whether this call added it.
+    ///
+    /// # Errors
+    /// [`OrganizationError::NoProvisioningTeam`] when the organization has no
+    /// team that can read and write repository code; [`OrganizationError::Forge`]
+    /// for a malformed login or a forge failure.
+    pub async fn ensure_repository_provisioner(
+        &self,
+        name: &str,
+        login: &str,
+    ) -> Result<bool, OrganizationError> {
+        if !is_valid_login(login) {
+            return Err(ForgeError::InvalidConfig("Forgejo account login").into());
+        }
+        let action = "listing the organization's teams";
+        let url = format!("{}/teams", Self::org_url(name, &self.api_base)?);
+        let response = checked(
+            request(&self.credential.read().await?, self.http.get(url))
+                .send()
+                .await,
+            action,
+        )?;
+        let teams: Vec<TeamBody> = json(response, action).await?;
+        let provisions = teams.into_iter().find(|team| {
+            let units = team.units_map.as_ref();
+            let code_units = units.is_none_or(|map| {
+                map.keys()
+                    .any(|unit| unit.eq_ignore_ascii_case("Code"))
+            });
+            team.permission.as_deref() == Some("admin")
+                || (team.permission.as_deref() == Some("write") && code_units)
+        });
+        let Some(team) = provisions else {
+            return Err(OrganizationError::NoProvisioningTeam {
+                name: name.to_string(),
+            });
+        };
+        let member = format!("{}/teams/{}/members/{login}", self.api_base, team.id);
+        let action = "reading the provisioning team membership";
+        let response = request(&self.credential.read().await?, self.http.get(&member))
+            .send()
+            .await;
+        match response {
+            Ok(response) if response.status().as_u16() == 404 => {}
+            other => {
+                checked(other, action)?;
+                return Ok(false);
+            }
+        }
+        checked(
+            // ENG-1226, as `ensure_owner`: a bodiless PUT without an explicit
+            // `Content-Length` is refused 411 in front of the forge.
+            request(&self.credential.read().await?, self.http.put(&member))
+                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .send()
+                .await,
+            "adding the provisioning team member",
+        )?;
+        tracing::info!("Forgejo organization provisioning member added");
         Ok(true)
     }
 }

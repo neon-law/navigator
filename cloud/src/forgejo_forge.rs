@@ -824,6 +824,34 @@ impl ForgeService for ForgejoForge {
         Ok(())
     }
 
+    /// ENG-1498: reopen an archived Project repository. Forgejo unarchives
+    /// through the same repository PATCH that archives; the read-back
+    /// refuses a forge that did not confirm the flag cleared.
+    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
+        let Some(existing) = self.lookup(project_code, false).await? else {
+            return Ok(false);
+        };
+        let action = "unarchiving repository";
+        let response = self
+            .request(
+                self.http
+                    .patch(self.repo_url(project_code)?)
+                    .json(&serde_json::json!({ "archived": false })),
+            )
+            .await?
+            .send()
+            .await;
+        Self::checked(response, action)?;
+        let reopened = self
+            .lookup(project_code, true)
+            .await?
+            .is_some_and(|repository| repository.url == existing.url);
+        if reopened {
+            tracing::info!(project_code, "Forgejo Project repository reopened");
+        }
+        Ok(reopened)
+    }
+
     async fn read_file(
         &self,
         project_code: &str,

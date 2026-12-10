@@ -10,7 +10,7 @@
 //! They are the creation target, not a Project's recorded URL — a matter whose
 //! source already lives elsewhere keeps that URL and is not moved here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -134,6 +134,15 @@ pub trait ForgeService: Send + Sync {
         let _ = (project_code, files, tree_digest, message);
         Err(ForgeError::Unsupported("initialize Project source"))
     }
+
+    /// Clear the archived flag on the Project's repository so writes and
+    /// governance converge again (ENG-1498). Idempotent: an active
+    /// repository is left alone and reports `false`. A repository the
+    /// backend cannot unarchive reports [`ForgeError::Unsupported`].
+    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
+        let _ = project_code;
+        Err(ForgeError::Unsupported("unarchive a Project repository"))
+    }
 }
 
 /// In-memory forge for store and workflow tests. Idempotent on the Project
@@ -168,6 +177,9 @@ struct FakeForgeState {
     lose_next_write_reply: bool,
     /// Governance drift per Project code, repaired by the next reconcile.
     governance_drift: BTreeMap<String, Vec<String>>,
+    /// Project codes whose repository the fake reports as archived; cleared
+    /// by [`ForgeService::unarchive_repository`].
+    archived: BTreeSet<String>,
     /// How many governance reconciles ran.
     governance_reconciles: usize,
     /// Update pull requests by `(Project code, branch)`.
@@ -236,6 +248,17 @@ impl FakeForge {
             .expect("fake forge mutex poisoned")
             .head_shas
             .insert(project_code.to_string(), sha.into());
+    }
+
+    /// Test control: make [`ForgeService::find_repository`] and
+    /// [`ForgeService::unarchive_repository`] treat `project_code` as an
+    /// archived repository (ENG-1498), until a reopen clears it.
+    pub fn set_archived(&self, project_code: &str) {
+        self.state
+            .lock()
+            .expect("fake forge mutex poisoned")
+            .archived
+            .insert(project_code.to_string());
     }
 
     /// Test control: declare what
@@ -472,7 +495,17 @@ impl ForgeService for FakeForge {
         state.head_committed_ats.remove(project_code);
         state.head_messages.remove(project_code);
         state.files.retain(|(code, _), _| code != project_code);
+        state.archived.remove(project_code);
         Ok(())
+    }
+
+    /// ENG-1498: reopen a repository the fake reports as archived. Reports
+    /// `false` for a code the fake does not hold at all, mirroring a real
+    /// forge's not-found read.
+    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
+        let mut state = self.state.lock().expect("fake forge mutex poisoned");
+        state.call_log.push(("unarchive", project_code.to_string()));
+        Ok(state.archived.remove(project_code))
     }
 
     async fn read_file(
@@ -1152,6 +1185,38 @@ impl ForgeService for GitHubForge {
             .await;
         Self::checked(response, "deleting repository")?;
         Ok(())
+    }
+
+    /// ENG-1498: reopen an archived Project repository. GitHub unarchives
+    /// through the same repository PATCH that archives; the read-back
+    /// refuses a forge that did not confirm the flag cleared.
+    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
+        let Some(existing) = self.get_repository_checked(project_code, false, false).await?
+        else {
+            return Ok(false);
+        };
+        let token = self.authorization_token().await?;
+        let action = "unarchiving repository";
+        let response = self
+            .http
+            .patch(self.repos_url(project_code))
+            .bearer_auth(token)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .timeout(REQUEST_TIMEOUT)
+            .json(&serde_json::json!({ "archived": false }))
+            .send()
+            .await;
+        Self::checked(response, action)?;
+        let reopened = self
+            .get_repository_checked(project_code, true, false)
+            .await?
+            .is_some_and(|repository| repository.url == existing.url);
+        if reopened {
+            tracing::info!(project_code, "GitHub Project repository reopened");
+        }
+        Ok(reopened)
     }
 
     async fn read_file(
