@@ -6135,7 +6135,11 @@ pub async fn notation_envelope_void(
             .with_context(|| format!("GET {url}"))?;
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        anyhow::ensure!(status.is_success(), "GET {url}: {}", server_error(status, &body));
+        anyhow::ensure!(
+            status.is_success(),
+            "GET {url}: {}",
+            server_error(status, &body)
+        );
         let envelope: NotationSignatureStatus =
             serde_json::from_str(&body).with_context(|| format!("parse {url} response"))?;
         envelope

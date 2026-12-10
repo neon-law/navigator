@@ -787,7 +787,10 @@ async fn mount_adoptable(
             json!({"signers":[{"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"}]}),
         ),
         ("/custom_fields", json!({"textCustomFields":[]})),
-        ("/documents", json!({"envelopeDocuments":[{"name":"Onboarding.pdf"}]})),
+        (
+            "/documents",
+            json!({"envelopeDocuments":[{"name":"Onboarding.pdf"}]}),
+        ),
     ] {
         Mock::given(method("GET"))
             .and(path(format!("{prefix}{suffix}")))
@@ -827,8 +830,14 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
     .await
     .unwrap();
     fx.assign_project_firm(firm).await;
-    sqlx::query("INSERT INTO person_firm_role(person_id,firm_id,membership) VALUES($1,$2,'lawyer')")
-        .bind(fx.lawyer).bind(firm).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO person_firm_role(person_id,firm_id,membership) VALUES($1,$2,'lawyer')",
+    )
+    .bind(fx.lawyer)
+    .bind(firm)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) VALUES($1,$2,'client',true)")
         .bind(fx.client).bind(fx.project).execute(pool).await.unwrap();
 
@@ -896,7 +905,9 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
     // Voiding through Navigator records the void on the Notation.
     Mock::given(method("PUT"))
         .and(path(format!("/v2.1/accounts/{account}/envelopes/{second}")))
-        .and(body_json(json!({"status":"voided","voidedReason":"Stale render"})))
+        .and(body_json(
+            json!({"status":"voided","voidedReason":"Stale render"}),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"envelopeId":second})))
         .expect(1)
         .mount(&http)
@@ -909,7 +920,10 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(state_of(second).await, "voided");
-    assert!(superseded(notation).await, "a voided onboarding frees the matter");
+    assert!(
+        superseded(notation).await,
+        "a voided onboarding frees the matter"
+    );
 
     // A replacement for the voided envelope reinstates the same Notation.
     mount_adoptable(&http, account, third, ("sent", 2), "sent").await;

@@ -92,10 +92,11 @@ pub(crate) async fn reconcile(
         .await?
         .filter(|previous| previous.envelope_id != envelope_id)
     {
-        let closed = store::signatures::by_provider(db, DocuSign, &previous.envelope_id.to_string())
-            .await
-            .map_err(internal)?
-            .is_some_and(|signature| closed_without_signing(signature.state));
+        let closed =
+            store::signatures::by_provider(db, DocuSign, &previous.envelope_id.to_string())
+                .await
+                .map_err(internal)?
+                .is_some_and(|signature| closed_without_signing(signature.state));
         if !closed {
             return Err(ApiError::EnvelopeAdoption(
                 "This Notation already names another envelope",

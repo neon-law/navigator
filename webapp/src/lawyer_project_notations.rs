@@ -106,9 +106,13 @@ pub async fn project_notation_board(
             .get(&notation.state)
             .cloned()
             .or_else(|| Some(notation.updated_at.to_rfc3339()));
-        let current_sha =
-            published_sha(application_store, project_id, &template.code, &repository_templates)
-                .await?;
+        let current_sha = published_sha(
+            application_store,
+            project_id,
+            &template.code,
+            &repository_templates,
+        )
+        .await?;
         let template_stale =
             render_staleness(&notation, &template, current_sha.as_deref(), &project_brand)
                 .is_some();

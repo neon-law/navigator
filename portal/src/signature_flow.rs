@@ -157,9 +157,11 @@ pub(crate) async fn send_notation_for_signature(
     {
         return Err(WorkflowDriveError::DocumentNotReady(notation_id));
     }
-    if let Some(stale) =
-        webapp::lawyer_project_notations::notation_render_staleness(ctx.application_store, &notation_row)
-            .await?
+    if let Some(stale) = webapp::lawyer_project_notations::notation_render_staleness(
+        ctx.application_store,
+        &notation_row,
+    )
+    .await?
     {
         return Err(WorkflowDriveError::RenderStale(stale.to_string()));
     }

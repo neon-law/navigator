@@ -2247,10 +2247,14 @@ async fn approval_document_payload(
             deps.application_store,
             notation_id,
             letterhead.as_ref().map(|framed| framed.brand_key.as_str()),
-            letterhead.as_ref().and_then(|framed| framed.revision.as_deref()),
+            letterhead
+                .as_ref()
+                .and_then(|framed| framed.revision.as_deref()),
         )
         .await?;
-        let letterhead = letterhead.map(|framed| framed.letterhead).unwrap_or_default();
+        let letterhead = letterhead
+            .map(|framed| framed.letterhead)
+            .unwrap_or_default();
         typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead)
     };
     let (typst_source, fields) = crate::signature_render::expand_signatures_for_firm(

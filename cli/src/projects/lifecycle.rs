@@ -761,7 +761,10 @@ pub(crate) fn published_draft_changed_since(
         return false;
     };
     let directory = directory.as_str();
-    let shown = git(root, &["show", &format!("{pinned_commit}:{directory}/{code}.md")]);
+    let shown = git(
+        root,
+        &["show", &format!("{pinned_commit}:{directory}/{code}.md")],
+    );
     match shown {
         Ok(output) if output.status.success() => output.stdout != published.source.as_bytes(),
         _ => false,
@@ -1328,7 +1331,10 @@ mod tests {
         assert!(changed(&pinned));
         let head = super::git_text(path, &["rev-parse", "HEAD"]).unwrap();
         assert!(!changed(&head));
-        assert!(!changed(&"0".repeat(40)), "an unknown commit proves nothing");
+        assert!(
+            !changed(&"0".repeat(40)),
+            "an unknown commit proves nothing"
+        );
     }
 
     #[test]

@@ -2236,7 +2236,12 @@ async fn notation_inventory_flags_a_stale_render_without_a_readable_repository()
             .person_id;
         let run = store::notations::create(
             &fx.application_store,
-            &store::notations::NewNotation::new(first.id, respondent, fx.project_id, "lawyer_review"),
+            &store::notations::NewNotation::new(
+                first.id,
+                respondent,
+                fx.project_id,
+                "lawyer_review",
+            ),
         )
         .await
         .unwrap();
@@ -2256,7 +2261,10 @@ async fn notation_inventory_flags_a_stale_render_without_a_readable_repository()
             store::notations::record_render(&fx.application_store, run.id, Some(brand), None)
         };
         rendered_on("guieb-shook").await.unwrap();
-        assert!(stale(inventory_json(&fx).await), "rendered on another Brand");
+        assert!(
+            stale(inventory_json(&fx).await),
+            "rendered on another Brand"
+        );
         rendered_on("neon").await.unwrap();
         assert!(!stale(inventory_json(&fx).await));
 
