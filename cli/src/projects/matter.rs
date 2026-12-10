@@ -380,6 +380,7 @@ fn caption_for_export(file: &Path, contents: &str, final_export: bool) -> Result
         (Some(matter), true) => {
             if final_export {
                 model::pleading::require_assigned(&matter)?;
+                model::pleading::require_court_labels(&matter, &filing)?;
             }
             let style = pleading_frame(file, contents)?.caption_style(&jurisdiction);
             Ok(word::matter::compose(&matter, &filing, style).to_fence())

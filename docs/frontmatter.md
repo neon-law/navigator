@@ -348,6 +348,7 @@ what each code actually checks, its severity, and whether it autofixes, see the 
 | `short_caption` | no | `true` to use a short case title on California papers that permit one | none |
 | `hearing_date`, `hearing_time`, `reservation_id` | no | a `YYYY-MM-DD` date, a time, a reservation ID | Y019 |
 | `document_code` | no | the court's filing code printed above the counsel block (`SAO`, `NOA`, `NEOJ`) | none |
+| `presentation_copy` | no | `true` on a [Presentation Copy](glossary/presentation-copy.md) | final export |
 | `pleading_frame` | no | `output: pleading` frame name | `navigator notation frame` |
 | `signatories`, `order` | no | signature columns and a separate proposed order on a Nevada stipulation | N123 |
 | `docket` | `kind: pleading` in a Project tree | any-shape case number declared under `dockets:` | N133, Y019 |
