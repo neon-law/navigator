@@ -50,9 +50,7 @@ bands:
           - Joint representation depends on conflict review and informed written consent.
         body:
           - - text: >-
-                You and your spouse agree on the terms of your divorce. We prepare your agreement
-                and court papers and explain the filing steps. Joint representation depends on
-                conflict review and informed written consent.
+                You and your spouse agree on the terms of your divorce.
           - - text: How income-based fee reductions work
               href: /ppp
       - title: Contested
@@ -62,13 +60,12 @@ bands:
         details:
           - The flat fee covers the case through the final judgment.
           - Includes motions, discovery, the parenting plan, and up to 5 remote hearings.
+          - Each remote hearing after the fifth is $500.
           - Paid in installments set out in your retainer.
         body:
           - - text: >-
                 You and your spouse still disagree on one or more terms. One of you retains us
-                for the case through the final judgment. The fee covers motions, written discovery,
-                the parenting plan, and up to 5 remote hearings.
-                You pay in installments set out in your retainer.
+                for the case through the final judgment.
       - title: Mediation
         id: mediation
         after: [contested]
@@ -77,10 +74,6 @@ bands:
         details:
           - Covers preparing for and attending one mediation session.
           - The mediator's charge is separate.
-        body:
-          - - text: >-
-                Preparing for and attending one mediation session. The mediator's charge is
-                separate.
       - title: Trial preparation
         id: trialprep
         after: [contested]
@@ -88,19 +81,12 @@ bands:
         cadence: flat fee
         details:
           - Covers the trial brief, witness and exhibit lists, and the readiness hearing.
-        body:
-          - - text: >-
-                The trial brief, witness and exhibit lists, and the readiness hearing.
       - title: Settle at any time
         id: settle
         after: [contested, mediation, trialprep]
         details:
           - Available before or during trial in a contested case.
           - The fee for the stages you reached covers the written settlement.
-        body:
-          - - text: >-
-                You can settle at any point in a contested case, before or during trial.
-                The fee for the stages you reached covers the written settlement.
       - title: In-person hearings and trial
         id: trial
         after: [trialprep]
@@ -108,19 +94,12 @@ bands:
         cadence: per day
         details:
           - Each day in the courtroom, including preparation.
-        body:
-          - - text: >-
-                Each day in the courtroom, including preparation.
       - title: Final judgment
         id: judgment
         after: [uncontested, settle, trial]
         details:
           - Every path ends here.
           - Included in the fee for the stage that reaches it.
-        body:
-          - - text: >-
-                Every path ends here. The judgment is included in the fee for the stage that
-                reaches it.
       - title: Dividing a retirement account
         id: qdro
         after: [judgment]
@@ -129,10 +108,6 @@ bands:
         details:
           - A court order dividing one retirement plan (a QDRO).
           - Prepared after the judgment.
-        body:
-          - - text: >-
-                A court order dividing one retirement plan (a QDRO), prepared after the
-                judgment.
       - title: After the judgment
         id: after
         after: [judgment]
@@ -140,10 +115,8 @@ bands:
         cadence: per motion
         details:
           - A later request to change or enforce the judgment is a new engagement.
-        body:
-          - - text: >-
-                A later request to change or enforce the judgment is a new engagement.
       - title: More remote hearings
+        after: [contested]
         price: "$500"
         cadence: each
         body:

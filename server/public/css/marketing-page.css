@@ -802,51 +802,17 @@
   font-weight: 600;
 }
 
-/* The SVG previews the branches. On narrow screens, the cards carry the
-   same connections as links so each branch is readable without panning. */
 .stage-graph {
-  margin: 0 auto 2rem;
-  overflow-x: auto;
+  margin: 0 auto;
 }
 
 .stage-graph__svg {
   display: block;
+  width: 100%;
   max-width: 100%;
   height: auto;
+  max-height: 78vh;
   margin-inline: auto;
-}
-
-.fm-step__next {
-  display: none;
-}
-
-@media (max-width: 46rem) {
-  .stage-graph {
-    display: none;
-  }
-
-  .fm-step__next {
-    display: block;
-    grid-column: 2 / -1;
-    justify-self: start;
-  }
-
-  .stage-graph + .fm-steps--path .fm-step::before,
-  .stage-graph + .fm-steps--path .fm-step::after {
-    content: none;
-  }
-
-  .stage-graph + .fm-steps--path .fm-step {
-    grid-template-columns: 0 minmax(0, 1fr);
-    column-gap: 0;
-    border-block-end: 1px solid var(--nav-color-border);
-  }
-
-  .stage-graph + .fm-steps--path .fm-step__title,
-  .stage-graph + .fm-steps--path .fm-step__price {
-    grid-column: 2;
-    justify-self: start;
-  }
 }
 
 .stage-graph__node {
@@ -877,31 +843,6 @@
 .stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible, :active)) .stage-graph__edge {
   stroke-width: 2.5;
   stroke-dasharray: none;
-}
-
-/* What a stage's fee covers and leaves out, revealed while the node is
-   hovered or focused. The reveal toggles opacity and visibility only — no
-   transitions, so the reduced-motion block below stays untouched. */
-.stage-graph__detail {
-  opacity: 0;
-  visibility: hidden;
-}
-
-.stage-graph__stage:has(.stage-graph__link:is(:hover, :focus-visible)) .stage-graph__detail {
-  opacity: 1;
-  visibility: visible;
-}
-
-.stage-graph__detail-box {
-  fill: var(--nav-color-surface);
-  stroke: var(--nav-color-primary);
-  stroke-width: 1;
-}
-
-.stage-graph__detail-line {
-  fill: var(--nav-color-text);
-  font-family: var(--nav-font-family);
-  font-size: 11px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -967,17 +908,6 @@
 
 .fm-steps--path .fm-step__body {
   grid-column: 2 / -1;
-}
-
-/* What a stage's fee covers and leaves out, beside the card in the ordered
-   list — the always-visible copy of the graph's hover panel. */
-.fm-step__details {
-  grid-column: 2 / -1;
-  margin: 0;
-  padding-inline-start: 1.25rem;
-  color: var(--nav-color-text-muted);
-  font-size: 0.9375rem;
-  line-height: 1.6;
 }
 
 /* ---- On-ramp panel ------------------------------------------------------- */
@@ -1191,9 +1121,6 @@
   text-align: center;
 }
 
-.fm-band--steps--wide .stage-graph__svg {
-  width: 100%;
-}
 
 @media (min-width: 48rem) {
   .fm-page--practice .fm-hero--page:has(.fm-hero__artwork) {
@@ -1447,3 +1374,249 @@
 .fm-photos figure { min-width: 0; margin: 0; text-align: center; }
 .fm-photos img { display: block; max-width: 100%; height: auto; }
 .fm-photos figure:not(:only-child) img { width: 15rem; aspect-ratio: 2 / 3; object-fit: cover; }
+
+/* ---- Side-by-side stages ------------------------------------------------- */
+
+/* The graph fills the band until a stage is chosen. Choosing one slides the
+   graph into the left column and opens the stage's card on the right. The
+   `.is-open` class is set by services-stages.js; without the script, the
+   `:target` rule opens the card the visitor's link names. */
+.fm-stages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 0fr;
+  align-items: start;
+  transition: grid-template-columns 520ms cubic-bezier(0.22, 0.8, 0.26, 1),
+    column-gap 520ms cubic-bezier(0.22, 0.8, 0.26, 1);
+}
+
+.fm-stages.is-open,
+.fm-stages:not([data-js]):has(.fm-stage-card:target) {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  column-gap: 2rem;
+}
+
+.fm-stages__graph,
+.fm-stages__cards {
+  min-width: 0;
+}
+
+.fm-stages__cards {
+  position: sticky;
+  top: 1rem;
+  overflow: hidden;
+}
+
+.fm-stages__hint {
+  margin: 0 0 0.5rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.9375rem;
+  text-align: center;
+}
+
+.fm-stages.is-open .fm-stages__hint {
+  display: none;
+}
+
+.stage-graph__link {
+  cursor: pointer;
+}
+
+.stage-graph__link.is-active .stage-graph__node {
+  fill: color-mix(in srgb, var(--nav-color-primary) 18%, var(--nav-color-surface));
+  stroke-width: 3;
+}
+
+.fm-stages__extras {
+  max-width: 60rem;
+  margin: 1.5rem auto 0;
+  text-align: center;
+}
+
+.fm-stages__extras-title {
+  margin: 0 0 0.625rem;
+  color: var(--nav-color-text-muted);
+  font-family: var(--nav-font-family);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.fm-stages__chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fm-stages__chips--stages {
+  display: none;
+}
+
+.nav-theme a.fm-chip {
+  display: inline-block;
+  padding: 0.3rem 0.9rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: 999px;
+  background: var(--nav-color-surface);
+  color: var(--nav-color-text);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: border-color 200ms ease, background 200ms ease;
+}
+
+.nav-theme a.fm-chip:is(:hover, :focus-visible, .is-active) {
+  border-color: var(--nav-color-primary);
+  background: color-mix(in srgb, var(--nav-color-primary) 12%, var(--nav-color-surface));
+}
+
+.fm-stage-card {
+  display: none;
+  min-width: 20rem;
+  padding: 1.75rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: var(--nav-radius-lg);
+  background: var(--nav-color-surface);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 8%);
+}
+
+.fm-stages.is-open .fm-stage-card.is-active,
+.fm-stages:not([data-js]) .fm-stage-card:target {
+  display: block;
+  animation: fm-stage-card-in 520ms cubic-bezier(0.22, 0.8, 0.26, 1) both;
+}
+
+@keyframes fm-stage-card-in {
+  from {
+    opacity: 0;
+    transform: translateX(2.5rem);
+  }
+}
+
+/* The close link sits alone in its own row so it never reads as a link inside
+   a run of text. */
+.fm-stage-card__bar {
+  text-align: end;
+}
+
+.nav-theme a.fm-stage-card__close {
+  padding: 0.1rem 0.5rem;
+  color: var(--nav-color-text-muted);
+  font-size: 1.5rem;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.fm-stage-card__title {
+  margin: 0 0 0.6rem;
+  font-family: var(--nav-font-family);
+  font-size: 1.5rem;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.fm-stage-card__price {
+  display: inline-block;
+  margin: 0 0 1rem;
+  padding: 0.2rem 0.9rem;
+  border: 1px solid var(--nav-color-primary);
+  border-radius: 999px;
+}
+
+.fm-stage-card__amount {
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.fm-stage-card__cadence {
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+}
+
+.fm-stage-card__body p {
+  margin: 0 0 0.9rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.fm-stage-card__details {
+  margin: 0 0 1rem;
+  padding-inline-start: 1.15rem;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.fm-stage-card__details li {
+  margin-bottom: 0.35rem;
+}
+
+.fm-stage-card__next-title {
+  margin: 1.1rem 0 0.4rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.fm-stage-card__next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.nav-theme .fm-stage-card__next a {
+  padding: 0.25rem 0.8rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: 999px;
+  color: var(--nav-color-primary);
+  font-size: 0.875rem;
+  text-decoration: none;
+}
+
+.nav-theme .fm-stage-card__next a:is(:hover, :focus-visible) {
+  border-color: var(--nav-color-primary);
+}
+
+/* A phone has no room for the graph's text: the stages become chips and the
+   card opens beneath them. */
+@media (max-width: 46rem) {
+  .fm-stages,
+  .fm-stages.is-open,
+  .fm-stages:not([data-js]):has(.fm-stage-card:target) {
+    display: block;
+  }
+
+  .stage-graph,
+  .fm-stages__hint {
+    display: none;
+  }
+
+  .fm-stages__chips--stages {
+    display: flex;
+  }
+
+  .fm-stages__cards {
+    position: static;
+    margin-top: 1rem;
+    overflow: visible;
+  }
+
+  .fm-stage-card {
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fm-stages {
+    transition: none;
+  }
+
+  .fm-stages.is-open .fm-stage-card.is-active,
+  .fm-stages:not([data-js]) .fm-stage-card:target {
+    animation: none;
+  }
+}

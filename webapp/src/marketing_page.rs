@@ -1013,75 +1013,150 @@ pub(crate) fn Bands(
                                     }
                                 }
                                 if has_graph {
-                                    StageGraph {
-                                        id_prefix: anchor.clone(),
-                                        nodes: items
-                                            .iter()
-                                            .filter_map(|step| {
-                                                step.id.as_ref().map(|id| StageNode {
-                                                    id: id.clone(),
-                                                    title: step.title.clone(),
-                                                    price: step.price.clone(),
-                                                    cadence: step.cadence.clone(),
-                                                    after: step.after.clone(),
-                                                    details: step.details.clone(),
-                                                })
-                                            })
-                                            .collect::<Vec<_>>(),
-                                    }
-                                }
-                                ol {
-                                    class: if items.iter().any(|step| step.price.is_some()) {
-                                        "fm-steps fm-steps--path"
-                                    } else {
-                                        "fm-steps"
-                                    },
-                                    for step in items.iter() {
-                                        li {
-                                            class: "fm-step",
-                                            id: step.id.as_ref().filter(|_| has_graph).map(|id| format!("{anchor}-{id}")),
-                                            tabindex: (has_graph && step.id.is_some()).then_some("-1"),
-                                            h3 { class: "fm-step__title", "{step.title}" }
-                                            if let Some(price) = step.price.as_ref() {
-                                                p { class: "fm-step__price",
-                                                    span { class: "fm-step__amount", "{price}" }
-                                                    if let Some(cadence) = step.cadence.as_ref() {
-                                                        " "
-                                                        span { class: "fm-step__cadence", "{cadence}" }
-                                                    }
-                                                }
+                                    document::Script { src: "/public/js/services-stages.js", defer: true }
+                                    div { class: "fm-stages", "aria-live": "polite",
+                                        div { class: "fm-stages__graph",
+                                            p { class: "fm-stages__hint", "Select a stage to see its price and what it covers." }
+                                            StageGraph {
+                                                id_prefix: anchor.clone(),
+                                                nodes: items
+                                                    .iter()
+                                                    .filter_map(|step| {
+                                                        step.id.as_ref().map(|id| StageNode {
+                                                            id: id.clone(),
+                                                            title: step.title.clone(),
+                                                            price: step.price.clone(),
+                                                            cadence: step.cadence.clone(),
+                                                            after: step.after.clone(),
+                                                        })
+                                                    })
+                                                    .collect::<Vec<_>>(),
                                             }
-                                            div { class: "fm-step__body",
-                                                for paragraph in step.body.iter() {
-                                                    Prose { runs: paragraph.clone() }
-                                                }
-                                            }
-                                            if !step.details.is_empty() {
-                                                ul { class: "fm-step__details",
-                                                    for detail in step.details.iter() {
-                                                        li { "{detail}" }
-                                                    }
-                                                }
-                                            }
-                                            if let Some(id) = step.id.as_ref().filter(|_| has_graph) {
-                                                for next in items.iter().filter(|next| next.after.contains(id)) {
-                                                    if let Some(next_id) = &next.id {
+                                            ul { class: "fm-stages__chips fm-stages__chips--stages",
+                                                for (index, step) in items.iter().enumerate().filter(|(_, step)| step.id.is_some()) {
+                                                    li {
                                                         a {
-                                                            class: "fm-step__next",
-                                                            href: "#{anchor}-{next_id}",
-                                                            "Next: {next.title}"
+                                                            class: "fm-chip",
+                                                            href: "#{card_id(anchor, items, index)}",
+                                                            "data-stage": "{card_id(anchor, items, index)}",
+                                                            "{step.title}"
+                                                            if let Some(price) = step.price.as_ref() {
+                                                                " · "
+                                                                b { "{price}" }
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                            if let Some(image) = step.image.as_ref() {
-                                                figure { class: "fm-step__figure",
-                                                    img {
-                                                        src: "{image.src}",
-                                                        alt: "{image.alt}",
-                                                        loading: "lazy",
-                                                        width: "1440",
-                                                        height: "920",
+                                            if items.iter().any(|step| step.id.is_none()) {
+                                                div { class: "fm-stages__extras",
+                                                    h3 { class: "fm-stages__extras-title", "Added when your case needs them" }
+                                                    ul { class: "fm-stages__chips",
+                                                        for (index, step) in items.iter().enumerate().filter(|(_, step)| step.id.is_none()) {
+                                                            li {
+                                                                a {
+                                                                    class: "fm-chip",
+                                                                    href: "#{card_id(anchor, items, index)}",
+                                                                    "data-stage": "{card_id(anchor, items, index)}",
+                                                                    "{step.title}"
+                                                                    if let Some(price) = step.price.as_ref() {
+                                                                        " · "
+                                                                        b { "{price}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "fm-stages__cards",
+                                            for (index, step) in items.iter().enumerate() {
+                                                article {
+                                                    class: "fm-stage-card",
+                                                    id: "{card_id(anchor, items, index)}",
+                                                    tabindex: "-1",
+                                                    div { class: "fm-stage-card__bar",
+                                                        a {
+                                                            class: "fm-stage-card__close",
+                                                            href: "#{anchor}",
+                                                            "data-stage-close": "true",
+                                                            "aria-label": "Close",
+                                                            "×"
+                                                        }
+                                                    }
+                                                    h3 { class: "fm-stage-card__title", "{step.title}" }
+                                                    if let Some(price) = step.price.as_ref() {
+                                                        p { class: "fm-stage-card__price",
+                                                            span { class: "fm-stage-card__amount", "{price}" }
+                                                            if let Some(cadence) = step.cadence.as_ref() {
+                                                                " "
+                                                                span { class: "fm-stage-card__cadence", "{cadence}" }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "fm-stage-card__body",
+                                                        for paragraph in step.body.iter() {
+                                                            Prose { runs: paragraph.clone() }
+                                                        }
+                                                    }
+                                                    if !step.details.is_empty() {
+                                                        ul { class: "fm-stage-card__details",
+                                                            for detail in step.details.iter() {
+                                                                li { "{detail}" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(nexts) = step.id.as_deref().map(|id| next_stages(items, id)).filter(|nexts| !nexts.is_empty()) {
+                                                        h4 { class: "fm-stage-card__next-title", "What can come next" }
+                                                        div { class: "fm-stage-card__next",
+                                                            for next in nexts {
+                                                                a {
+                                                                    href: "#{card_id(anchor, items, next)}",
+                                                                    "data-stage": "{card_id(anchor, items, next)}",
+                                                                    "{items[next].title}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    ol {
+                                        class: if items.iter().any(|step| step.price.is_some()) {
+                                            "fm-steps fm-steps--path"
+                                        } else {
+                                            "fm-steps"
+                                        },
+                                        for step in items.iter() {
+                                            li {
+                                                class: "fm-step",
+                                                h3 { class: "fm-step__title", "{step.title}" }
+                                                if let Some(price) = step.price.as_ref() {
+                                                    p { class: "fm-step__price",
+                                                        span { class: "fm-step__amount", "{price}" }
+                                                        if let Some(cadence) = step.cadence.as_ref() {
+                                                            " "
+                                                            span { class: "fm-step__cadence", "{cadence}" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "fm-step__body",
+                                                    for paragraph in step.body.iter() {
+                                                        Prose { runs: paragraph.clone() }
+                                                    }
+                                                }
+                                                if let Some(image) = step.image.as_ref() {
+                                                    figure { class: "fm-step__figure",
+                                                        img {
+                                                            src: "{image.src}",
+                                                            alt: "{image.alt}",
+                                                            loading: "lazy",
+                                                            width: "1440",
+                                                            height: "920",
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1376,6 +1451,23 @@ fn ContactAddress(email: String) -> Element {
             span { class: "fm-action__address", "{email}" }
         }
     }
+}
+
+/// The element id of a steps band's card for `items[index]`: the stage's id
+/// when it has one, otherwise its position among the band's add-ons.
+fn card_id(anchor: &str, items: &[Step], index: usize) -> String {
+    match items[index].id.as_ref() {
+        Some(id) => format!("{anchor}-{id}"),
+        None => format!("{anchor}-extra-{index}"),
+    }
+}
+
+/// The positions of the steps that name `id` in their `after`: the stages
+/// that can come next, plus any add-on attached to it.
+fn next_stages(items: &[Step], id: &str) -> Vec<usize> {
+    (0..items.len())
+        .filter(|&i| items[i].after.iter().any(|from| from == id))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2188,25 +2280,32 @@ mod tests {
             }
         }
         let out = render(app);
-        assert!(
-            out.contains(r#"<ol class="fm-steps fm-steps--path""#),
-            "{out}"
-        );
-        assert!(
-            out.contains(r#"<span class="fm-step__amount">$500</span>"#),
-            "{out}"
-        );
-        assert!(out.contains("flat fee"), "{out}");
         assert!(out.contains(r#"class="stage-graph""#), "graph: {out}");
         assert!(out.contains("url(#prices-arrow)"), "edge: {out}");
         assert!(
             out.contains(r##"href="#prices-agree""##),
             "graph link: {out}"
         );
-        assert!(out.contains(r#"id="prices-agree""#), "stage target: {out}");
         assert!(
-            out.contains(r##"href="#prices-judgment""##),
+            out.contains(r#"<article class="fm-stage-card" id="prices-agree""#),
+            "stage card: {out}"
+        );
+        assert!(
+            out.contains(r#"<span class="fm-stage-card__amount">$500</span>"#),
+            "{out}"
+        );
+        assert!(out.contains("flat fee"), "{out}");
+        assert!(
+            out.contains("Covers your agreement and the court papers."),
+            "detail: {out}"
+        );
+        assert!(
+            out.contains(r#"data-stage="prices-judgment""#),
             "next stage: {out}"
+        );
+        assert!(
+            !out.contains("fm-steps"),
+            "no numbered list under the graph: {out}"
         );
     }
 
@@ -2350,38 +2449,41 @@ mod tests {
     }
 
     #[test]
-    fn stage_details_render_in_the_list_and_in_the_graph() {
-        // The ordered list is the accessible reading; the SVG detail panel
-        // is the enhancement on top of it. Both carry the same strings.
+    fn a_step_without_an_id_is_an_add_on_chip_and_hangs_off_the_stage_it_names() {
+        // An add-on has no graph node. It is a chip under the graph with its
+        // own card, and the stage it names in `after` links to it.
         fn app() -> Element {
+            let mut content = priced_steps_page(None);
+            if let Some(Band::Steps { items, .. }) = content.bands.first_mut() {
+                items.push(Step {
+                    title: "More remote hearings".to_string(),
+                    body: Vec::new(),
+                    image: None,
+                    price: Some("$500".to_string()),
+                    cadence: Some("each".to_string()),
+                    id: None,
+                    after: vec!["agree".to_string()],
+                    details: Vec::new(),
+                });
+            }
             rsx! {
                 MarketingPage {
                     chrome: chrome(),
-                    content: priced_steps_page(None),
+                    content,
                     lead_capture: LeadCaptureContext::default(),
                     query: String::new(),
                 }
             }
         }
         let out = render(app);
-        assert!(out.contains(r#"class="fm-step__details""#), "list: {out}");
-        assert!(
-            out.contains("Covers your agreement and the court papers."),
-            "detail text: {out}"
-        );
-        assert!(out.contains(r#"class="stage-graph__detail""#), "svg: {out}");
-        assert!(
-            out.contains(r#"class="stage-graph__detail-line""#),
-            "svg line: {out}"
-        );
-        // The judgment step authors no details, so exactly one list and one
-        // panel render.
-        assert_eq!(out.matches("fm-step__details").count(), 1, "{out}");
+        assert!(out.contains("Added when your case needs them"), "{out}");
+        assert!(out.contains(r#"id="prices-extra-2""#), "add-on card: {out}");
         assert_eq!(
-            out.matches(r#"class="stage-graph__detail""#).count(),
-            1,
-            "{out}"
+            out.matches(r##"href="#prices-extra-2""##).count(),
+            2,
+            "the chip and the stage's next link: {out}"
         );
+        assert!(out.contains("What can come next"), "{out}");
     }
 
     /// The two skins put the page's `<h1>` in different places, and that is the
