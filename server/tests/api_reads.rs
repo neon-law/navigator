@@ -2210,6 +2210,71 @@ async fn notation_inventory_keeps_started_workflows_pinned_when_repository_main_
     .await;
 }
 
+/// LAW-530: with no Project repository this deployment can read, a run is
+/// stale against the store's current Draft version, and against the Brand
+/// whose letterhead a render for the Project now uses.
+#[tokio::test]
+async fn notation_inventory_flags_a_stale_render_without_a_readable_repository() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let body = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
+        let persist = |source: String, commit: char| {
+            store::template_source::persist_contents(
+                &fx.application_store,
+                &fx.storage,
+                fx.project_id,
+                "onboarding__letter",
+                source,
+                commit.to_string().repeat(40),
+            )
+        };
+        let first = persist(body.to_owned(), 'a').await.unwrap().template;
+        let respondent = store::notations::find_by_id(&fx.application_store, fx.notation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .person_id;
+        let run = store::notations::create(
+            &fx.application_store,
+            &store::notations::NewNotation::new(
+                first.id,
+                respondent,
+                fx.project_id,
+                "lawyer_review",
+            ),
+        )
+        .await
+        .unwrap();
+        let stale = |inventory: serde_json::Value| {
+            inventory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["notation_id"] == run.id.to_string())
+                .unwrap()["template_stale"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!stale(inventory_json(&fx).await));
+
+        let rendered_on = |brand: &'static str| {
+            store::notations::record_render(&fx.application_store, run.id, Some(brand), None)
+        };
+        rendered_on("guieb-shook").await.unwrap();
+        assert!(
+            stale(inventory_json(&fx).await),
+            "rendered on another Brand"
+        );
+        rendered_on("neon").await.unwrap();
+        assert!(!stale(inventory_json(&fx).await));
+
+        let revised = format!("{body}\nA revised closing paragraph.\n");
+        persist(revised, 'b').await.unwrap();
+        assert!(stale(inventory_json(&fx).await), "the Draft changed");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn notation_inventory_flags_a_run_without_a_pinned_digest_through_the_template_binding() {
     store::test_support::with_postgres(async {

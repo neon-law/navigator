@@ -76,7 +76,12 @@ envelope within the owning Firm. Inspect status and signer steps before preparin
 | Draft, queued or awaiting signatures | Resume the existing Notation or envelope. Verify its next step. |
 | Signed or completed | Verify the signed PDF and Certificate of Completion. Route amendments to the lawyer. |
 | Voided, declined or expired | Record the actual state and route any proposed replacement to the lawyer. |
+| Stale render | Do not prepare an envelope. With the lawyer's approval, supersede the Notation, then onboard again. |
 | Missing or conflicting evidence | Verify the Notation, envelope ID and source copy with the lawyer. |
+
+A stale render reports `template_stale: true` in `navigator project notations`, and envelope preparation refuses it with
+`render_stale`. Void any envelope on it with `navigator notation envelope void <notation-id> --reason <reason>`,
+supersede it with `navigator site notation supersede <notation-id>`, and run `navigator project onboard` again.
 
 ## Compare before replacing
 

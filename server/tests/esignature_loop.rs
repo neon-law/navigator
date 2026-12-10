@@ -409,6 +409,41 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
             Some(format!("/app/lawyer/notations/{nid}/review").as_str()),
             "{action} redirect target",
         );
+        if action == "approve-send" && !declaration {
+            // The approval records the letterhead it rendered on, and a
+            // render on another Brand's letterhead is refused at prepare.
+            let rendered = store::notations::find_by_id(&application_store, nid)
+                .await
+                .unwrap()
+                .unwrap()
+                .rendered_brand_key
+                .expect("a letter records its letterhead Brand");
+            assert_eq!(
+                rendered,
+                views::brand::server_letterhead_brand(brand.as_str()).as_str()
+            );
+            store::notations::record_render(&application_store, nid, Some("other-brand"), None)
+                .await
+                .unwrap();
+            let refused = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/app/api/notations/{nid}/signature"))
+                        .header("authorization", &lawyer_bearer)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"prepare":true}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            assert!(body_string(refused).await.contains("render_stale"));
+            store::notations::record_render(&application_store, nid, Some(&rendered), None)
+                .await
+                .unwrap();
+        }
         if action == "approve-send" {
             let mut request_id = String::new();
             // The CLI prepares and reopens one provider draft before the lawyer sends it.
