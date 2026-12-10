@@ -768,7 +768,7 @@ async fn project_readiness(
         // check the protection requires — a renamed or removed gate holds
         // every review on a check run that never posts.
         match primary.required_check_contexts("main").await {
-            Ok(required) => match gate_workflow_row(dir, sha, github, &required).await {
+            Ok(required) => match gate_workflow_row(dir, sha, github, &required) {
                 Ok(workflow) => row["gate_workflow"] = workflow,
                 Err(error) => holds.push(format!("gate workflow: {error:#}")),
             },
@@ -884,7 +884,8 @@ async fn snapshot_documents(
 /// with the contexts the branch protection requires; a Forgejo primary
 /// carries the byte-exact generated gate, whose presence on main is the
 /// readiness fact (`sync-skills` restores it).
-async fn gate_workflow_row(
+#[allow(clippy::too_many_arguments)] // The row needs the checkout, revision, forge kind, and required contexts.
+fn gate_workflow_row(
     dir: &Path,
     revision: &str,
     github: bool,
@@ -903,7 +904,7 @@ async fn gate_workflow_row(
                 continue;
             };
             ensure!(
-                required.is_empty() || required.iter().any(|name| *name == context),
+                required.is_empty() || required.contains(&context),
                 "main's {path} posts check context {context:?}, which main's protection does not require"
             );
             return Ok(json!({"path": path, "context": context}));
@@ -915,9 +916,7 @@ async fn gate_workflow_row(
     }
     let gate = format!("{revision}:{}", repository::FORGEJO_GATE_WORKFLOW);
     git_text(dir, &["cat-file", "-e", &gate]).with_context(|| {
-        format!(
-            "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills` with NAVIGATOR_FORGE_BACKEND=forgejo"
-        )
+        "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills` with NAVIGATOR_FORGE_BACKEND=forgejo".to_string()
     })?;
     Ok(json!({"path": repository::FORGEJO_GATE_WORKFLOW}))
 }
@@ -1785,22 +1784,20 @@ mod tests {
                 .collect::<Vec<String>>()
         };
         let (temp, sha) = workflow_checkout(Some(direct))?;
-        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"])).await?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))?;
         assert_eq!(row["path"], ".github/workflows/ci.yml");
         assert_eq!(row["context"], "ci");
 
         let (temp, sha) = workflow_checkout(Some(&caller))?;
-        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci / ci"])).await?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci / ci"]))?;
         assert_eq!(row["context"], "ci / ci");
         let error = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))
-            .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("does not require"), "{error}");
 
         let (temp, sha) = workflow_checkout(None)?;
         let error = gate_workflow_row(temp.path(), &sha, true, &[])
-            .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("no workflow on main defines"), "{error}");
@@ -1814,7 +1811,6 @@ mod tests {
     async fn the_preview_holds_on_a_missing_forgejo_gate_and_passes_when_present() -> Result<()> {
         let (temp, sha) = workflow_checkout(None)?;
         let error = gate_workflow_row(temp.path(), &sha, false, &[])
-            .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("sync-skills"), "{error}");
@@ -1827,7 +1823,7 @@ mod tests {
         git_text(dir, &["add", "-A"])?;
         git_text(dir, &["commit", "-qm", "forgejo gate"])?;
         let sha = git_text(dir, &["rev-parse", "HEAD"])?;
-        let row = gate_workflow_row(dir, &sha, false, &[]).await?;
+        let row = gate_workflow_row(dir, &sha, false, &[])?;
         assert_eq!(row["path"], repository::FORGEJO_GATE_WORKFLOW);
         Ok(())
     }

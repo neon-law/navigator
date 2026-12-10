@@ -1410,7 +1410,7 @@ fn the_staging_overlay_ships_the_standing_forgejo_runner_controller() {
         .collect();
     assert!(
         args.iter()
-            .any(|argument| argument == "--owner=YOUR_FIRM_ORGANIZATION"),
+            .any(|argument| *argument == "--owner=YOUR_FIRM_ORGANIZATION"),
         "the controller serves the Firm's whole organization: {args:?}"
     );
     assert!(
