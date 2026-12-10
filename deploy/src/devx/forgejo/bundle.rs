@@ -932,8 +932,8 @@ mod tests {
             let receipt_path = work.path().join(project.to_string());
             let receipt =
                 archive_with_storage(&mirror, &key, &receipt_path, &storage, &storage).await?;
-            coverage::publish(&storage, &receipt).await?;
-            coverage::publish(&storage, &receipt).await?;
+            coverage::publish(&storage, &storage, &receipt).await?;
+            coverage::publish(&storage, &storage, &receipt).await?;
             assert!(storage
                 .put_immutable(&key, b"replacement", BUNDLE_CONTENT_TYPE)
                 .await

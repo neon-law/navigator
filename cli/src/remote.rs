@@ -5529,7 +5529,10 @@ async fn notation_inventory_distinguishes_empty_permission_schema_and_upstream()
             .unwrap();
         let result = decode_notation_inventory(response).await;
         if let Some(expected) = expected {
-            let message = result.unwrap_err().to_string();
+            let message = result
+                .err()
+                .expect("inventory read should fail")
+                .to_string();
             assert!(
                 message.contains(expected) && message.contains(request),
                 "{message}"
