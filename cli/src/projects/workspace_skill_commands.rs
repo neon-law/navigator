@@ -110,6 +110,10 @@ fn folders(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
 }
 
 fn description(contents: &str) -> String {
+    #[derive(Deserialize)]
+    struct Header {
+        description: String,
+    }
     let mut lines = contents.lines();
     if lines.next() != Some("---") {
         return String::new();
@@ -118,10 +122,6 @@ fn description(contents: &str) -> String {
         .take_while(|line| *line != "---")
         .collect::<Vec<_>>()
         .join("\n");
-    #[derive(Deserialize)]
-    struct Header {
-        description: String,
-    }
     serde_yaml::from_str::<Header>(&header)
         .map_or_else(|_| String::new(), |header| header.description.trim().into())
 }
