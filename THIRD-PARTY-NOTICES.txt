@@ -2209,10 +2209,10 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ----------------------------------------------------------------------------------------
 font-types 0.12.7
-read-fonts 0.41.0
 read-fonts 0.46.0
-skrifa 0.44.0
+read-fonts 0.47.0
 skrifa 0.49.0
+skrifa 0.50.0
 
 Apache License
 
@@ -2813,23 +2813,23 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ----------------------------------------------------------------------------------------
-aws-credential-types 1.3.1
-aws-runtime 1.10.4
-aws-sigv4 1.6.6
+aws-credential-types 1.3.2
+aws-runtime 1.11.0
+aws-sigv4 1.7.0
 aws-smithy-async 1.3.1
-aws-smithy-checksums 0.65.1
+aws-smithy-checksums 0.65.2
 aws-smithy-eventstream 0.61.6
 aws-smithy-http 0.64.3
-aws-smithy-http-client 1.5.3
-aws-smithy-json 0.65.1
+aws-smithy-http-client 1.6.0
+aws-smithy-json 0.65.2
 aws-smithy-observability 0.3.1
-aws-smithy-runtime 1.16.4
-aws-smithy-runtime-api 1.22.1
+aws-smithy-runtime 1.17.0
+aws-smithy-runtime-api 1.22.3
 aws-smithy-runtime-api-macros 1.2.0
-aws-smithy-schema 1.2.0
-aws-smithy-types 1.9.5
-aws-smithy-xml 0.64.1
-aws-types 1.7.0
+aws-smithy-schema 1.3.1
+aws-smithy-types 1.10.0
+aws-smithy-xml 0.64.2
+aws-types 1.8.0
 
 Apache License
                            Version 2.0, January 2004
@@ -3011,26 +3011,26 @@ ab_glyph_rasterizer 0.1.10
 color 0.3.3
 fdeflate 0.3.7
 fearless_simd 0.4.1
-fearless_simd 0.7.0
 fearless_simd 1.3.0
+fearless_simd_macros 0.1.0
 half 2.7.1
+hayro 0.10.0
 hayro 0.7.1
-hayro 0.9.0
 hayro-ccitt 0.3.0
 hayro-ccitt 0.4.0
-hayro-ccitt 0.5.0
-hayro-cmap 0.1.1
-hayro-font 0.5.0
+hayro-ccitt 0.6.0
+hayro-cmap 0.1.2
+hayro-font 0.6.0
+hayro-interpret 0.10.0
 hayro-interpret 0.7.0
-hayro-interpret 0.9.0
 hayro-jbig2 0.3.1
-hayro-jbig2 0.4.0
+hayro-jbig2 0.5.0
 hayro-jpeg2000 0.3.5
-hayro-jpeg2000 0.5.0
+hayro-jpeg2000 0.6.0
 hayro-postscript 0.2.0
 hayro-svg 0.7.0
+hayro-syntax 0.10.0
 hayro-syntax 0.7.2
-hayro-syntax 0.9.0
 hayro-write 0.7.0
 image 0.25.10
 image-webp 0.2.5
@@ -3053,9 +3053,9 @@ time-macros 0.2.32
 usvg 0.47.0
 vello_common 0.0.8
 vello_common 0.0.9
-vello_common 0.3.0
+vello_common 0.4.0
 vello_cpu 0.0.8
-vello_cpu 0.3.0
+vello_cpu 0.4.0
 
 Apache License
                            Version 2.0, January 2004
@@ -3445,8 +3445,10 @@ windows-implement 0.60.2
 windows-interface 0.59.3
 windows-link 0.101.0
 windows-link 0.2.1
-windows-registry 0.6.1
+windows-registry 0.101.0
+windows-result 0.101.0
 windows-result 0.4.1
+windows-strings 0.101.0
 windows-strings 0.5.1
 windows-sys 0.101.0
 windows-sys 0.45.0
@@ -3878,8 +3880,8 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-borsh 1.8.1
-borsh-derive 1.8.1
+borsh 1.9.0
+borsh-derive 1.9.0
 
 Apache License
                            Version 2.0, January 2004
@@ -5316,8 +5318,9 @@ Apache License
 
 ----------------------------------------------------------------------------------------
 moxcms 0.8.1
-pic-scale 0.7.14
+pic-scale 0.7.16
 pxfm 0.1.30
+pxfm 0.2.0
 
 Apache License
                            Version 2.0, January 2004
@@ -5540,7 +5543,7 @@ ciborium-ll 0.2.2
 cmov 0.5.4
 crc-fast 1.10.0
 crypto-primes 0.7.2
-ctutils 0.4.8
+ctutils 0.4.9
 encode_unicode 1.0.0
 encoding_rs 0.8.44
 flume 0.12.0
@@ -5560,7 +5563,7 @@ quinn-proto 0.11.19
 quinn-udp 0.5.16
 rustls-platform-verifier 0.7.1
 serdect 0.4.3
-siphasher 1.0.4
+siphasher 1.0.5
 tinyvec 1.13.3
 utf16_iter 1.1.0
 utf8_iter 1.1.0
@@ -7024,7 +7027,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-aws-sdk-s3 1.163.0
+aws-sdk-s3 1.165.0
 
 Apache License
                            Version 2.0, January 2004
@@ -8686,7 +8689,7 @@ ecow 0.2.6
 erased-serde 0.4.11
 etcetera 0.11.0
 glifo 0.1.1
-glifo 0.4.0
+glifo 0.5.0
 hypher 0.1.8
 inventory 0.3.25
 itoa 1.0.19
@@ -8710,11 +8713,11 @@ rustversion 1.0.23
 ryu 1.0.23
 semver 1.0.28
 seq-macro 0.3.6
-serde 1.0.229
+serde 1.0.230
 serde_bytes 0.11.19
-serde_core 1.0.229
-serde_derive 1.0.229
-serde_json 1.0.154
+serde_core 1.0.230
+serde_derive 1.0.230
+serde_json 1.0.157
 serde_path_to_error 0.1.20
 serde_qs 0.15.0
 serde_repr 0.1.21
@@ -10780,7 +10783,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-ecdsa 0.17.0
+ecdsa 0.17.1
 ed25519 3.0.0
 rfc6979 0.6.0
 
@@ -12836,7 +12839,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------------------------
 addr 0.15.6
-ahash 0.8.16
+ahash 0.8.17
 aligned 0.4.3
 arbitrary 1.5.0
 arc-swap 1.9.5
@@ -12864,7 +12867,6 @@ cmake 0.1.58
 const-random 0.1.20
 const-random-macro 0.1.18
 core-foundation 0.10.1
-core-foundation 0.9.4
 core-foundation-sys 0.8.7
 core_detect 1.0.0
 crossbeam-channel 0.5.17
@@ -12987,7 +12989,7 @@ serde_with 3.25.0
 serde_with_macros 3.25.0
 servo_arc 0.5.0
 signal-hook-registry 1.4.9
-simd_cesu8 1.2.0
+simd_cesu8 1.2.1
 simplecss 0.2.2
 smallvec 1.16.6
 socket2 0.6.5
@@ -12996,7 +12998,7 @@ stacker 0.1.25
 string_cache 0.11.0
 string_cache_codegen 0.11.2
 svgtypes 0.16.2
-system-configuration 0.7.0
+system-configuration 0.8.0
 system-configuration-sys 0.6.0
 tar 0.4.46
 tempfile 3.27.0
@@ -13022,7 +13024,7 @@ unicode-bidi-mirroring 0.4.0
 unicode-ccc 0.4.0
 unicode-normalization 0.1.26
 unicode-properties 0.1.5
-unicode-segmentation 1.13.3
+unicode-segmentation 1.14.0
 unicode-vo 0.1.0
 unicode-width 0.2.3
 unicode-xid 0.2.6
@@ -13473,7 +13475,7 @@ aes-gcm 0.11.1
 base16ct 1.0.0
 base64ct 1.8.3
 block-buffer 0.10.4
-block-buffer 0.12.1
+block-buffer 0.12.2
 block-padding 0.3.3
 block-padding 0.4.2
 cbc 0.1.2
@@ -13484,8 +13486,8 @@ cipher 0.5.2
 const-oid 0.10.3
 cpubits 0.1.1
 cpufeatures 0.2.17
-cpufeatures 0.3.1
-crypto-bigint 0.7.11
+cpufeatures 0.3.2
+crypto-bigint 0.7.12
 crypto-common 0.1.7
 crypto-common 0.2.2
 ctr 0.10.1
@@ -13499,7 +13501,7 @@ ghash 0.5.1
 ghash 0.6.0
 hkdf 0.13.0
 hmac 0.13.0
-hybrid-array 0.4.15
+hybrid-array 0.4.16
 inout 0.1.4
 inout 0.2.6
 md-5 0.10.6
@@ -13728,7 +13730,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-rand 0.10.4
+rand 0.10.5
 rand 0.8.8
 rand 0.9.5
 rand_chacha 0.9.0
@@ -14107,7 +14109,7 @@ APPENDIX: How to apply the Apache License to your work.
 ----------------------------------------------------------------------------------------
 getrandom 0.2.17
 getrandom 0.3.4
-getrandom 0.4.3
+getrandom 0.4.4
 rand_chacha 0.3.1
 
 Apache License
@@ -17516,7 +17518,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
 core-foundation 0.10.1
-core-foundation 0.9.4
 core-foundation-sys 0.8.7
 euclid 0.20.14
 euclid 0.22.14
@@ -18159,7 +18160,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-hyper 1.13.0
+hyper 1.13.1
 unicase 2.10.0
 
 Copyright (c) 2014-2026 Sean McArthur
@@ -18395,7 +18396,7 @@ linked-hash-map 0.5.6
 unicode-bidi 0.3.18
 unicode-normalization 0.1.26
 unicode-properties 0.1.5
-unicode-segmentation 1.13.3
+unicode-segmentation 1.14.0
 unicode-width 0.2.3
 unicode-xid 0.2.6
 
@@ -18572,9 +18573,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-schannel 0.1.30
+schannel 0.1.31
 
 Copyright (c) 2015 steffengy
+Portions of `src/link.rs` copyright (c) Microsoft Corporation.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -20354,7 +20356,6 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 fearless_simd 0.4.1
-fearless_simd 0.7.0
 fearless_simd 1.3.0
 kurbo 0.13.1
 peniko 0.6.1
@@ -20429,7 +20430,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ahash 0.8.16
+ahash 0.8.17
 
 Copyright (c) 2018 Tom Kaitchuck
 
@@ -20738,7 +20739,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-block-buffer 0.12.1
+block-buffer 0.12.2
 block-padding 0.4.2
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
@@ -20858,7 +20859,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ecdsa 0.17.0
+ecdsa 0.17.1
 ed25519 3.0.0
 rfc6979 0.6.0
 signature 3.0.0
@@ -20948,7 +20949,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-getrandom 0.4.3
+getrandom 0.4.4
 
 Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -21199,10 +21200,10 @@ SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 font-types 0.12.7
-read-fonts 0.41.0
 read-fonts 0.46.0
-skrifa 0.44.0
+read-fonts 0.47.0
 skrifa 0.49.0
+skrifa 0.50.0
 
 Copyright (c) 2019 Fontations Developers
 
@@ -22111,7 +22112,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 const-oid 0.10.3
-cpufeatures 0.3.1
+cpufeatures 0.3.2
 der 0.8.3
 pkcs8 0.11.0
 
@@ -22305,7 +22306,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-crypto-bigint 0.7.11
+crypto-bigint 0.7.12
 pkcs1 0.8.0
 sec1 0.8.1
 spki 0.8.1
@@ -22450,7 +22451,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 cmov 0.5.4
-hybrid-array 0.4.15
+hybrid-array 0.4.16
 
 Copyright (c) 2022-2026 The RustCrypto Project Developers
 
@@ -22590,7 +22591,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-hyper-util 0.1.21
+hyper-util 0.1.22
 
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -22665,7 +22666,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-system-configuration 0.7.0
+system-configuration 0.8.0
 system-configuration-sys 0.6.0
 
 Copyright (c) 2024 Mullvad VPN AB
@@ -22781,7 +22782,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-ctutils 0.4.8
+ctutils 0.4.9
 
 Copyright (c) 2025-2026 The RustCrypto Project Developers
 
@@ -22843,6 +22844,35 @@ wnaf 0.14.1
 
 Copyright (c) 2026 RustCrypto Developers
 Copyright (c) 2018-2025 `group` crate developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------------------------------
+fearless_simd_macros 0.1.0
+
+Copyright (c) 2026 The Fearless SIMD authors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -22968,8 +22998,9 @@ SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 moxcms 0.8.1
-pic-scale 0.7.14
+pic-scale 0.7.16
 pxfm 0.1.30
+pxfm 0.2.0
 
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
 
@@ -22999,23 +23030,23 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
+hayro 0.10.0
 hayro 0.7.1
-hayro 0.9.0
 hayro-ccitt 0.3.0
 hayro-ccitt 0.4.0
-hayro-ccitt 0.5.0
-hayro-cmap 0.1.1
-hayro-font 0.5.0
+hayro-ccitt 0.6.0
+hayro-cmap 0.1.2
+hayro-font 0.6.0
+hayro-interpret 0.10.0
 hayro-interpret 0.7.0
-hayro-interpret 0.9.0
 hayro-jbig2 0.3.1
-hayro-jbig2 0.4.0
+hayro-jbig2 0.5.0
 hayro-jpeg2000 0.3.5
-hayro-jpeg2000 0.5.0
+hayro-jpeg2000 0.6.0
 hayro-postscript 0.2.0
 hayro-svg 0.7.0
+hayro-syntax 0.10.0
 hayro-syntax 0.7.2
-hayro-syntax 0.9.0
 hayro-write 0.7.0
 
 Copyright (c) The Hayro Authors
@@ -23174,7 +23205,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
-siphasher 1.0.4
+siphasher 1.0.5
 
 Copyright 2012-2016 The Rust Project Developers.
 Copyright 2016-2026 Frank Denis.
@@ -23365,7 +23396,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-rand 0.10.4
+rand 0.10.5
 rand 0.8.8
 rand 0.9.5
 rand_chacha 0.3.1
@@ -23495,9 +23526,9 @@ THE SOFTWARE.
 ----------------------------------------------------------------------------------------
 vello_common 0.0.8
 vello_common 0.0.9
-vello_common 0.3.0
+vello_common 0.4.0
 vello_cpu 0.0.8
-vello_cpu 0.3.0
+vello_cpu 0.4.0
 
 Copyright 2020 the Vello Authors
 
@@ -23642,7 +23673,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 glifo 0.1.1
-glifo 0.4.0
+glifo 0.5.0
 
 Copyright 2025 the Vello Authors
 
@@ -25617,8 +25648,10 @@ windows-implement 0.60.2
 windows-interface 0.59.3
 windows-link 0.101.0
 windows-link 0.2.1
-windows-registry 0.6.1
+windows-registry 0.101.0
+windows-result 0.101.0
 windows-result 0.4.1
+windows-strings 0.101.0
 windows-strings 0.5.1
 windows-sys 0.101.0
 windows-sys 0.45.0
@@ -29107,8 +29140,8 @@ async-trait 0.1.92
 atomic-waker 1.1.2
 biblatex 0.12.0
 bimap 0.6.3
-borsh 1.8.1
-borsh-derive 1.8.1
+borsh 1.9.0
+borsh-derive 1.9.0
 citationberg 0.7.0
 curve25519-dalek-derive 0.1.1
 displaydoc 0.2.7
@@ -29164,16 +29197,16 @@ sealed 0.6.0
 semver 1.0.28
 send_wrapper 0.6.0
 seq-macro 0.3.6
-serde 1.0.229
+serde 1.0.230
 serde_bytes 0.11.19
-serde_core 1.0.229
-serde_derive 1.0.229
-serde_json 1.0.154
+serde_core 1.0.230
+serde_derive 1.0.230
+serde_json 1.0.157
 serde_path_to_error 0.1.20
 serde_repr 0.1.21
 serde_yaml 0.9.34+deprecated
 servo_arc 0.5.0
-simd_cesu8 1.2.0
+simd_cesu8 1.2.1
 syn 2.0.119
 syn 3.0.10
 thin-vec 0.2.21
@@ -29320,7 +29353,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 
 ----------------------------------------------------------------------------------------
-siphasher 1.0.4
+siphasher 1.0.5
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -30099,17 +30132,18 @@ csv-core 0.1.13
 globset 0.4.22
 ignore 0.4.35
 jiff 0.2.46
-jiff 1.1.0
+jiff 1.1.1
 jiff-core 0.1.8
-jiff-core 1.1.0
+jiff-core 1.1.1
 jiff-static 0.2.46
-jiff-static 1.1.0
+jiff-static 1.1.1
 jiff-tzdb 0.1.10
 jiff-tzdb 1.0.0
 jiff-tzdb-platform 0.1.3
 jiff-tzdb-platform 1.0.0
 memchr 2.8.4
 walkdir 2.5.1
+walkdir 3.1.0
 
 The MIT License (MIT)
 
@@ -30263,7 +30297,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-combine 4.6.9
+combine 4.6.10
 
 The MIT License (MIT)
 
@@ -30748,7 +30782,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-console 0.16.7
+console 0.16.8
 
 The MIT License (MIT)
 
@@ -31493,11 +31527,11 @@ csv-core 0.1.13
 globset 0.4.22
 ignore 0.4.35
 jiff 0.2.46
-jiff 1.1.0
+jiff 1.1.1
 jiff-core 0.1.8
-jiff-core 1.1.0
+jiff-core 1.1.1
 jiff-static 0.2.46
-jiff-static 1.1.0
+jiff-static 1.1.1
 jiff-tzdb 0.1.10
 jiff-tzdb 1.0.0
 jiff-tzdb-platform 0.1.3
@@ -31505,6 +31539,7 @@ jiff-tzdb-platform 1.0.0
 memchr 2.8.4
 same-file 1.0.6
 walkdir 2.5.1
+walkdir 3.1.0
 winapi-util 0.1.11
 
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -32060,7 +32095,7 @@ cucumber-codegen 0.23.0  —  MIT OR Apache-2.0
 dbos 0.6.0  —  MIT
 difflib 0.4.0  —  MIT
 dioxus 0.7.10  —  MIT OR Apache-2.0
-dioxus-asset-resolver 0.7.10  —  MIT OR Apache-2.0
+dioxus-asset-resolver 0.7.12  —  MIT OR Apache-2.0
 dioxus-cli-config 0.7.10  —  MIT OR Apache-2.0
 dioxus-config-macro 0.7.10  —  MIT OR Apache-2.0
 dioxus-config-macros 0.7.10  —  MIT OR Apache-2.0
@@ -32137,7 +32172,7 @@ profiling 1.0.18  —  MIT OR Apache-2.0
 profiling-procmacros 1.0.18  —  MIT OR Apache-2.0
 quad-rand 0.2.3  —  MIT
 r-efi 5.3.0  —  MIT OR Apache-2.0 OR LGPL-2.1-or-later
-r-efi 6.0.0  —  MIT OR Apache-2.0 OR LGPL-2.1-or-later
+r-efi 7.2.0  —  MIT OR Apache-2.0 OR LGPL-2.1-or-later
 roman-numerals-rs 3.1.0  —  0BSD OR CC0-1.0
 rustls-platform-verifier-android 0.2.0  —  MIT OR Apache-2.0
 selectors 0.41.0  —  MPL-2.0
