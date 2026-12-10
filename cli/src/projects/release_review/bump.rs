@@ -91,7 +91,10 @@ impl Fleet {
             projects.insert(code, dir);
         }
         let staging = if let Some(dir) = staging {
-            dir.canonicalize().context("open the staging Project")?
+            root.join(dir)
+                .canonicalize()
+                .or_else(|_| dir.canonicalize())
+                .context("open the staging Project")?
         } else if let [one] = staging_projects.as_slice() {
             one.clone()
         } else {
@@ -1532,6 +1535,16 @@ mod tests {
     fn fleet(root: &Path) -> Result<()> {
         checkout(root, "canary", "staging.example.test")?;
         checkout(root, "matter", "firm.example.test")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_staging_checkout_resolves_inside_the_selected_workspace() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fleet(&root)?;
+        let fleet = Fleet::read(&root, &[], Some(Path::new("canary")))?;
+        assert_eq!(fleet.staging, root.join("canary"));
         Ok(())
     }
 
