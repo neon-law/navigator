@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     assets::{Asset, AssetError, ExpectedHead, Filed, RevisionError},
-    documents::{DocumentIdentity, IngestArgs, Signing, SigningMethod},
+    documents::{AttestedMethod, DocumentIdentity, IngestArgs, Signing, SigningMethod},
     postgres::PostgresDb,
 };
 
@@ -47,11 +47,11 @@ pub async fn verified_providers(
          WHERE project_id=ANY($1) AND kind='onboarding' AND deleted_at IS NULL
            AND metadata->>'verified_onboarding_envelope_id'=metadata->>'docusign_envelope_id'
          UNION
-         SELECT v.project_id,v.provider,v.provider_request_id
+         SELECT v.project_id,coalesce(v.method,v.provider),v.provider_request_id
          FROM onboarding_signature_evidence v
          JOIN asset a ON a.id=v.asset_id AND a.project_id=v.project_id
          JOIN project p ON p.id=v.project_id AND p.firm_id=v.firm_id
-         WHERE v.project_id=ANY($1) AND v.provider='dropbox_sign'
+         WHERE v.project_id=ANY($1) AND (v.provider='dropbox_sign' OR v.provider='lawyer_attested')
            AND a.kind='onboarding' AND a.deleted_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM asset newer
                WHERE newer.project_id=a.project_id AND newer.slug=a.slug AND newer.id>a.id)",
@@ -83,6 +83,14 @@ pub struct OnboardingEvidence {
     pub certificate: Option<String>,
     /// What an official onboarding still lacks, or copies filed twice.
     pub missing: Vec<String>,
+    /// The lawyer who attested a manual execution (LAW-654), by name.
+    pub verified_by: Option<String>,
+    /// How the attested revision was executed, as the stored spelling.
+    pub method: Option<String>,
+    /// The client's own signing date, when attested.
+    pub client_signed_on: Option<chrono::NaiveDate>,
+    /// The Firm's countersignature date, when attested.
+    pub firm_signed_on: Option<chrono::NaiveDate>,
 }
 
 /// Read one Project's onboarding evidence.
@@ -149,11 +157,42 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
             names.join(", ")
         ));
     }
+    // The lawyer's attestation of a manual execution (LAW-654), if the
+    // current revision carries one.
+    let attestation = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<chrono::NaiveDate>,
+            Option<chrono::NaiveDate>,
+        ),
+    >(
+        "SELECT person.name, e.method, e.client_signed_on, e.signed_on
+         FROM onboarding_signature_evidence e
+         JOIN person ON person.id=e.verified_by
+         JOIN asset a ON a.id=e.asset_id
+         WHERE e.project_id=$1 AND e.provider='lawyer_attested'
+           AND a.kind='onboarding' AND a.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM asset newer
+               WHERE newer.project_id=a.project_id AND newer.slug=a.slug AND newer.id>a.id)",
+    )
+    .bind(project)
+    .fetch_optional(pg.pool())
+    .await?;
+    let (verified_by, method, client_signed_on, firm_signed_on) = match attestation {
+        Some(row) => (Some(row.0), row.1, row.2, row.3),
+        None => (None, None, None, None),
+    };
     Ok(OnboardingEvidence {
         official,
         signed_pdf: signed,
         certificate,
         missing,
+        verified_by,
+        method,
+        client_signed_on,
+        firm_signed_on,
     })
 }
 
@@ -256,6 +295,120 @@ pub async fn record_verified_document(
         tx.commit().await?;
     }
     Ok(verified)
+}
+
+/// The responsible lawyer's attestation of a manually executed onboarding
+/// revision (LAW-654): signed by hand, on an emailed PDF, or through a
+/// Firm-only DocuSign countersignature. Promotion past pitch is this
+/// record's alone; an upload never attests.
+#[derive(Clone, Copy)]
+pub struct AttestedDocument<'a> {
+    pub asset_id: Uuid,
+    pub project_id: Uuid,
+    pub firm_id: Uuid,
+    pub client_id: Uuid,
+    pub client_email: &'a str,
+    pub sha256: &'a str,
+    pub method: AttestedMethod,
+    /// The Firm's DocuSign envelope, required for `DocusignCountersign`.
+    pub envelope_id: Option<Uuid>,
+    pub account_email: &'a str,
+    pub client_signed_on: chrono::NaiveDate,
+    pub firm_signed_on: chrono::NaiveDate,
+    pub actor: Uuid,
+}
+
+/// Write the lawyer's attestation once for the current revision of an open
+/// Project. The request id is the cited DocuSign envelope, or the attested
+/// asset's UUID when the execution left no envelope.
+pub async fn record_attested_document(
+    pg: &PostgresDb,
+    evidence: &AttestedDocument<'_>,
+    dry_run: bool,
+) -> Result<bool, sqlx::Error> {
+    // A `match` keeps the UUID derivation explicit; an `unwrap_or` would
+    // obscure which rows cite an envelope and which cite their asset.
+    let request_id = match evidence.envelope_id {
+        Some(envelope) => envelope.to_string(),
+        None => evidence.asset_id.to_string(),
+    };
+    crate::postgres::history::require_scope(pg, crate::postgres::history::Family::Notation)
+        .await
+        .map_err(|error| sqlx::Error::Configuration(Box::new(error)))?;
+    let mut tx = pg.pool().begin().await?;
+    let current = sqlx::query_scalar::<_, Uuid>(
+        "SELECT a.id FROM asset a
+         JOIN project p ON p.id=a.project_id JOIN firm f ON f.id=p.firm_id
+         JOIN person client ON client.id=$4
+         WHERE a.id=$1 AND p.id=$2 AND f.id=$3 AND client.email=$5
+           AND EXISTS (SELECT 1 FROM person_project_role r
+                       WHERE r.project_id=p.id AND r.person_id=client.id
+                         AND r.participation='client' AND r.is_client_dri)
+           AND (p.client_dri_person_id=client.id OR
+               (p.client_dri_person_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM person_project_role other
+                   WHERE other.project_id=p.id AND other.person_id<>client.id
+                     AND other.participation='client' AND other.is_client_dri)))
+           AND a.sha256_hex=$6 AND p.status IN ('pitch','open')
+           AND a.deleted_at IS NULL AND a.kind='onboarding' AND a.slug IS NOT NULL
+           AND (a.content_type='application/pdf' OR lower(a.slug) LIKE '%.pdf')
+           AND NOT EXISTS (SELECT 1 FROM asset newer
+                           WHERE newer.project_id=p.id AND newer.slug=a.slug AND newer.id>a.id)
+         FOR SHARE OF a,p,f,client",
+    )
+    .bind(evidence.asset_id)
+    .bind(evidence.project_id)
+    .bind(evidence.firm_id)
+    .bind(evidence.client_id)
+    .bind(evidence.client_email)
+    .bind(evidence.sha256)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current.is_none() {
+        return Ok(false);
+    }
+    let written = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO onboarding_signature_evidence
+             (asset_id,project_id,firm_id,provider,provider_request_id,provider_account_email,
+              signed_on,verified_by,method,client_signed_on)
+         VALUES ($1,$2,$3,'lawyer_attested',$4,$5,$6,$7,$8,$9)
+         ON CONFLICT DO NOTHING
+         RETURNING asset_id",
+    )
+    .bind(evidence.asset_id)
+    .bind(evidence.project_id)
+    .bind(evidence.firm_id)
+    .bind(&request_id)
+    .bind(evidence.account_email)
+    .bind(evidence.firm_signed_on)
+    .bind(evidence.actor)
+    .bind(evidence.method.as_str())
+    .bind(evidence.client_signed_on)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let attested = written.is_some()
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM onboarding_signature_evidence
+            WHERE asset_id=$1 AND project_id=$2 AND firm_id=$3 AND provider='lawyer_attested'
+              AND provider_request_id=$4 AND provider_account_email=$5 AND signed_on=$6
+              AND method=$7 AND client_signed_on=$8)",
+        )
+        .bind(evidence.asset_id)
+        .bind(evidence.project_id)
+        .bind(evidence.firm_id)
+        .bind(&request_id)
+        .bind(evidence.account_email)
+        .bind(evidence.firm_signed_on)
+        .bind(evidence.method.as_str())
+        .bind(evidence.client_signed_on)
+        .fetch_one(&mut *tx)
+        .await?;
+    if dry_run {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+    }
+    Ok(attested)
 }
 
 /// A provider-confirmed retainer on the existing current Project revision.
@@ -403,6 +556,11 @@ fn evidence_id_is_valid(provider: &str, id: &str) -> bool {
     match provider {
         "docusign" => Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()),
         "dropbox_sign" => valid_dropbox_sign_request_id(id),
+        // A lawyer-attested row reports its signing method here; its request
+        // id is the cited DocuSign envelope or the attested asset's UUID.
+        "wet_ink" | "emailed_pdf" | "docusign_countersign" => {
+            Uuid::parse_str(id).is_ok_and(|id| !id.is_nil())
+        }
         _ => false,
     }
 }

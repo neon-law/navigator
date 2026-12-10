@@ -638,3 +638,178 @@ async fn a_superseded_onboarding_is_not_official_and_a_void_supersedes() {
     .await;
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn a_lawyer_attestation_verifies_the_current_revision_until_a_newer_one() {
+    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageService> =
+        Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+    let upload = IngestArgs {
+        project_id: project,
+        source: "upload",
+        filename: "signed.pdf",
+        kind: "onboarding",
+        content_type: "application/pdf",
+        description: None,
+        secondary_storage_key: None,
+        visibility: "internal",
+    };
+    file_document(
+        &pg,
+        &storage,
+        &upload,
+        &DocumentIdentity::default(),
+        None,
+        b"wet ink",
+    )
+    .await
+    .unwrap();
+    let asset = &revisions(&pg, project, upload.filename).await.unwrap()[0];
+    let evidence = AttestedDocument {
+        asset_id: asset.id,
+        project_id: project,
+        firm_id: firm,
+        client_id,
+        client_email: &client_email,
+        sha256: &asset.sha256_hex,
+        method: AttestedMethod::WetInk,
+        envelope_id: None,
+        account_email: "lawyer@example.test",
+        client_signed_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        firm_signed_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        actor: client_id,
+    };
+    // A dry run records nothing.
+    assert!(record_attested_document(&pg, &evidence, true)
+        .await
+        .unwrap());
+    assert!(official_projects(&pg, &[project]).await.unwrap().is_empty());
+    // The write verifies the Project and reads back idempotently.
+    assert!(record_attested_document(&pg, &evidence, false)
+        .await
+        .unwrap());
+    assert!(record_attested_document(&pg, &evidence, false)
+        .await
+        .unwrap());
+    assert_eq!(
+        official_projects(&pg, &[project]).await.unwrap(),
+        HashSet::from([project])
+    );
+    let read = super::evidence(&pg, project).await.unwrap();
+    assert_eq!(read.verified_by.as_deref(), Some("Synthetic"));
+    assert_eq!(read.method.as_deref(), Some("wet_ink"));
+    assert_eq!(
+        read.client_signed_on,
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 1)
+    );
+    assert_eq!(
+        read.firm_signed_on,
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 1)
+    );
+    // A newer same-slug revision returns the Project to Pitch until it is
+    // attested in turn.
+    file_document(
+        &pg,
+        &storage,
+        &upload,
+        &DocumentIdentity::default(),
+        None,
+        b"revised",
+    )
+    .await
+    .unwrap();
+    assert!(official_projects(&pg, &[project]).await.unwrap().is_empty());
+    let revised = &revisions(&pg, project, upload.filename).await.unwrap()[0];
+    assert!(!record_attested_document(&pg, &evidence, false)
+        .await
+        .unwrap());
+    assert!(record_attested_document(
+        &pg,
+        &AttestedDocument {
+            asset_id: revised.id,
+            sha256: &revised.sha256_hex,
+            ..evidence
+        },
+        false
+    )
+    .await
+    .unwrap());
+    assert_eq!(
+        official_projects(&pg, &[project]).await.unwrap(),
+        HashSet::from([project])
+    );
+    pg.pool().close().await;
+}
+
+#[tokio::test]
+async fn a_countersign_attestation_cites_the_envelope_and_verifies_the_project() {
+    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageService> =
+        Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+    let upload = IngestArgs {
+        project_id: project,
+        source: "upload",
+        filename: "countersigned.pdf",
+        kind: "onboarding",
+        content_type: "application/pdf",
+        description: None,
+        secondary_storage_key: None,
+        visibility: "internal",
+    };
+    file_document(
+        &pg,
+        &storage,
+        &upload,
+        &DocumentIdentity::default(),
+        None,
+        b"countersigned",
+    )
+    .await
+    .unwrap();
+    let asset = &revisions(&pg, project, upload.filename).await.unwrap()[0];
+    let envelope = Uuid::now_v7();
+    let evidence = AttestedDocument {
+        asset_id: asset.id,
+        project_id: project,
+        firm_id: firm,
+        client_id,
+        client_email: &client_email,
+        sha256: &asset.sha256_hex,
+        method: AttestedMethod::DocusignCountersign,
+        envelope_id: Some(envelope),
+        account_email: "lawyer@example.test",
+        client_signed_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        firm_signed_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+        actor: client_id,
+    };
+    assert!(record_attested_document(&pg, &evidence, false)
+        .await
+        .unwrap());
+    assert_eq!(
+        official_projects(&pg, &[project]).await.unwrap(),
+        HashSet::from([project])
+    );
+    let read = super::evidence(&pg, project).await.unwrap();
+    assert_eq!(read.method.as_deref(), Some("docusign_countersign"));
+    assert_eq!(read.client_signed_on.unwrap().to_string(), "2026-12-01");
+    assert_eq!(read.firm_signed_on.unwrap().to_string(), "2026-12-02");
+    // The attestation row carries the cited envelope id and the method.
+    let row: (String, Option<String>) = sqlx::query_as(
+        "SELECT e.provider_request_id, e.method
+         FROM onboarding_signature_evidence e
+         WHERE e.project_id=$1 AND e.provider='lawyer_attested'",
+    )
+    .bind(project)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(row.0, envelope.to_string());
+    assert_eq!(row.1.as_deref(), Some("docusign_countersign"));
+    pg.pool().close().await;
+}

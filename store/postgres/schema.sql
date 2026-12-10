@@ -8238,3 +8238,11 @@ $$;
 CREATE TRIGGER archive_receipt_immutable
     BEFORE UPDATE OR DELETE ON archive_receipt
     FOR EACH ROW EXECUTE FUNCTION enforce_archive_receipt_immutability();
+
+-- Migration: 20261209120000_lawyer_attested_onboarding.sql
+-- LAW-654: a lawyer's attestation records how the retainer was executed
+-- outside a provider workflow, and the client's own signing date, which can
+-- differ from the Firm's countersignature date stored in `signed_on`.
+ALTER TABLE onboarding_signature_evidence
+    ADD COLUMN method text,
+    ADD COLUMN client_signed_on date;
