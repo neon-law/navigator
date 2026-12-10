@@ -12,7 +12,7 @@ use clap::Subcommand;
 use serde_json::{json, Value};
 
 /// Onboarding verification verbs.
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand)]
 pub enum ProjectOnboardingCmd {
     /// Attest that the current onboarding revision was fully executed: by
     /// hand, on an emailed PDF, or through a Firm-only DocuSign
@@ -51,7 +51,7 @@ pub enum ProjectOnboardingCmd {
         #[arg(long)]
         json: bool,
         #[command(flatten)]
-        host: super::HostOpt,
+        host: crate::commands::HostOpt,
     },
 }
 
