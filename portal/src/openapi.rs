@@ -1422,7 +1422,8 @@ fn canonical_document(base: &str) -> Value {
             "tags": ["Firms"],
             "responses": {
               "200": { "description": "The caller's Firms and their library clone URLs", "content": { "application/json": {
-                "schema": { "type": "array", "items": { "type": "object", "required": ["slug", "repository_url"], "properties": {
+                "schema": { "type": "array", "items": { "type": "object", "required": ["name", "slug", "repository_url"], "properties": {
+                  "name": { "type": "string", "description": "The Firm's display name." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug." },
                   "repository_url": { "type": ["string", "null"], "description": "`<forgejo root>/<organization>/library.git`." }
                 } } }

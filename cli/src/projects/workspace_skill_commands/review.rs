@@ -289,16 +289,10 @@ async fn scan_release(root: &Path, name: &str, text: &str, host: Option<&str>) -
                 }
             }
         }
-        let firms: Vec<FirmTerm> = crate::remote::authenticated_client_builder(&base)?
-            .build()?
-            .get(format!("{base}/app/api/firms"))
-            .bearer_auth(token)
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let firms: Vec<FirmTerm> =
+            super::super::workspace_skills::list_firm_libraries(&base, &token)
+                .await
+                .context("resolve Firm display names for the release privacy check")?;
         for firm in firms {
             terms.extend([firm.name, firm.slug]);
         }
@@ -528,6 +522,32 @@ fn add_catalog_entry(dir: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_lawyer_session_checks_names_from_its_scoped_firm_directory() {
+        use crate::projects::test_login::{answer, site};
+
+        let root = tempfile::tempdir().unwrap();
+        let (server, _login) = site(serde_json::json!([])).await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([{ "name": "Example Firm A", "slug": "example-a" }]),
+        )
+        .await;
+        let host = server.uri();
+        let error = scan_release(
+            root.path(),
+            "demo",
+            "Ask Example Firm A for its procedure.",
+            Some(&host),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "release move refused by the PII check");
+    }
 
     #[test]
     fn rebases_moved_skill_links_for_the_firm_repository() {

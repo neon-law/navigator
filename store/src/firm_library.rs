@@ -368,11 +368,12 @@ pub async fn persist_draft(
 }
 
 /// Where one Firm's library lives, as a Person who belongs to that Firm
-/// reads it: the Firm's slug and the `https` clone URL of
+/// reads it: the Firm's name and slug and the `https` clone URL of
 /// `<organization>/library` on this deployment's Forgejo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Location {
     pub firm_id: Uuid,
+    pub name: String,
     pub slug: String,
     /// `None` when the Firm has no recorded Forgejo organization or the
     /// deployment has no Forgejo.
@@ -437,8 +438,8 @@ pub async fn locations_for_person(
     person_id: Uuid,
     forgejo_root: Option<&str>,
 ) -> Result<Vec<Location>, sqlx::Error> {
-    let rows: Vec<(Uuid, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT f.id, f.slug, o.organization,
+    let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT f.id, f.name, f.slug, o.organization,
            CASE WHEN EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1)
                   OR EXISTS (SELECT 1 FROM person p WHERE p.id = $1 AND p.role = 'owner')
                 THEN f.rules_repository END
@@ -459,8 +460,9 @@ pub async fn locations_for_person(
         .filter(|root| !root.is_empty());
     Ok(rows
         .into_iter()
-        .map(|(firm_id, slug, organization, rules)| Location {
+        .map(|(firm_id, name, slug, organization, rules)| Location {
             firm_id,
+            name,
             slug,
             repository_url: root
                 .zip(organization.as_deref())
@@ -545,9 +547,9 @@ mod tests {
                ('{outsider}','Synthetic Person','{outsider}@example.com'), \
                ('{owner}','Synthetic Person','{owner}@example.com'); \
              UPDATE person SET role = 'owner' WHERE id = '{owner}'; \
-             INSERT INTO firm (id,name,slug,status) VALUES ('{firm_a}','example-a','example-a','active'), \
-               ('{firm_b}','example-b','example-b','active'), ('{firm_c}','example-c','example-c','active'), \
-               ('{firm_d}','example-d','example-d','active'); \
+             INSERT INTO firm (id,name,slug,status) VALUES ('{firm_a}','Example Firm A','example-a','active'), \
+               ('{firm_b}','Example Firm B','example-b','active'), ('{firm_c}','Example Firm C','example-c','active'), \
+               ('{firm_d}','Example Firm D','example-d','active'); \
              INSERT INTO firm_forgejo_organization (firm_id,organization,forgejo_id,owner_login) VALUES \
                ('{firm_a}','renamed-a',1,'synthetic-owner'), ('{firm_b}','renamed-b',2,'synthetic-owner'), \
                ('{firm_c}','renamed-c',3,'synthetic-owner'); \
@@ -587,6 +589,7 @@ mod tests {
             locations_for_person(&pg, member, root).await.unwrap(),
             vec![Location {
                 firm_id: firm_a,
+                name: "Example Firm A".into(),
                 slug: "example-a".into(),
                 repository_url: Some("https://forge.example.test/renamed-a/library.git".into()),
                 rules_repository_url: Some(
@@ -599,6 +602,7 @@ mod tests {
             locations_for_person(&pg, participant, root).await.unwrap(),
             vec![Location {
                 firm_id: firm_c,
+                name: "Example Firm C".into(),
                 slug: "example-c".into(),
                 repository_url: Some("https://forge.example.test/renamed-c/library.git".into()),
                 rules_repository_url: None,
@@ -614,6 +618,7 @@ mod tests {
             vec![
                 Location {
                     firm_id: firm_a,
+                    name: "Example Firm A".into(),
                     slug: "example-a".into(),
                     repository_url: Some("https://forge.example.test/renamed-a/library.git".into()),
                     rules_repository_url: Some(
@@ -622,6 +627,7 @@ mod tests {
                 },
                 Location {
                     firm_id: firm_b,
+                    name: "Example Firm B".into(),
                     slug: "example-b".into(),
                     repository_url: Some("https://forge.example.test/renamed-b/library.git".into()),
                     rules_repository_url: Some(
@@ -630,6 +636,7 @@ mod tests {
                 },
                 Location {
                     firm_id: firm_c,
+                    name: "Example Firm C".into(),
                     slug: "example-c".into(),
                     repository_url: Some("https://forge.example.test/renamed-c/library.git".into()),
                     rules_repository_url: Some(
@@ -638,6 +645,7 @@ mod tests {
                 },
                 Location {
                     firm_id: firm_d,
+                    name: "Example Firm D".into(),
                     slug: "example-d".into(),
                     repository_url: None,
                     rules_repository_url: None,
