@@ -777,11 +777,12 @@ async fn checks(
     base: &str,
     tag: &str,
 ) -> Result<Option<Value>> {
-    let mut hold_after = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+    let hold_interval = Duration::from_secs(60);
+    let mut hold_after = tokio::time::Instant::now() + hold_interval;
     let result = tokio::time::timeout(push::CHECK_TIMEOUT, async {
         while !read_with_backoff(|| forge.checks(review, base)).await? {
-            if hold_after.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-                hold_after = None;
+            if tokio::time::Instant::now() >= hold_after {
+                hold_after = tokio::time::Instant::now() + hold_interval;
                 let hold = forge.pending_hold(review, tag).await;
                 if hold.is_some() {
                     return Ok(hold);
@@ -1264,7 +1265,7 @@ async fn review(
         }
         Ok(Some(hold)) => {
             row["status"] = json!("held");
-            row["error"] = json!("required Forgejo check is waiting for a runner");
+            row["error"] = hold["reason"].clone();
             row["hold"] = hold;
             return Ok(row);
         }

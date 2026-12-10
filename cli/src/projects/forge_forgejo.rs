@@ -581,6 +581,12 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         if latest["status"] != "waiting" {
             return None;
         }
+        // The standing controller registers ephemeral runners on the exact repository.
+        let reason = match self.get::<Vec<serde_json::Value>>("actions/runners").await {
+            Ok(runners) if runners.is_empty() => "no runner registered",
+            Ok(_) => return None,
+            Err(_) => "waiting for a runner; registration could not be verified",
+        };
         let registry = self.release_registry().ok()?;
         let (package, publisher) = match registry.is_available(tag).await {
             Ok(true) => ("available", "not_required"),
@@ -588,7 +594,7 @@ impl super::release_review::ReleaseForge for ForgejoForge {
             Err(_) => ("unverified", "unverified"),
         };
         Some(json!({
-            "reason": "waiting for a runner",
+            "reason": reason,
             "issue": "ENG-1449",
             "package": package,
             "publisher": publisher
@@ -807,7 +813,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/api/v1/repos/example/sample-litigation/actions/runs"))
+            .and(path("/api/v1/repos/example/example-process/actions/runs"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
                 {"id": 2, "commit_sha": "waiting", "event": "pull_request", "workflow_id": "ci.yml", "status": "waiting"},
                 {"id": 3, "commit_sha": "running", "event": "pull_request", "workflow_id": "gate.yml", "status": "waiting"},
@@ -823,8 +829,16 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let forge = ForgejoForge::new(&server.uri(), "example/sample-litigation", "fixture".into())
-            .unwrap();
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/repos/example/example-process/actions/runners",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let forge =
+            ForgejoForge::new(&server.uri(), "example/example-process", "fixture".into()).unwrap();
         let mut review = ReviewRef {
             number: 1,
             head_sha: "running".into(),
@@ -833,7 +847,8 @@ mod tests {
         assert_eq!(forge.pending_hold(&review, "26.12.2").await, None);
         review.head_sha = "waiting".into();
         let hold = forge.pending_hold(&review, "26.12.2").await.unwrap();
-        assert_eq!(hold["reason"], "waiting for a runner");
+        assert_eq!(hold["reason"], "no runner registered");
+        assert_eq!(hold["issue"], "ENG-1449");
         assert_eq!(hold["package"], "missing");
         assert_eq!(hold["publisher"], "required");
     }
