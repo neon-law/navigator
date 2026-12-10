@@ -98,7 +98,7 @@ pub async fn ensure_runtime_identity(
     .await
 }
 
-async fn create_service_account(
+pub(super) async fn create_service_account(
     client: &GcpClient,
     project_id: &str,
     account_id: &str,

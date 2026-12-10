@@ -643,7 +643,7 @@ pub enum GcpCmd {
         /// the project `--forgejo-archives-project-id` names with a locked
         /// 7-year retention policy and no lifecycle rule; `hudson ops
         /// forgejo bundle archive` and the nightly repository backup write
-        /// here, and the deployment identity gets create and read roles only.
+        /// here with separate create-only and read-only identities.
         /// Requires `--forgejo-archives-project-id`. Falls back to
         /// `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET`, the same variable the runtime
         /// reads the lane from.

@@ -406,6 +406,26 @@ impl GcsStorage {
         })
     }
 
+    /// Query the permissions effective for this client, including inherited grants.
+    pub async fn archive_object_permissions(&self) -> Result<Vec<String>, StorageError> {
+        use google_cloud_storage::http::buckets::test_iam_permissions::TestIamPermissionsRequest;
+        let request = TestIamPermissionsRequest {
+            resource: self.bucket.to_string(),
+            permissions: [
+                "create", "get", "list", "update", "delete", "move", "restore",
+            ]
+            .map(|action| format!("storage.objects.{action}"))
+            .to_vec(),
+        };
+        self.client
+            .test_iam_permissions(&request)
+            .await
+            .map(|result| result.permissions)
+            .map_err(|_| {
+                StorageError::Unsupported("could not verify effective Git archive permissions")
+            })
+    }
+
     /// Source/verifier read: reject oversized metadata before downloading an exact generation.
     pub async fn archive_read_bounded(
         &self,

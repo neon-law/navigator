@@ -525,6 +525,9 @@ async fn provision_locked_archive(
     lane: LockedLane,
 ) -> SetupResult<()> {
     buckets::ensure_locked_archive(client, archive_project, bucket, &config.region, lane).await?;
+    if matches!(lane, LockedLane::GitBundles) {
+        return buckets::ensure_git_bundle_identities(client, project_id, bucket).await;
+    }
     buckets::ensure_locked_archive_writer(
         client,
         project_id,
