@@ -243,6 +243,7 @@ mod tests {
             made_private: false,
             owner_login: "firm-account".into(),
             owner_added: true,
+            provisioner_added: false,
         }
     }
 

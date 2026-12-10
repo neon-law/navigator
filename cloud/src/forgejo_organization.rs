@@ -602,8 +602,13 @@ impl ForgejoOrganizations {
         let provisions = teams.into_iter().find(|team| {
             let units = team.units_map.as_ref();
             let code_units = units.is_none_or(|map| {
-                map.keys()
-                    .any(|unit| unit.eq_ignore_ascii_case("Code"))
+                map.keys().any(|unit| {
+                    // Forgejo unit keys are dotted (`repo.code`); the last
+                    // segment names the unit.
+                    unit.rsplit('.')
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("code"))
+                })
             });
             team.permission.as_deref() == Some("admin")
                 || (team.permission.as_deref() == Some("write") && code_units)
@@ -1036,5 +1041,71 @@ mod tests {
             token_login(&server.uri(), " ").await,
             Err(ForgeError::MissingConfig(_))
         ));
+    }
+
+    /// ENG-1498: the Firm account joins a team that can read and write
+    /// repository code — added once through a bodiless PUT (ENG-1226), then
+    /// already a member; an organization with no such team is refused
+    /// before any membership write.
+    #[tokio::test]
+    async fn a_provisioning_team_receives_the_firm_account_once() {
+        let server = MockServer::start().await;
+        let api = "/api/v1/orgs/example-law-pc";
+        // Forgejo serves team membership under /teams/{id}, outside the org.
+        let member = "/api/v1/teams/7/members/firm-account";
+        Mock::given(method("GET"))
+            .and(path(format!("{api}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 7, "name": "provisioning", "permission": "write",
+                 "units_map": {"repo.code": "read/write"}}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(member))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(member))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(member))
+            .and(header("content-length", "0"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let organizations = client(&server);
+        assert!(organizations
+            .ensure_repository_provisioner(ORG, "firm-account")
+            .await
+            .unwrap());
+        assert!(!organizations
+            .ensure_repository_provisioner(ORG, "firm-account")
+            .await
+            .unwrap());
+        server.verify().await;
+
+        // A team without write access to repository code does not qualify,
+        // and the refusal happens before any membership write.
+        let refusing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{api}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 3, "name": "readers", "permission": "read"}
+            ])))
+            .mount(&refusing)
+            .await;
+        assert!(matches!(
+            client(&refusing)
+                .ensure_repository_provisioner(ORG, "firm-account")
+                .await,
+            Err(OrganizationError::NoProvisioningTeam { .. })
+        ));
+        assert_eq!(refusing.received_requests().await.unwrap().len(), 1);
     }
 }

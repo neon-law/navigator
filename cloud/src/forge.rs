@@ -872,6 +872,27 @@ impl GitHubForge {
         verify_private: bool,
         active_only: bool,
     ) -> Result<Option<ForgeRepository>, ForgeError> {
+        let Some((repository, archived)) = self
+            .get_repository_archived_state_with(project_code, verify_private)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if active_only && archived {
+            return Err(ForgeError::Unsupported(
+                "maintenance requires an active repository",
+            ));
+        }
+        Ok(Some(repository))
+    }
+
+    /// Read the repository with its archived flag, without the active-only
+    /// refusal, so a reopen can decide whether a write is needed at all.
+    async fn get_repository_archived_state_with(
+        &self,
+        project_code: &str,
+        verify_private: bool,
+    ) -> Result<Option<(ForgeRepository, bool)>, ForgeError> {
         let token = self.authorization_token().await?;
         let response = self
             .http
@@ -887,9 +908,9 @@ impl GitHubForge {
             Ok(response) if response.status().as_u16() == 404 => return Ok(None),
             other => Self::checked(other, "finding repository")?,
         };
-        Ok(Some(
-            parse_repository(response, "finding repository", verify_private, active_only).await?,
-        ))
+        parse_repository_with_archived(response, "finding repository", verify_private)
+            .await
+            .map(Some)
     }
 
     async fn create_repository(&self, project_code: &str) -> Result<ForgeRepository, ForgeError> {
@@ -1103,21 +1124,33 @@ async fn parse_repository(
     verify_private: bool,
     active_only: bool,
 ) -> Result<ForgeRepository, ForgeError> {
+    let (repository, archived) =
+        parse_repository_with_archived(response, action, verify_private).await?;
+    if active_only && archived {
+        return Err(ForgeError::Unsupported(
+            "maintenance requires an active repository",
+        ));
+    }
+    Ok(repository)
+}
+
+/// Parse the forge's description of a repository, reporting its archived
+/// flag alongside it so a reopen can decide whether a write is needed.
+async fn parse_repository_with_archived(
+    response: reqwest::Response,
+    action: &'static str,
+    verify_private: bool,
+) -> Result<(ForgeRepository, bool), ForgeError> {
     let body = response
         .json::<RepositoryBody>()
         .await
         .map_err(|source| ForgeError::Response { action, source })?;
     let url = body.html_url.ok_or(ForgeError::MissingUrl { action })?;
     let name = body.name.ok_or(ForgeError::MissingUrl { action })?;
-    if active_only && body.archived != Some(false) {
-        return Err(ForgeError::Unsupported(
-            "maintenance requires an active repository",
-        ));
-    }
     if verify_private && body.private != Some(true) {
         return Err(ForgeError::NotPrivate { name });
     }
-    Ok(ForgeRepository { url, name })
+    Ok((ForgeRepository { url, name }, body.archived == Some(true)))
 }
 
 #[async_trait]
@@ -1188,13 +1221,19 @@ impl ForgeService for GitHubForge {
     }
 
     /// ENG-1498: reopen an archived Project repository. GitHub unarchives
-    /// through the same repository PATCH that archives; the read-back
-    /// refuses a forge that did not confirm the flag cleared.
+    /// through the same repository PATCH that archives; an already active
+    /// repository needs no write, and the read-back refuses a forge that
+    /// did not confirm the flag cleared.
     async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
-        let Some(existing) = self.get_repository_checked(project_code, false, false).await?
+        let Some((existing, archived)) = self
+            .get_repository_archived_state_with(project_code, false)
+            .await?
         else {
             return Ok(false);
         };
+        if !archived {
+            return Ok(false);
+        }
         let token = self.authorization_token().await?;
         let action = "unarchiving repository";
         let response = self
@@ -1242,7 +1281,7 @@ mod tests {
     use std::collections::HashMap;
     use std::process::Command;
     use tempfile::TempDir;
-    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::matchers::{body_json, body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -2192,5 +2231,86 @@ mod tests {
         .expect("complete GitHub App configuration");
         let error = app.find_repository("acme").await.unwrap_err();
         assert!(matches!(error, super::ForgeError::MissingInstallationToken));
+    }
+
+    /// ENG-1498: a recorded repository the forge reports as archived reopens
+    /// through the repository PATCH and reads back active; an active or
+    /// absent repository needs no reopen.
+    #[tokio::test]
+    // The wiremock narrative reads best linearly: mount, drive, verify —
+    // three sub-cases in one test.
+    #[allow(clippy::too_many_lines)]
+    async fn an_archived_github_repository_is_reopened_and_read_back_active() {
+        let repository = |archived: bool| {
+            json!({
+                "html_url": "https://github.com/an-organization/acme",
+                "name": "acme", "private": true, "archived": archived,
+                "default_branch": "main"
+            })
+        };
+        let forge = |server: &MockServer| {
+            GitHubForge::from_lookup(lookup(&[
+                (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+                (NAVIGATOR_GITHUB_ORG, "an-organization"),
+                (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+                (GITHUB_API_BASE_ENV, server.uri().as_str()),
+            ]))
+            .expect("configured forge")
+        };
+
+        // Archived: the PATCH clears the flag and the read-back confirms.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repository(true)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repository(false)))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/repos/an-organization/acme"))
+            .and(body_partial_json(json!({"archived": false})))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(forge(&server).unarchive_repository("acme").await.unwrap());
+        server.verify().await;
+
+        // Already active: no reopen write.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repository(false)))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert!(!forge(&server).unarchive_repository("acme").await.unwrap());
+        server.verify().await;
+
+        // Absent: nothing to reopen.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert!(!forge(&server).unarchive_repository("acme").await.unwrap());
+        server.verify().await;
     }
 }

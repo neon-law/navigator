@@ -488,14 +488,14 @@ impl ForgejoForge {
         Ok(permissions.can_create_repository)
     }
 
-    /// Verify the forge's description of a repository before adopting it.
-    async fn verified_with_empty(
+    /// Verify the forge's description of a repository before adopting it,
+    /// reporting its archived flag alongside it.
+    async fn verified_with_archived(
         &self,
         project_code: &str,
         response: reqwest::Response,
         action: &'static str,
-        active_only: bool,
-    ) -> Result<(ForgeRepository, Option<bool>), ForgeError> {
+    ) -> Result<(ForgeRepository, bool, Option<bool>), ForgeError> {
         let body = response
             .json::<RepositoryBody>()
             .await
@@ -506,15 +506,55 @@ impl ForgejoForge {
         if name != project_code || owner.as_deref() != Some(self.owner.as_str()) {
             return Err(ForgeError::ForeignRepository { name });
         }
-        if active_only && body.archived != Some(false) {
+        if body.private != Some(true) {
+            return Err(ForgeError::NotPrivate { name });
+        }
+        Ok((
+            ForgeRepository { url, name },
+            body.archived == Some(true),
+            body.empty,
+        ))
+    }
+
+    /// Verify the forge's description of a repository before adopting it.
+    async fn verified_with_empty(
+        &self,
+        project_code: &str,
+        response: reqwest::Response,
+        action: &'static str,
+        active_only: bool,
+    ) -> Result<(ForgeRepository, Option<bool>), ForgeError> {
+        let (repository, archived, empty) = self
+            .verified_with_archived(project_code, response, action)
+            .await?;
+        if active_only && archived {
             return Err(ForgeError::Unsupported(
                 "maintenance requires an active repository",
             ));
         }
-        if body.private != Some(true) {
-            return Err(ForgeError::NotPrivate { name });
-        }
-        Ok((ForgeRepository { url, name }, body.empty))
+        Ok((repository, empty))
+    }
+
+    /// Read the repository with its archived flag, without the active-only
+    /// refusal, so a reopen can decide whether a write is needed at all.
+    async fn archived_state(
+        &self,
+        project_code: &str,
+    ) -> Result<Option<(ForgeRepository, bool)>, ForgeError> {
+        let action = "finding repository";
+        let response = self
+            .request(self.http.get(self.repo_url(project_code)?))
+            .await?
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) if response.status().as_u16() == 404 => return Ok(None),
+            other => Self::checked(other, action)?,
+        };
+        self.verified_with_archived(project_code, response, action)
+            .await
+            .map(Some)
+            .map(|some| some.map(|(repository, archived, _)| (repository, archived)))
     }
 
     async fn lookup_with_empty(
@@ -825,12 +865,16 @@ impl ForgeService for ForgejoForge {
     }
 
     /// ENG-1498: reopen an archived Project repository. Forgejo unarchives
-    /// through the same repository PATCH that archives; the read-back
-    /// refuses a forge that did not confirm the flag cleared.
+    /// through the same repository PATCH that archives; an already active
+    /// repository needs no write, and the read-back refuses a forge that
+    /// did not confirm the flag cleared.
     async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
-        let Some(existing) = self.lookup(project_code, false).await? else {
+        let Some((existing, archived)) = self.archived_state(project_code).await? else {
             return Ok(false);
         };
+        if !archived {
+            return Ok(false);
+        }
         let action = "unarchiving repository";
         let response = self
             .request(
@@ -1639,5 +1683,96 @@ mod tests {
             forge(&server, "firm-a").find_repository("../escape").await,
             Err(ForgeError::InvalidConfig(_))
         ));
+    }
+
+    /// ENG-1498: a recorded repository the forge reports as archived reopens
+    /// through the repository PATCH and reads back active; an active or
+    /// absent repository needs no reopen, and a read-back that still
+    /// reports archived is not a reopen.
+    #[tokio::test]
+    // The wiremock narrative reads best linearly: mount, drive, verify —
+    // four sub-cases in one test.
+    #[allow(clippy::too_many_lines)]
+    async fn an_archived_repository_is_reopened_and_read_back_active() {
+        let repository = |server: &MockServer, archived: bool| {
+            json!({
+                "html_url": format!("{}/firm-a/matter-9", server.uri()),
+                "name": "matter-9", "owner": {"login": "firm-a"},
+                "private": true, "archived": archived,
+            })
+        };
+        let archived = async |server: &MockServer, up_to: u64| {
+            let mut mock = Mock::given(method("GET"))
+                .and(path("/api/v1/repos/firm-a/matter-9"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(repository(server, true)));
+            mock = if up_to == 0 {
+                mock
+            } else {
+                mock.up_to_n_times(up_to)
+            };
+            mock.mount(server).await;
+        };
+        let active = async |server: &MockServer| {
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/firm-a/matter-9"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(repository(server, false)))
+                .mount(server)
+                .await;
+        };
+        let patch = async |server: &MockServer, expect: u64| {
+            Mock::given(method("PATCH"))
+                .and(path("/api/v1/repos/firm-a/matter-9"))
+                .and(body_partial_json(json!({"archived": false})))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(expect)
+                .mount(server)
+                .await;
+        };
+
+        // Archived: the PATCH clears the flag and the read-back confirms.
+        let server = MockServer::start().await;
+        archived(&server, 1).await;
+        active(&server).await;
+        patch(&server, 1).await;
+        assert!(forge(&server, "firm-a")
+            .unarchive_repository("matter-9")
+            .await
+            .unwrap());
+        server.verify().await;
+
+        // Already active: no reopen write.
+        let server = MockServer::start().await;
+        active(&server).await;
+        patch(&server, 0).await;
+        assert!(!forge(&server, "firm-a")
+            .unarchive_repository("matter-9")
+            .await
+            .unwrap());
+        server.verify().await;
+
+        // Absent: nothing to reopen.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/matter-9"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        patch(&server, 0).await;
+        assert!(!forge(&server, "firm-a")
+            .unarchive_repository("matter-9")
+            .await
+            .unwrap());
+        server.verify().await;
+
+        // The forge confirms the PATCH but keeps reporting archived: the
+        // read-back refuses, so the reopen is not reported.
+        let server = MockServer::start().await;
+        archived(&server, 0).await;
+        patch(&server, 1).await;
+        assert!(forge(&server, "firm-a")
+            .unarchive_repository("matter-9")
+            .await
+            .is_err());
+        server.verify().await;
     }
 }
