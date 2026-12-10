@@ -68,6 +68,13 @@ spec:
                   name: navigator-forgejo-actions-oidc
                   key: cd_workflow
                   optional: true
+            # Staging E2E mint-door configuration (portal::ci_auth::E2eMintConfig).
+            # Both are optional: the door stays inert (404) until the row's
+            # published configuration names the seeded bot person and the
+            # exact `owner/name` repository whose Actions runs may mint.
+            # The door's OIDC audience is derived from CANONICAL_HOST above.
+            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_E2E_BOT_EMAIL
+            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_E2E_EXPECTED_REPOSITORY
             # The installation's Forgejo root URL, rendered by `ops ship` from
             # the deployment's public `NAVIGATOR_FORGEJO_ROOT_URL` coordinate.
             # Firm organization creation and Project repository provisioning
