@@ -5056,6 +5056,35 @@ pub async fn notation_retire(host: Option<&str>, notation_id: Uuid) -> ExitCode 
     .await
 }
 
+pub async fn notation_supersede(host: Option<&str>, notation_id: Uuid) -> ExitCode {
+    run(async {
+        let (base, token) = resolve(host)?;
+        let response = authenticated_client_builder(&base)?
+            .build()?
+            .post(format!("{base}/app/api/notations/{notation_id}/supersession"))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .send()
+            .await
+            .context("supersede notation")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("notation supersession failed: {}", server_error(status, &body));
+        }
+        let saved: serde_json::Value = response.json().await.context("read superseded notation")?;
+        anyhow::ensure!(
+            saved["notation_id"] == notation_id.to_string() && saved["superseded_at"].is_string(),
+            "the server did not confirm supersession for notation {notation_id}"
+        );
+        println!(
+            "notation {notation_id} is superseded; open a new one from the published Draft with navigator project onboard"
+        );
+        Ok(())
+    })
+    .await
+}
+
 pub async fn notation_fill(host: Option<&str>, notation_id: Uuid, path: &Path) -> ExitCode {
     run(notation_prefill(host, notation_id, path)).await
 }
@@ -5442,10 +5471,17 @@ pub struct ProjectNotationRow {
     #[serde(default)]
     pub superseded: bool,
     pub last_transition_at: Option<String>,
-    /// Whether the run's pinned template digest has been overtaken by the
-    /// template's current definition on the repository's main (LAW-201).
+    /// Whether the run's render no longer matches what the Project publishes:
+    /// its Draft changed on main, or it was rendered on another Brand's
+    /// letterhead.
     #[serde(default)]
     pub template_stale: bool,
+    /// The Project repository commit the run's Draft was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source_commit_sha: Option<String>,
+    /// The Brand whose letterhead framed the run's rendered document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_brand_key: Option<String>,
 }
 
 impl ProjectNotationRow {
@@ -5462,6 +5498,36 @@ impl ProjectNotationRow {
 }
 
 async fn fetch_notation_board(
+    host: Option<&str>,
+    project_code: &str,
+) -> Result<Vec<ProjectNotationRow>> {
+    let mut rows = fetch_site_notation_board(host, project_code).await?;
+    if let Ok(root) = std::env::current_dir() {
+        mark_checkout_stale_runs(&root, project_code, &mut rows);
+    }
+    Ok(rows)
+}
+
+/// Flag a run stale when this checkout's published Draft differs from the
+/// Draft at the commit the run was opened from — the site cannot always read
+/// the Project's repository, and the checkout can.
+fn mark_checkout_stale_runs(root: &Path, project_code: &str, rows: &mut [ProjectNotationRow]) {
+    for row in rows.iter_mut().filter(|row| !row.template_stale) {
+        let Some(pinned) = row.template_source_commit_sha.as_deref() else {
+            continue;
+        };
+        if crate::projects::lifecycle::published_draft_changed_since(
+            root,
+            project_code,
+            &row.template_code,
+            pinned,
+        ) {
+            row.template_stale = true;
+        }
+    }
+}
+
+async fn fetch_site_notation_board(
     host: Option<&str>,
     project_code: &str,
 ) -> Result<Vec<ProjectNotationRow>> {
@@ -6049,6 +6115,43 @@ fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions()
 /// code — comes from the `navigator.yaml` in the current checkout. The
 /// read is the REST status door's composition: the durable signature
 /// record the prepare/send flow wrote, stamped by the completion webhook.
+/// `navigator notation envelope void <notation-id> --reason <reason>`: void
+/// the envelope recorded on the notation through the Firm envelope door,
+/// which records the void on the notation.
+pub async fn notation_envelope_void(
+    host: Option<&str>,
+    notation_id: Uuid,
+    reason: &str,
+) -> ExitCode {
+    let envelope = async {
+        let (base, token) = resolve(host)?;
+        let url = format!("{base}/app/api/notations/{notation_id}/signature");
+        let response = authenticated_client_builder(&base)?
+            .build()?
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::ensure!(status.is_success(), "GET {url}: {}", server_error(status, &body));
+        let envelope: NotationSignatureStatus =
+            serde_json::from_str(&body).with_context(|| format!("parse {url} response"))?;
+        envelope
+            .signature_request_id
+            .ok_or_else(|| anyhow!("notation {notation_id} has no envelope to void"))
+    }
+    .await;
+    match envelope {
+        Ok(envelope) => crate::projects::firm_envelope::void(host, &envelope, reason).await,
+        Err(error) => {
+            eprintln!("navigator notation envelope void: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub async fn notation_envelope_status(host: Option<&str>, notation_id: Uuid) -> ExitCode {
     notation_envelope_status_in(Path::new("."), host, notation_id).await
 }

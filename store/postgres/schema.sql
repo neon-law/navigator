@@ -8238,3 +8238,10 @@ $$;
 CREATE TRIGGER archive_receipt_immutable
     BEFORE UPDATE OR DELETE ON archive_receipt
     FOR EACH ROW EXECUTE FUNCTION enforce_archive_receipt_immutability();
+
+-- Migration: 20261210120000_notation_render_provenance.sql
+-- The Brand whose letterhead framed a Notation's rendered document, that letterhead's revision, and when the render was
+-- assembled. A render whose Brand differs from the Project's Brand is stale and cannot be prepared for signature.
+ALTER TABLE notation ADD COLUMN rendered_brand_key TEXT;
+ALTER TABLE notation ADD COLUMN rendered_letterhead_revision TEXT;
+ALTER TABLE notation ADD COLUMN rendered_at TIMESTAMPTZ;

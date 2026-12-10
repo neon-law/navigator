@@ -5994,6 +5994,21 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/notations/{id}/supersession": {
+          "post": {
+            "summary": "Supersede a Notation with no envelope out, keeping its history",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "The superseded Notation and when it was superseded" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No such Notation or no firm-side Project participation" },
+              "409": { "description": "An envelope is recorded on the Notation and must be voided first, or it was signed" }
+            }
+          }
+        },
         "/app/api/notations/{id}/approval": {
           "post": {
             "summary": "Approve a notation parked at lawyer_review",

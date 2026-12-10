@@ -754,6 +754,173 @@ async fn a_filed_retainer_can_be_audited_and_adopted_without_sending_or_new_revi
         .all(|request| request.method.as_str() == "GET"));
 }
 
+/// Mount one envelope's reads: `status` for the first `first` reads of the
+/// envelope itself, then `later` for every read after.
+async fn mount_adoptable(
+    http: &MockServer,
+    account: Uuid,
+    envelope: Uuid,
+    first: (&str, u64),
+    later: &str,
+) {
+    let prefix = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
+    Mock::given(method("GET"))
+        .and(path(prefix.clone()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"envelopeId":envelope,"status":first.0})),
+        )
+        .with_priority(1)
+        .up_to_n_times(first.1)
+        .mount(http)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(prefix.clone()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":envelope,"status":later})),
+        )
+        .mount(http)
+        .await;
+    for (suffix, body) in [
+        (
+            "/recipients",
+            json!({"signers":[{"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"}]}),
+        ),
+        ("/custom_fields", json!({"textCustomFields":[]})),
+        ("/documents", json!({"envelopeDocuments":[{"name":"Onboarding.pdf"}]})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(http)
+            .await;
+    }
+}
+
+/// LAW-530: an onboarding Notation whose envelope was deleted in DocuSign,
+/// or voided through Navigator, adopts its replacement envelope; the void is
+/// recorded on the Notation, and a Notation with an envelope out is not
+/// superseded until that envelope is voided.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one Notation walks every replacement step
+async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
+    let http = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let provider = DocuSignSignatureProvider::new(
+        http.uri(),
+        account.to_string(),
+        "local-test",
+        "firm@example.test",
+        "Test Firm",
+    );
+    let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
+        return;
+    };
+    let pool = fx.pg.pool();
+    fx.participate().await;
+    let firm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Test Firm','test-firm','active')",
+    )
+    .bind(firm)
+    .execute(pool)
+    .await
+    .unwrap();
+    fx.assign_project_firm(firm).await;
+    sqlx::query("INSERT INTO person_firm_role(person_id,firm_id,membership) VALUES($1,$2,'lawyer')")
+        .bind(fx.lawyer).bind(firm).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) VALUES($1,$2,'client',true)")
+        .bind(fx.client).bind(fx.project).execute(pool).await.unwrap();
+
+    let source = include_str!("../../../templates/notations/neon_law/onboarding__letter.md");
+    let adopt = |envelope: Uuid| {
+        post_json(
+            &fx,
+            format!("/app/api/projects/{}/envelope-adoptions", fx.project),
+            json!({"envelope_id":envelope,"template_code":"onboarding__letter",
+                   "source":source,"commit_sha":"a".repeat(40)}),
+        )
+    };
+    let notation_of = |envelope: Uuid| async move {
+        sqlx::query_scalar::<_, Uuid>("SELECT notation_id FROM signature WHERE provider_id=$1")
+            .bind(envelope.to_string())
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let state_of = |envelope: Uuid| async move {
+        sqlx::query_scalar::<_, String>("SELECT state FROM signature WHERE provider_id=$1")
+            .bind(envelope.to_string())
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let superseded = |notation: Uuid| async move {
+        sqlx::query_scalar::<_, bool>("SELECT superseded_at IS NOT NULL FROM notation WHERE id=$1")
+            .bind(notation)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+
+    // The first envelope is adopted, then its draft is deleted in DocuSign.
+    let (first, second, third) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    mount_adoptable(&http, account, first, ("sent", 2), "deleted").await;
+    let response = adopt(first).await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", json(response).await);
+    let notation = notation_of(first).await;
+
+    // A replacement sent from DocuSign lands on the same Notation.
+    mount_adoptable(&http, account, second, ("sent", 3), "sent").await;
+    let response = adopt(second).await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", json(response).await);
+    assert_eq!(notation_of(second).await, notation);
+    assert_eq!(state_of(first).await, "voided");
+    assert_eq!(state_of(second).await, "requested");
+    assert!(!superseded(notation).await);
+
+    // An envelope out for signature holds the Notation.
+    let supersede = || {
+        post_json(
+            &fx,
+            format!("/app/api/notations/{notation}/supersession"),
+            json!({}),
+        )
+    };
+    let response = supersede().await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json(response).await["error"], "envelope_open");
+
+    // Voiding through Navigator records the void on the Notation.
+    Mock::given(method("PUT"))
+        .and(path(format!("/v2.1/accounts/{account}/envelopes/{second}")))
+        .and(body_json(json!({"status":"voided","voidedReason":"Stale render"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"envelopeId":second})))
+        .expect(1)
+        .mount(&http)
+        .await;
+    let response = post_json(
+        &fx,
+        format!("/app/api/envelopes/{second}/void"),
+        json!({"reason":"Stale render"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(state_of(second).await, "voided");
+    assert!(superseded(notation).await, "a voided onboarding frees the matter");
+
+    // A replacement for the voided envelope reinstates the same Notation.
+    mount_adoptable(&http, account, third, ("sent", 2), "sent").await;
+    let response = adopt(third).await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", json(response).await);
+    assert_eq!(notation_of(third).await, notation);
+    assert!(!superseded(notation).await);
+    assert_eq!(supersede().await.status(), StatusCode::CONFLICT);
+}
+
 async fn post_json(
     fx: &Fixture,
     route: String,

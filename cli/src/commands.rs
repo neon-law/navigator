@@ -549,6 +549,17 @@ pub enum EnvelopeCmd {
         /// The notation whose envelope status is read.
         notation_id: uuid::Uuid,
     },
+    /// Void the notation's envelope and record the void on the notation:
+    /// a held draft is deleted from the provider, an envelope out for
+    /// signature is voided. An onboarding notation is superseded, so
+    /// `project onboard` opens its replacement.
+    Void {
+        /// The notation whose envelope is voided.
+        notation_id: uuid::Uuid,
+        /// Why; the provider shows it to the recipients of a sent envelope.
+        #[arg(long)]
+        reason: String,
+    },
     /// Show the signing anchor positions on the exact rendered PDF.
     Placements {
         /// The notation whose rendered document is read.
@@ -853,6 +864,14 @@ fn run_notation(action: NotationCmd) -> ExitCode {
             EnvelopeCmd::Status { notation_id } => runtime().block_on(
                 remote::notation_envelope_status(host.as_deref(), notation_id),
             ),
+            EnvelopeCmd::Void {
+                notation_id,
+                reason,
+            } => runtime().block_on(remote::notation_envelope_void(
+                host.as_deref(),
+                notation_id,
+                &reason,
+            )),
         },
     }
 }

@@ -743,6 +743,31 @@ pub(crate) fn checkout_draft(
     published_draft(root, &relative).map(Some)
 }
 
+/// Whether `code`'s Draft published on this checkout's main differs from
+/// the Draft at `pinned_commit`. `false` when it cannot be proven: the
+/// checkout is another Project's, has no such Draft, or lacks the commit.
+pub(crate) fn published_draft_changed_since(
+    root: &Path,
+    project: &str,
+    code: &str,
+    pinned_commit: &str,
+) -> bool {
+    let Ok(Some(published)) = checkout_draft(root, project, code) else {
+        return false;
+    };
+    let rules::project_blueprints::BlueprintSelection::Selected(directory) =
+        super::repository::blueprint_directory(root)
+    else {
+        return false;
+    };
+    let directory = directory.as_str();
+    let shown = git(root, &["show", &format!("{pinned_commit}:{directory}/{code}.md")]);
+    match shown {
+        Ok(output) if output.status.success() => output.stdout != published.source.as_bytes(),
+        _ => false,
+    }
+}
+
 pub(crate) fn published_draft(root: &Path, relative: &str) -> Result<remote::PublishedDraft> {
     // A Forgejo-primary scaffold may coexist with a legacy GitHub `origin`.
     // A GitHub-primary scaffold may also have a `forgejo` remote for its mirror.
@@ -1274,6 +1299,36 @@ mod tests {
             super::git_text(path, &["rev-parse", "HEAD"]).unwrap()
         );
         assert_ne!(forgejo_primary.commit_sha, previous);
+    }
+
+    /// LAW-530: a run opened from one published revision is stale once its
+    /// Draft changes on main, and current at the revision it was opened from.
+    #[test]
+    fn a_run_is_stale_once_its_published_draft_changes_on_main() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        init_project_repository(path, ONBOARDING);
+        let code = project_coordinates(path).unwrap().code;
+        let pinned = super::git_text(path, &["rev-parse", "origin/main"]).unwrap();
+        let changed = |commit: &str| {
+            super::published_draft_changed_since(path, &code, "onboarding__letter", commit)
+        };
+        assert!(!changed(&pinned));
+        assert!(!super::published_draft_changed_since(
+            path,
+            "another-project",
+            "onboarding__letter",
+            &pinned
+        ));
+
+        let draft = template_path(path, ONBOARDING).unwrap();
+        std::fs::write(&draft, "---\nkind: letter\ntitle: Revised Letter\n---\n").unwrap();
+        git_ok(path, &["commit", "--quiet", "-am", "Revise the Draft"]);
+        git_ok(path, &["push", "--quiet", "origin", "main"]);
+        assert!(changed(&pinned));
+        let head = super::git_text(path, &["rev-parse", "HEAD"]).unwrap();
+        assert!(!changed(&head));
+        assert!(!changed(&"0".repeat(40)), "an unknown commit proves nothing");
     }
 
     #[test]

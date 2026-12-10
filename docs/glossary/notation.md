@@ -17,6 +17,13 @@ email. The response confirms the saved address.
 `navigator site notation retire <notation-id>` retires an unrendered intake draft with no signature or pending
 operation. A retired Notation keeps its identity and intake history while a replacement opens under a new ID.
 
+A rendered Notation is stale when its Draft changed on the Project's main after it opened, or when its document was
+rendered on a letterhead other than the one a render for the Project now uses. `navigator project notations` and
+`navigator site notation list` report `template_stale: true`, and envelope preparation refuses it with `409
+render_stale`. `navigator site notation supersede <notation-id>` supersedes a Notation with no envelope out, keeping its
+history, so `navigator project onboard` opens a new one from the published Draft. A Notation with an envelope recorded
+on it needs `navigator notation envelope void <notation-id> --reason <reason>` first.
+
 The table is `notation`.
 
 Schema: [`notation`](../../store/postgres/schema.sql).

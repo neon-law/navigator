@@ -247,12 +247,17 @@ pub(super) async fn void(
             ))
         }
     };
-    match outcome {
-        Ok(status) => {
-            Ok(Json(json!({"envelopeId": envelope_id, "status": status})).into_response())
-        }
-        Err(error) => Err(ApiError::SignatureUnavailable(error)),
-    }
+    let status = outcome.map_err(ApiError::SignatureUnavailable)?;
+    // Record the void on the Notation that holds the envelope, superseding
+    // an onboarding notation so the matter can open its replacement.
+    store::signatures::stamp_voided(
+        &state.application_store,
+        store::signatures::SignatureProvider::DocuSign,
+        &envelope_id.to_string(),
+    )
+    .await
+    .map_err(crate::signature_adoption::internal)?;
+    Ok(Json(json!({"envelopeId": envelope_id, "status": status})).into_response())
 }
 
 /// Mark the onboarding notation behind a recorded envelope superseded

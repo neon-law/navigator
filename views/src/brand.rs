@@ -305,6 +305,16 @@ pub fn letterhead(key: BrandKey) -> Result<pdf::Letterhead, pdf::format::Invalid
     Ok(letterhead)
 }
 
+/// The Brand whose letterhead the server renders a letter on for a Project
+/// wearing `project_brand`. A render recorded on another Brand is stale.
+#[must_use]
+pub fn server_letterhead_brand(project_brand: &str) -> BrandKey {
+    match BrandKey::parse(project_brand.trim()) {
+        Some(BrandKey::GuiebShook) => BrandKey::GuiebShook,
+        _ => BrandKey::Neon,
+    }
+}
+
 /// Print the Guieb & Shook office serving `jurisdiction` on `letterhead`.
 pub fn address_guieb_shook_letterhead(letterhead: &mut pdf::Letterhead, jurisdiction: &str) {
     if let Some(office) = guieb_shook_letterhead_office(jurisdiction) {

@@ -246,8 +246,16 @@ and declined envelopes return `envelope_closed`.
 navigator project envelope void "$envelope_id_or_link" --reason "Engagement declined" --host "$host"
 ```
 
+`navigator notation envelope void <notation-id> --reason <reason>` voids the envelope recorded on a Notation the same
+way. Either verb records the void on the Notation, and an onboarding Notation is superseded so `navigator project
+onboard` can open its replacement.
+
 Run it only after the lawyer approves voiding that envelope. Refresh a recorded envelope afterwards with `navigator
 project envelope status <code> --host <host>` so the matter shows it voided.
+
+A replacement envelope sent from the DocuSign web app is recorded on the same Notation by `navigator project envelope
+register` or `navigator site notation adopt-envelope` once the earlier envelope was voided, declined, expired, or its
+draft deleted in DocuSign.
 
 ## Onboarding letter PDFs
 

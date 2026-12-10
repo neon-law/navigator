@@ -1746,6 +1746,11 @@ pub enum WorkflowDriveError {
          publish it, and open a new notation"
     )]
     ClientSignerMissing(String),
+    /// The rendered document no longer matches what the Project publishes:
+    /// its Draft changed, or it wears another Brand's letterhead. Refused at
+    /// envelope preparation and send; no envelope is created.
+    #[error("the rendered document is stale: {0}")]
+    RenderStale(String),
     /// The template's `form:` binding or its field map failed to
     /// resolve — a vendoring or mapping defect, never silently skipped.
     #[error("government form `{form_code}`: {reason}")]
@@ -2238,6 +2243,14 @@ async fn approval_document_payload(
         let format = template_output(template.kind.as_deref());
         let letterhead =
             project_letterhead(deps.application_store, notation.project_id, &body, &format).await?;
+        store::notations::record_render(
+            deps.application_store,
+            notation_id,
+            letterhead.as_ref().map(|framed| framed.brand_key.as_str()),
+            letterhead.as_ref().and_then(|framed| framed.revision.as_deref()),
+        )
+        .await?;
+        let letterhead = letterhead.map(|framed| framed.letterhead).unwrap_or_default();
         typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead)
     };
     let (typst_source, fields) = crate::signature_render::expand_signatures_for_firm(
@@ -3510,22 +3523,37 @@ fn typst_body_with_letterhead(
     )
 }
 
+/// A letter's letterhead and the Brand it belongs to, recorded on the
+/// Notation as the render's provenance.
+pub(crate) struct FramedLetterhead {
+    pub letterhead: pdf::Letterhead,
+    pub brand_key: String,
+    /// The Brand's letterhead row revision; `None` for a compiled frame.
+    pub revision: Option<String>,
+}
+
+/// The letterhead a Project's letter renders on, or `None` for an output
+/// format that carries no letterhead.
 async fn project_letterhead(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
     template: &str,
     format: &pdf::OutputFormat,
-) -> Result<pdf::Letterhead, WorkflowDriveError> {
+) -> Result<Option<FramedLetterhead>, WorkflowDriveError> {
     if !matches!(format, pdf::OutputFormat::Letter(_)) {
-        return Ok(pdf::Letterhead::default());
+        return Ok(None);
     }
     let project = store::projects::find_by_id(application_store, project_id)
         .await
         .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
-    let Some(project) =
-        project.filter(|project| project.brand == views::brand::BrandKey::GuiebShook.as_str())
-    else {
-        return Ok(pdf::Letterhead::default());
+    let Some(project) = project.filter(|project| {
+        views::brand::server_letterhead_brand(&project.brand) == views::brand::BrandKey::GuiebShook
+    }) else {
+        return Ok(Some(FramedLetterhead {
+            letterhead: pdf::Letterhead::default(),
+            brand_key: views::brand::BrandKey::Neon.as_str().to_owned(),
+            revision: None,
+        }));
     };
     let template_jurisdiction = rules::frontmatter::extract(template)
         .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "jurisdiction"));
@@ -3535,18 +3563,22 @@ async fn project_letterhead(
         .or(template_jurisdiction.as_deref())
         .unwrap_or_default();
     let brand = &views::brand::GUIEB_SHOOK_BRANDING;
-    Ok(pdf::Letterhead {
-        name: brand.firm.site_name.into(),
-        entity: brand.firm.legal_entity.into(),
-        email: brand.firm_email.into(),
-        phone: brand.published_phone().into(),
-        web: views::brand::BrandKey::GuiebShook.canonical_host().into(),
-        postal_address: views::brand::guieb_shook_letterhead_office(jurisdiction)
-            .map(|office| office.address_lines().join("\n"))
-            .unwrap_or_default(),
-        font_family: "Instrument Sans".into(),
-        mark: pdf::LetterheadMark::GuiebShook,
-    })
+    Ok(Some(FramedLetterhead {
+        letterhead: pdf::Letterhead {
+            name: brand.firm.site_name.into(),
+            entity: brand.firm.legal_entity.into(),
+            email: brand.firm_email.into(),
+            phone: brand.published_phone().into(),
+            web: views::brand::BrandKey::GuiebShook.canonical_host().into(),
+            postal_address: views::brand::guieb_shook_letterhead_office(jurisdiction)
+                .map(|office| office.address_lines().join("\n"))
+                .unwrap_or_default(),
+            font_family: "Instrument Sans".into(),
+            mark: pdf::LetterheadMark::GuiebShook,
+        },
+        brand_key: views::brand::BrandKey::GuiebShook.as_str().to_owned(),
+        revision: None,
+    }))
 }
 
 /// The captive `clientUserId` for the client recipient of `notation_id`.
@@ -4708,7 +4740,9 @@ clauses:
             let format = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
             let letterhead = super::project_letterhead(&store, project.id, template, &format)
                 .await
-                .unwrap();
+                .unwrap()
+                .expect("a letter wears a letterhead")
+                .letterhead;
             let render_source = |body| {
                 super::typst_body_with_letterhead(body, &answers, &answers, &format, &letterhead)
             };
