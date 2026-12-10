@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use anyhow::{ensure, Context, Result};
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
-use cloud::forgejo_organization::FORGEJO_IDENTITY_DIR;
+use cloud::forgejo_organization::{FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS};
 use cloud::forgejo_projection::{Binding, RulesBinding, RULES_IDENTITY_DIR};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -58,12 +58,38 @@ pub(super) fn render(
     );
     let rules = coordinate(RULES_IDENTITIES);
     let workloads = coordinate(WORKLOAD_IDENTITIES);
-    if runner == (None, None, None) && rules.is_none() && workloads.is_none() {
+    let teams = coordinate(FORGEJO_PROJECT_TEAM_IDS);
+    if runner == (None, None, None) && rules.is_none() && workloads.is_none() && teams.is_none() {
         return Ok(());
     }
 
     let path = root.join("kustomization.yaml");
     let mut kustomization = fs::read_to_string(&path)?;
+    if let Some(teams) = teams {
+        let ids: BTreeMap<Uuid, i64> =
+            serde_json::from_str(teams).context("invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS")?;
+        ensure!(
+            ids.values().all(|id| *id > 0),
+            "Forgejo Project team IDs must be positive"
+        );
+        write_yaml(
+            &root.join("patches/forgejo-project-teams.yaml"),
+            &json!({
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": { "name": "navigator-web", "namespace": namespace },
+                "spec": { "template": { "spec": { "containers": [
+                    { "name": "web", "env": [{ "name": FORGEJO_PROJECT_TEAM_IDS, "value": teams }] }
+                ] } } }
+            }),
+        )?;
+        kustomization = kustomization.replace(
+            "patches:\n",
+            &format!(
+                "patches:\n{}",
+                super::web_patch_entry("patches/forgejo-project-teams.yaml")
+            ),
+        );
+    }
     if let Some(rules) = rules {
         let origin = coordinate(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
             .context("a Forgejo rules identity requires NAVIGATOR_FORGEJO_ROOT_URL")?;
