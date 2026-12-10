@@ -142,7 +142,7 @@ async fn read_charge(
         kms.as_ref(),
     )
     .await?;
-    let client = cloud::mercury::Mercury::new(credential.expose_for_provider_call())?;
+    let client = cloud::mercury::Mercury::new(credential.expose_for_provider_call()?)?;
     Ok(client.transaction(bank_account, transaction).await?.0)
 }
 

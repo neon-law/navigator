@@ -77,9 +77,10 @@ impl ProjectSlackBots for FirmSlackBots {
         )
         .await
         .map_err(|error| credential_error(project_id, &error))?;
-        Ok(Arc::new(SlackBotClient::new(
-            credential.expose_for_provider_call(),
-        )))
+        let token = credential
+            .expose_for_provider_call()
+            .map_err(|error| credential_error(project_id, &error))?;
+        Ok(Arc::new(SlackBotClient::new(token)))
     }
 
     async fn for_project_on(
@@ -97,9 +98,10 @@ impl ProjectSlackBots for FirmSlackBots {
         )
         .await
         .map_err(|error| credential_error(project_id, &error))?;
-        Ok(Arc::new(SlackBotClient::new(
-            credential.expose_for_provider_call(),
-        )))
+        let token = credential
+            .expose_for_provider_call()
+            .map_err(|error| credential_error(project_id, &error))?;
+        Ok(Arc::new(SlackBotClient::new(token)))
     }
 }
 

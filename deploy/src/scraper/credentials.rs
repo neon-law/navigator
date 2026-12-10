@@ -243,7 +243,12 @@ pub(crate) async fn resolve_portal_logins(
     };
     // The resolved credential hands its bytes over only through the
     // explicit `expose_for_provider_call` accessor — never by field.
-    let payload: serde_json::Value = serde_json::from_str(resolved.expose_for_provider_call())
+    let payload: serde_json::Value =
+        serde_json::from_str(resolved.expose_for_provider_call().map_err(|error| {
+            CredentialsError::InvalidPayload {
+                detail: format!("the stored credential is not readable: {error}"),
+            }
+        })?)
         .map_err(|error| CredentialsError::InvalidPayload {
             detail: format!("the stored secret is not valid JSON: {error}"),
         })?;

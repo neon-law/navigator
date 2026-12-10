@@ -227,9 +227,18 @@ pub struct ResolvedCredential {
 }
 
 impl ResolvedCredential {
-    #[must_use]
-    pub fn expose_for_provider_call(&self) -> &str {
-        std::str::from_utf8(&self.value).unwrap_or("")
+    pub fn expose_for_provider_call(&self) -> Result<&str, SecretStoreError> {
+        std::str::from_utf8(&self.value).map_err(|_| SecretStoreError::InvalidValue)
+    }
+
+    /// The Twilio HMAC key: exposed bytes, rejecting a blank token so a
+    /// misconfigured credential can never sign or verify with an empty key.
+    pub fn validated_twilio_token(&self) -> Result<&str, SecretStoreError> {
+        let token = self.expose_for_provider_call()?;
+        if token.trim().is_empty() {
+            return Err(SecretStoreError::EmptyValue);
+        }
+        Ok(token)
     }
 }
 
@@ -1178,5 +1187,35 @@ mod tests {
             super::parse_kind("portal_login"),
             Some(IntegrationSecretKind::PortalLogin)
         );
+    }
+
+    #[test]
+    fn valid_utf8_credential_exposes_its_bytes() {
+        let credential = super::ResolvedCredential {
+            value: b"token".to_vec(),
+        };
+        assert_eq!(credential.expose_for_provider_call().unwrap(), "token");
+    }
+
+    #[test]
+    fn invalid_utf8_credential_fails_closed_instead_of_exposing_an_empty_string() {
+        let credential = super::ResolvedCredential {
+            value: vec![0xff, 0xfe],
+        };
+        assert!(matches!(
+            credential.expose_for_provider_call(),
+            Err(super::SecretStoreError::InvalidValue)
+        ));
+    }
+
+    #[test]
+    fn blank_twilio_token_is_rejected_before_it_reaches_the_hmac_signer() {
+        for value in [b"".to_vec(), b"   ".to_vec(), vec![0xff]] {
+            let credential = super::ResolvedCredential { value };
+            assert!(matches!(
+                credential.validated_twilio_token(),
+                Err(super::SecretStoreError::InvalidValue | super::SecretStoreError::EmptyValue)
+            ));
+        }
     }
 }
