@@ -213,27 +213,50 @@ async fn setup_one(
             ),
         );
     }
-    if repository_attached {
-        let workspace = match workspace_mode {
-            WorkspaceMode::Finish(root) => match super::workspace::finish_at(base, token, project.id, &project.code, root).await {
-                Ok(true) => {
-                    let checkout = super::workspace_root::selected(root).map(|root| root.join(&project.code));
-                    resources.insert("source".to_owned(), resource("verified"));
-                    resources.insert("branch_protection".to_owned(), resource("verified"));
-                    if resources.contains_key("github") {
-                        resources.insert("forgejo_mirror".to_owned(), resource("verified"));
+    let workspace = match workspace_mode {
+        WorkspaceMode::Finish(root) if repository_attached => {
+            let mut progress = super::workspace::SetupProgress::default();
+            let result = super::workspace::finish_at(
+                base,
+                token,
+                project.id,
+                &project.code,
+                root,
+                &mut progress,
+            )
+            .await;
+            for step in progress.verified {
+                resources.insert(step.to_owned(), resource("verified"));
+            }
+            match (progress.checkout, result) {
+                (Some(path), result) => {
+                    if let Err(error) = result {
+                        resources.insert(
+                            "workspace_checks".to_owned(),
+                            resource_with_detail("incomplete", format!("{error:#}")),
+                        );
                     }
-                    match checkout {
-                        Ok(path) => resource_with_detail("verified", path.display().to_string()),
-                        Err(_) => resource("verified"),
-                    }
+                    Some(resource_with_detail("verified", path.display().to_string()))
                 }
-                Ok(false) => resource("read_only"),
-                Err(error) => resource_with_detail("incomplete", format!("{error:#}")),
-            },
-            WorkspaceMode::Pending => resource_with_detail("pending", "run navigator project setup for this Project to verify source, branch protection, mirror, and checkout"),
-            WorkspaceMode::Deferred => resource_with_detail("deferred", "run setup for this Project by code to finish its repository and checkout"),
-        };
+                (None, Ok(_)) => Some(resource("read_only")),
+                (None, Err(error)) => Some(resource_with_detail("incomplete", format!("{error:#}"))),
+            }
+        }
+        WorkspaceMode::Finish(_) => Some(resource_with_detail(
+            "blocked",
+            "link the source repository and rerun setup",
+        )),
+        WorkspaceMode::Pending if repository_attached => Some(resource_with_detail(
+            "pending",
+            "run navigator project setup for this Project to verify source, branch protection, mirror, and checkout",
+        )),
+        WorkspaceMode::Deferred if repository_attached => Some(resource_with_detail(
+            "deferred",
+            "run setup for this Project by code to finish its repository and checkout",
+        )),
+        _ => None,
+    };
+    if let Some(workspace) = workspace {
         resources.insert("workspace".to_owned(), workspace);
     }
     ProjectSetupOutcome {

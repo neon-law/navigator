@@ -386,6 +386,280 @@ async fn single_project_setup_reports_an_unlinked_source_and_keeps_the_integrati
     );
 }
 
+fn git_fixture(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = StdCommand::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // Exercise creation and retry through one end-to-end fixture.
+async fn forgejo_first_create_reports_completed_steps_and_setup_retries_the_same_project() {
+    use model::forgejo_governance::{Policy, REQUIRED_CHECK_CONTEXT};
+    use serde_json::json;
+
+    if StdCommand::new("jj").arg("--version").output().is_err() {
+        return;
+    }
+    for fail_provisioning in [false, true] {
+        let site = MockServer::start().await;
+        let forge = MockServer::start().await;
+        let host = site.uri();
+        let forge_host = forge.uri();
+        let origin = "ssh://git@127.0.0.1/firm/acme.git";
+        let id = Uuid::now_v7();
+        let entity = Uuid::now_v7();
+        let temp = TempDir::new().unwrap();
+        let credentials = credentials(&temp, &host);
+        let dir = temp.path().canonicalize().unwrap();
+        let seed = dir.join("seed");
+        fs::create_dir(&seed).unwrap();
+        git_fixture(&seed, &["init", "--initial-branch=main"]);
+        fs::write(seed.join("navigator.yaml"), format!(
+            "version: 26.12.10\nproject:\n  host: {host}\n  name: acme\n  lawyer_dri: lawyer@example.test\n  client_dri: client@example.test\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n"
+        )).unwrap();
+        git_fixture(&seed, &["add", "navigator.yaml"]);
+        git_fixture(
+            &seed,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "Published source",
+            ],
+        );
+        let main = git_fixture(&seed, &["rev-parse", "HEAD"]);
+        let bare = dir.join("origin.git");
+        git_fixture(&dir, &["clone", "--bare", "seed", "origin.git"]);
+
+        mount_setup_doors(
+            &site,
+            id,
+            "acme",
+            [
+                ("slack", "present"),
+                ("calendar", "present"),
+                ("notion", "present"),
+            ],
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&site)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":id, "code":"acme", "status":"open", "repository_url":origin}
+            ])))
+            .with_priority(2)
+            .mount(&site)
+            .await;
+        Mock::given(method("POST")).and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": id, "code":"acme", "name":"Example Project", "status":"open", "entity_id":entity
+            }))).expect(1).mount(&site).await;
+        Mock::given(method("GET")).and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":Uuid::now_v7(), "email":"client@example.test", "name":"Example Client", "role":"client"}
+            ]))).mount(&site).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/entities"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":entity, "name":"Example Entity"}
+            ])))
+            .mount(&site)
+            .await;
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        Mock::given(method("POST")).and(path(&surfaces))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code":"acme", "documents_prefix":"projects/acme/documents", "drive_status":"present",
+                "repository_status":"present", "repository_url":origin
+            })))
+            .with_priority(2).mount(&site).await;
+        if fail_provisioning {
+            Mock::given(method("POST"))
+                .and(path(&surfaces))
+                .respond_with(
+                    ResponseTemplate::new(503).set_body_string("fixture provisioning unavailable"),
+                )
+                .with_priority(1)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&site)
+                .await;
+        }
+        for (door, body) in [
+            (
+                format!("/app/api/projects/{id}"),
+                json!({
+                    "code":"acme", "status":"open", "brand":"sample",
+                    "repository_remotes":{"origin":origin, "forgejo":origin, "forgejo_status":"verified"}
+                }),
+            ),
+            (
+                surfaces,
+                json!({
+                    "code":"acme", "repository_url":origin, "lawyer_dri":["lawyer@example.test"],
+                    "client_dri":["client@example.test"], "private_slack_channel":null, "private_notion_page":null
+                }),
+            ),
+            ("/app/api/firm-libraries".into(), json!([])),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(door))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&site)
+                .await;
+        }
+
+        let policy = Policy::new(REQUIRED_CHECK_CONTEXT).unwrap();
+        let mut repository = Policy::repository();
+        repository["private"] = true.into();
+        repository["has_actions"] = true.into();
+        for (door, body) in [
+            ("", repository),
+            ("/branch_protections", json!([policy.branch()])),
+            ("/branch_protections/main", policy.branch()),
+            (
+                "/actions/runs",
+                json!({"workflow_runs":[{
+                    "id":1, "index_in_repo":1, "commit_sha":main, "workflow_id":"cd.yml", "event":"push",
+                    "html_url":format!("{forge_host}/firm/acme/actions/runs/1"), "status":"success"
+                }]}),
+            ),
+            ("/actions/tasks", json!({"workflow_runs":[]})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/firm/acme{door}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&forge)
+                .await;
+        }
+        if !fail_provisioning {
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/firm/acme/actions/runs"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workflow_runs":[]})))
+                .with_priority(1)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&forge)
+                .await;
+        }
+        let rewrite = format!("url.{}.insteadOf", bare.display());
+        let helper = format!("credential.{forge_host}.helper");
+        let fixture_token_expiry = chrono::Utc::now().timestamp() + 600;
+        let credential_helper = format!(
+            "!f() {{ echo username=fixture; echo password=fixture-token; echo password_expiry_utc={fixture_token_expiry}; }}; f"
+        );
+        let workspace = dir.join("checkouts");
+        let checkout = workspace.join("acme");
+        let cli = || {
+            let mut cli = command();
+            cli.current_dir(&dir)
+                .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+                .env("NAVIGATOR_WORKSPACE_ROOT", &workspace)
+                .env("NAVIGATOR_FORGEJO_ROOT_URL", &forge_host)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", &rewrite)
+                .env("GIT_CONFIG_VALUE_0", origin)
+                .env("GIT_CONFIG_KEY_1", &helper)
+                .env("GIT_CONFIG_VALUE_1", &credential_helper);
+            cli
+        };
+        let create = [
+            "project",
+            "create",
+            "--code",
+            "acme",
+            "--name",
+            "Example Project",
+            "--client-email",
+            "client@example.test",
+            "--entity-name",
+            "Example Entity",
+            "--attest",
+            "--host",
+            &host,
+        ];
+        let created = cli()
+            .args(create)
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("status=open"))
+            .stdout(predicates::str::contains(
+                "run `navigator project setup acme`",
+            ));
+        if fail_provisioning {
+            created
+                .stdout(predicates::str::contains("acme repository: request_failed"))
+                .stdout(predicates::str::contains("acme workspace: blocked"));
+            assert!(!checkout.exists());
+        } else {
+            created
+                .stdout(predicates::str::contains("acme forgejo: present"))
+                .stdout(predicates::str::contains("acme source: verified"))
+                .stdout(predicates::str::contains(
+                    "acme branch_protection: verified",
+                ))
+                .stdout(predicates::str::contains(format!(
+                    "acme workspace: verified ({})",
+                    checkout.display()
+                )))
+                .stdout(predicates::str::contains(
+                    "acme workspace_checks: incomplete",
+                ));
+            assert!(checkout.join(".jj").is_dir());
+        }
+
+        let site_count = site.received_requests().await.unwrap().len();
+        let forge_count = forge.received_requests().await.unwrap().len();
+        cli()
+            .args(create)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("already exists"));
+        let requests = site.received_requests().await.unwrap();
+        assert_eq!(requests.len(), site_count + 1);
+        assert_eq!(requests[site_count].url.path(), "/app/api/projects");
+        assert_eq!(requests[site_count].method, wiremock::http::Method::GET);
+        assert_eq!(forge.received_requests().await.unwrap().len(), forge_count);
+
+        for _ in 0..2 {
+            let output = cli()
+                .args(["project", "setup", "acme", "--host", &host, "--json"])
+                .assert()
+                .success();
+            let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+            let resources = &report["results"][0]["resources"];
+            assert_eq!(resources["forgejo"]["outcome"], "present");
+            assert_eq!(resources["source"]["outcome"], "verified");
+            assert_eq!(resources["branch_protection"]["outcome"], "verified");
+            assert_eq!(resources["workspace"]["outcome"], "verified");
+            assert_eq!(resources["workspace"]["detail"], checkout.to_str().unwrap());
+            assert!(resources.get("forgejo_mirror").is_none());
+            assert!(checkout.join(".jj").is_dir());
+            assert_eq!(git_fixture(&checkout, &["rev-parse", "origin/main"]), main);
+        }
+    }
+}
+
 /// `--calendar` writes the manifest and the live row; `--booking-url` writes
 /// the live row only.
 #[tokio::test(flavor = "multi_thread")]

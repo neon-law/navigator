@@ -26,10 +26,17 @@ pub struct ProjectNotationRow {
     #[serde(default)]
     pub superseded: bool,
     pub last_transition_at: Option<String>,
-    /// Whether the run's pinned template digest has been overtaken by the
-    /// template's current definition on the repository's main (LAW-201).
+    /// Whether the run's render no longer matches what the Project publishes:
+    /// its pinned Draft digest differs from the Draft's current definition,
+    /// or its document was rendered on another Brand's letterhead.
     #[serde(default)]
     pub template_stale: bool,
+    /// The Project repository commit the run's Draft was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source_commit_sha: Option<String>,
+    /// The Brand whose letterhead framed the run's rendered document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_brand_key: Option<String>,
 }
 
 const CREATION_FAILED: &str = "creation_failed";
@@ -64,6 +71,7 @@ pub async fn project_notation_board(
         .await
         .map_err(|error| error.to_string())?;
     let repository_templates = project_repository_templates(application_store, project_id).await?;
+    let project_brand = project_brand(application_store, project_id).await?;
     let mut rows =
         Vec::with_capacity(templates.len() + notations.len() + repository_templates.len());
     let mut listed_sources = std::collections::BTreeSet::new();
@@ -87,21 +95,7 @@ pub async fn project_notation_board(
                 Err(store::templates::TemplateBodyError::MissingBody(_)) => Vec::new(),
                 Err(error) => return Err(error.to_string()),
             };
-        let events = store::notation_events::for_notation(application_store, notation.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut state_entered_at = std::collections::BTreeMap::new();
-        for event in events
-            .iter()
-            .filter(|event| event.machine_kind == store::notation_events::MACHINE_WORKFLOW)
-        {
-            state_entered_at.insert(event.to_state.clone(), event.recorded_at.clone());
-        }
-        if notation.state == "BEGIN" {
-            state_entered_at
-                .entry("BEGIN".to_string())
-                .or_insert_with(|| notation.inserted_at.to_rfc3339());
-        }
+        let state_entered_at = state_entered_at(application_store, &notation).await?;
         let respondent = store::persons::find_by_id(application_store, notation.person_id)
             .await
             .map_err(|error| error.to_string())?;
@@ -112,7 +106,16 @@ pub async fn project_notation_board(
             .get(&notation.state)
             .cloned()
             .or_else(|| Some(notation.updated_at.to_rfc3339()));
-        let template_stale = notation_run_is_stale(&notation, &template, &repository_templates);
+        let current_sha = published_sha(
+            application_store,
+            project_id,
+            &template.code,
+            &repository_templates,
+        )
+        .await?;
+        let template_stale =
+            render_staleness(&notation, &template, current_sha.as_deref(), &project_brand)
+                .is_some();
         started.insert(notation.template_id);
         rows.push(ProjectNotationRow {
             template_code: template.code,
@@ -126,6 +129,8 @@ pub async fn project_notation_board(
             superseded: notation.superseded_at.is_some(),
             last_transition_at,
             template_stale,
+            template_source_commit_sha: notation.template_source_commit_sha,
+            rendered_brand_key: notation.rendered_brand_key,
         });
     }
 
@@ -156,6 +161,30 @@ pub async fn project_notation_board(
             .then(a.notation_id.cmp(&b.notation_id))
     });
     Ok(rows)
+}
+
+/// When the run entered each workflow state, from its transition journal.
+#[cfg(feature = "server")]
+async fn state_entered_at(
+    application_store: &store::application_store::ApplicationStore,
+    notation: &store::notations::Notation,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let events = store::notation_events::for_notation(application_store, notation.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut entered = std::collections::BTreeMap::new();
+    for event in events
+        .iter()
+        .filter(|event| event.machine_kind == store::notation_events::MACHINE_WORKFLOW)
+    {
+        entered.insert(event.to_state.clone(), event.recorded_at.clone());
+    }
+    if notation.state == "BEGIN" {
+        entered
+            .entry("BEGIN".to_string())
+            .or_insert_with(|| notation.inserted_at.to_rfc3339());
+    }
+    Ok(entered)
 }
 
 #[cfg(feature = "server")]
@@ -229,26 +258,124 @@ impl RepositoryTemplate {
     }
 }
 
-/// The run's staleness verdict against the template's current source
-/// definition. The run's pinned digest falls back through the
-/// store-template binding for runs opened before the field existed
-/// (LAW-201).
+/// Why a run's render no longer matches what its Project publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderStaleness {
+    /// The run's pinned Draft digest differs from the Draft's current one.
+    Source,
+    /// The document was rendered on `rendered`'s letterhead, and a render
+    /// now uses `current`'s.
+    Brand { rendered: String, current: String },
+}
+
+impl std::fmt::Display for RenderStaleness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Source => f.write_str(
+                "the Draft changed since this Notation was opened; supersede it and open a new one",
+            ),
+            Self::Brand { rendered, current } => write!(
+                f,
+                "the document was rendered on the {rendered} letterhead, and the Project's letters now use {current}; re-render it"
+            ),
+        }
+    }
+}
+
+/// The run's staleness verdict against the template's current definition
+/// (`current_sha`) and the letterhead a render for the Project's Brand uses. The run's pinned digest falls
+/// back through the store-template binding for runs opened before the
+/// field existed (LAW-201).
 #[cfg(feature = "server")]
-fn notation_run_is_stale(
+#[must_use]
+pub fn render_staleness(
     run: &store::notations::Notation,
     template: &store::templates::Template,
-    repository_templates: &std::collections::BTreeMap<String, RepositoryTemplate>,
-) -> bool {
+    current_sha: Option<&str>,
+    project_brand: &str,
+) -> Option<RenderStaleness> {
     let pinned_sha = run
         .template_body_sha256
-        .clone()
-        .or_else(|| template.body_sha256.clone());
-    store::templates::run_is_stale(
-        pinned_sha.as_deref(),
-        repository_templates
-            .get(&template.code)
-            .and_then(|source| source.body_sha256.as_deref()),
+        .as_deref()
+        .or(template.body_sha256.as_deref());
+    if store::templates::run_is_stale(pinned_sha, current_sha) {
+        return Some(RenderStaleness::Source);
+    }
+    let current = views::brand::letterhead_brand_key(project_brand);
+    run.rendered_brand_key
+        .as_deref()
+        .filter(|rendered| *rendered != current)
+        .map(|rendered| RenderStaleness::Brand {
+            rendered: rendered.to_owned(),
+            current: current.to_owned(),
+        })
+}
+
+/// The current published digest of `code` on the Project: its repository
+/// main when this deployment can read it, otherwise the current Template
+/// version the store holds for the Project.
+#[cfg(feature = "server")]
+async fn published_sha(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    code: &str,
+    repository: &std::collections::BTreeMap<String, RepositoryTemplate>,
+) -> Result<Option<String>, String> {
+    if let Some(source) = repository.get(code) {
+        return Ok(source.body_sha256.clone());
+    }
+    Ok(
+        store::templates::resolve(application_store, Some(project_id), code)
+            .await
+            .map_err(|error| error.to_string())?
+            .and_then(|template| template.body_sha256),
     )
+}
+
+#[cfg(feature = "server")]
+async fn project_brand(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+) -> Result<String, String> {
+    Ok(store::projects::find_by_id(application_store, project_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|project| project.brand)
+        .unwrap_or_default())
+}
+
+/// Whether `notation`'s render is stale against what its Project publishes
+/// now: the repository's main when readable, else the store's current
+/// version, and the Project's Brand.
+///
+/// # Errors
+/// A store or repository read failure.
+#[cfg(feature = "server")]
+pub async fn notation_render_staleness(
+    application_store: &store::application_store::ApplicationStore,
+    notation: &store::notations::Notation,
+) -> Result<Option<RenderStaleness>, String> {
+    let Some(template) = store::templates::find_by_id(application_store, notation.template_id)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let repository = project_repository_templates(application_store, notation.project_id).await?;
+    let current_sha = published_sha(
+        application_store,
+        notation.project_id,
+        &template.code,
+        &repository,
+    )
+    .await?;
+    let project_brand = project_brand(application_store, notation.project_id).await?;
+    Ok(render_staleness(
+        notation,
+        &template,
+        current_sha.as_deref(),
+        &project_brand,
+    ))
 }
 
 /// Read current blueprint definitions without importing versions or opening runs.
@@ -584,6 +711,7 @@ mod tests {
             last_transition_at: Some("2026-09-25T14:03:00Z".to_string()),
             template_stale: false,
             superseded: false,
+            ..ProjectNotationRow::default()
         };
         let waiting = ProjectNotationRow {
             template_code: "will".to_string(),

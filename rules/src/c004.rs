@@ -24,7 +24,9 @@ pub const CODE: &str = "C004";
 /// folder it lands in. The name is `[a-z0-9-]+` with no leading, trailing,
 /// or doubled hyphen. The date and name are separated by an underscore. A
 /// signed copy may add `_signed`, and a PDF completion certificate may add
-/// `_certificate`, as in `YYYY.MM.DD_name_certificate.pdf`.
+/// `_certificate`, as in `YYYY.MM.DD_name_certificate.pdf`. A versioned
+/// court-paper draft ends its name in `-v.N`, as in
+/// `YYYY.MM.DD_motion-to-compel-draft-v.2.docx`.
 #[must_use]
 pub fn is_conventional_filename(filename: &str) -> bool {
     let Some((stem, extension)) = filename.rsplit_once('.') else {
@@ -46,7 +48,15 @@ pub fn is_conventional_filename(filename: &str) -> bool {
     }
     .or_else(|| name.strip_suffix("_signed"))
     .unwrap_or(name);
-    is_hyphenated_name(name)
+    is_hyphenated_name(without_version(name))
+}
+
+/// `name` without a trailing `-v.N` draft version, when it carries one.
+#[must_use]
+pub fn without_version(name: &str) -> &str {
+    name.rsplit_once("-v.")
+        .filter(|(_, version)| !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(stem, _)| stem)
 }
 
 /// True when `filename` is Markdown work product: an `.md` or `.markdown`
@@ -202,6 +212,20 @@ mod tests {
         ));
         assert!(is_conventional_filename("2026.10.12_signed.pdf"));
         assert!(!is_conventional_filename("2026.10.12_two_words.pdf"));
+    }
+
+    /// A court-paper draft carries its version as `-v.N`; any other dot in
+    /// the name is still refused.
+    #[test]
+    fn a_draft_version_suffix_composes_with_the_convention() {
+        assert!(is_conventional_filename(
+            "2026.12.01_motion-to-compel-draft-v.2.docx"
+        ));
+        assert!(!is_conventional_filename(
+            "2026.12.01_motion-draft-v.x.docx"
+        ));
+        assert!(!is_conventional_filename("2026.12.01_motion-v.2a.docx"));
+        assert!(!is_conventional_filename("2026.12.01_motion.final.docx"));
     }
 
     #[test]

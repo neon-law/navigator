@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
@@ -892,6 +892,73 @@ fn folder_reconcile(plan: &ProjectSyncPlan) -> Option<FolderChange> {
     })
 }
 
+/// Where the live row files a document, for a message.
+fn live_folder_note(plan: &ProjectSyncPlan) -> String {
+    plan.live_folder.as_deref().map_or_else(
+        || "its kind's default placement".to_string(),
+        str::to_string,
+    )
+}
+
+/// Keep each committed pointer's `folder:` in step with a live move.
+///
+/// A `folder:` edit the checkout has not committed is the lawyer's stated
+/// intent, and sync files the live row there (LAW-241). A committed pointer
+/// that no edit touched and whose live row now sits elsewhere is stale: a
+/// colleague moved the document. Its `folder:` takes the live Matter Folder,
+/// so the next sync does not move the document back and the committed
+/// pointers agree with the live record. A checkout that is not a Git
+/// repository cannot tell the two apart and keeps the LAW-241 behavior.
+/// Returns the pointers rewritten, or that a dry run would rewrite.
+fn adopt_live_folders(
+    root: &Path,
+    plans: &[ProjectSyncPlan],
+    dry_run: bool,
+) -> Result<BTreeSet<PathBuf>> {
+    let moved: Vec<&ProjectSyncPlan> = plans
+        .iter()
+        .filter(|plan| folder_reconcile(plan).is_some())
+        .collect();
+    if moved.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let Some(edited) = crate::document_deletion::edited_pointers(root) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut adopted = BTreeSet::new();
+    for plan in moved {
+        let relative = plan
+            .pointer_target
+            .strip_prefix(root)
+            .ok()
+            .and_then(|relative| slash_path(relative).ok());
+        if relative.is_none_or(|relative| edited.contains(&relative)) {
+            continue;
+        }
+        let Some(mut pointer) = plan.committed.clone() else {
+            continue;
+        };
+        pointer.folder = model::document_pointers::MatterFolder::parse_checked_folder(
+            plan.live_folder.as_deref(),
+        )?;
+        let note = live_folder_note(plan);
+        if dry_run {
+            println!(
+                "would keep {} in {note}, where a live move filed it",
+                plan.label
+            );
+        } else {
+            write_pointer_atomically(&plan.pointer_target, &pointer.to_yaml()?)?;
+            println!(
+                "kept {} in {note}, where a live move filed it; commit the pointer",
+                plan.label
+            );
+        }
+        adopted.insert(plan.pointer_target.clone());
+    }
+    Ok(adopted)
+}
+
 /// The dry-run line for a folder change (LAW-241), pure so tests can pin
 /// the wording without capturing stdout.
 fn folder_dry_run_note(plan: &ProjectSyncPlan) -> Option<String> {
@@ -1648,10 +1715,25 @@ fn local_only_documents(
                 continue;
             }
         }
-        local.new_files.push(NewFile {
-            label: format!("documents/{}", slash_path(relative)?),
-            path,
-        });
+        let label = format!("documents/{}", slash_path(relative)?);
+        // An unscoped run never files a second copy of bytes already live:
+        // a stale local copy under an old name would otherwise become a
+        // duplicate document. `--only` uploads it on purpose.
+        if scope.0.is_none() {
+            if let Some(live) = read_local_copy(&path)?.and_then(|copy| {
+                plans
+                    .iter()
+                    .find(|plan| plan.pointer.current_version.sha256 == copy.sha256)
+            }) {
+                local.notices.push(format!(
+                    "{label}: its bytes are already live as {}; not uploaded as a second document. \
+                     Delete the stale copy, or upload it on purpose with `--only {label}`",
+                    live.label
+                ));
+                continue;
+            }
+        }
+        local.new_files.push(NewFile { path, label });
     }
     for pointer in crate::document_read::discover_pointers(root)? {
         let Some(slug) = slug_for_pointer(&pointer) else {
@@ -2267,6 +2349,7 @@ fn report_dry_run_plans(
     plans: &[ProjectSyncPlan],
     authorities: &[AuthorityCopy],
     local: &LocalOnly,
+    adopted: &BTreeSet<PathBuf>,
 ) {
     let (mut added, mut updated, mut skipped) = (0usize, 0usize, 0usize);
     for plan in plans {
@@ -2274,7 +2357,9 @@ fn report_dry_run_plans(
         if !plan.dropped_keys.is_empty() {
             println!("  {}", dropped_keys_note(plan));
         }
-        if let Some(note) = folder_dry_run_note(plan) {
+        if let Some(note) =
+            folder_dry_run_note(plan).filter(|_| !adopted.contains(&plan.pointer_target))
+        {
             println!("{note}");
         }
         match plan.decision {
@@ -2393,11 +2478,21 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             LiveService::new()
         }
     };
-    let plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
+    let mut plans = project_sync_plans_scoped(
+        root,
+        inventory.clone(),
+        &removed,
+        &mode.scope,
+        &live_service,
+    )?;
+    let adopted = adopt_live_folders(root, &plans, mode.dry_run)?;
+    if !adopted.is_empty() && !mode.dry_run {
+        plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
+    }
     let authorities = authority_copies(root, &mode.scope)?;
     let local = local_only_documents(root, &plans, &removed, &mode.scope)?;
     if mode.dry_run {
-        report_dry_run_plans(&plans, &authorities, &local);
+        report_dry_run_plans(&plans, &authorities, &local, &adopted);
         return Ok(());
     }
 
@@ -3366,9 +3461,12 @@ fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
                 entry.path().display()
             ));
         }
-        // `.gitignore`, and the `.DS_Store` a Finder window leaves in every
-        // matter folder it opens, are never documents.
-        if !entry.file_type().is_file() || entry.file_name().to_string_lossy().starts_with('.') {
+        // `.gitignore`, the `.DS_Store` a Finder window leaves in every
+        // matter folder it opens, and an editor's lock or temporary file
+        // (Word's `~$` owner file) are never documents.
+        if !entry.file_type().is_file()
+            || crate::projects::court_paper::is_temporary_file(&entry.file_name().to_string_lossy())
+        {
             continue;
         }
         // An Authority sidecar is metadata consulted by its known derived
@@ -4767,6 +4865,86 @@ mod tests {
         }
     }
 
+    /// An unscoped sync reports, and does not upload, a new file whose
+    /// bytes are already live under another slug; `--only` uploads it.
+    #[test]
+    fn an_unscoped_sync_does_not_file_live_bytes_twice() {
+        let root = tempfile::tempdir().unwrap();
+        write_under(
+            root.path(),
+            "documents/Work Product/2026.12.01_old-copy.pdf",
+            "same",
+        );
+        write_under(root.path(), "documents/Work Product/~$memo.docx", "lock");
+        let mut plan = bare_plan(Decision::Nothing);
+        plan.pointer.current_version.sha256 = model::documents::sha256_hex(b"same");
+        let removed = crate::document_deletion::RemovedPointers::default();
+        let local = super::local_only_documents(
+            root.path(),
+            std::slice::from_ref(&plan),
+            &removed,
+            &super::DocumentScope::all(),
+        )
+        .unwrap();
+        assert!(local.new_files.is_empty());
+        assert_eq!(local.notices.len(), 1);
+        assert!(
+            local.notices[0].contains("already live as memos/note.pdf"),
+            "{}",
+            local.notices[0]
+        );
+        let scope = super::DocumentScope(Some(std::path::PathBuf::from("Work Product")));
+        let local = super::local_only_documents(root.path(), &[plan], &removed, &scope).unwrap();
+        assert_eq!(local.new_files.len(), 1);
+    }
+
+    /// A committed pointer a colleague's live move left behind takes the
+    /// live folder; an uncommitted `folder:` edit is kept for sync to file.
+    #[test]
+    fn a_live_move_updates_an_unedited_committed_pointer() {
+        let git = |root: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(root)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let root = tempfile::tempdir().unwrap();
+        git(root.path(), &["init", "--quiet"]);
+        let mut plan = bare_plan(Decision::Nothing);
+        plan.removed_in = None;
+        plan.committed = Some(plan.pointer.clone());
+        plan.live_folder = Some("Work Product".into());
+        plan.pointer_target = root.path().join("blobs/memos/note.pdf.yaml");
+        let yaml = plan.pointer.to_yaml().unwrap();
+        write_under(root.path(), "blobs/memos/note.pdf.yaml", &yaml);
+        git(root.path(), &["add", "."]);
+        git(root.path(), &["commit", "--quiet", "-m", "pointer"]);
+
+        let dry =
+            super::adopt_live_folders(root.path(), std::slice::from_ref(&plan), true).unwrap();
+        assert_eq!(dry.len(), 1);
+        assert_eq!(std::fs::read_to_string(&plan.pointer_target).unwrap(), yaml);
+
+        let adopted =
+            super::adopt_live_folders(root.path(), std::slice::from_ref(&plan), false).unwrap();
+        assert!(adopted.contains(&plan.pointer_target));
+        let rewritten = super::read_pointer(&plan.pointer_target).unwrap().unwrap();
+        assert_eq!(
+            rewritten.folder,
+            Some(model::document_pointers::MatterFolder::WorkProduct)
+        );
+
+        // Now the rewrite is itself an uncommitted edit: intent, left alone.
+        plan.live_folder = Some("Engagement".into());
+        assert!(super::adopt_live_folders(root.path(), &[plan], false)
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn dry_run_lines_prompts_and_refusals_name_each_decision() {
         let mut plan = bare_plan(Decision::Nothing);
@@ -5336,14 +5514,14 @@ mod drive_placement_tests {
         )
         .unwrap();
         std::fs::write(&target, b"partially published").unwrap();
-        let scope = DocumentScope(Some(PathBuf::from("allowed.pdf")));
+        let scope = super::DocumentScope(Some(PathBuf::from("allowed.pdf")));
         assert!(recover_interrupted_pull_scoped(root.path(), &scope)
             .unwrap_err()
             .to_string()
             .contains("out-of-scope"));
         assert_eq!(std::fs::read(&target).unwrap(), b"partially published");
         assert!(tx.path.exists());
-        recover_interrupted_pull_scoped(root.path(), &DocumentScope::all()).unwrap();
+        recover_interrupted_pull_scoped(root.path(), &super::DocumentScope::all()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"before");
     }
 

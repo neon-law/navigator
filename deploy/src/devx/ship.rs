@@ -336,6 +336,7 @@ where
     ];
     substitutions.extend(summary_substitutions(deployment, get));
     substitutions.extend(optional_provider_substitutions(get));
+    substitutions.extend(e2e_mint_substitutions(get));
     substitutions.extend(workspace_delegation_substitutions(get));
     substitutions
 }
@@ -960,6 +961,30 @@ where
         optional_env_entry_substitution(
             "            # NAVIGATOR_OPTIONAL_ENV HCAPTCHA_SITEKEY\n",
             "HCAPTCHA_SITEKEY",
+            get,
+        ),
+    ]
+}
+
+/// Render the staging E2E mint-door configuration (`portal::ci_auth::E2eMintConfig`).
+/// Both coordinates are optional: an omitted or blank one keeps the portal's
+/// `/auth/ci/e2e-token` door inert (it answers 404), and the whole env entry
+/// disappears from the web pod so an unconfigured row renders unchanged.
+/// The door's OIDC audience is not a coordinate — the portal derives it from
+/// the deployment's `CANONICAL_HOST`.
+fn e2e_mint_substitutions<F>(get: &F) -> Vec<Substitution>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    vec![
+        optional_env_entry_substitution(
+            "            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_E2E_BOT_EMAIL\n",
+            cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL,
+            get,
+        ),
+        optional_env_entry_substitution(
+            "            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_E2E_EXPECTED_REPOSITORY\n",
+            cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY,
             get,
         ),
     ]
@@ -7749,6 +7774,60 @@ mod tests {
                     apple.is_none(),
                     "an {case} optional client ID must omit its whole env entry, not render it blank: {entries:?}"
                 ),
+            }
+        }
+    }
+
+    #[test]
+    fn e2e_mint_entries_render_only_when_both_halves_are_configured() {
+        for (case, bot_email, expected_repository, expected) in [
+            ("missing", None, None, false),
+            ("blank", Some("   "), None, false),
+            (
+                "configured",
+                Some("jev-e2e-bot@neonlaw.com"),
+                Some("neon-law/navigator"),
+                true,
+            ),
+        ] {
+            let entries = rendered_web_env_entries(|key| match key {
+                cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL => bot_email.map(str::to_owned),
+                cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY => {
+                    expected_repository.map(str::to_owned)
+                }
+                _ => env_getter(FULL_ENV)(key),
+            });
+            let find = |name: &str| {
+                entries
+                    .iter()
+                    .find(|entry| {
+                        entry.get("name").and_then(serde_yaml::Value::as_str) == Some(name)
+                    })
+                    .and_then(|entry| entry.get("value"))
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(str::to_owned)
+            };
+            if expected {
+                assert_eq!(
+                    find(cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL),
+                    bot_email.map(str::to_owned),
+                    "a configured E2E bot email must reach the pod ({case})"
+                );
+                assert_eq!(
+                    find(cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY),
+                    expected_repository.map(str::to_owned),
+                    "a configured E2E repository must reach the pod ({case})"
+                );
+            } else {
+                for name in [
+                    cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL,
+                    cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY,
+                ] {
+                    assert!(
+                        find(name).is_none(),
+                        "an unconfigured E2E mint door must omit the {name} env entry, not render it blank ({case})"
+                    );
+                }
             }
         }
     }

@@ -1,9 +1,11 @@
 /* Home layouts. Brand-specific sections are scoped to their page variant. */
 
+/* As wide as the form card (32rem) plus padding, so heading, intro, and card
+   share one centered column. */
 .home-lead {
   box-sizing: border-box;
   width: 100%;
-  max-width: 44rem;
+  max-width: 36rem;
   margin: 3rem auto;
   padding: clamp(1rem, 4vw, 2rem);
   text-align: left;

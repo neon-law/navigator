@@ -8246,3 +8246,10 @@ CREATE TRIGGER archive_receipt_immutable
 ALTER TABLE onboarding_signature_evidence
     ADD COLUMN method text,
     ADD COLUMN client_signed_on date;
+
+-- Migration: 20261210120000_notation_render_provenance.sql
+-- The Brand whose letterhead framed a Notation's rendered document, that letterhead's revision, and when the render was
+-- assembled. A render whose Brand differs from the Project's Brand is stale and cannot be prepared for signature.
+ALTER TABLE notation ADD COLUMN rendered_brand_key TEXT;
+ALTER TABLE notation ADD COLUMN rendered_letterhead_revision TEXT;
+ALTER TABLE notation ADD COLUMN rendered_at TIMESTAMPTZ;

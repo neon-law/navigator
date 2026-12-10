@@ -603,6 +603,13 @@ pub enum NotationAction {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Supersede a rendered Notation with no envelope out, so `project onboard`
+    /// or `site notation create` opens a new one from the published Draft.
+    Supersede {
+        notation_id: uuid::Uuid,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Resume filling a Notation's questionnaire from a saved answers file.
     #[command(after_long_help = crate::answers_file::ANSWERS_FILE_HELP)]
     Fill {
@@ -841,6 +848,9 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
         }
         NotationAction::Retire { notation_id, host } => {
             remote::notation_retire(host.host.as_deref(), notation_id).await
+        }
+        NotationAction::Supersede { notation_id, host } => {
+            remote::notation_supersede(host.host.as_deref(), notation_id).await
         }
         NotationAction::Fill {
             notation_id,

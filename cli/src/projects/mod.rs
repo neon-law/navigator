@@ -17,6 +17,7 @@ pub(crate) mod calendar;
 pub mod cli_docs;
 pub mod communication;
 pub mod cost;
+pub mod court_paper;
 pub mod deadline;
 pub mod deadline_brief;
 pub mod deadline_disposition;

@@ -5056,6 +5056,35 @@ pub async fn notation_retire(host: Option<&str>, notation_id: Uuid) -> ExitCode 
     .await
 }
 
+pub async fn notation_supersede(host: Option<&str>, notation_id: Uuid) -> ExitCode {
+    run(async {
+        let (base, token) = resolve(host)?;
+        let response = authenticated_client_builder(&base)?
+            .build()?
+            .post(format!("{base}/app/api/notations/{notation_id}/supersession"))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .send()
+            .await
+            .context("supersede notation")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("notation supersession failed: {}", server_error(status, &body));
+        }
+        let saved: serde_json::Value = response.json().await.context("read superseded notation")?;
+        anyhow::ensure!(
+            saved["notation_id"] == notation_id.to_string() && saved["superseded_at"].is_string(),
+            "the server did not confirm supersession for notation {notation_id}"
+        );
+        println!(
+            "notation {notation_id} is superseded; open a new one from the published Draft with navigator project onboard"
+        );
+        Ok(())
+    })
+    .await
+}
+
 pub async fn notation_fill(host: Option<&str>, notation_id: Uuid, path: &Path) -> ExitCode {
     run(notation_prefill(host, notation_id, path)).await
 }
@@ -5442,10 +5471,17 @@ pub struct ProjectNotationRow {
     #[serde(default)]
     pub superseded: bool,
     pub last_transition_at: Option<String>,
-    /// Whether the run's pinned template digest has been overtaken by the
-    /// template's current definition on the repository's main (LAW-201).
+    /// Whether the run's render no longer matches what the Project publishes:
+    /// its Draft changed on main, or it was rendered on another Brand's
+    /// letterhead.
     #[serde(default)]
     pub template_stale: bool,
+    /// The Project repository commit the run's Draft was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source_commit_sha: Option<String>,
+    /// The Brand whose letterhead framed the run's rendered document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_brand_key: Option<String>,
 }
 
 impl ProjectNotationRow {
@@ -5462,6 +5498,36 @@ impl ProjectNotationRow {
 }
 
 async fn fetch_notation_board(
+    host: Option<&str>,
+    project_code: &str,
+) -> Result<Vec<ProjectNotationRow>> {
+    let mut rows = fetch_site_notation_board(host, project_code).await?;
+    if let Ok(root) = std::env::current_dir() {
+        mark_checkout_stale_runs(&root, project_code, &mut rows);
+    }
+    Ok(rows)
+}
+
+/// Flag a run stale when this checkout's published Draft differs from the
+/// Draft at the commit the run was opened from — the site cannot always read
+/// the Project's repository, and the checkout can.
+fn mark_checkout_stale_runs(root: &Path, project_code: &str, rows: &mut [ProjectNotationRow]) {
+    for row in rows.iter_mut().filter(|row| !row.template_stale) {
+        let Some(pinned) = row.template_source_commit_sha.as_deref() else {
+            continue;
+        };
+        if crate::projects::lifecycle::published_draft_changed_since(
+            root,
+            project_code,
+            &row.template_code,
+            pinned,
+        ) {
+            row.template_stale = true;
+        }
+    }
+}
+
+async fn fetch_site_notation_board(
     host: Option<&str>,
     project_code: &str,
 ) -> Result<Vec<ProjectNotationRow>> {
@@ -6049,6 +6115,47 @@ fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions()
 /// code — comes from the `navigator.yaml` in the current checkout. The
 /// read is the REST status door's composition: the durable signature
 /// record the prepare/send flow wrote, stamped by the completion webhook.
+/// `navigator notation envelope void <notation-id> --reason <reason>`: void
+/// the envelope recorded on the notation through the Firm envelope door,
+/// which records the void on the notation.
+pub async fn notation_envelope_void(
+    host: Option<&str>,
+    notation_id: Uuid,
+    reason: &str,
+) -> ExitCode {
+    let envelope = async {
+        let (base, token) = resolve(host)?;
+        let url = format!("{base}/app/api/notations/{notation_id}/signature");
+        let response = authenticated_client_builder(&base)?
+            .build()?
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::ensure!(
+            status.is_success(),
+            "GET {url}: {}",
+            server_error(status, &body)
+        );
+        let envelope: NotationSignatureStatus =
+            serde_json::from_str(&body).with_context(|| format!("parse {url} response"))?;
+        envelope
+            .signature_request_id
+            .ok_or_else(|| anyhow!("notation {notation_id} has no envelope to void"))
+    }
+    .await;
+    match envelope {
+        Ok(envelope) => crate::projects::firm_envelope::void(host, &envelope, reason).await,
+        Err(error) => {
+            eprintln!("navigator notation envelope void: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub async fn notation_envelope_status(host: Option<&str>, notation_id: Uuid) -> ExitCode {
     notation_envelope_status_in(Path::new("."), host, notation_id).await
 }
@@ -6731,9 +6838,13 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
             println!("{}", serde_json::to_string_pretty(&st)?);
         } else {
             println!(
-                "{} state {}{} (delivery {}, document_ready {})",
+                "{} state {}{}{} (delivery {}, document_ready {})",
                 palette::dim(format!("notation {notation_id}")),
                 palette::highlight(&st.state),
+                st.reviewer
+                    .as_ref()
+                    .map(|reviewer| format!(" (reviewer: {} <{}>)", reviewer.name, reviewer.email))
+                    .unwrap_or_default(),
                 st.signature_request_id
                     .as_deref()
                     .map(|id| format!(", signature request {id}"))
@@ -6741,6 +6852,9 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
                 st.delivery.as_deref().unwrap_or("—"),
                 st.document_ready,
             );
+            if let Some(render) = &st.render {
+                println!("{}", render_line(render));
+            }
         }
         Ok(())
     })
@@ -6760,6 +6874,52 @@ struct NotationStatus {
     /// server that doesn't yet emit the field.
     #[serde(default)]
     document_ready: bool,
+    /// What the rendered document was assembled from; absent before a render
+    /// and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render: Option<RenderProvenance>,
+    /// The lawyer whose session moved the Notation into review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<NotationReviewer>,
+}
+
+/// The review status body's `reviewer` object.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct NotationReviewer {
+    name: String,
+    email: String,
+}
+
+/// The review status body's `render` object.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct RenderProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brand_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letterhead_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rendered_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<String>,
+}
+
+/// One line naming a render's source revision, letterhead Brand and
+/// revision, and why it is stale when it is.
+fn render_line(render: &RenderProvenance) -> String {
+    let field = |value: &Option<String>| value.clone().unwrap_or_else(|| "—".to_string());
+    let line = format!(
+        "rendered {} from source {} on the {} letterhead (revision {})",
+        field(&render.rendered_at),
+        field(&render.source_revision),
+        field(&render.brand_key),
+        field(&render.letterhead_revision),
+    );
+    match &render.stale {
+        Some(stale) => format!("{line} — stale: {stale}; supersede it and re-render"),
+        None => line,
+    }
 }
 
 /// Render a non-2xx server response into an actionable line. The app's
@@ -14871,5 +15031,27 @@ mod tests {
 
         let exit = super::notation_envelope_status_in(dir.path(), None, notation_id).await;
         assert_eq!(exit, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn notation_status_names_the_render_letterhead_and_a_stale_reason() {
+        let render: super::RenderProvenance = serde_json::from_value(serde_json::json!({
+            "source_revision": "abc1234",
+            "brand_key": "daybridge",
+            "letterhead_revision": "rev-1",
+            "rendered_at": "2026-12-10T01:00:00+00:00",
+        }))
+        .unwrap();
+        assert_eq!(
+            super::render_line(&render),
+            "rendered 2026-12-10T01:00:00+00:00 from source abc1234 on the daybridge letterhead \
+             (revision rev-1)"
+        );
+        let stale = super::RenderProvenance {
+            stale: Some("rendered on neon, not daybridge".into()),
+            ..render
+        };
+        assert!(super::render_line(&stale)
+            .ends_with("— stale: rendered on neon, not daybridge; supersede it and re-render"));
     }
 }

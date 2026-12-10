@@ -1505,6 +1505,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/notations/{id}/supersession",
+            post(supersede_notation),
+        ),
+        (
+            "POST",
             "/app/api/notations/{id}/approval",
             post(approve_notation),
         ),
@@ -6894,8 +6899,13 @@ async fn adopt_envelope(
     }
 
     let envelope_id = input.envelope_id;
-    let notation = resolve_adoption_notation(&state, &project, client, input).await?;
+    let notation = resolve_adoption_notation(&state, provider, &project, client, input).await?;
     reconcile(db, &state.storage, provider, notation.id, &envelope).await?;
+    if notation.superseded_at.is_some() {
+        // A replacement envelope for a voided or deleted one: the Notation
+        // holds the matter again.
+        store::notations::reinstate(db, notation.id).await?;
+    }
     if matches!(envelope.status.as_str(), "sent" | "delivered" | "signed") {
         // A terminal Connect delivery can arrive before the Signature exists.
         // Check again after registration so completion cannot fall into that gap.
@@ -6949,6 +6959,7 @@ async fn adopt_envelope(
 
 async fn resolve_adoption_notation(
     state: &ApiState,
+    provider: &dyn crate::signature::SignatureProvider,
     project: &store::projects::Project,
     client: Uuid,
     input: AdoptEnvelopeRequest,
@@ -7003,14 +7014,19 @@ async fn resolve_adoption_notation(
     if let Some(existing) =
         store::notations::find_by_project_template_person(db, id, draft.template.id, client).await?
     {
-        if store::signatures::latest_for_notation(db, existing.id)
+        if let Some(signature) = store::signatures::latest_for_notation(db, existing.id)
             .await
             .map_err(internal)?
-            .is_some()
         {
-            return Err(ApiError::EnvelopeAdoption(
-                "This Notation already has a Signature",
-            ));
+            if !crate::signature_adoption::replaceable(db, provider, &signature).await? {
+                return Err(ApiError::EnvelopeAdoption(
+                    "This Notation already has a Signature",
+                ));
+            }
+            // Recording the replaced envelope's void may have superseded it.
+            return Ok(store::notations::find_by_id(db, existing.id)
+                .await?
+                .unwrap_or(existing));
         }
         return Ok(existing);
     }
@@ -7485,6 +7501,51 @@ async fn retire_notation(
         Err(store::notations::NotationError::NotFound(_)) => Err(ApiError::NotFound),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Supersede a rendered Notation that has no envelope out, so a new one can
+/// open from the published Draft. The Notation keeps its history; an
+/// envelope still recorded on it must be voided first.
+async fn supersede_notation(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    use store::signatures::SignatureState;
+    let notation = store::notations::find_by_id(&state.application_store, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !participates_as_firm(&state, &lawyer, notation.project_id).await {
+        return Err(ApiError::NotFound);
+    }
+    let signature = store::signatures::latest_for_notation(&state.application_store, id)
+        .await
+        .map_err(crate::signature_adoption::internal)?;
+    match signature.map(|signature| signature.state) {
+        Some(SignatureState::Requested) => {
+            return Ok(conflict(
+                "envelope_open",
+                &format!(
+                    "An envelope is recorded on this Notation; void it with navigator notation envelope void {id} first"
+                ),
+            ))
+        }
+        Some(SignatureState::Completed) => {
+            return Ok(conflict(
+                "signed",
+                "This Notation's envelope was signed; a signed Notation is not superseded",
+            ))
+        }
+        _ => {}
+    }
+    let superseded_at = store::notations::supersede(&state.application_store, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(serde_json::json!({
+        "notation_id": id,
+        "superseded_at": superseded_at,
+    }))
+    .into_response())
 }
 
 /// Success body for a notation lifecycle transition — the notation and its
@@ -12747,6 +12808,16 @@ fn workflow_drive_error(e: crate::retainer_walk::WorkflowDriveError) -> Response
                      questionnaire or correct the clause, then send again.",
                     findings.join("; ")
                 )
+            })),
+        )
+            .into_response(),
+        // The rendered document no longer matches the published Draft or the
+        // Project's Brand. Actionable: re-render, or supersede and reopen.
+        e @ E::RenderStale(_) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "render_stale",
+                "message": e.to_string(),
             })),
         )
             .into_response(),

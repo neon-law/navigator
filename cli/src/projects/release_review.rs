@@ -1594,7 +1594,7 @@ mod tests {
         get_json(server, &format!("{pulls}/1"), pull.clone()).await;
         if github {
             get_json(server,&format!("{repo}/rules/branches/main"),json!([{
-                "type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}
+                "type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci / ci"}]}
             }, {"type":"required_signatures"}, {
                 "type":"pull_request","parameters":{"allowed_merge_methods":["squash"]}
             }])).await;
@@ -1602,7 +1602,7 @@ mod tests {
                 server,
                 &format!("{repo}/commits/{head}/check-runs"),
                 json!({"check_runs":[{
-                    "id":1,"name":"ci","head_sha":head,"status":"completed","conclusion":"success"
+                    "id":1,"name":"ci / ci","head_sha":head,"status":"completed","conclusion":"success"
                 }]}),
             )
             .await;

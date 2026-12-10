@@ -411,20 +411,14 @@ fn start_tag(out: &mut String, tag: &Tag, list_stack: &mut Vec<Option<u64>>, sti
             out.push_str(&typst_string(dest_url));
             out.push_str(")[");
         }
-        // A Markdown table becomes a centered Typst `#table(..)`: one
-        // column per alignment slot, centered by default unless the
-        // author set per-column alignment, then a flat cell stream Typst
-        // lays out row by row. Header cells are wrapped in
-        // `table.header(..)` so Typst treats them as the header row
-        // (repeated when the table breaks across pages); each cell's
-        // inline markup (strong, links, escaped currency) is emitted by
-        // the same handlers as prose.
+        // Center the table on the page and apply Markdown alignment to
+        // its columns. Keep paragraph justification outside the table.
         Tag::Table(alignments) => {
-            out.push_str("\n#align(center)[#table(\n  columns: ");
+            out.push_str("\n#align(center)[\n#set par(justify: false)\n#table(\n  columns: ");
             out.push_str(&alignments.len().to_string());
             out.push_str(",\n");
             if alignments.iter().all(|a| *a == Alignment::None) {
-                out.push_str("  align: center,\n");
+                out.push_str("  align: left,\n");
             } else {
                 out.push_str("  align: (");
                 for (i, alignment) in alignments.iter().enumerate() {
@@ -445,13 +439,11 @@ fn start_tag(out: &mut String, tag: &Tag, list_stack: &mut Vec<Option<u64>>, sti
     }
 }
 
-/// Map a Markdown column alignment to the Typst `align` keyword. A
-/// column with no explicit alignment (`None`) uses Navigator's default
-/// centered table-cell alignment.
+/// Map Markdown column alignment to Typst, with left as the default.
 fn typst_align(alignment: Alignment) -> &'static str {
     match alignment {
-        Alignment::None | Alignment::Center => "center",
-        Alignment::Left => "left",
+        Alignment::None | Alignment::Left => "left",
+        Alignment::Center => "center",
         Alignment::Right => "right",
     }
 }
@@ -865,9 +857,12 @@ mod tests {
         // is wrapped in `table.header(..)`; body cells follow as a flat
         // stream that Typst lays out `columns`-wide.
         let out = to_typst("| A | B |\n| - | - |\n| 1 | 2 |");
-        assert!(out.contains("#align(center)[#table("), "got: {out}");
+        assert!(
+            out.contains("#align(center)[\n#set par(justify: false)\n#table("),
+            "got: {out}"
+        );
         assert!(out.contains("columns: 2"), "got: {out}");
-        assert!(out.contains("align: center"), "got: {out}");
+        assert!(out.contains("align: left"), "got: {out}");
         assert!(out.contains("table.header([A], [B], )"), "got: {out}");
         assert!(out.contains("[1], [2],"), "got: {out}");
     }
@@ -898,8 +893,11 @@ mod tests {
     fn table_column_alignment_maps_to_typst_align() {
         // Explicit `:--` / `:--:` / `--:` alignment markers force the
         // tuple, mapping left/center/right per column.
-        let out = to_typst("| A | B | C |\n| :-- | :--: | --: |\n| 1 | 2 | 3 |");
-        assert!(out.contains("align: (left, center, right)"), "got: {out}");
+        let out = to_typst("| A | B | C | D |\n| --- | :--- | :---: | ---: |\n| 1 | 2 | 3 | 4 |");
+        assert!(
+            out.contains("align: (left, left, center, right)"),
+            "got: {out}"
+        );
         crate::render(&out).expect("converted aligned table must compile through Typst");
     }
 

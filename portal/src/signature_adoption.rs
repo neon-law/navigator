@@ -31,6 +31,49 @@ pub(crate) async fn evidence(
 }
 
 /// File both documents before the Signature can make an engagement official.
+/// An envelope that ended without being signed: a replacement may take
+/// its place on the Notation.
+fn closed_without_signing(state: store::signatures::SignatureState) -> bool {
+    use store::signatures::SignatureState::{Declined, Expired, Voided};
+    matches!(state, Voided | Declined | Expired)
+}
+
+/// Whether `signature` may be replaced by a newly adopted envelope: it was
+/// voided, declined, or expired, or the provider reports it voided or
+/// deleted (a draft removed in the provider's own app). A provider-side
+/// void or delete is recorded on the Notation before the replacement lands.
+///
+/// # Errors
+/// A provider read or store write failure.
+pub(crate) async fn replaceable(
+    db: &store::application_store::ApplicationStore,
+    provider: &dyn SignatureProvider,
+    signature: &store::signatures::Signature,
+) -> Result<bool, ApiError> {
+    use store::signatures::SignatureState::Requested;
+    if closed_without_signing(signature.state) {
+        return Ok(true);
+    }
+    if signature.state != Requested || signature.provider != DocuSign.as_str() {
+        return Ok(false);
+    }
+    let Ok(id) = signature.provider_id.parse::<Uuid>() else {
+        return Ok(false);
+    };
+    let status = provider
+        .read_external_envelope(id)
+        .await
+        .map_err(internal)?
+        .status;
+    if !matches!(status.as_str(), "voided" | "deleted") {
+        return Ok(false);
+    }
+    store::signatures::stamp_voided(db, DocuSign, &signature.provider_id)
+        .await
+        .map_err(internal)?;
+    Ok(true)
+}
+
 pub(crate) async fn reconcile(
     db: &store::application_store::ApplicationStore,
     storage: &Arc<dyn StorageService>,
@@ -45,13 +88,20 @@ pub(crate) async fn reconcile(
         .completed_date_time
         .filter(|_| envelope.status == "completed");
 
-    if evidence(storage.as_ref(), notation_id)
+    if let Some(previous) = evidence(storage.as_ref(), notation_id)
         .await?
-        .is_some_and(|previous| previous.envelope_id != envelope_id)
+        .filter(|previous| previous.envelope_id != envelope_id)
     {
-        return Err(ApiError::EnvelopeAdoption(
-            "This Notation already names another envelope",
-        ));
+        let closed =
+            store::signatures::by_provider(db, DocuSign, &previous.envelope_id.to_string())
+                .await
+                .map_err(internal)?
+                .is_some_and(|signature| closed_without_signing(signature.state));
+        if !closed {
+            return Err(ApiError::EnvelopeAdoption(
+                "This Notation already names another envelope",
+            ));
+        }
     }
 
     // Evidence is written before the correlation row so a Connect delivery

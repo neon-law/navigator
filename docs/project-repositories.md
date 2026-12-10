@@ -167,6 +167,17 @@ remain authoritative. Bytes whose `sha256` already matches the committed pointer
 bytes is a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question
 without writing or uploading.
 
+Sync never uploads an editor's lock or temporary file: Word's `~$` owner file, a `~…tmp` or `.tmp` save file, an
+unfinished download, `Thumbs.db`, or `desktop.ini`. A run without `--only` never files a second copy of bytes already
+live: a new local file whose `sha256` matches a live document under another slug is reported, with that slug, and left
+alone. Delete the stale copy, or upload it on purpose with `--only documents/<path>`.
+
+A Pointer's `folder:` and the live row's Matter Folder stay in step. A `folder:` edit the checkout has not committed is
+the lawyer's intent, and sync files the live row there. A committed Pointer that no edit touched while the live row
+moved, because a colleague refiled it, takes the live folder instead, so sync never moves the document back and the
+committed Pointers agree with the live record. Commit the rewritten Pointer. To move a document, edit its `folder:` and
+run sync before committing the edit.
+
 Pass `--land` to a single-file document upload, `navigator mail parse`, or `navigator project docket ingest` to deliver
 the generated Pointers through repository review. Navigator copies the selected Pointers to a separate worktree, gates
 the change, and follows the review through merge and mirror verification. Without this flag, the command reports that
@@ -648,13 +659,13 @@ navigator project setup <code>
 navigator project setup --all --json
 ```
 
-`navigator project create` attempts the integration resources after opening an active Project and reports pending
-workspace setup. Run setup for one code to finish or verify that workspace. It initializes an empty private GitHub
-repository with a signed canonical scaffold, applies and checks the required branch protection, and fast-forwards the
-verified Forgejo mirror to the exact GitHub `main`. On a Forgejo-primary Project the provisioner owns initialization and
-setup verifies the configured Forgejo host, branch protection, and a successful Actions run for current `main`. The
-recorded repository URL determines which forge is authoritative. Setup keeps that URL and refuses to overwrite divergent
-history.
+`navigator project create` attempts integration and workspace setup after opening an active Project. Its report names
+the repository provider, the steps verified, and any step that needs attention. Run setup for the same code to retry.
+Setup initializes an empty private GitHub repository with a signed canonical scaffold, applies and checks the required
+branch protection, and fast-forwards the verified Forgejo mirror to the exact GitHub `main`. On a Forgejo-primary
+Project the provisioner owns initialization and setup verifies the configured Forgejo host, branch protection, and a
+successful Actions run for current `main`. The recorded repository URL determines which forge is authoritative. Setup
+keeps that URL and refuses to overwrite divergent history.
 
 A checkout whose repository was opened with an empty source (a `.git` with nothing tracked, and no README or
 `navigator.yaml`) fails `sync-skills` and the gate with `needs scaffold resume` and the exact command. A release bump
@@ -665,8 +676,9 @@ passes the gate. The next bump then lands it.
 Setup fetches or creates the Project's colocated Jujutsu checkout under `<workspace-root>/<code>` without discarding
 local work. If the published manifest has stale coordinates, run `navigator project set --from-live` in that checkout
 and land the change through normal review before retrying setup. Use `navigator project status <code>` to see the source
-and mirror branches and whether a local checkout exists. Setup reports an incomplete step and exits nonzero. The bulk
-command reconciles integration resources and defers local workspace work to single-Project setup.
+and mirror branches and whether a local checkout exists. Single-Project setup exits nonzero when a step needs attention
+and reports any checkout already verified. Bulk setup reconciles integration resources and defers local workspace work
+to single-Project setup.
 
 Setup uses the existing authenticated doors for integrations. The doors enforce their admin, visible-Project, and
 owning-Firm `FirmCapability::UseIntegrations` checks. The text and JSON reports include each resource outcome.

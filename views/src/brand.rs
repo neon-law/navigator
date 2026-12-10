@@ -305,6 +305,79 @@ pub fn letterhead(key: BrandKey) -> Result<pdf::Letterhead, pdf::format::Invalid
     Ok(letterhead)
 }
 
+/// The Brand key a Project wearing `project_brand` renders its letters on:
+/// the Project's own Brand, or the default Brand when it declares none. A
+/// render recorded on another Brand is stale.
+#[must_use]
+pub fn letterhead_brand_key(project_brand: &str) -> &str {
+    match project_brand.trim() {
+        "" => BrandKey::Neon.as_str(),
+        key => key,
+    }
+}
+
+/// Whether a Brand's runtime letterhead row draws its uploaded mark, so the
+/// renderer fetches the logo bytes before framing the letter.
+#[must_use]
+pub fn letterhead_wants_logo(row: &model::brand_letterheads::BrandLetterhead) -> bool {
+    row.brand_key != BrandKey::GuiebShook.as_str()
+        && row.mark == model::brand_letterheads::LetterheadMark::Logo
+}
+
+/// The frame a Brand's resolved runtime letterhead row prints: the row's own
+/// lines, its chosen mark, and Guieb & Shook's published email, typeface, and
+/// the office serving `jurisdiction`. `logo` is the uploaded mark's bytes when
+/// [`letterhead_wants_logo`]; a logo that could not be read prints the
+/// wordmark and returns the warning a render announces. The server's approval
+/// render and the CLI's local render both frame a letter here, so one Draft
+/// renders on the same letterhead either way.
+#[must_use]
+pub fn runtime_letterhead(
+    row: &model::brand_letterheads::BrandLetterhead,
+    logo: Option<Result<Vec<u8>, String>>,
+    jurisdiction: &str,
+) -> (pdf::Letterhead, Option<String>) {
+    use model::brand_letterheads::LetterheadMark as Stored;
+    let guieb_shook = row.brand_key == BrandKey::GuiebShook.as_str();
+    let (mark, warning) = match (guieb_shook, row.mark, logo) {
+        (true, _, _) => (pdf::LetterheadMark::GuiebShook, None),
+        (false, Stored::Logo, Some(Ok(bytes))) => (pdf::LetterheadMark::Png(bytes), None),
+        (false, Stored::Logo, failed) => {
+            let reason = match failed {
+                Some(Err(reason)) => reason,
+                _ => "the Brand has no uploaded mark object".to_string(),
+            };
+            (
+                pdf::LetterheadMark::Wordmark,
+                Some(format!(
+                    "the Brand's uploaded mark could not be drawn ({reason}); the letter opens \
+                     on its wordmark"
+                )),
+            )
+        }
+        (false, Stored::Wordmark, _) => (pdf::LetterheadMark::Wordmark, None),
+    };
+    let mut letterhead = pdf::Letterhead {
+        name: row.wordmark.clone(),
+        entity: row.firm_legal_name.clone().unwrap_or_default(),
+        phone: row.phone.clone().unwrap_or_default(),
+        email: row.email.clone().unwrap_or_default(),
+        web: row.web.clone().unwrap_or_default(),
+        postal_address: row.postal_address.clone().unwrap_or_default(),
+        font_family: row.font_family.clone().unwrap_or_default(),
+        mark,
+    };
+    if guieb_shook {
+        letterhead.email = BrandKey::GuiebShook
+            .resolve_branding(&DEFAULT_BRANDING)
+            .firm_email
+            .into();
+        letterhead.font_family = "Instrument Sans".into();
+        address_guieb_shook_letterhead(&mut letterhead, jurisdiction);
+    }
+    (letterhead, warning)
+}
+
 /// Print the Guieb & Shook office serving `jurisdiction` on `letterhead`.
 pub fn address_guieb_shook_letterhead(letterhead: &mut pdf::Letterhead, jurisdiction: &str) {
     if let Some(office) = guieb_shook_letterhead_office(jurisdiction) {

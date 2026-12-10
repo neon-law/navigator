@@ -178,6 +178,32 @@ pub struct IntakeReviewData {
     /// by confirming delivery.
     #[serde(default)]
     pub confirm_delivery: bool,
+    /// What the rendered document was assembled from, once it was rendered.
+    #[serde(default)]
+    pub render: Option<RenderProvenance>,
+    /// The matter the Notation belongs to.
+    #[serde(default)]
+    pub header: Option<crate::notation_run::MatterHeader>,
+    /// The lawyer the review is routed to.
+    #[serde(default)]
+    pub reviewer: Option<crate::notation_run::Reviewer>,
+}
+
+/// What a Notation's rendered document was assembled from: the Draft
+/// revision, the Brand whose letterhead framed it, and that letterhead's
+/// revision. `stale` names why a render no longer matches its Project.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct RenderProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letterhead_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
 }
 
 /// The resolved review screen the portal pre-layer injects per request.
@@ -335,6 +361,8 @@ fn review_body(view: &IntakeReviewView) -> Element {
         crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
         div { id: "intake-review", tabindex: "-1", class: "nav-theme",
             h1 { "{heading}" }
+            { crate::notation_run::matter_header(data.header.as_ref(), data.reviewer.as_ref()) }
+            p { a { href: "/app/lawyer/notations/{notation_id}/run", "Follow this Notation's run" } }
             if can_approve {
                 p { class: "nav-muted",
                     "Intake is complete and the matter parks here for an attorney — no "
@@ -354,6 +382,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 dt { "Signature request" }
                 dd { code { "{signature}" } }
             }
+            { render_provenance(data.render.as_ref()) }
             if let Some(card) = &data.envelope {
                 { envelope_card(card) }
             }
@@ -414,6 +443,39 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
         }
+        }
+    }
+}
+
+/// The render's source revision and letterhead, and a refusal notice when it
+/// no longer matches its Project.
+fn render_provenance(render: Option<&RenderProvenance>) -> Element {
+    let Some(render) = render else {
+        return rsx! {};
+    };
+    let unknown = || "—".to_string();
+    let source = render.source_revision.clone().unwrap_or_else(unknown);
+    let brand = render.brand_key.clone().unwrap_or_else(unknown);
+    let letterhead = render.letterhead_revision.clone().unwrap_or_else(unknown);
+    let rendered = render.rendered_at.clone().unwrap_or_else(unknown);
+    rsx! {
+        section { "aria-labelledby": "render-provenance",
+            h2 { id: "render-provenance", "Render" }
+            dl { class: "detail-dl",
+                dt { "Source revision" }
+                dd { code { "{source}" } }
+                dt { "Letterhead Brand" }
+                dd { code { "{brand}" } }
+                dt { "Letterhead revision" }
+                dd { code { "{letterhead}" } }
+                dt { "Rendered" }
+                dd { "{rendered}" }
+            }
+            if let Some(stale) = &render.stale {
+                p { class: "nav-callout", role: "alert",
+                    "This render is stale: {stale}. It cannot be prepared for signature."
+                }
+            }
         }
     }
 }
@@ -596,6 +658,9 @@ mod tests {
                 document_title: None,
                 confirm_delivery: false,
                 envelope: None,
+                render: None,
+                header: None,
+                reviewer: None,
             },
             csrf_token: "TOK".to_string(),
             role: ViewerRole::Lawyer,
@@ -604,6 +669,31 @@ mod tests {
 
     fn render(view: &IntakeReviewView) -> String {
         dioxus_ssr::render_element(review_body(view))
+    }
+
+    #[test]
+    fn the_review_names_the_render_source_and_letterhead_and_refuses_a_stale_one() {
+        let mut view = view("lawyer_review", None);
+        assert!(!render(&view).contains("Letterhead Brand"));
+        view.data.render = Some(RenderProvenance {
+            source_revision: Some("abc1234".into()),
+            brand_key: Some("daybridge".into()),
+            letterhead_revision: Some("2026-12-10T00:00:00+00:00".into()),
+            rendered_at: Some("2026-12-10T01:00:00+00:00".into()),
+            stale: None,
+        });
+        let html = render(&view);
+        for expected in [
+            "abc1234",
+            "daybridge",
+            "2026-12-10T00:00:00+00:00",
+            "Letterhead Brand",
+        ] {
+            assert!(html.contains(expected), "{expected} missing: {html}");
+        }
+        assert!(!html.contains("This render is stale"));
+        view.data.render.as_mut().unwrap().stale = Some("rendered on neon, not daybridge".into());
+        assert!(render(&view).contains("This render is stale: rendered on neon, not daybridge."));
     }
 
     #[test]

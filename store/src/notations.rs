@@ -99,6 +99,18 @@ pub struct Notation {
     /// notation, and never counts toward Official.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_at: Option<DateTime<Utc>>,
+    /// The Brand whose letterhead framed the document last assembled for
+    /// rendering, written by [`record_render`]. `None` before a render, and
+    /// for a document that carries no letterhead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_brand_key: Option<String>,
+    /// The revision of that Brand's letterhead row (its last edit, RFC 3339),
+    /// `None` when the Brand had no saved row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_letterhead_revision: Option<String>,
+    /// When the document was last assembled for rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -304,6 +316,51 @@ pub async fn supersede(
     .bind(id)
     .fetch_optional(pg.pool())
     .await?)
+}
+
+/// Clear a notation's supersession: a replacement envelope recorded on it
+/// makes it the matter's live notation again.
+///
+/// # Errors
+///
+/// A PostgreSQL failure.
+pub async fn reinstate(_db: &ApplicationStore, id: Uuid) -> Result<(), NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    sqlx::query("UPDATE notation SET superseded_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(pg.pool())
+        .await?;
+    Ok(())
+}
+
+/// Record the letterhead a notation's document is rendered on: the Brand
+/// key and its letterhead revision, or `None` for a document without a
+/// letterhead.
+///
+/// # Errors
+///
+/// [`NotationError::NotFound`] when no notation has `id`; a PostgreSQL
+/// failure otherwise.
+pub async fn record_render(
+    _db: &ApplicationStore,
+    id: Uuid,
+    brand_key: Option<&str>,
+    letterhead_revision: Option<&str>,
+) -> Result<(), NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let updated = sqlx::query(
+        "UPDATE notation SET rendered_brand_key = $2, rendered_letterhead_revision = $3, \
+         rendered_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(brand_key)
+    .bind(letterhead_revision)
+    .execute(pg.pool())
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(NotationError::NotFound(id));
+    }
+    Ok(())
 }
 
 /// The matter's live onboarding notation: the newest `kind: onboarding`

@@ -23,8 +23,8 @@
 
 use std::path::PathBuf;
 
-use model::brand_letterheads::{BrandLetterhead, LetterheadMark as StoreMark};
-use views::brand::{BrandKey, DEFAULT_BRANDING};
+use model::brand_letterheads::BrandLetterhead;
+use views::brand::BrandKey;
 
 pub use crate::letterhead::{resolve_brand, LetterheadError};
 
@@ -97,28 +97,13 @@ pub async fn for_brand_runtime(
     else {
         return Ok(None);
     };
-    let (mark, warnings) = match (key, resolved.mark) {
-        (BrandKey::GuiebShook, _) => (pdf::LetterheadMark::GuiebShook, Vec::new()),
-        (_, StoreMark::Wordmark) => (pdf::LetterheadMark::Wordmark, Vec::new()),
-        (_, StoreMark::Logo) => {
-            match fetch_png(api_base, resolved.logo_object_key.as_deref()).await {
-                Ok(bytes) => (pdf::LetterheadMark::Png(bytes), Vec::new()),
-                Err(reason) => (
-                    pdf::LetterheadMark::Wordmark,
-                    vec![format!(
-                        "the Brand's uploaded mark could not be drawn ({reason}); the letter \
-                     opens on its wordmark"
-                    )],
-                ),
-            }
-        }
+    let logo = if views::brand::letterhead_wants_logo(&resolved) {
+        Some(fetch_png(api_base, resolved.logo_object_key.as_deref()).await)
+    } else {
+        None
     };
-    let mut letterhead = frame_from_row(&resolved, mark);
-    if key == BrandKey::GuiebShook {
-        letterhead.email = key.resolve_branding(&DEFAULT_BRANDING).firm_email.into();
-        letterhead.font_family = "Instrument Sans".into();
-        address_guieb_shook_letterhead(&mut letterhead, "");
-    }
+    let (letterhead, warning) = views::brand::runtime_letterhead(&resolved, logo, "");
+    let warnings = warning.into_iter().collect();
     Ok(Some(RuntimeLetterhead {
         revision: resolved.updated_at.clone(),
         font_object_key: resolved.font_object_key.clone(),
@@ -183,25 +168,6 @@ pub async fn fetch_row(
     })?;
     cache_put(api_base, key, &body)?;
     Ok(Some(row))
-}
-
-/// The frame a resolved runtime row maps onto: every render line is the
-/// row's own resolved line, and the mark is the row's choice. The door's
-/// resolve has already applied its fallbacks (wordmark → the Brand's
-/// name, mailbox → `contact@` the site's registrable domain); the frame
-/// carries them through untouched.
-#[must_use]
-pub fn frame_from_row(resolved: &BrandLetterhead, mark: pdf::LetterheadMark) -> pdf::Letterhead {
-    pdf::Letterhead {
-        name: resolved.wordmark.clone(),
-        entity: resolved.firm_legal_name.clone().unwrap_or_default(),
-        phone: resolved.phone.clone().unwrap_or_default(),
-        email: resolved.email.clone().unwrap_or_default(),
-        web: resolved.web.clone().unwrap_or_default(),
-        postal_address: resolved.postal_address.clone().unwrap_or_default(),
-        font_family: resolved.font_family.clone().unwrap_or_default(),
-        mark,
-    }
 }
 
 /// The cache key: the deployment base the row was read from plus the Brand

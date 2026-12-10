@@ -1,6 +1,6 @@
 //! Complete a single Project's repository and local Jujutsu workspace.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -88,11 +88,17 @@ pub(super) async fn checkout_project(dir: &Path, host: Option<&str>) -> Result<P
     Ok(project)
 }
 
+#[derive(Default)]
+pub(super) struct SetupProgress {
+    pub(super) verified: Vec<&'static str>,
+    pub(super) checkout: Option<PathBuf>,
+}
+
 /// A finished setup has an initialized main, the repository's normal forge
 /// policy, an exact secondary main where needed, and a usable local checkout.
 #[cfg(test)]
 async fn finish(base: &str, token: &str, id: Uuid, code: &str) -> Result<bool> {
-    finish_at(base, token, id, code, None).await
+    finish_at(base, token, id, code, None, &mut SetupProgress::default()).await
 }
 
 #[allow(clippy::too_many_lines)] // Verify each step before advancing the same Project.
@@ -102,6 +108,7 @@ pub(super) async fn finish_at(
     id: Uuid,
     code: &str,
     workspace: Option<&Path>,
+    progress: &mut SetupProgress,
 ) -> Result<bool> {
     let project = get(base, token, id).await?;
     ensure!(
@@ -131,6 +138,7 @@ pub(super) async fn finish_at(
             None => bootstrap_github(root, base, token, id, code, origin).await?,
         };
         verified_manifest = verify_project_main(root, origin, &main, base, code).await?;
+        progress.verified.push("source");
         let current = get(base, token, id).await?;
         ensure!(
             current.repository_remotes.origin.as_deref() == Some(origin)
@@ -145,6 +153,7 @@ pub(super) async fn finish_at(
         crate::github_setup::protect_project(&target)
             .await
             .context("GitHub branch protection and required check are incomplete; an authorized repository administrator can rerun setup")?;
+        progress.verified.push("branch_protection");
         let current = get(base, token, id).await?.repository_remotes;
         ensure!(
             current.origin.as_deref() == Some(origin),
@@ -174,6 +183,7 @@ pub(super) async fn finish_at(
         if mirrored != main {
             verified_manifest = verify_project_main(root, origin, &mirrored, base, code).await?;
         }
+        progress.verified.push("forgejo_mirror");
     } else {
         // The server's existing Forgejo reconcile owns initialization and
         // governance. It also refuses repositories outside the Firm namespace.
@@ -181,19 +191,22 @@ pub(super) async fn finish_at(
             "authoritative repository has no main; finish source provisioning and retry setup",
         )?;
         verified_manifest = verify_project_main(root, origin, &main, base, code).await?;
-        git(root, &["remote", "add", "origin", origin]).await?;
-        let forge = super::forge_forgejo::ForgejoForge::from_checkout(root).context(
+        progress.verified.push("source");
+        let forge = super::forge_forgejo::ForgejoForge::from_remote(origin).context(
             "Forgejo primary and its review policy are unverified; confirm the configured Forgejo host and authorized credential"
         )?;
         forge
             .verify_workspace()
             .await
             .context("Forgejo primary review protection or Actions is incomplete")?;
+        progress.verified.push("branch_protection");
         forgejo_run = Some((forge, main));
     }
-    watch::sync_project(Some(base), code, workspace)
+    let workspace = super::workspace_root::selected(workspace)?;
+    watch::sync_project(Some(base), code, Some(&workspace))
         .await
         .context("local Jujutsu checkout is incomplete")?;
+    progress.checkout = Some(workspace.join(code));
     verified_manifest
         .check_live_ownership(project.firm_id, Some(&project.brand))
         .map_err(anyhow::Error::msg)?;

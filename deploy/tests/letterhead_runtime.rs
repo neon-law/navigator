@@ -12,7 +12,7 @@
 //! against seeded stores, skipped on a laptop without the dependency tier)
 //! and serves the resulting JSON from the door's exact path, so the binary
 //! reads what a real deployment holds. The parity test renders the same
-//! resolved row in-process through the same `frame_from_row` the CLI
+//! resolved row in-process through the same `views::brand::runtime_letterhead` the CLI
 //! applies, and requires byte-identical `.docx` output. The `--ci` cases
 //! prove the row read is a pinned render input (LAW-19): cached bytes or a
 //! refusal, never a silent fresh read.
