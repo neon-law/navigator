@@ -167,6 +167,17 @@ remain authoritative. Bytes whose `sha256` already matches the committed pointer
 bytes is a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question
 without writing or uploading.
 
+Sync never uploads an editor's lock or temporary file: Word's `~$` owner file, a `~…tmp` or `.tmp` save file, an
+unfinished download, `Thumbs.db`, or `desktop.ini`. A run without `--only` never files a second copy of bytes already
+live: a new local file whose `sha256` matches a live document under another slug is reported, with that slug, and left
+alone. Delete the stale copy, or upload it on purpose with `--only documents/<path>`.
+
+A Pointer's `folder:` and the live row's Matter Folder stay in step. A `folder:` edit the checkout has not committed is
+the lawyer's intent, and sync files the live row there. A committed Pointer that no edit touched while the live row
+moved, because a colleague refiled it, takes the live folder instead, so sync never moves the document back and the
+committed Pointers agree with the live record. Commit the rewritten Pointer. To move a document, edit its `folder:` and
+run sync before committing the edit.
+
 Pass `--land` to a single-file document upload, `navigator mail parse`, or `navigator project docket ingest` to deliver
 the generated Pointers through repository review. Navigator copies the selected Pointers to a separate worktree, gates
 the change, and follows the review through merge and mirror verification. Without this flag, the command reports that

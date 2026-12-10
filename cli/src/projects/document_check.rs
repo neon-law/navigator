@@ -1400,8 +1400,10 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
 /// The filename finding for a file at `path`, at `relative` below a
 /// documents tree: `None` when the name is one of the shipped folder
 /// conventions (docket ingest's names under `Docket Filings/`, the
-/// `INV-<digits>` invoices, an Authority sidecar), is Markdown work
-/// product, sits in a date-named folder, or already follows the
+/// `INV-<digits>` invoices, an Authority sidecar, a court filing's
+/// `Drafts/`, `Exhibits/`, and `File-Ready/`, whose names `C006` governs),
+/// is an editor's lock or temporary file, is Markdown work product, sits in
+/// a date-named folder, or already follows the
 /// `YYYY.MM.DD_name.ext` convention (C004); the message naming the
 /// convention otherwise. Shared by the document walk and the gate's
 /// name-only pass.
@@ -1414,6 +1416,8 @@ pub fn document_filename_finding(relative: &Path, path: &Path, file_name: &str) 
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(rules::c004::is_date_named_directory);
     if is_docket_filing
+        || super::court_paper::is_named_by_court_paper_rules(relative)
+        || super::court_paper::is_temporary_file(file_name)
         || crate::document_sync::is_invoice_capture(relative)
         || crate::document_sync::is_authority_sidecar_path(path)
         || rules::c004::is_markdown_work_product(file_name)

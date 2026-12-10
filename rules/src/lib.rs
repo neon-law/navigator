@@ -10,6 +10,7 @@ pub mod c003;
 pub mod c004;
 pub mod citation;
 pub mod clauses;
+pub mod court_paper;
 pub use forms::conditions;
 pub mod d001;
 pub mod d002;
@@ -441,6 +442,14 @@ pub fn description_for_code(code: &str) -> &'static str {
         "C002" => "Content page must declare a non-empty `description`",
         "C003" => "Blog post filename must be `YYYYMMDD_slug.md`",
         "C004" => "Document filename must be `YYYY.MM.DD_name.ext`",
+        "C005" => "A Court Paper Folder holds only `Outlines/`, `Drafts/`, `Exhibits/`, and `File-Ready/`",
+        "C006" => "A court paper's draft, exhibit set, or File-Ready name follows its folder's convention",
+        "C007" => "`Drafts/` holds one current version of each paper",
+        "C008" => "`File-Ready/` holds only PDFs",
+        "C009" => "A File-Ready paper carries no drafting placeholder or highlight",
+        "C010" => "A draft carries a drafting placeholder or highlight",
+        "C011" => "A File-Ready exhibit cite names an exhibit and page in one exhibit set",
+        "C012" => "A draft's exhibit cite names no exhibit or page in the exhibit sets",
         "D001" => "Matter page section must be a recognized section type",
         "D002" => "Matter page section must be in the declared kind's catalog",
         "D003" => "Matter page must carry its required sections",
@@ -531,7 +540,9 @@ pub fn severity_for_code(code: &str) -> Severity {
         // than blocking. (M057, the disk-resolution check, stays an
         // error — a broken path is a bug.) N108 blocks once this package
         // is newer than `F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE`.
-        "N112" | "N133" | "N134" | "N135" | "M061" => Severity::Warning,
+        // The court-paper advisories C005, C010, and C012 (a stray
+        // subfolder, and a draft still in progress) report without blocking.
+        "N112" | "N133" | "N134" | "N135" | "M061" | "C005" | "C010" | "C012" => Severity::Warning,
         "N108" if !n108_compatibility_expired() => Severity::Warning,
         _ => Severity::Error,
     }
