@@ -142,7 +142,7 @@ async fn explicit_context_pool_keeps_real_firm_credentials_separate_from_ambient
             .await
             .unwrap();
             assert_eq!(
-                credential.expose_for_provider_call(),
+                credential.expose_for_provider_call().unwrap(),
                 "synthetic-first-token"
             );
             store::projects::set_internal_slack_channel_on(

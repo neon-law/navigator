@@ -51,7 +51,7 @@ pub async fn firm_bot(
         kms,
     )
     .await?;
-    let token = credential.expose_for_provider_call();
+    let token = credential.expose_for_provider_call()?;
     Ok(match base_url {
         Some(base_url) => SlackBotClient::with_base_url(token, base_url),
         None => SlackBotClient::new(token),

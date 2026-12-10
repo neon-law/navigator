@@ -101,7 +101,7 @@ impl FirmPushCredentials {
             self.kms.as_ref(),
         )
         .await
-        .map(|credential| credential.expose_for_provider_call().to_owned())
+        .and_then(|credential| credential.expose_for_provider_call().map(str::to_owned))
         .map_err(|error| format!("the Firm's {what} is unavailable: {error}"))
     }
 }

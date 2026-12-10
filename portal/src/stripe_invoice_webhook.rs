@@ -87,7 +87,9 @@ async fn signing_secrets(state: &AppState, firm: uuid::Uuid) -> Vec<String> {
         )
         .await
         {
-            secrets.push(secret.expose_for_provider_call().to_owned());
+            if let Ok(token) = secret.expose_for_provider_call() {
+                secrets.push(token.to_owned());
+            }
         }
     }
     secrets

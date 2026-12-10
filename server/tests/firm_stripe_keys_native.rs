@@ -103,7 +103,7 @@ async fn exercise() {
     )
     .await
     .unwrap();
-    let matches_submitted_key = resolved.expose_for_provider_call() == good;
+    let matches_submitted_key = resolved.expose_for_provider_call().unwrap() == good;
     assert!(
         matches_submitted_key,
         "the issuer must receive the submitted key"
