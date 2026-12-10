@@ -168,7 +168,9 @@ impl Spine<'_> {
         // 4. Constant-time verification with that number's token.
         let provided = provided_signature.ok_or(ResolutionError::BadSignature)?;
         if !crate::twilio_sms::verify_signature(
-            auth_token.expose_for_provider_call(),
+            auth_token
+                .validated_twilio_token()
+                .map_err(|_| ResolutionError::CredentialUnavailable)?,
             &webhook_url,
             params,
             provided,

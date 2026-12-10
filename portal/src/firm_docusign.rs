@@ -71,7 +71,8 @@ impl Connection {
                 self.user_id.to_string(),
                 oauth,
                 self.private_key_pem.into_bytes(),
-            ),
+            )
+            .map_err(|reason| unavailable(&reason))?,
             self.signer_email,
             self.signer_name,
         );
@@ -145,7 +146,11 @@ impl FirmDocuSign {
         )
         .await
         .map_err(|error| unavailable(&error.to_string()))?;
-        parse_connection(credential.expose_for_provider_call())
+        parse_connection(
+            credential
+                .expose_for_provider_call()
+                .map_err(|error| unavailable(&error.to_string()))?,
+        )
     }
 }
 

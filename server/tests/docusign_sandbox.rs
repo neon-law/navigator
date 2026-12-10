@@ -64,7 +64,8 @@ fn demo_provider() -> Option<DocuSignSignatureProvider> {
         sandbox_or_canonical("DOCUSIGN_SANDBOX_USER_ID", "DOCUSIGN_USER_ID")?,
         "https://account-d.docusign.com",
         sandbox_or_canonical("DOCUSIGN_SANDBOX_RSA_KEY", "DOCUSIGN_PRIVATE_KEY")?.into_bytes(),
-    );
+    )
+    .expect("the https demo OAuth host is not rejected");
     Some(DocuSignSignatureProvider::with_jwt_auth(
         base,
         sandbox_or_canonical("DOCUSIGN_SANDBOX_ACCOUNT_ID", "DOCUSIGN_ACCOUNT_ID")?,
@@ -299,7 +300,8 @@ async fn sandbox_accepts_a_retainer_envelope_with_anchor_tabs() {
         return;
     };
     // `account-d.docusign.com` — the demo OAuth host, WITHOUT a scheme.
-    let scheme_less = DocuSignJwtAuth::new(ik, user, "account-d.docusign.com", pem.into_bytes());
+    let scheme_less = DocuSignJwtAuth::new(ik, user, "account-d.docusign.com", pem.into_bytes())
+        .expect("the scheme-less demo OAuth host upgrades to https");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

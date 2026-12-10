@@ -343,7 +343,10 @@ impl FirmIntegrations {
         )
         .await
         .map_err(|error| secret_error(&error))?;
-        Ok(credential.expose_for_provider_call().to_string())
+        Ok(credential
+            .expose_for_provider_call()
+            .map_err(|error| secret_error(&error))?
+            .to_string())
     }
 }
 
@@ -391,8 +394,12 @@ impl IntegrationProviders for FirmIntegrations {
         )
         .await
         .map_err(|error| secret_error(&error))?;
-        let notion =
-            cloud::NotionClient::new(token.expose_for_provider_call(), database_id.to_string());
+        let notion = cloud::NotionClient::new(
+            token
+                .expose_for_provider_call()
+                .map_err(|error| secret_error(&error))?,
+            database_id.to_string(),
+        );
         notion.verify_projects_database().await.map_err(|error| match error {
             cloud::NotionError::InvalidProjectsDatabase => IntegrationError::NotConfigured(
                 "Verify that the Firm selected an accessible Notion Projects database with a title property named Project code.".into(),

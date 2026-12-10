@@ -272,7 +272,7 @@ pub async fn mercury_snapshot(
         kms,
     )
     .await?;
-    let client = cloud::mercury::Mercury::new(credential.expose_for_provider_call())?;
+    let client = cloud::mercury::Mercury::new(credential.expose_for_provider_call()?)?;
     let (transaction, bytes) = client.transaction(account, id).await?;
     let digest = store::documents::sha256_hex(&bytes);
     let evidence_name = format!("accounting-source-{digest}.json");
@@ -469,7 +469,10 @@ pub(super) async fn mercury_import(
     let Ok(credential) = credential else {
         return Ok(refused("bank_credential_unavailable"));
     };
-    let Ok(client) = cloud::mercury::Mercury::new(credential.expose_for_provider_call()) else {
+    let Ok(token) = credential.expose_for_provider_call() else {
+        return Ok(refused("bank_credential_unavailable"));
+    };
+    let Ok(client) = cloud::mercury::Mercury::new(token) else {
         return Ok(refused("bank_credential_unavailable"));
     };
     let window = match client

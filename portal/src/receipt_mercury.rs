@@ -46,8 +46,8 @@ pub(crate) async fn candidates(
         Err(firm_secrets::SecretStoreError::NotConfigured { .. }) => return Ok(None),
         Err(_) => return Err(()),
     };
-    let client =
-        cloud::mercury::Mercury::new(credential.expose_for_provider_call()).map_err(|_| ())?;
+    let token = credential.expose_for_provider_call().map_err(|_| ())?;
+    let client = cloud::mercury::Mercury::new(token).map_err(|_| ())?;
     let start = occurred_on
         .checked_sub_days(Days::new(WINDOW_DAYS))
         .ok_or(())?;

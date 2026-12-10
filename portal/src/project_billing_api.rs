@@ -328,7 +328,11 @@ pub(crate) async fn stripe_client<'a>(
     let live = store::firm_secrets::stripe_mode()
         .map_err(|_| InvoiceGenerationError::StripeUnavailable)?
         == store::firm_secrets::Mode::Live;
-    let client = billing::stripe::StripeInvoiceClient::new(key.expose_for_provider_call(), live)?;
+    let client = billing::stripe::StripeInvoiceClient::new(
+        key.expose_for_provider_call()
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?,
+        live,
+    )?;
     Ok(match route {
         Some(route) if route.dedicated_nevada => {
             if client.account_id().await? != route.account {
@@ -343,6 +347,7 @@ pub(crate) async fn stripe_client<'a>(
 
 /// Generate the matter's invoice as one Stripe draft. `now` is the
 /// reservation timestamp and cost-date cutoff; the caller's authorization
+/// seam admits only firm lawyers on themp and cost-date cutoff; the caller's authorization
 /// seam admits only firm lawyers on the matter, and any of them may approve
 /// Operating (the approval records who).
 ///
@@ -634,7 +639,13 @@ pub(crate) async fn stripe_credential(
     )
     .await
     {
-        Ok(key) if !key.expose_for_provider_call().trim().is_empty() => Ok(Some(key)),
+        Ok(key)
+            if key
+                .expose_for_provider_call()
+                .is_ok_and(|token| !token.trim().is_empty()) =>
+        {
+            Ok(Some(key))
+        }
         Ok(_) | Err(SecretStoreError::NotConfigured { .. }) => Ok(None),
         Err(_) => Err(InvoiceGenerationError::StripeUnavailable),
     }

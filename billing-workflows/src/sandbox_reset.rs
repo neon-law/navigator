@@ -174,7 +174,7 @@ pub async fn invoice_one_from_env(
     )
     .await?;
     let live = store::firm_secrets::stripe_mode()? == store::firm_secrets::Mode::Live;
-    let stripe = StripeInvoiceClient::new(key.expose_for_provider_call(), live)?;
+    let stripe = StripeInvoiceClient::new(key.expose_for_provider_call()?, live)?;
     if stripe.account_id().await? != target.account {
         anyhow::bail!("the Firm's Stripe account no longer matches the subscription");
     }
