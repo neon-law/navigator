@@ -39,7 +39,7 @@
   max-width: 15ch;
   margin: 1rem 0 1.5rem;
   font-size: clamp(2.8rem, 6vw, 5.5rem);
-  line-height: .92;
+  line-height: 1.05;
   text-wrap: balance;
 }
 
