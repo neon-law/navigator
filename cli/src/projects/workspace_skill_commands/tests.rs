@@ -130,7 +130,7 @@ fn sync_keeps_local_edits_and_promotes_release_content_in_place() {
     write(root, ".agents/skills/demo/SKILL.md", SKILL);
     link_local(root, "demo");
     let reviewed = "# Reviewed release demo\n";
-    pending(root, Destination::Release, &Snapshot::single(reviewed));
+    let marker = pending(root, Destination::Release, &Snapshot::single(reviewed));
     let sync = |contents| {
         materialize(
             root,
@@ -146,7 +146,7 @@ fn sync_keeps_local_edits_and_promotes_release_content_in_place() {
         fs::read_to_string(root.join(".claude/skills/demo/SKILL.md")).unwrap(),
         SKILL
     );
-    let edited = format!("{SKILL}\nAn edit after submission.\n");
+    let edited = format!("{SKILL}\nAn edit after submission.\n\n{marker}\n");
     write(root, ".agents/skills/demo/SKILL.md", &edited);
     sync(reviewed);
     assert_eq!(

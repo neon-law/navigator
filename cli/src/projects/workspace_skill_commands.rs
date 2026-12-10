@@ -533,7 +533,7 @@ impl Ledger {
         {
             if Snapshot::read(&dir).is_ok_and(|source| {
                 let digest = source.digest();
-                source.0.len() == 1 && (digest == item.source_digest || item.installed(&source))
+                source.0.len() == 1 && (digest == item.source_digest || digest == desired.digest())
             }) {
                 // Both layers use this path. Replace the single file atomically after
                 // staging and reading the release bytes, then record release ownership.

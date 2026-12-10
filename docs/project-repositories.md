@@ -1452,7 +1452,7 @@ validates a staged copy, opens a signed review from Firm main with cached Forgej
 workspace. Use `--firm <slug>` to select among multiple Firm Rules Repositories. Use `--to release` for a Navigator pull
 request. Release moves use an existing Navigator site session and a loopback Presidio analyzer
 (`NAVIGATOR_PII_ANALYZER_URL`, default `http://127.0.0.1:3000`) to check for private identifiers. The release catalog
-currently packages `SKILL.md`; the command lists any supporting files that need a different destination.
+packages `SKILL.md`. The command lists any supporting files that need a different destination.
 
 After the destination installs the reviewed skill, `navigator sync` finishes the move. It retains workspace edits made
 after submission and reports any user-level copy for the lawyer to review.
