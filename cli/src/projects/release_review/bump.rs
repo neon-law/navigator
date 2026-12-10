@@ -482,6 +482,28 @@ async fn bump_approved(
     )?;
     ledger.start_scratch()?;
     ledger.approved_head = approved_head.map(str::to_owned);
+    if !draft {
+        let mut attention = BTreeMap::new();
+        for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+            let code = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("missing Project name")?;
+            if let Err(error) = project_team_preflight(dir, code, true).await {
+                attention.insert(
+                    code.to_owned(),
+                    json!({"issue":"ENG-1498","error":format!("{error:#}")}),
+                );
+            }
+        }
+        if !attention.is_empty() {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"attention":attention})
+            );
+            return Ok(false);
+        }
+    }
     let mut attention = synchronize(&fleet).await?;
     let staging_code = fleet
         .staging
@@ -834,6 +856,22 @@ async fn verify_preview_archive(row: &mut Value, registries: &BTreeMap<String, V
     }
 }
 
+async fn project_team_preflight(dir: &Path, code: &str, apply: bool) -> Result<()> {
+    use crate::projects::surfaces::{project_team, resolve_project_id};
+
+    let coordinates = Coordinates::read(dir, code)?;
+    let (base, token) = crate::remote::resolve(Some(&coordinates.host))?;
+    let id = resolve_project_id(&base, &token, code).await?;
+    if let Some(team) = project_team(&base, &token, id, apply).await? {
+        ensure!(
+            !team.missing_member,
+            "Project repository is absent from Forgejo team {}; run navigator project setup (ENG-1498)",
+            team.team
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // Collect independent readiness findings in a fixed order.
 async fn project_readiness(
     dir: &Path,
@@ -861,6 +899,9 @@ async fn project_readiness(
         .collect();
     if !site_holds.is_empty() {
         return Ok(site_holds);
+    }
+    if let Err(error) = project_team_preflight(dir, code, false).await {
+        return Ok(vec![format!("Forgejo Project team (ENG-1498): {error:#}")]);
     }
     let project = super::workspace::checkout_project(dir, None).await?;
     if matches!(project.status.as_str(), "closed" | "archived") {

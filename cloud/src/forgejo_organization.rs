@@ -12,7 +12,7 @@
 //! Every call is bounded by a request timeout, and the token never appears in
 //! a `Debug` rendering or an error.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use serde::Deserialize;
 
@@ -106,6 +106,8 @@ pub enum OrganizationError {
     )]
     NameUnavailable { name: String },
     /// The organization has no team with owner permission to add to.
+    #[error("team {id} is not a selected-repository read team of organization {organization}")]
+    ProjectTeam { id: i64, organization: String },
     #[error("organization {name} has no owners team")]
     NoOwnersTeam { name: String },
     /// The forge answered for an organization of another name.
@@ -161,6 +163,31 @@ struct TeamBody {
     id: i64,
     permission: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct ProjectTeam {
+    id: i64,
+    name: String,
+    permission: String,
+    includes_all_repositories: bool,
+}
+
+#[derive(Deserialize)]
+struct TeamRepository {
+    name: String,
+    private: bool,
+    archived: bool,
+}
+
+/// The repository grants that differ from the Firm's Project records.
+pub struct ProjectTeamChanges {
+    pub team: String,
+    pub missing: BTreeSet<String>,
+    pub stale: BTreeSet<String>,
+}
+
+/// Deployment map from immutable Firm ID to the dedicated Forgejo team ID.
+pub const FORGEJO_PROJECT_TEAM_IDS: &str = "NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS";
 
 #[derive(Deserialize)]
 struct UserBody {
@@ -394,6 +421,96 @@ impl ForgejoOrganizations {
             action,
         )?;
         Ok(())
+    }
+
+    async fn project_team_rows<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+    ) -> Result<Vec<T>, ForgeError> {
+        let mut rows = Vec::new();
+        for page in 1..=1000 {
+            let action = "reading live Forgejo team membership";
+            let response = request(&self.credential.read().await?, self.http.get(url))
+                .query(&[("page", page), ("limit", 50)])
+                .send()
+                .await;
+            let chunk: Vec<T> = json(checked(response, action)?, action).await?;
+            if chunk.is_empty() {
+                return Ok(rows);
+            }
+            rows.extend(chunk);
+        }
+        Err(ForgeError::InvalidConfig("Forgejo team pagination"))
+    }
+
+    /// Converge a dedicated read team on the private, unarchived repositories
+    /// in the owning organization that correspond to active Project records.
+    pub async fn reconcile_project_team(
+        &self,
+        organization: &str,
+        team_id: i64,
+        active: &BTreeSet<String>,
+        apply: bool,
+    ) -> Result<ProjectTeamChanges, OrganizationError> {
+        let org_url = Self::org_url(organization, &self.api_base)?;
+        let team = self
+            .project_team_rows::<ProjectTeam>(&format!("{org_url}/teams"))
+            .await?
+            .into_iter()
+            .find(|team| {
+                team.id == team_id && team.permission == "read" && !team.includes_all_repositories
+            })
+            .ok_or_else(|| OrganizationError::ProjectTeam {
+                id: team_id,
+                organization: organization.to_owned(),
+            })?;
+        let team_url = format!("{}/teams/{team_id}/repos", self.api_base);
+        let repositories_url = format!("{org_url}/repos");
+        let (repositories, members) = tokio::try_join!(
+            self.project_team_rows::<TeamRepository>(&repositories_url),
+            self.project_team_rows::<TeamRepository>(&team_url),
+        )?;
+        let desired: BTreeSet<_> = repositories
+            .into_iter()
+            .filter(|repo| repo.private && !repo.archived && active.contains(&repo.name))
+            .map(|repo| repo.name)
+            .collect();
+        let current: BTreeSet<_> = members.into_iter().map(|repo| repo.name).collect();
+        if desired.iter().chain(&current).any(|name| {
+            matches!(name.as_str(), "" | "." | "..")
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        }) {
+            return Err(ForgeError::InvalidConfig("Forgejo Project team repository name").into());
+        }
+        let changes = ProjectTeamChanges {
+            team: team.name,
+            missing: desired.difference(&current).cloned().collect(),
+            stale: current.difference(&desired).cloned().collect(),
+        };
+        if apply {
+            for (verb, repositories) in [
+                (reqwest::Method::PUT, &changes.missing),
+                (reqwest::Method::DELETE, &changes.stale),
+            ] {
+                for repository in repositories {
+                    let url = format!("{team_url}/{organization}/{repository}");
+                    let response = request(
+                        &self.credential.read().await?,
+                        self.http.request(verb.clone(), url),
+                    )
+                    .header(reqwest::header::CONTENT_LENGTH, "0")
+                    .send()
+                    .await;
+                    checked(
+                        response,
+                        "reconciling the Forgejo Project team repository grant",
+                    )?;
+                }
+            }
+        }
+        Ok(changes)
     }
 
     /// Make sure `login` belongs to the owners team of organization `name`.
@@ -692,6 +809,85 @@ mod tests {
             client.ensure_owner(ORG, "../x").await,
             Err(OrganizationError::Forge(ForgeError::InvalidConfig(_)))
         ));
+    }
+
+    #[tokio::test]
+    async fn project_team_preview_and_apply_keep_only_active_project_repositories() {
+        let server = MockServer::start().await;
+        for (endpoint, body) in [
+            (
+                "/api/v1/orgs/synthetic-firm/teams",
+                serde_json::json!([
+                    {"id": 3, "name": "Project readers", "permission": "read", "includes_all_repositories": false}
+                ]),
+            ),
+            (
+                "/api/v1/orgs/synthetic-firm/repos",
+                serde_json::json!([
+                    {"name": "example-current", "private": true, "archived": false},
+                    {"name": "example-reopened", "private": true, "archived": false},
+                    {"name": "example-closed", "private": true, "archived": true},
+                    {"name": "example-other", "private": true, "archived": false}
+                ]),
+            ),
+            (
+                "/api/v1/teams/3/repos",
+                serde_json::json!([
+                    {"name": "example-current", "private": true, "archived": false},
+                    {"name": "example-closed", "private": true, "archived": true},
+                    {"name": "example-other", "private": true, "archived": false}
+                ]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::query_param("page", "1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(2)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::query_param("page", "2"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        for (verb, repo) in [
+            ("PUT", "example-reopened"),
+            ("DELETE", "example-closed"),
+            ("DELETE", "example-other"),
+        ] {
+            Mock::given(method(verb))
+                .and(path(format!("/api/v1/teams/3/repos/synthetic-firm/{repo}")))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = ForgejoOrganizations::new(&server.uri(), "fixture").unwrap();
+        let active = ["example-current".into(), "example-reopened".into()]
+            .into_iter()
+            .collect();
+        let preview = client
+            .reconcile_project_team("synthetic-firm", 3, &active, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            preview.missing.into_iter().collect::<Vec<_>>(),
+            ["example-reopened"]
+        );
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == "GET"));
+        client
+            .reconcile_project_team("synthetic-firm", 3, &active, true)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

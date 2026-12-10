@@ -318,6 +318,12 @@ A repository-provisioning account can use a Forgejo team with repository creatio
 repositories. Use mirror repair for that account. Firm organization reconciliation grants the configured Firm account
 organization ownership. Use it when you intend to grant that membership.
 
+Set `NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS` in the deployment record to a JSON map from immutable Firm UUIDs to their
+dedicated Forgejo team IDs. Each team must grant read access to selected repositories in its Firm organization. The
+organization provisioner grant needs permission to read the organization's repositories and change the team's repository
+list. Project setup and fleet delivery reconcile the team's repository access from open and pitch Project records. The
+fleet preview reports missing membership and points to Project setup.
+
 Mirror repair reads the owning Firm's projected identity. A grant limited to existing repositories can verify or update
 those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
 grant that permits repository creation in the Firm's organization.

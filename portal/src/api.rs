@@ -711,6 +711,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/project-forgejo-team/{id}",
+            get(project_forgejo_team_door),
+        ),
+        (
+            "POST",
+            "/app/api/project-forgejo-team/{id}",
+            post(project_forgejo_team_door),
+        ),
+        (
+            "GET",
             "/app/api/project-forgejo-mirrors/{id}",
             get(repair_project_forgejo_mirror_door),
         ),
@@ -2702,6 +2712,93 @@ async fn reconcile_project_surfaces_door(
         .await
         .map_err(surface_error)?;
     Ok((StatusCode::OK, Json(surfaces)).into_response())
+}
+
+async fn project_forgejo_team_door(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    method: Method,
+) -> Result<Response, ApiError> {
+    use cloud::forgejo_organization::{
+        ForgejoOrganizations, FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS,
+    };
+    use serde_json::json;
+
+    if session.scope.is_some() {
+        return Err(ApiError::NotFound);
+    }
+    let project = administrative_project(&session, id).await?;
+    let Some(firm_id) = project.firm_id else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    require_firm_administration(&state.application_store, &session, firm_id).await?;
+    let Ok(raw) = std::env::var(FORGEJO_PROJECT_TEAM_IDS) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let teams: std::collections::BTreeMap<Uuid, i64> = serde_json::from_str(&raw)
+        .map_err(|_| ApiError::ForgejoUnavailable(FORGEJO_PROJECT_TEAM_IDS.into()))?;
+    let Some(team_id) = teams.get(&firm_id).copied() else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let root = crate::forgejo_push_pipeline::forgejo_root_url_from_env()
+        .ok_or_else(MirrorIssue::root_configuration)?;
+    let directory = std::env::var_os(FORGEJO_IDENTITY_DIR)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| ApiError::ForgejoUnavailable(FORGEJO_IDENTITY_DIR.into()))?;
+    let firm = store::firms::find_by_id(&state.application_store, firm_id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let mut active = std::collections::BTreeSet::new();
+    let mut after = None;
+    loop {
+        let projects = store::postgres::projects::firm_project_sources_on(&pg, firm_id, after, 100)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        let Some(last) = projects.last() else { break };
+        after = Some(last.id);
+        active.extend(projects.into_iter().filter_map(|project| {
+            let url = project.repository_url.as_deref()?;
+            (matches!(project.status.as_str(), "open" | "pitch")
+                && (github_project_origin(url) || {
+                    let expected = format!(
+                        "{}/{}/{}",
+                        root.trim_end_matches('/'),
+                        firm.slug,
+                        project.code
+                    );
+                    let url = url.trim_end_matches('/');
+                    url.strip_suffix(".git").unwrap_or(url) == expected
+                }))
+            .then_some(project.code)
+        }));
+    }
+    let client = ForgejoOrganizations::projected(&root, directory.join("provisioner"))
+        .map_err(MirrorIssue::from_forge)?;
+    let apply = method == Method::POST;
+    let result = match client
+        .reconcile_project_team(&firm.slug, team_id, &active, apply)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(event = "forgejo_project_team_reconcile_failed", %error);
+            return Ok((StatusCode::FAILED_DEPENDENCY, Json(json!({
+                "error": "forgejo_project_team_unavailable",
+                "reason": "Verify the configured selected-repository read team and the Forgejo provisioner grant for team repository access."
+            }))).into_response());
+        }
+    };
+    Ok(Json(json!({
+        "team": result.team,
+        "missing_member": !apply && result.missing.contains(&project.code)
+    }))
+    .into_response())
 }
 
 /// `POST /app/api/project-forgejo-mirrors/{id}` — create or adopt the
@@ -13999,6 +14096,8 @@ mod tests {
         let project = store::postgres::projects::FirmProjectSource {
             id: Uuid::from_u128(1),
             code: "sample-matter".into(),
+            status: "open".into(),
+
             repository_url: Some(source),
         };
         let report = super::read_forge_parity(&project, &forge, None, None).await;
