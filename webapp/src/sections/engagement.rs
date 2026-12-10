@@ -173,7 +173,10 @@ pub fn onboarding_summary(
             _ => format!("Signed by hand on {}", attestation.client_signed_on),
         };
         let firm = if attestation.method == "docusign_countersign" {
-            format!("Firm countersigned in DocuSign {}", attestation.firm_signed_on)
+            format!(
+                "Firm countersigned in DocuSign {}",
+                attestation.firm_signed_on
+            )
         } else {
             format!(
                 "Firm countersigned {} {}",
@@ -521,7 +524,11 @@ pub(crate) mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn an_attestation_renders_its_method_dates_and_verifier() {
-        let summary = super::onboarding_summary(&[], &[], &[], true,
+        let summary = super::onboarding_summary(
+            &[],
+            &[],
+            &[],
+            true,
             Some(&super::Attestation {
                 verified_by: "Nick Shook".into(),
                 method: "wet_ink".into(),

@@ -4394,17 +4394,17 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     host,
                 },
         } => {
-            projects::onboarding_verify::run(
-                host.host.as_deref(),
-                project_code.as_deref(),
-                &method,
+            projects::onboarding_verify::run(projects::onboarding_verify::VerifyArgs {
+                host: host.host.as_deref(),
+                project_code: project_code.as_deref(),
+                method: &method,
                 client_signed_on,
                 firm_signed_on,
                 envelope_id,
                 asset,
                 apply,
-                json,
-            )
+                as_json: json,
+            })
             .await
         }
         ProjectsCmd::Offboard {

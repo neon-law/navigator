@@ -657,7 +657,9 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 })
             })
             .collect::<Vec<_>>();
-    let onboarding_pg = store::postgres::PostgresDb::application().await.map_err(server_error)?;
+    let onboarding_pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(server_error)?;
     let onboarding_evidence = store::onboarding::evidence(&onboarding_pg, id)
         .await
         .map_err(server_error)?;

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 #[derive(Subcommand)]
 pub enum ProjectOnboardingCmd {
     /// Attest that the current onboarding revision was fully executed: by
-    /// hand, on an emailed PDF, or through a Firm-only DocuSign
+    /// hand, on an emailed PDF, or through a Firm-only `DocuSign`
     /// countersignature. A revision filed after the attestation is not
     /// covered by it.
     Verify {
@@ -32,7 +32,7 @@ pub enum ProjectOnboardingCmd {
         /// client's date.
         #[arg(long = "firm-signed-on", value_parser = crate::commands::parse_calendar_date)]
         firm_signed_on: Option<chrono::NaiveDate>,
-        /// The Firm's DocuSign envelope UUID, required when the method is
+        /// The Firm's `DocuSign` envelope UUID, required when the method is
         /// `docusign_countersign`.
         #[arg(
             long = "envelope-id",
@@ -55,32 +55,24 @@ pub enum ProjectOnboardingCmd {
     },
 }
 
+/// The verb's flags, gathered from the command dispatch.
+pub struct VerifyArgs<'a> {
+    pub host: Option<&'a str>,
+    pub project_code: Option<&'a str>,
+    pub method: &'a str,
+    pub client_signed_on: chrono::NaiveDate,
+    pub firm_signed_on: Option<chrono::NaiveDate>,
+    pub envelope_id: Option<uuid::Uuid>,
+    pub asset: Option<uuid::Uuid>,
+    pub apply: bool,
+    pub as_json: bool,
+}
+
 /// Run `project onboarding verify`.
-pub async fn run(
-    host: Option<&str>,
-    project_code: Option<&str>,
-    method: &str,
-    client_signed_on: chrono::NaiveDate,
-    firm_signed_on: Option<chrono::NaiveDate>,
-    envelope_id: Option<uuid::Uuid>,
-    asset: Option<uuid::Uuid>,
-    apply: bool,
-    as_json: bool,
-) -> ExitCode {
-    match verify(
-        host,
-        project_code,
-        method,
-        client_signed_on,
-        firm_signed_on,
-        envelope_id,
-        asset,
-        apply,
-    )
-    .await
-    {
+pub async fn run(args: VerifyArgs<'_>) -> ExitCode {
+    match verify(&args).await {
         Ok(reply) => {
-            if as_json {
+            if args.as_json {
                 println!(
                     "{}",
                     serde_json::to_string(&reply).unwrap_or_else(|_| "{}".to_owned())
@@ -93,10 +85,8 @@ pub async fn run(
                 };
                 println!(
                     "Onboarding verified: {} · client {}, Firm countersigned on {}{applied}.",
-                    reply["method"].as_str().unwrap_or(method),
-                    reply["client_signed_on"]
-                        .as_str()
-                        .unwrap_or_default(),
+                    reply["method"].as_str().unwrap_or(args.method),
+                    reply["client_signed_on"].as_str().unwrap_or_default(),
                     reply["firm_signed_on"].as_str().unwrap_or_default(),
                 );
             }
@@ -109,26 +99,17 @@ pub async fn run(
     }
 }
 
-async fn verify(
-    host: Option<&str>,
-    project_code: Option<&str>,
-    method: &str,
-    client_signed_on: chrono::NaiveDate,
-    firm_signed_on: Option<chrono::NaiveDate>,
-    envelope_id: Option<uuid::Uuid>,
-    asset: Option<uuid::Uuid>,
-    apply: bool,
-) -> Result<Value> {
-    let manifest =
-        std::fs::read_to_string(super::manifest::FILE).context("read navigator.yaml")?;
+async fn verify(args: &VerifyArgs<'_>) -> Result<Value> {
+    let manifest = std::fs::read_to_string(super::manifest::FILE).context("read navigator.yaml")?;
     let manifest = super::manifest::parse(&manifest).map_err(|error| anyhow!("{error}"))?;
-    let code = project_code
+    let code = args
+        .project_code
         .map(str::to_owned)
         .or(manifest.project)
         .ok_or_else(|| anyhow!("navigator.yaml has no Project code; pass one"))?;
-    let (base, token) = crate::remote::resolve(host.or(manifest.host.as_deref()))?;
+    let (base, token) = crate::remote::resolve(args.host.or(manifest.host.as_deref()))?;
     let id = super::surfaces::resolve_project_id(&base, &token, &code).await?;
-    let asset = match asset {
+    let asset = match args.asset {
         Some(asset) => asset,
         None => current_onboarding_asset(&base, &token, id).await?,
     };
@@ -138,11 +119,11 @@ async fn verify(
         .bearer_auth(&token)
         .json(&json!({
             "asset_id": asset,
-            "method": method,
-            "client_signed_on": client_signed_on,
-            "firm_signed_on": firm_signed_on,
-            "envelope_id": envelope_id,
-            "apply": apply,
+            "method": args.method,
+            "client_signed_on": args.client_signed_on,
+            "firm_signed_on": args.firm_signed_on,
+            "envelope_id": args.envelope_id,
+            "apply": args.apply,
         }))
         .send()
         .await
@@ -161,11 +142,7 @@ async fn verify(
 }
 
 /// The Project's one current onboarding revision, read from the status door.
-async fn current_onboarding_asset(
-    base: &str,
-    token: &str,
-    id: uuid::Uuid,
-) -> Result<uuid::Uuid> {
+async fn current_onboarding_asset(base: &str, token: &str, id: uuid::Uuid) -> Result<uuid::Uuid> {
     let reply = crate::remote::authenticated_client_builder(base)?
         .build()?
         .get(format!("{base}/app/api/projects/{id}/status"))
@@ -184,9 +161,11 @@ async fn current_onboarding_asset(
         .as_array()
         .ok_or_else(|| anyhow!("The Project status did not list onboarding documents"))?;
     match documents.as_slice() {
-        [only] => Ok(uuid::Uuid::parse_str(
-            only["id"].as_str().ok_or_else(|| anyhow!("The onboarding document has no id"))?,
-        )?),
+        [only] => {
+            Ok(uuid::Uuid::parse_str(only["id"].as_str().ok_or_else(
+                || anyhow!("The onboarding document has no id"),
+            )?)?)
+        }
         [] => Err(anyhow!(
             "No onboarding revision is filed yet; upload the signed PDF first"
         )),

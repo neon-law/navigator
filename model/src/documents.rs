@@ -377,7 +377,10 @@ impl SigningMethod {
     /// execution (LAW-654).
     #[must_use]
     pub const fn is_lawyer_attested(self) -> bool {
-        matches!(self, Self::WetInk | Self::EmailedPdf | Self::DocusignCountersign)
+        matches!(
+            self,
+            Self::WetInk | Self::EmailedPdf | Self::DocusignCountersign
+        )
     }
 
     /// Parse the stored and committed spelling.
@@ -401,7 +404,7 @@ pub struct Signing {
 
 /// How a retainer was executed outside a provider workflow, attested by the
 /// responsible lawyer (LAW-654). `DocusignCountersign` covers a Firm-only
-/// DocuSign countersignature on a copy the client signed by hand.
+/// `DocuSign` countersignature on a copy the client signed by hand.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -414,11 +417,7 @@ pub enum AttestedMethod {
 
 impl AttestedMethod {
     /// Every method, in the order help and errors name them.
-    pub const ALL: [Self; 3] = [
-        Self::WetInk,
-        Self::EmailedPdf,
-        Self::DocusignCountersign,
-    ];
+    pub const ALL: [Self; 3] = [Self::WetInk, Self::EmailedPdf, Self::DocusignCountersign];
 
     /// The stored and committed spelling.
     #[must_use]

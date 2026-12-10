@@ -12,7 +12,6 @@ fn credentials(host: &str) -> String {
 }
 
 async fn mount_project(server: &MockServer, id: uuid::Uuid, asset_id: uuid::Uuid) {
-    let host = server.uri();
     Mock::given(method("GET"))
         .and(path("/app/api/projects"))
         .and(header("authorization", "Bearer test-token"))
@@ -42,11 +41,7 @@ async fn verify_posts_the_attestation_and_prints_the_reply() {
         format!("version: 26.10.1\nproject:\n  host: {host}\n  name: acme\n"),
     )
     .unwrap();
-    std::fs::write(
-        root.path().join("credentials.json"),
-        credentials(&host),
-    )
-    .unwrap();
+    std::fs::write(root.path().join("credentials.json"), credentials(&host)).unwrap();
     let id = uuid::Uuid::now_v7();
     let asset_id = uuid::Uuid::now_v7();
     mount_project(&server, id, asset_id).await;
@@ -69,10 +64,20 @@ async fn verify_posts_the_attestation_and_prints_the_reply() {
     Command::cargo_bin("navigator")
         .unwrap()
         .current_dir(root.path())
-        .env("NAVIGATOR_CREDENTIALS_FILE", root.path().join("credentials.json"))
+        .env(
+            "NAVIGATOR_CREDENTIALS_FILE",
+            root.path().join("credentials.json"),
+        )
         .args([
-            "project", "onboarding", "verify", "--method", "wet_ink",
-            "--client-signed-on", "2026-03-14", "--firm-signed-on", "2026-03-15",
+            "project",
+            "onboarding",
+            "verify",
+            "--method",
+            "wet_ink",
+            "--client-signed-on",
+            "2026-03-14",
+            "--firm-signed-on",
+            "2026-03-15",
             "--apply",
         ])
         .assert()
@@ -93,11 +98,7 @@ async fn verify_without_apply_is_a_dry_run() {
         format!("version: 26.10.1\nproject:\n  host: {host}\n  name: acme\n"),
     )
     .unwrap();
-    std::fs::write(
-        root.path().join("credentials.json"),
-        credentials(&host),
-    )
-    .unwrap();
+    std::fs::write(root.path().join("credentials.json"), credentials(&host)).unwrap();
     let id = uuid::Uuid::now_v7();
     let asset_id = uuid::Uuid::now_v7();
     mount_project(&server, id, asset_id).await;
@@ -137,11 +138,7 @@ async fn a_refused_verification_fails_with_the_door_message() {
         format!("version: 26.10.1\nproject:\n  host: {host}\n  name: acme\n"),
     )
     .unwrap();
-    std::fs::write(
-        root.path().join("credentials.json"),
-        credentials(&host),
-    )
-    .unwrap();
+    std::fs::write(root.path().join("credentials.json"), credentials(&host)).unwrap();
     let id = uuid::Uuid::now_v7();
     let asset_id = uuid::Uuid::now_v7();
     mount_project(&server, id, asset_id).await;
@@ -157,11 +154,20 @@ async fn a_refused_verification_fails_with_the_door_message() {
     Command::cargo_bin("navigator")
         .unwrap()
         .current_dir(root.path())
-        .env("NAVIGATOR_CREDENTIALS_FILE", root.path().join("credentials.json"))
+        .env(
+            "NAVIGATOR_CREDENTIALS_FILE",
+            root.path().join("credentials.json"),
+        )
         .args([
-            "project", "onboarding", "verify", "--method", "docusign_countersign",
-            "--client-signed-on", "2026-03-14",
-            "--envelope-id", "0196f39a-1c23-7d10-bc5e-3f2a9d4c1b77",
+            "project",
+            "onboarding",
+            "verify",
+            "--method",
+            "docusign_countersign",
+            "--client-signed-on",
+            "2026-03-14",
+            "--envelope-id",
+            "0196f39a-1c23-7d10-bc5e-3f2a9d4c1b77",
             "--apply",
         ])
         .assert()

@@ -11623,6 +11623,82 @@ struct VerifyOnboardingRequest {
     apply: bool,
 }
 
+/// The Firm's signing date, defaulting to the client's; neither may be in
+/// the future.
+fn attested_firm_signed_on(
+    client_signed_on: chrono::NaiveDate,
+    firm_signed_on: Option<chrono::NaiveDate>,
+) -> Result<chrono::NaiveDate, Response> {
+    if client_signed_on > chrono::Utc::now().date_naive() {
+        return Err(bad_request(
+            "invalid_client_signed_on",
+            "The client's signing date cannot be in the future.",
+        ));
+    }
+    let firm_signed_on = firm_signed_on.unwrap_or(client_signed_on);
+    if firm_signed_on > chrono::Utc::now().date_naive() {
+        return Err(bad_request(
+            "invalid_firm_signed_on",
+            "The Firm's signing date cannot be in the future.",
+        ));
+    }
+    Ok(firm_signed_on)
+}
+
+/// The countersign envelope to cite, if the method needs one.
+fn attested_envelope_id(
+    method: store::documents::AttestedMethod,
+    envelope_id: Option<Uuid>,
+) -> Result<Option<Uuid>, Response> {
+    match (method, envelope_id) {
+        (store::documents::AttestedMethod::DocusignCountersign, Some(envelope))
+            if !envelope.is_nil() =>
+        {
+            Ok(Some(envelope))
+        }
+        (store::documents::AttestedMethod::DocusignCountersign, _) => Err(bad_request(
+            "invalid_envelope_id",
+            "A DocuSign countersignature requires the Firm's envelope UUID.",
+        )),
+        (_, Some(_)) => Err(bad_request(
+            "invalid_envelope_id",
+            "An envelope ID applies only to a DocuSign countersignature.",
+        )),
+        (_, None) => Ok(None),
+    }
+}
+
+/// The Firm's own countersignature envelope: the client is not a recipient,
+/// so the automatic adoption matcher is not exercised — the lawyer pairs the
+/// completed envelope with this Project.
+async fn verify_countersign_envelope(
+    state: &ApiState,
+    project_id: Uuid,
+    envelope_id: Uuid,
+) -> Result<(), ApiError> {
+    let scoped = state
+        .signature_provider
+        .for_project(&state.application_store, project_id)
+        .await
+        .map_err(ApiError::SignatureUnavailable)?;
+    let provider =
+        crate::firm_docusign::resolved(scoped.as_ref(), state.signature_provider.as_ref());
+    let envelope = provider
+        .read_external_envelope(envelope_id)
+        .await
+        .map_err(|_| {
+            ApiError::EnvelopeAdoption(
+                "The owning Firm could not verify the DocuSign envelope. Check the ID and Firm connection.",
+            )
+        })?;
+    if envelope.envelope_id != envelope_id || envelope.status != "completed" {
+        return Err(ApiError::EnvelopeAdoption(
+            "The DocuSign envelope must be completed.",
+        ));
+    }
+    crate::signature_adoption::validate(&envelope)
+}
+
 /// `POST /app/api/projects/{id}/onboarding/verify` — the responsible lawyer
 /// attests that the current onboarding revision was fully executed: by hand,
 /// on an emailed PDF, or through a Firm-only DocuSign countersignature.
@@ -11644,38 +11720,14 @@ async fn verify_onboarding_door(
             "Use one of: wet_ink, emailed_pdf, docusign_countersign.",
         ));
     };
-    if input.client_signed_on > chrono::Utc::now().date_naive() {
-        return Ok(bad_request(
-            "invalid_client_signed_on",
-            "The client's signing date cannot be in the future.",
-        ));
-    }
-    let firm_signed_on = input.firm_signed_on.unwrap_or(input.client_signed_on);
-    if firm_signed_on > chrono::Utc::now().date_naive() {
-        return Ok(bad_request(
-            "invalid_firm_signed_on",
-            "The Firm's signing date cannot be in the future.",
-        ));
-    }
-    let envelope_id = match (method, input.envelope_id) {
-        (store::documents::AttestedMethod::DocusignCountersign, Some(envelope))
-            if !envelope.is_nil() =>
-        {
-            Some(envelope)
-        }
-        (store::documents::AttestedMethod::DocusignCountersign, _) => {
-            return Ok(bad_request(
-                "invalid_envelope_id",
-                "A DocuSign countersignature requires the Firm's envelope UUID.",
-            ));
-        }
-        (_, Some(_)) => {
-            return Ok(bad_request(
-                "invalid_envelope_id",
-                "An envelope ID applies only to a DocuSign countersignature.",
-            ));
-        }
-        (_, None) => None,
+    let firm_signed_on = match attested_firm_signed_on(input.client_signed_on, input.firm_signed_on)
+    {
+        Ok(date) => date,
+        Err(response) => return Ok(response),
+    };
+    let envelope_id = match attested_envelope_id(method, input.envelope_id) {
+        Ok(envelope_id) => envelope_id,
+        Err(response) => return Ok(response),
     };
     let asset = store::assets::find_by_id(db, input.asset_id)
         .await
@@ -11711,27 +11763,7 @@ async fn verify_onboarding_door(
         .await?
         .ok_or(ApiError::NotFound)?;
     if let Some(envelope_id) = envelope_id {
-        // The Firm's own countersignature envelope: the client is not a
-        // recipient, so the automatic adoption matcher is not exercised —
-        // the lawyer pairs the completed envelope with this Project.
-        let scoped = state
-            .signature_provider
-            .for_project(db, project_id)
-            .await
-            .map_err(ApiError::SignatureUnavailable)?;
-        let provider =
-            crate::firm_docusign::resolved(scoped.as_ref(), state.signature_provider.as_ref());
-        let envelope = provider.read_external_envelope(envelope_id).await.map_err(|_| {
-            ApiError::EnvelopeAdoption(
-                "The owning Firm could not verify the DocuSign envelope. Check the ID and Firm connection.",
-            )
-        })?;
-        if envelope.envelope_id != envelope_id || envelope.status != "completed" {
-            return Err(ApiError::EnvelopeAdoption(
-                "The DocuSign envelope must be completed.",
-            ));
-        }
-        crate::signature_adoption::validate(&envelope)?;
+        verify_countersign_envelope(&state, project_id, envelope_id).await?;
     }
     let account_email = lawyer
         .0
