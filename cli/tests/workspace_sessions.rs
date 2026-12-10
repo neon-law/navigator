@@ -283,10 +283,7 @@ async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["ready"], false);
         assert!(report["sessions"][workspace.primary.uri()]["login"].is_string());
-        assert_eq!(
-            report["forgejo_sessions"]["https://forge.example.test"]["status"],
-            "not_checked"
-        );
+        assert!(report["forgejo_sessions"]["https://forge.example.test"]["login"].is_string());
         assert!(!helper_log.exists());
     }
     saved.set(
@@ -294,13 +291,21 @@ async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
         credential(chrono::Utc::now().timestamp() + 7200),
     );
     credentials::save(&file, &saved).unwrap();
-    let (child, _terminal) = spawn(true, true);
-    let preview = finish(child).await;
-    assert!(preview.status.success());
-    assert!(
-        serde_json::from_slice::<serde_json::Value>(&preview.stdout).unwrap()["ready"].is_null()
-    );
-    assert!(!helper_log.exists());
+    let mut plan_id = None;
+    for _ in 0..2 {
+        let (child, _terminal) = spawn(true, true);
+        let preview = finish(child).await;
+        assert!(!preview.status.success());
+        let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(plan["ready"], false);
+        assert!(plan["forgejo_sessions"]["https://forge.example.test"]["login"].is_string());
+        assert_eq!(plan["projects"]["canary"]["status"], "held");
+        let id = plan["id"].as_str().unwrap().to_owned();
+        if let Some(previous) = plan_id.replace(id.clone()) {
+            assert_eq!(previous, id);
+        }
+        assert!(!helper_log.exists());
+    }
     let (child, _terminal) = spawn(false, false);
     assert!(!finish(child).await.status.success());
     assert_eq!(
