@@ -7,7 +7,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::{path::Path, process::ExitCode};
+use std::{os::unix::fs::PermissionsExt as _, path::Path, process::ExitCode};
 
 // Hooks and GUI clients may export an alternate index or object database.
 fn scoped_command(program: impl AsRef<std::ffi::OsStr>, dir: &Path) -> std::process::Command {
@@ -71,7 +71,7 @@ fn simulate_repairs(root: &Path) -> Result<BTreeSet<String>> {
     Ok(paths)
 }
 
-fn checkout(repo: &Path, sha: &str, root: &Path) -> Result<()> {
+pub(super) fn checkout(repo: &Path, sha: &str, root: &Path) -> Result<()> {
     // A local clone keeps history for removed-pointer checks. Its private index
     // also lets the layout gate inspect tracking and ignore rules at this SHA.
     git_text(
@@ -92,7 +92,9 @@ fn checkout(repo: &Path, sha: &str, root: &Path) -> Result<()> {
 
 /// The child owns its temporary checkout and may change its working directory.
 pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
-    let temp = tempfile::tempdir()?;
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let root = temp.path();
     checkout(Path::new("."), sha, root)?;
     std::env::set_current_dir(root)?;

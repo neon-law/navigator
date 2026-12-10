@@ -13,8 +13,9 @@ directory. An explicit workspace `--dir` overrides the setting. Check the instal
    before promoting a release candidate to production.
 2. Run `navigator sync --bump <release> --dry-run`. Use `--staging-project <checkout>` if the workspace contains several
    staging checkouts or the synthetic staging checkout lives outside it. Repeat `--exclude <checkout-name>` for
-   repositories the operator excludes. The preview checks Navigator sessions and lists each Forgejo host whose check is
-   deferred. A null `ready` means the preview found the site sessions ready and the Forgejo checks are pending.
+   repositories the operator excludes. The preview reports known host sessions, live repository identity and base refs,
+   required branch rules, missing pointer findings, staging archive verification, and existing Archive Receipts. Preview
+   reads the macOS Git keychain without invoking the OAuth helper or requesting new receipts.
 3. Run the same command without `--dry-run`. An interactive terminal renews required Navigator sessions one host at a
    time before checking Forgejo. In unattended runs, complete the reported site logins first. The command verifies the
    staging archive, lands the staging review, prepares and lands protected fleet reviews, follows exact-commit
@@ -23,7 +24,10 @@ directory. An explicit workspace `--dir` overrides the setting. Check the instal
 4. Use the report to address the repositories still held, then run the same command with the same exclusions. The
    private release ledger retains signed heads, reviews, merge commits, deployment runs, and mirror results. Preserve
    operator changes in local checkouts. Review live document pointer findings and their visibility before publishing any
-   pointer repair.
+   pointer repair. To advance an existing review after an internal filing, check its pointer delta and create a signed
+   commit whose sole parent is the saved review head. Pass its full SHA with `--approve-review-head` after approval.
+   Navigator checks the exact live additions and updates the same review by fast-forward. Release preparation uses
+   owner-only temporary scratch, and the private ledger preserves the approved rollout scope and review checkpoints.
 
 When the operator requests ongoing issue triage, capture reproducible automation gaps during each run. Search the
 configured issue tracker for the same behavior first. File a new gap in the designated intake queue with a synthetic

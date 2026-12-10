@@ -819,6 +819,60 @@ pub async fn ensure_locked_archive_writer(
     Ok(())
 }
 
+/// Provision separate principals for the locked Git bundle lane.
+pub(super) async fn ensure_git_bundle_identities(
+    client: &GcpClient,
+    project: &str,
+    bucket: &str,
+) -> SetupResult<()> {
+    for (account, label, roles) in [
+        (
+            "navigator-bundle-uploader",
+            "Git bundle uploader",
+            &["roles/storage.objectCreator"][..],
+        ),
+        (
+            "navigator-bundle-verifier",
+            "Git bundle verifier",
+            &[
+                "roles/storage.objectViewer",
+                super::workload_identity::ARCHIVE_PROBE_ROLE,
+            ][..],
+        ),
+    ] {
+        super::workload_identity::create_service_account(
+            client,
+            project,
+            account,
+            label,
+            "create Git bundle service account",
+        )
+        .await?;
+        let member = format!("serviceAccount:{account}@{project}.iam.gserviceaccount.com");
+        for role in roles {
+            classify(
+                client
+                    .shell_out(
+                        "gcloud",
+                        &[
+                            "storage",
+                            "buckets",
+                            "add-iam-policy-binding",
+                            &format!("gs://{bucket}"),
+                            "--member",
+                            &member,
+                            "--role",
+                            role,
+                        ],
+                    )
+                    .await?,
+                "bind dedicated Git bundle role",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Reject a `NAV_BASE_URL` that cannot become a CORS origin *before* the
 /// pipeline mutates anything. [`ensure_assets_cors`] runs at step 4a, after
 /// services, networking, SQL, and the bucket already exist, so parsing only

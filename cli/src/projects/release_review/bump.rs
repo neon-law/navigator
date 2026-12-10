@@ -296,7 +296,8 @@ fn sessions<'a>(
         .collect()
 }
 
-pub(crate) async fn run(
+#[cfg(test)]
+async fn run(
     dir: Option<&Path>,
     tag: &str,
     draft: bool,
@@ -305,11 +306,35 @@ pub(crate) async fn run(
     staging_project: Option<&Path>,
     rollout_id: Option<&str>,
 ) -> ExitCode {
+    run_approved(
+        dir,
+        tag,
+        draft,
+        dry_run,
+        excluded,
+        staging_project,
+        rollout_id,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_approved(
+    dir: Option<&Path>,
+    tag: &str,
+    draft: bool,
+    dry_run: bool,
+    excluded: &[String],
+    staging_project: Option<&Path>,
+    rollout_id: Option<&str>,
+    approved_head: Option<&str>,
+) -> ExitCode {
     let rollout_id = rollout_id.map_or_else(
         || crate::archive_receipts::default_rollout_id(tag),
         str::to_owned,
     );
-    match bump(
+    match bump_approved(
         dir,
         tag,
         draft,
@@ -317,6 +342,7 @@ pub(crate) async fn run(
         excluded,
         staging_project,
         &rollout_id,
+        approved_head,
     )
     .await
     {
@@ -332,6 +358,7 @@ pub(crate) async fn run(
     }
 }
 
+#[cfg(test)]
 async fn bump(
     dir: Option<&Path>,
     tag: &str,
@@ -341,12 +368,55 @@ async fn bump(
     staging_project: Option<&Path>,
     rollout_id: &str,
 ) -> Result<bool> {
+    bump_approved(
+        dir,
+        tag,
+        draft,
+        dry_run,
+        excluded,
+        staging_project,
+        rollout_id,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The sequence orders rollout side effects.
+async fn bump_approved(
+    dir: Option<&Path>,
+    tag: &str,
+    draft: bool,
+    dry_run: bool,
+    excluded: &[String],
+    staging_project: Option<&Path>,
+    rollout_id: &str,
+    approved_head: Option<&str>,
+) -> Result<bool> {
+    if let Some(head) = approved_head {
+        ensure!(
+            matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "approve the full signed commit SHA"
+        );
+    }
     crate::release::parse(tag)?;
     ensure!(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
     let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    if let Some(head) = approved_head {
+        let object = format!("{head}^{{commit}}");
+        let matching = std::iter::once(&fleet.staging)
+            .chain(fleet.projects.values())
+            .filter(|dir| {
+                git(dir, &["cat-file", "-e", &object]).is_ok_and(|out| out.status.success())
+            })
+            .count();
+        ensure!(
+            matching == 1,
+            "the approved commit must identify exactly one checkout in this rollout"
+        );
+    }
     if !dry_run && std::io::stdin().is_terminal() {
         crate::projects::workspace_sessions::renew(
             fleet.site_sessions.keys().map(String::as_str),
@@ -358,36 +428,48 @@ async fn bump(
     let now = chrono::Utc::now().timestamp();
     let sessions = sessions(&fleet.site_sessions, &credentials, now);
     let sites_ready = sessions.values().all(|row| row.get("login").is_none());
-    // A Git OAuth helper can open a browser even with terminal prompting disabled.
-    // Leave that check for the live run, after every Navigator session is ready.
-    let check_forges = sites_ready && !dry_run;
-    let forgejo = if check_forges {
-        forgejo_sessions(
-            &fleet.forgejo_sessions,
-            |host| crate::forgejo_release::git_credential_expiry(host).ok(),
-            now,
-        )
-    } else {
-        not_checked_sessions(&fleet.forgejo_sessions)
-    };
+    let forgejo = forgejo_sessions(
+        &fleet.forgejo_sessions,
+        |host| {
+            if dry_run || !sites_ready {
+                crate::forgejo_release::cached_git_credential(host)
+                    .ok()
+                    .map(|(_, expires)| expires)
+            } else {
+                crate::forgejo_release::git_credential_expiry(host).ok()
+            }
+        },
+        now,
+    );
     let ready = sites_ready && forgejo.values().all(|row| row.get("login").is_none());
-    if dry_run || !ready {
-        let verified = (!dry_run || !sites_ready || forgejo.is_empty()).then_some(ready);
+    if dry_run {
+        let plan = readiness(&fleet, tag, rollout_id, &sessions, &forgejo).await;
+        println!("{plan}");
+        return Ok(plan["ready"] == true);
+    }
+    if !ready {
         println!(
             "{}",
-            json!({
-                "release":tag,"sessions":sessions,"forgejo_sessions":forgejo,"ready":verified,
-                "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded,
-            })
+            json!({"release":tag,"rollout_id":rollout_id,
+            "sessions":sessions,"forgejo_sessions":forgejo,"ready":false,
+            "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded})
         );
-        return Ok(ready);
+        return Ok(false);
     }
     ensure!(
         tag == crate::cli_version(),
         "run the bump with Navigator {tag} to generate its Project files"
     );
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
-    let ledger = Ledger::open(&home, tag)?;
+    let mut ledger = Ledger::open(&home, tag)?;
+    ledger.bind_scope(
+        rollout_id,
+        &json!({"hosts":fleet.hosts,
+        "projects":fleet.projects.keys().collect::<Vec<_>>(),
+        "staging":fleet.staging.file_name().and_then(|name| name.to_str())}),
+    )?;
+    ledger.start_scratch()?;
+    ledger.approved_head = approved_head.map(str::to_owned);
     let mut attention = synchronize(&fleet).await?;
     let staging_code = fleet
         .staging
@@ -546,18 +628,241 @@ async fn post_rollout_receipts(
     Ok(receipts)
 }
 
-/// Forge hosts whose Git sessions were not checked this run, because a dry
-/// run or an unready Navigator site makes the check pointless.
-fn not_checked_sessions(hosts: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<&str, Value> {
-    hosts
+/// Read the authoritative state without checking out a remote ref or invoking OAuth.
+async fn readiness(
+    fleet: &Fleet,
+    tag: &str,
+    rollout_id: &str,
+    sessions: &BTreeMap<&str, Value>,
+    forgejo_sessions: &BTreeMap<&str, Value>,
+) -> Value {
+    let mut projects = BTreeMap::new();
+    for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+        let name = dir
+            .file_name()
+            .expect("Fleet has named checkouts")
+            .to_string_lossy();
+        let mut row = json!({"status":"ready", "holds":[]});
+        let mut holds = Vec::new();
+        match project_readiness(dir, tag, dir == &fleet.staging, sessions, &mut row).await {
+            Ok(reasons) => holds = reasons,
+            Err(error) => holds.push(format!("{error:#}")),
+        }
+        if !holds.is_empty() {
+            row["status"] = json!("held");
+        }
+        row["holds"] = json!(holds);
+        projects.insert(name, row);
+    }
+    let mut archives = BTreeMap::new();
+    for host in &fleet.production_hosts {
+        use model::archive_receipts::{verified, Expected, Phase};
+        let expected = Expected {
+            environment: "production",
+            release: tag,
+            rollout_id,
+            phase: Phase::Pre,
+        };
+        let result = if sessions
+            .get(host.as_str())
+            .is_some_and(|site| site.get("login").is_some())
+        {
+            json!({"status":"held","reason":"Navigator session needs renewal"})
+        } else {
+            match crate::archive_receipts::read(host, rollout_id, Phase::Pre).await {
+                Ok(receipt) => match verified(receipt.as_ref(), expected) {
+                    Ok(facts) => json!({"status":"verified","generation":facts.generation_id}),
+                    Err(blocked) => json!({"status":"held","reason":blocked.to_string()}),
+                },
+                Err(error) => json!({"status":"held","reason":format!("{error:#}")}),
+            }
+        };
+        archives.insert(host, result);
+    }
+    let release_matches = crate::cli_version() == tag;
+    let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
+        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,
+        "ready":release_matches && sessions.values().all(|row| row.get("login").is_none())
+            && forgejo_sessions.values().all(|row| row.get("login").is_none())
+            && projects.values().all(|row| row["status"] == "ready")
+            && archives.values().all(|row| row["status"] == "verified")});
+    plan["session_holds"] = json!(sessions
         .iter()
-        .map(|(host, codes)| {
-            (
-                host.as_str(),
-                json!({"status":"not_checked","projects":codes.len()}),
-            )
+        .chain(forgejo_sessions.iter())
+        .filter_map(|(host, report)| report["login"].as_str().map(|reason| (*host, reason)))
+        .collect::<BTreeMap<_, _>>());
+    plan["id"] = json!(model::documents::sha256_hex(plan.to_string().as_bytes()));
+    plan["sessions"] = json!(sessions);
+    plan["forgejo_sessions"] = json!(forgejo_sessions);
+    plan
+}
+
+#[allow(clippy::too_many_lines)] // Collect independent readiness findings in a fixed order.
+async fn project_readiness(
+    dir: &Path,
+    tag: &str,
+    staging: bool,
+    sessions: &BTreeMap<&str, Value>,
+    row: &mut Value,
+) -> Result<Vec<String>> {
+    use super::ReleaseForge as _;
+
+    let code = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing Project code")?;
+    let coordinates = Coordinates::read(dir, code)?;
+    row["host"] = json!(coordinates.host);
+    let site_holds: Vec<_> = coordinates
+        .site_hosts()
+        .filter_map(|host| {
+            sessions
+                .get(host)
+                .and_then(|session| session["login"].as_str())
         })
-        .collect()
+        .map(str::to_owned)
+        .collect();
+    if !site_holds.is_empty() {
+        return Ok(site_holds);
+    }
+    let project = super::workspace::checkout_project(dir, None).await?;
+    if matches!(project.status.as_str(), "closed" | "archived") {
+        return Ok(vec![format!("live Project is {}", project.status)]);
+    }
+    let inventory = project.repository_remotes;
+    let origin = inventory
+        .origin
+        .context("Project has no recorded source repository")?;
+    let mut holds = Vec::new();
+    let github = super::super::lifecycle::github_owner_name(&origin).is_ok();
+    row["primary"] = json!(origin);
+    let primary = if github {
+        super::backend(dir, &origin).await?
+    } else {
+        Box::new(cached_forgejo(&origin)?) as Box<dyn super::ReleaseForge>
+    };
+    let source = primary.source().await?;
+    source.matches_project(code)?;
+    if source.default_branch != "main" {
+        holds.push(format!(
+            "authoritative default branch is {}",
+            source.default_branch
+        ));
+    }
+    if source.archived {
+        holds.push("authoritative repository is archived".into());
+    }
+    if let Err(error) = source.writable() {
+        holds.push(format!("{error:#}"));
+    }
+    let revision = primary.main_revision().await;
+    match &revision {
+        Ok(sha) => row["primary_head"] = json!(sha),
+        Err(error) => holds.push(format!("primary main: {error:#}")),
+    }
+    if let Err(error) = primary.verify_protection("main").await {
+        holds.push(format!("main protection: {error:#}"));
+    }
+    if github {
+        if let Some(mirror) = inventory
+            .forgejo
+            .filter(|_| inventory.forgejo_status == "verified")
+        {
+            row["mirror"] = json!(mirror);
+            match async {
+                let forge = cached_forgejo(&mirror)?;
+                let source = forge.source().await?;
+                source.matches_project(code)?;
+                source.writable()?;
+                forge.main_revision().await
+            }
+            .await
+            {
+                Ok(sha) => {
+                    if revision.as_ref().is_ok_and(|head| *head != sha) {
+                        holds.push("Forgejo mirror main differs from authoritative main".into());
+                    }
+                    row["mirror_head"] = json!(sha);
+                }
+                Err(error) => holds.push(format!("Forgejo mirror: {error:#}")),
+            }
+        } else {
+            let detail = super::super::mirror_repair::issue_detail(&inventory.forgejo_issue)
+                .unwrap_or(inventory.forgejo_status);
+            holds.push(format!("Forgejo mirror is unverified: {detail}"));
+        }
+    }
+    if staging {
+        if github {
+            holds.push("staging delivery requires a recorded Forgejo primary".into());
+        } else {
+            let forge = cached_forgejo(&origin)?;
+            match forge.release_registry()?.verify_archive(tag).await {
+                Ok(digest) => row["release_archive_sha256"] = json!(digest),
+                Err(error) => holds.push(format!("staging release archive: {error:#}")),
+            }
+            if let Err(error) = forge.verify_workspace().await {
+                holds.push(format!("staging Actions settings: {error:#}"));
+            }
+        }
+    }
+    if let Ok(sha) = &revision {
+        match snapshot_documents(dir, sha, &coordinates, code).await {
+            Ok(mut report) => {
+                if !report.errors.is_empty() || !report.fixes.is_empty() {
+                    holds.push("live document pointers require review".into());
+                }
+                report
+                    .errors
+                    .sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
+                report
+                    .fixes
+                    .sort_by(|a, b| (&a.path, &a.action).cmp(&(&b.path, &b.action)));
+                row["documents"] =
+                    json!({"revision":sha,"errors":report.errors,"changes":report.fixes});
+            }
+            Err(error) => holds.push(format!("live document pointer check: {error:#}")),
+        }
+    }
+    Ok(holds)
+}
+
+async fn snapshot_documents(
+    dir: &Path,
+    sha: &str,
+    expected: &Coordinates,
+    code: &str,
+) -> Result<super::super::document_check::Outcome> {
+    use std::os::unix::fs::PermissionsExt as _;
+    // The preview never fetches into the user's checkout. An unavailable
+    // commit is a hold and has to be synchronized outside preview.
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    release_preflight::checkout(dir, sha, temp.path()).context(
+        "authoritative main is unavailable locally; synchronize the checkout and recheck",
+    )?;
+    release_preflight::check_snapshot_links(temp.path())?;
+    let selected = Coordinates::read(temp.path(), code)?;
+    ensure!(
+        selected.host == expected.host && selected.brand_host == expected.brand_host,
+        "the committed Project host or brand differs from the selected checkout"
+    );
+    super::super::workspace::checkout_project(temp.path(), None)
+        .await
+        .context("verify the committed Project coordinates against the live record")?;
+    super::super::document_check::publish_preflight(temp.path()).await
+}
+
+fn cached_forgejo(remote: &str) -> Result<ForgejoForge> {
+    ForgejoForge::from_remote_with(remote, |host| {
+        let (token, expires) = crate::forgejo_release::cached_git_credential(host)?;
+        ensure!(
+            expires.saturating_sub(chrono::Utc::now().timestamp()) > FORGEJO_PUSH_RESERVE,
+            "cached Forgejo credential expires within five minutes for {host}"
+        );
+        Ok(token)
+    })
 }
 
 /// What `deliver` does with one Project's release row.
@@ -719,6 +1024,7 @@ pub(super) async fn prepare(
     targets: &Targets,
     base: &str,
     tag: &str,
+    scratch: Option<&Path>,
 ) -> Result<String> {
     let reference = prepared_ref(tag);
     let saved = git(dir, &["show-ref", "--verify", "--quiet", &reference])?;
@@ -735,7 +1041,7 @@ pub(super) async fn prepare(
         "could not read the saved proposal"
     );
 
-    let temp = tempfile::tempdir()?;
+    let temp = scratch.map_or_else(tempfile::tempdir, tempfile::tempdir_in)?;
     let root = temp.path();
     let root_text = root.to_str().context("invalid scratch path")?;
     git_text(
@@ -816,11 +1122,14 @@ fn copy_signing_configuration(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
+pub(super) async fn preflight_report(dir: &Path, head: &str) -> Result<Value> {
     let dir = dir.to_owned();
     let head = head.to_owned();
-    let report =
-        tokio::task::spawn_blocking(move || release_preflight::report(&dir, &head)).await??;
+    tokio::task::spawn_blocking(move || release_preflight::report(&dir, &head)).await?
+}
+
+pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
+    let report = preflight_report(dir, head).await?;
     ensure!(
         report["passed"] == true,
         "release gate needs attention: {report}"
@@ -1109,22 +1418,17 @@ mod tests {
         fleet(&root)?;
         let hosts = ["https://staging.example.test", "https://firm.example.test"];
         let _login = sessions_for(&hosts, 7_200).await;
-        assert!(
-            bump(
-                Some(&root),
-                "26.12.3",
-                false,
-                true,
-                &[],
-                None,
-                "navigator-fleet-26.12.3"
-            )
-            .await?
+        let fleet = Fleet::read(&root, &[], None)?;
+        let site_rows = sessions(
+            &fleet.site_sessions,
+            &credentials::load(&credentials::default_credentials_path())?,
+            chrono::Utc::now().timestamp(),
         );
         assert_eq!(
-            run(Some(&root), "26.12.3", false, true, &[], None, None).await,
-            ExitCode::SUCCESS
+            site_rows.keys().copied().collect::<Vec<_>>(),
+            [hosts[1], hosts[0]]
         );
+        assert_eq!(fleet.projects.keys().collect::<Vec<_>>(), ["matter"]);
         // Outside a dry run, a Navigator other than the tag refuses to generate files.
         let error = bump(
             Some(&root),
@@ -1257,8 +1561,6 @@ mod tests {
         checkout(&root, "second-canary", "staging.example.test")?;
         checkout(&root, "canary", "staging.example.test")?;
         assert!(Fleet::read(&root, &[], None).is_err());
-        let rows = not_checked_sessions(&fleet.forgejo_sessions);
-        assert_eq!(rows["https://forge.example.test"]["status"], "not_checked");
         Ok(())
     }
 
@@ -1351,7 +1653,9 @@ mod tests {
         };
         // The release gate runs the Navigator binary, which a test harness is
         // not, so the signed proposal is never recorded as prepared.
-        let error = prepare(&dir, &targets, &base, "26.12.3").await.unwrap_err();
+        let error = prepare(&dir, &targets, &base, "26.12.3", None)
+            .await
+            .unwrap_err();
         assert!(format!("{error:#}").contains("release gate"), "{error:#}");
         let saved = git(
             &dir,
@@ -1361,9 +1665,14 @@ mod tests {
 
         // A proposal saved before an interruption is reused when it pins the tag.
         git_text(&dir, &["update-ref", &prepared_ref("26.11.25"), &base])?;
-        assert_eq!(prepare(&dir, &targets, &base, "26.11.25").await?, base);
+        assert_eq!(
+            prepare(&dir, &targets, &base, "26.11.25", None).await?,
+            base
+        );
         git_text(&dir, &["update-ref", &prepared_ref("26.12.4"), &base])?;
-        let error = prepare(&dir, &targets, &base, "26.12.4").await.unwrap_err();
+        let error = prepare(&dir, &targets, &base, "26.12.4", None)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("pins another release"),
             "{error:#}"

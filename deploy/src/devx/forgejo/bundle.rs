@@ -18,6 +18,9 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+static CREDENTIALS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const BUNDLE_CONTENT_TYPE: &str = "application/x-git-bundle";
 
 /// Private, durable facts needed to fetch and verify one exact archived object.
@@ -64,24 +67,15 @@ pub(in crate::devx) fn archive(
     receipt_path: &Path,
     publish_receipt: bool,
 ) -> Result<()> {
-    use cloud::StorageService as _;
-    if publish_receipt {
-        ensure!(
-            coverage::project_key(object).is_some(),
-            "use a Firm and Project Git bundle object key"
-        );
-    }
+    ensure!(
+        coverage::project_key(object).is_some(),
+        "use a Firm and Project Git bundle object key with a unique snapshot UUID"
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let storage = runtime.block_on(archive_storage())?;
     runtime.block_on(async {
-        if publish_receipt {
-            ensure!(
-                storage.retention_locked().await.is_ok_and(|locked| locked),
-                "Git bundle archive bucket must have locked retention"
-            );
-        }
+        let (writer, reader) = archive_clients().await?;
         let receipt = if publish_receipt && receipt_path.exists() {
             let receipt: BundleReceipt = serde_json::from_slice(&std::fs::read(receipt_path)?)?;
             ensure!(
@@ -89,14 +83,14 @@ pub(in crate::devx) fn archive(
                 "receipt does not name the requested bundle"
             );
             let temp = tempfile::tempdir()?;
-            verify_receipt(&receipt, &storage, temp.path()).await?;
+            verify_receipt(&receipt, &reader, temp.path()).await?;
             receipt
         } else {
             ensure!(!receipt_path.exists(), "receipt destination already exists");
-            archive_with_storage(mirror, object, receipt_path, &storage, &storage).await?
+            archive_with_storage(mirror, object, receipt_path, &writer, &reader).await?
         };
         if publish_receipt {
-            coverage::publish(&storage, &receipt).await?;
+            coverage::publish(&writer, &reader, &receipt).await?;
         }
         Ok(())
     })
@@ -225,14 +219,21 @@ pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()
             .await?;
         let projects: Vec<ArchiveProject> =
             serde_json::from_str(&cli::remote::fetch_project_list(&client, &base, &token).await?)?;
-        let storage = archive_storage().await?;
+        let mut archive = None;
         let mut report = Vec::new();
         for row in lifecycle.into_iter().filter(|row| row.status == "closed") {
             let matches: Vec<_> = projects.iter().filter(|project| {
                     project.code == row.code && project.firm_id == row.firm_id && project.status == "closed"
                 }).collect();
             let outcome = match matches.as_slice() {
-                [project] => backfill_one(&base, project, &receipts, &storage).await,
+                [project] if project.repository_url.is_some() => {
+                    if archive.is_none() {
+                        archive = Some(archive_clients().await?);
+                    }
+                    let (writer, reader) = archive.as_ref().context("initialize Git archive identities")?;
+                    backfill_one(&base, project, &receipts, writer, reader).await
+                }
+                [_] => "repository-unrecorded",
                 [] => "project-inaccessible",
                 _ => "ambiguous-project",
             };
@@ -256,7 +257,8 @@ async fn backfill_one(
     base: &str,
     project: &ArchiveProject,
     receipts: &Path,
-    storage: &dyn cloud::StorageService,
+    writer: &dyn cloud::StorageService,
+    reader: &dyn cloud::StorageService,
 ) -> &'static str {
     let Some(url) = project.repository_url.as_deref() else {
         return "repository-unrecorded";
@@ -329,9 +331,9 @@ async fn backfill_one(
         if !receipt_matches_source(&receipt, &object_prefix, &head, &refs) {
             return "receipt-does-not-match-source";
         }
-        restore_with_storage(&receipt, &scratch.path().join("restored"), storage).await
+        restore_with_storage(&receipt, &scratch.path().join("restored"), reader).await
     } else {
-        archive_with_storage(&mirror, &key, &receipt, storage, storage)
+        archive_with_storage(&mirror, &key, &receipt, writer, reader)
             .await
             .map(|_| ())
     };
@@ -455,11 +457,74 @@ async fn verify_receipt(
 }
 
 async fn archive_storage() -> Result<cloud::GcsStorage> {
+    let config = bundle_bucket()?;
+    let path = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS")
+        .context("configure the dedicated Git archive verifier credential")?;
+    let reader = cloud::GcsStorage::archive_from_credentials(config, Path::new(&path)).await?;
+    verify_object_permissions(&reader.archive_object_permissions().await?, false)?;
+    Ok(reader)
+}
+
+fn bundle_bucket() -> Result<String> {
     let config = cloud::GcsStorageConfig::forgejo_archives_from_env()
         .context("configure the explicit private Git archive bucket")?;
-    cloud::GcsStorage::new_from_config(config)
-        .await
-        .context("configure Git archive storage")
+    ensure!(
+        config.endpoint.is_none(),
+        "Git bundle archive requires the real storage endpoint"
+    );
+    Ok(config.bucket)
+}
+
+async fn archive_clients() -> Result<(cloud::GcsStorage, cloud::GcsStorage)> {
+    use cloud::StorageService as _;
+    let bucket = bundle_bucket()?;
+    let writer =
+        if let Some(path) = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS") {
+            cloud::GcsStorage::archive_from_credentials(bucket, Path::new(&path)).await?
+        } else {
+            cloud::GcsStorage::archive_from_gke_metadata(bucket).await?
+        };
+    let reader = archive_storage().await?;
+    verify_object_permissions(&writer.archive_object_permissions().await?, true)?;
+    ensure!(
+        reader.retention_locked().await?,
+        "Git bundle archive bucket must have locked retention"
+    );
+    Ok((writer, reader))
+}
+
+fn verify_object_permissions(permissions: &[String], uploader: bool) -> Result<()> {
+    let actual: std::collections::BTreeSet<_> = permissions.iter().map(String::as_str).collect();
+    let allowed = if uploader {
+        std::collections::BTreeSet::from(["storage.objects.create"])
+    } else {
+        std::collections::BTreeSet::from(["storage.objects.get", "storage.objects.list"])
+    };
+    ensure!(
+        actual == allowed,
+        "effective Git archive {} permissions differ: expected {allowed:?}, found {actual:?}",
+        if uploader { "uploader" } else { "verifier" }
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn archive_iam_refuses_each_excess_permission() {
+    let creator = String::from("storage.objects.create");
+    assert!(verify_object_permissions(std::slice::from_ref(&creator), true).is_ok());
+    for operation in ["get", "list", "update", "delete", "move", "restore"] {
+        let elevated = [creator.clone(), format!("storage.objects.{operation}")];
+        assert!(
+            verify_object_permissions(&elevated, true).is_err(),
+            "{operation}"
+        );
+    }
+    let reader = ["storage.objects.get".into(), "storage.objects.list".into()];
+    assert!(verify_object_permissions(&reader, false).is_ok());
+    assert!(
+        verify_object_permissions(&[reader[0].clone(), reader[1].clone(), creator], false).is_err()
+    );
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -877,8 +942,8 @@ mod tests {
             let receipt_path = work.path().join(project.to_string());
             let receipt =
                 archive_with_storage(&mirror, &key, &receipt_path, &storage, &storage).await?;
-            coverage::publish(&storage, &receipt).await?;
-            coverage::publish(&storage, &receipt).await?;
+            coverage::publish(&storage, &storage, &receipt).await?;
+            coverage::publish(&storage, &storage, &receipt).await?;
             assert!(storage
                 .put_immutable(&key, b"replacement", BUNDLE_CONTENT_TYPE)
                 .await
@@ -988,6 +1053,7 @@ mod tests {
                     "https://navigator.example.com",
                     &project(repository_url),
                     receipts.path(),
+                    &storage,
                     &storage
                 )
                 .await,
@@ -1298,12 +1364,18 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             key.to_string(),
-            "use a Firm and Project Git bundle object key"
+            "use a Firm and Project Git bundle object key with a unique snapshot UUID"
         );
 
+        let object = format!(
+            "forgejo/{}/{}/{}.bundle",
+            uuid::Uuid::nil(),
+            uuid::Uuid::from_u128(1),
+            uuid::Uuid::from_u128(2)
+        );
         let archived = archive(
             Path::new("unused"),
-            "opaque-object-key",
+            &object,
             Path::new("receipt.json"),
             false,
         )
@@ -1381,9 +1453,6 @@ mod tests {
         }
         Ok(())
     }
-
-    static CREDENTIALS_ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     struct LoginFile {
         previous: Option<std::ffi::OsString>,
@@ -1474,22 +1543,11 @@ mod tests {
         });
         let uri = server.uri();
         drop(runtime);
-        let previous_bucket = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET");
-        std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", "synthetic-archives");
         let error = backfill_closed(&uri, receipts.path()).unwrap_err();
-        match previous_bucket {
-            Some(value) => std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", value),
-            None => std::env::remove_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET"),
-        }
-        let message = format!("{error:#}");
         assert!(
-            message.contains("some closed Projects require review")
-                || message.contains("Git archive"),
-            "{message}"
+            format!("{error:#}").contains("some closed Projects require review"),
+            "{error:#}"
         );
-        if !message.contains("some closed Projects require review") {
-            return;
-        }
         let report = std::fs::read_dir(receipts.path())
             .expect("report dir")
             .next()
@@ -1616,6 +1674,7 @@ mod tests {
                 &server.uri(),
                 &github("sample-estate", listed),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1628,6 +1687,7 @@ mod tests {
                 &server.uri(),
                 &github("sample-estate", listed),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1639,6 +1699,7 @@ mod tests {
                 &server.uri(),
                 &github("sample-estate", listed),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1650,6 +1711,7 @@ mod tests {
                 &server.uri(),
                 &github("missing-matter", uuid::Uuid::now_v7()),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1660,6 +1722,7 @@ mod tests {
                 &server.uri(),
                 &github("sample-estate", uuid::Uuid::now_v7()),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1670,6 +1733,7 @@ mod tests {
                 &server.uri(),
                 &github("sample-estate", listed),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1680,6 +1744,7 @@ mod tests {
                 &server.uri(),
                 &github("docs-fail", failing),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,
@@ -1690,6 +1755,7 @@ mod tests {
                 &server.uri(),
                 &github("two-commits", ambiguous),
                 receipts.path(),
+                &storage,
                 &storage
             )
             .await,

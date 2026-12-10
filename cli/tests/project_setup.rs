@@ -59,7 +59,7 @@ async fn mount_setup_doors(
             "documents_prefix": format!("projects/{code}/documents"),
             "drive_folder_id": "drive-1",
             "drive_status": "created",
-            "repository_url": "https://forge.example/acme",
+            "repository_url": "https://forge.example/firm/acme",
             "repository_status": "present"
         })))
         .mount(server)
@@ -253,7 +253,7 @@ async fn bulk_setup_runs_every_integration_and_defers_local_work_on_retry() {
             "created"
         );
         assert_eq!(
-            report["results"][0]["resources"]["github"]["outcome"],
+            report["results"][0]["resources"]["forgejo"]["outcome"],
             "present"
         );
         assert_eq!(
@@ -895,10 +895,10 @@ async fn setup_keeps_running_after_an_authorization_refusal() {
         "request_failed"
     );
     assert_eq!(
-        report["results"][0]["resources"]["github"]["outcome"],
+        report["results"][0]["resources"]["repository"]["outcome"],
         "request_failed"
     );
-    for resource in ["drive", "github"] {
+    for resource in ["drive", "repository"] {
         let detail = report["results"][0]["resources"][resource]["detail"]
             .as_str()
             .unwrap_or_default();

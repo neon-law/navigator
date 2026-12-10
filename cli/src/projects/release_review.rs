@@ -80,6 +80,8 @@ pub(super) trait ReleaseForge: Forge {
     async fn is_draft(&self, review: &ReviewRef) -> Result<bool>;
     async fn mark_ready(&self, review: &ReviewRef) -> Result<()>;
 
+    async fn verify_protection(&self, base: &str) -> Result<()>;
+    async fn main_revision(&self) -> Result<String>;
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
     async fn deployment_run(
         &self,
@@ -340,6 +342,7 @@ async fn backend(dir: &Path, remote: &str) -> Result<Box<dyn ReleaseForge>> {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
 async fn review_checkout(
     dir: &Path,
     tag: &str,
@@ -424,6 +427,14 @@ async fn review_checkout(
     )
     .await
     .unwrap_or_else(|err| json!({"status":"unresolved","error":format!("{err:#}")}));
+    if mode.prepares()
+        && row
+            .pointer("/delivery/warnings")
+            .and_then(Value::as_array)
+            .is_some_and(|warnings| !warnings.is_empty())
+    {
+        row["error"] = json!("exact deployment verified; mirror parity remains unverified");
+    }
     row["cutover_gap"] = json!(targets.primary != targets.reference);
     row["review_forge"] = json!(if github { "github" } else { "forgejo" });
     row["reference_forge"] = json!(if dual { "forgejo" } else { "github" });
@@ -943,6 +954,125 @@ async fn deployment(
 }
 
 #[allow(clippy::too_many_lines)] // The signed topic, protected review, and delivery checkpoints share one receipt.
+/// Advance only the approved addition of missing pointers. Record intent first so
+/// a failure between updating the mirrors and the authoritative review can resume.
+async fn advance_review(
+    dir: &Path,
+    targets: &Targets,
+    forge: &dyn ReleaseForge,
+    topic: &str,
+    saved: &ReviewRef,
+    head: &str,
+    progress: &mut Progress,
+) -> Result<()> {
+    ensure!(
+        progress.receipt.merge.is_none(),
+        "the saved review already merged"
+    );
+    let old = &saved.head_sha;
+    if progress.receipt.approved_advance.is_none() {
+        ensure!(
+            forge.merge_commit(saved).await?.is_none(),
+            "the saved review already merged"
+        );
+        git_text(dir, &["verify-commit", head])
+            .context("verify the approved pointer commit signature")?;
+        ensure!(
+            git_text(dir, &["rev-list", "--parents", "-n1", head])? == format!("{head} {old}"),
+            "the approved pointer commit must have the saved review head as its sole parent"
+        );
+        let before = bump::preflight_report(dir, old).await?;
+        let missing = before["live_documents"]["repairs"]
+            .as_array()
+            .context("the saved review's live pointer delta is unavailable")?;
+        ensure!(
+            before["live_documents"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+                && before["local_repairs"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && !missing.is_empty(),
+            "the saved review has changes beyond missing live pointers"
+        );
+        let expected: std::collections::BTreeSet<_> = missing
+            .iter()
+            .map(|change| {
+                ensure!(
+                    change["action"] == super::document_check::WRITE_POINTER,
+                    "the saved review needs an existing pointer changed"
+                );
+                change["path"]
+                    .as_str()
+                    .filter(|path| path.starts_with("blobs/"))
+                    .context("the repair is outside the pointer directory")
+            })
+            .collect::<Result<_>>()?;
+        let diff = git_text(dir, &["diff", "--no-renames", "--name-status", old, head])?;
+        let actual: std::collections::BTreeSet<_> = diff
+            .lines()
+            .map(|row| {
+                row.strip_prefix("A\t")
+                    .context("the approved commit changes a tracked file")
+            })
+            .collect::<Result<_>>()?;
+        ensure!(
+            actual == expected,
+            "approved pointer paths differ from the exact live delta"
+        );
+        for path in actual {
+            let blob = git_text(dir, &["show", &format!("{head}:{path}")])?;
+            let pointer: model::document_pointers::DocumentPointer = serde_yaml::from_str(&blob)?;
+            ensure!(
+                pointer.visibility == "internal",
+                "the repair includes a client-visible pointer"
+            );
+        }
+        bump::verify_prepared(dir, head).await?;
+        progress.receipt.approved_advance = Some(head.to_owned());
+        progress.save()?;
+    } else {
+        bump::verify_prepared(dir, head).await?;
+    }
+    for url in &targets.destinations {
+        let existing = remote_ref(dir, url, topic).await?;
+        if existing.as_deref() == Some(head) {
+            continue;
+        }
+        ensure!(
+            existing.as_ref() == Some(old),
+            "release topic changed on a recorded forge"
+        );
+        workspace::git(
+            dir,
+            &[
+                "-c",
+                "http.followRedirects=false",
+                "push",
+                "--no-follow-tags",
+                "--",
+                url,
+                &format!("{head}:{topic}"),
+            ],
+        )
+        .await?;
+    }
+    let updated = ReviewRef {
+        head_sha: head.to_owned(),
+        ..saved.clone()
+    };
+    forge
+        .is_draft(&updated)
+        .await
+        .context("verify the same review on the approved commit")?;
+    progress.receipt.prior_reviews.push(saved.clone());
+    progress.receipt.review = Some(updated);
+    progress.receipt.head = Some(head.to_owned());
+    progress.receipt.approved_advance = None;
+    progress.save()
+}
+
+#[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
 async fn review(
     dir: &Path,
     tag: &str,
@@ -964,10 +1094,28 @@ async fn review(
         }
         return Ok(needs_scaffold_resume_row(dir));
     };
+    if land {
+        read_with_backoff(|| forge.verify_protection(&source.default_branch))
+            .await
+            .context("verify protection before publishing or resuming a ready review")?;
+    }
     let branch = format!("release/{tag}");
     let topic = format!("refs/heads/{branch}");
     ensure!(topic != base, "release topic is the default branch");
     fetch(dir, &targets.reference, &base).await?;
+    if let Some(saved) = progress.receipt.review.clone() {
+        let approved = progress
+            .receipt
+            .approved_advance
+            .clone()
+            .or_else(|| progress.approved_head.clone());
+        if let Some(head) = approved.filter(|head| head != &saved.head_sha) {
+            let local = git(dir, &["cat-file", "-e", &format!("{head}^{{commit}}")])?;
+            if progress.receipt.approved_advance.is_some() || local.status.success() {
+                advance_review(dir, targets, forge, &topic, &saved, &head, progress).await?;
+            }
+        }
+    }
     let head = if progress.receipt.review.is_some() {
         progress.receipt.head.clone()
     } else {
@@ -1001,7 +1149,7 @@ async fn review(
             );
             return Ok(json!({"status":"already_current","base_sha":base_sha}));
         }
-        Some(bump::prepare(dir, targets, &base_sha, tag).await?)
+        Some(bump::prepare(dir, targets, &base_sha, tag, progress.scratch.as_deref()).await?)
     } else {
         head
     };
@@ -1072,6 +1220,10 @@ async fn review(
             title: format!("Update Navigator to {tag}"),
             body: String::new(),
         };
+        // Recheck after topic publication, immediately before opening a ready review.
+        if land && mode.prepares() {
+            forge.verify_protection(&source.default_branch).await?;
+        }
         // Reuse an existing draft even when resuming in landing mode.
         forge
             .open_release_review(request, !land || !mode.prepares())
@@ -1093,6 +1245,7 @@ async fn review(
         return Ok(row);
     }
     let draft = if land && draft && mode.prepares() {
+        forge.verify_protection(&source.default_branch).await?;
         forge.mark_ready(&review).await?;
         row["draft"] = json!(false);
         false
@@ -1102,6 +1255,11 @@ async fn review(
     match checks(forge, &review, &source.default_branch, tag).await {
         Err(err) => {
             row["error"] = json!(format!("required checks for {head}: {err:#}"));
+            if mode.prepares() {
+                if let Ok(report) = bump::preflight_report(dir, &head).await {
+                    row["pointer_delta"] = report["live_documents"].clone();
+                }
+            }
             return Ok(row);
         }
         Ok(Some(hold)) => {
@@ -1117,6 +1275,7 @@ async fn review(
         if draft {
             row["error"] = json!("mark the draft ready through the authoritative review");
         } else {
+            forge.verify_protection(&source.default_branch).await?;
             let was_verified = progress.receipt.verified;
             match landed(
                 dir,
@@ -1403,7 +1562,9 @@ mod tests {
             &repo,
             json!({
                 "archived":false, "default_branch":"main", "full_name":"example/sample",
-                "private":true, "permissions":{"push":true}
+                "private":true, "permissions":{"push":true},
+                "allow_squash_merge":true,"allow_merge_commits":false,"allow_rebase":false,
+                "allow_rebase_explicit":false,"allow_fast_forward_only_merge":false
             }),
         )
         .await;
@@ -1434,6 +1595,8 @@ mod tests {
         if github {
             get_json(server,&format!("{repo}/rules/branches/main"),json!([{
                 "type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}
+            }, {"type":"required_signatures"}, {
+                "type":"pull_request","parameters":{"allowed_merge_methods":["squash"]}
             }])).await;
             get_json(
                 server,
@@ -1445,7 +1608,8 @@ mod tests {
             .await;
         } else {
             get_json(server, &format!("{repo}/branch_protections/main"),json!({
-                "enable_status_check":true,"status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT]
+                "enable_status_check":true,"status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT],
+                "require_signed_commits":true,"apply_to_admins":true,"enable_push":false,"enable_push_whitelist":false
             })).await;
             get_json(server,&format!("{repo}/commits/{head}/status"),json!({
                 "sha":head,"statuses":[{"id":1,"context":model::forgejo_governance::REQUIRED_CHECK_CONTEXT,"status":"success"}]
@@ -1469,6 +1633,58 @@ mod tests {
             .expect(1)
             .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn missing_required_check_leaves_the_review_and_topic_unpublished() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let repo = temp.path();
+        let dir = repo.join("checkout");
+        let origin = repo.join("origin.git");
+        let mirror = repo.join("mirror.git");
+        signed_topic(repo, &dir, &origin, &mirror)?;
+        let origin = origin.to_str().unwrap();
+        let targets = Targets {
+            primary: origin.into(),
+            reference: origin.into(),
+            destinations: vec![origin.into()],
+        };
+        let server = MockServer::start().await;
+        get_json(
+            &server,
+            "/repos/example/sample/rules/branches/main",
+            json!([{"type":"required_signatures"},{"type":"pull_request",
+                "parameters":{"allowed_merge_methods":["squash"]}}]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/example/sample/pulls"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
+        let source = serde_json::from_value(json!({
+            "archived":false,"default_branch":"main","full_name":"example/sample",
+            "private":true,"permissions":{"push":true}
+        }))?;
+        let error = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Bump { draft: false },
+            &mut Progress::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("does not require ci"));
+        assert!(remote_ref(&dir, origin, "refs/heads/release/2.0.0")
+            .await?
+            .is_none());
+        server.verify().await;
+        Ok(())
     }
 
     #[tokio::test]

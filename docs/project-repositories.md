@@ -1158,6 +1158,11 @@ accepts it with a warning that names the rename, `git mv templates drafts`. File
 directory as `<code>.md`. Both directories present is an error, including when one is empty; neither is allowed when the
 Project uses only shared catalog templates. The scaffold creates `drafts/` holding the onboarding letter's stub.
 
+Keep an unfinished engagement scaffold in the Project's private repository under `draft-only/`. Move its source there
+from `drafts/` or `templates/`, preserving the source and any filed Notations. Navigator discovers signable blueprints
+only under `drafts/` and `templates/`. After a lawyer approves the terms, move the completed blueprint into the active
+directory and run the normal signature checks.
+
 Two other content folders complete the layout:
 
 - `notes/` holds call notes and memos while they are written. Each one feeds `navigator project communication create

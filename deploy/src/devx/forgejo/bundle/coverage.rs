@@ -56,16 +56,20 @@ pub(super) fn project_key(key: &str) -> Option<(Uuid, Uuid)> {
     Some((firm, project))
 }
 
-pub(super) async fn publish(storage: &dyn StorageService, receipt: &BundleReceipt) -> Result<()> {
+pub(super) async fn publish(
+    writer: &dyn StorageService,
+    reader: &dyn StorageService,
+    receipt: &BundleReceipt,
+) -> Result<()> {
     let key = format!("{}{RECEIPT_SUFFIX}", receipt.object);
     let bytes = serde_json::to_vec(receipt)?;
-    if storage
+    if writer
         .put_immutable(&key, &bytes, "application/json")
         .await
         .is_err()
     {
         ensure!(
-            storage
+            reader
                 .get(&key)
                 .await
                 .is_ok_and(|stored| stored.bytes == bytes),
@@ -468,15 +472,15 @@ mod tests {
     async fn publishing_a_receipt_is_idempotent_until_the_stored_bytes_differ() {
         let storage = Mem::new();
         let saved = receipt("forgejo/firm/project/object.bundle");
-        publish(&storage, &saved).await.unwrap();
+        publish(&storage, &storage, &saved).await.unwrap();
         let key = format!("{}{RECEIPT_SUFFIX}", saved.object);
         assert_eq!(
             storage.files.lock().unwrap().get(&key).unwrap(),
             &serde_json::to_vec(&saved).unwrap()
         );
-        publish(&storage, &saved).await.unwrap();
+        publish(&storage, &storage, &saved).await.unwrap();
         storage.files.lock().unwrap().get_mut(&key).unwrap()[0] ^= 1;
-        let error = publish(&storage, &saved).await.unwrap_err();
+        let error = publish(&storage, &storage, &saved).await.unwrap_err();
         assert!(
             error
                 .to_string()
@@ -685,6 +689,7 @@ mod tests {
 
     #[test]
     fn backup_verification_requires_a_current_login_for_the_named_host() {
+        let _credentials = super::super::CREDENTIALS_ENV_LOCK.blocking_lock();
         let empty = CredentialsFile::empty();
         let error = verify_backups("http://127.0.0.1:9", Uuid::nil()).unwrap_err();
         assert!(format!("{error:#}").contains("not logged in"), "{error:#}");
@@ -701,6 +706,7 @@ mod tests {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
+        let _credentials = super::super::CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let login = CredentialsFile::host(&server.uri(), chrono::Utc::now().timestamp() + 3_600);
         let firm = Uuid::from_u128(7);

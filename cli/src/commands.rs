@@ -173,10 +173,13 @@ enum Command {
         /// Name this production rollout for its Archive Receipts. Defaults to `navigator-fleet-<tag>`; reruns reuse it.
         #[arg(long, requires = "bump")]
         rollout_id: Option<String>,
+        /// Approve an exact, locally signed, pointer-only advance of a saved release review.
+        #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
+        approve_review_head: Option<String>,
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report the plan without changing files or contacting the forge.
+        /// Report readiness through read-only checks without opening sign-in.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.
@@ -781,11 +784,12 @@ fn dispatch(cli: Cli) -> ExitCode {
             exclude,
             staging_project,
             rollout_id,
+            approve_review_head,
             dir,
             dry_run,
             verbose,
         } => match bump {
-            Some(tag) => runtime().block_on(projects::release_review::bump::run(
+            Some(tag) => runtime().block_on(projects::release_review::bump::run_approved(
                 dir.as_deref(),
                 &tag,
                 draft,
@@ -793,6 +797,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 &exclude,
                 staging_project.as_deref(),
                 rollout_id.as_deref(),
+                approve_review_head.as_deref(),
             )),
             None => runtime().block_on(projects::watch::run_sync(
                 &host.expect("clap requires --host without --bump"),
@@ -4474,7 +4479,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             host,
         } => {
-            let result = remote::projects_create_named(
+            remote::projects_create_with_checkout(
                 host.host.as_deref(),
                 &name,
                 &code,
@@ -4486,17 +4491,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 closed.then_some(closed_at).flatten(),
                 firm.as_deref(),
                 brand.as_deref(),
+                projects::setup::WorkspaceMode::Finish(dir.as_deref()),
             )
-            .await;
-            if result == ExitCode::SUCCESS && !closed {
-                if let Err(error) =
-                    projects::watch::sync_project(host.host.as_deref(), &code, dir.as_deref()).await
-                {
-                    eprintln!("navigator: {error:#}");
-                    return ExitCode::FAILURE;
-                }
-            }
-            result
+            .await
         }
         ProjectsCmd::ImportSource {
             project_code,
@@ -6087,15 +6084,24 @@ impl<'a> ProjectGateMarkdownFilter<'a> {
             .and_then(|relative| relative.components().next())
             .is_some_and(|component| component.as_os_str() == "documents")
     }
+
+    fn is_draft_only(&self, path: &Path) -> bool {
+        path.strip_prefix(self.root)
+            .is_ok_and(|relative| relative.starts_with("draft-only"))
+    }
 }
 
 impl rules::FileFilter for ProjectGateMarkdownFilter<'_> {
     fn include_dir(&self, path: &Path) -> bool {
-        !self.is_project_documents_path(path) && self.default.include_dir(path)
+        !self.is_project_documents_path(path)
+            && !self.is_draft_only(path)
+            && self.default.include_dir(path)
     }
 
     fn include_file(&self, path: &Path) -> bool {
-        !self.is_project_documents_path(path) && self.default.include_file(path)
+        !self.is_project_documents_path(path)
+            && !self.is_draft_only(path)
+            && self.default.include_file(path)
     }
 }
 

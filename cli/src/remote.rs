@@ -4587,6 +4587,38 @@ pub async fn projects_create_named(
     firm: Option<&str>,
     brand: Option<&str>,
 ) -> ExitCode {
+    projects_create_with_checkout(
+        host,
+        name,
+        code,
+        client_name,
+        client_email,
+        entity_name,
+        jurisdiction,
+        attest,
+        closed_at,
+        firm,
+        brand,
+        crate::projects::setup::WorkspaceMode::Pending,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) async fn projects_create_with_checkout(
+    host: Option<&str>,
+    name: &str,
+    code: &str,
+    client_name: &str,
+    client_email: &str,
+    entity_name: Option<&str>,
+    jurisdiction: Option<&str>,
+    attest: bool,
+    closed_at: Option<chrono::DateTime<chrono::Utc>>,
+    firm: Option<&str>,
+    brand: Option<&str>,
+    workspace: crate::projects::setup::WorkspaceMode<'_>,
+) -> ExitCode {
     run(async {
         // Caller-correctable and independent of any connection: resolved
         // before requiring a login, matching every other "is this
@@ -4609,6 +4641,9 @@ pub async fn projects_create_named(
 
         let (base, token) = resolve(host)?;
         let client = reqwest::Client::new();
+        if matches!(workspace, crate::projects::setup::WorkspaceMode::Finish(_)) && project_code_exists(Some(&base), code).await? {
+            anyhow::bail!("Project code `{code}` already exists; run navigator project setup {code}");
+        }
 
         let ownership = match (firm, brand) {
             (Some(firm), Some(brand)) => Some((resolve_firm(&base, &token, firm, Some(brand)).await?, brand)),
@@ -4683,7 +4718,7 @@ pub async fn projects_create_named(
         );
         // A Project opened closed has nothing to provision.
         if closed_at.is_none() {
-            crate::projects::setup::after_create(&base, &token, created.id, &created.code).await;
+            crate::projects::setup::after_create(&base, &token, created.id, &created.code, workspace).await;
         }
         println!(
             "{}",
@@ -5435,15 +5470,77 @@ async fn fetch_notation_board(
         "{}/app/api/projects/{}/notation-inventory",
         client.base, client.project_id
     );
-    let body = send_notation(
-        client.client.get(&url),
-        &client.token,
-        &format!("GET {url}"),
-        "list notation inventory",
-        false,
-    )
-    .await?;
-    serde_json::from_str(&body).context("parse notation inventory")
+    let response = client
+        .client
+        .get(&url)
+        .bearer_auth(&client.token)
+        .send()
+        .await
+        .context("Notation inventory unavailable: site request failed")?;
+    decode_notation_inventory(response).await
+}
+
+async fn decode_notation_inventory(response: reqwest::Response) -> Result<Vec<ProjectNotationRow>> {
+    let status = response.status();
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|id| id.to_str().ok())
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .map_or_else(String::new, |id| format!(" (request {id})"));
+    match status.as_u16() {
+        401 | 403 | 404 => anyhow::bail!(
+            "Notation inventory unavailable: verify site sign-in and Project participation ({status}){request_id}"
+        ),
+        _ if !status.is_success() => anyhow::bail!(
+            "Notation inventory unavailable: the Navigator site could not read the inventory ({status}){request_id}"
+        ),
+        _ => {}
+    }
+    response.json().await.with_context(|| {
+        format!("Notation inventory unavailable: response does not match the inventory schema{request_id}")
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn notation_inventory_distinguishes_empty_permission_schema_and_upstream() {
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let request = "01800000-0000-7000-8000-000000000001";
+    for (code, body, expected) in [
+        (200, "[]", None),
+        (403, "{}", Some("Project participation")),
+        (200, "{}", Some("inventory schema")),
+        (500, "{}", Some("site could not read the inventory")),
+    ] {
+        server.reset().await;
+        Mock::given(path("/inventory"))
+            .respond_with(
+                ResponseTemplate::new(code)
+                    .insert_header("x-request-id", request)
+                    .set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+        let response = reqwest::get(format!("{}/inventory", server.uri()))
+            .await
+            .unwrap();
+        let result = decode_notation_inventory(response).await;
+        if let Some(expected) = expected {
+            let message = result
+                .err()
+                .expect("inventory read should fail")
+                .to_string();
+            assert!(
+                message.contains(expected) && message.contains(request),
+                "{message}"
+            );
+        } else {
+            assert!(result.unwrap().is_empty());
+        }
+    }
 }
 
 /// The success body of `POST /app/api/notations/{id}/signature`.

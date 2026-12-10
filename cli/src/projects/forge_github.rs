@@ -356,16 +356,22 @@ impl GitHubForge {
             jobs,
         }))
     }
-    async fn required_checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
-        let rules: Vec<serde_json::Value> = self
-            .get_json(&self.repo_path(&format!("rules/branches/{base}")))
-            .await?;
-        let contexts: Vec<_> = rules
+    async fn branch_rules(&self, base: &str) -> Result<Vec<serde_json::Value>> {
+        self.get_json(&self.repo_path(&format!("rules/branches/{base}")))
+            .await
+    }
+
+    fn required_contexts(rules: &[serde_json::Value]) -> impl Iterator<Item = &serde_json::Value> {
+        rules
             .iter()
             .filter(|rule| rule["type"] == "required_status_checks")
             .filter_map(|rule| rule["parameters"]["required_status_checks"].as_array())
             .flatten()
-            .collect();
+    }
+
+    async fn required_checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
+        let rules = self.branch_rules(base).await?;
+        let contexts: Vec<_> = Self::required_contexts(&rules).collect();
         anyhow::ensure!(!contexts.is_empty(), "base branch has no required check");
         let mut passed = true;
         for check in contexts {
@@ -671,6 +677,34 @@ impl super::release_review::ReleaseForge for GitHubForge {
         saved_url: Option<&str>,
     ) -> Result<Option<DeploymentRun>> {
         self.workflow_run(merge, "cd.yml", "push", saved_url).await
+    }
+
+    async fn main_revision(&self) -> Result<String> {
+        let branch: serde_json::Value = self.get_json(&self.repo_path("branches/main")).await?;
+        branch["commit"]["sha"]
+            .as_str()
+            .map(str::to_owned)
+            .context("GitHub main has no commit")
+    }
+
+    async fn verify_protection(&self, base: &str) -> Result<()> {
+        let rules = self.branch_rules(base).await?;
+        anyhow::ensure!(
+            Self::required_contexts(&rules).any(|check| check["context"] == "ci"),
+            "base branch {base} does not require ci"
+        );
+        anyhow::ensure!(
+            rules
+                .iter()
+                .any(|rule| rule["type"] == "required_signatures"),
+            "base branch {base} does not require signed commits"
+        );
+        anyhow::ensure!(
+            rules.iter().any(|rule| rule["type"] == "pull_request"
+                && rule["parameters"]["allowed_merge_methods"] == serde_json::json!(["squash"])),
+            "base branch {base} does not require squash-only pull requests"
+        );
+        Ok(())
     }
 
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
