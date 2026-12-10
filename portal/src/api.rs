@@ -290,6 +290,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::firm_forgejo_api::provision),
         ),
         (
+            "POST",
+            project_scaffold::forgejo_release::MIRROR_PATH,
+            post(crate::forgejo_release_api::mirror),
+        ),
+        (
             "GET",
             "/app/api/firm-libraries",
             get(crate::firm_forgejo_api::libraries),

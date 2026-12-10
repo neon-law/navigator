@@ -90,13 +90,7 @@ impl Fleet {
             }
             projects.insert(code, dir);
         }
-        let staging = if let Some(dir) = staging {
-            dir.canonicalize().context("open the staging Project")?
-        } else if let [one] = staging_projects.as_slice() {
-            one.clone()
-        } else {
-            anyhow::bail!("select one synthetic staging checkout with --staging-project");
-        };
+        let staging = staging_checkout(&root, staging, &staging_projects)?;
         let code = staging
             .file_name()
             .and_then(|name| name.to_str())
@@ -135,6 +129,24 @@ impl Fleet {
             site_sessions,
             forgejo_sessions,
         })
+    }
+}
+
+fn staging_checkout(
+    root: &Path,
+    selected: Option<&Path>,
+    discovered: &[PathBuf],
+) -> Result<PathBuf> {
+    if let Some(dir) = selected {
+        return root
+            .join(dir)
+            .canonicalize()
+            .or_else(|_| dir.canonicalize())
+            .context("open the staging Project");
+    }
+    match discovered {
+        [one] => Ok(one.clone()),
+        _ => anyhow::bail!("select one synthetic staging checkout with --staging-project"),
     }
 }
 
@@ -481,6 +493,18 @@ async fn bump_approved(
         return Ok(false);
     }
 
+    if !draft {
+        let registries = check_registries(&fleet, tag, BTreeMap::new()).await;
+        if registries.values().any(|row| row["status"] == "held") {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"registries":registries,
+            "attention":attention,"ready":false})
+            );
+            return Ok(false);
+        }
+    }
+
     if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
         attention.insert("staging".into(), stage);
         println!("{}", json!({"release":tag,"attention":attention}));
@@ -628,7 +652,76 @@ async fn post_rollout_receipts(
     Ok(receipts)
 }
 
-/// Read the authoritative state without checking out a remote ref or invoking OAuth.
+type RegistrySites = BTreeMap<String, BTreeSet<String>>;
+
+async fn registry_readiness(forge: &str, tag: &str, sites: &BTreeSet<String>) -> Value {
+    use project_scaffold::forgejo_release::Registry;
+
+    let registry = Registry::<String>::new(forge, String::new());
+    let mut failures = Vec::new();
+    match registry {
+        Ok(registry) => match registry.is_available(tag).await {
+            Ok(true) => return json!({"status":"available"}),
+            Ok(false) => {
+                failures.push("the registry is missing the target archive or checksum".to_owned());
+                for site in sites {
+                    match crate::forgejo_release::publish(site, forge, tag).await {
+                        Ok(_) => match registry.is_available(tag).await {
+                            Ok(true) => return json!({"status":"available","publisher":site}),
+                            Ok(false) => failures.push(format!(
+                                "{site}: the archive or checksum remains unavailable"
+                            )),
+                            Err(error) => failures.push(format!(
+                                "{site}: verify the published archive and checksum: {error:#}"
+                            )),
+                        },
+                        Err(error) => failures.push(format!("{site}: {error:#}")),
+                    }
+                }
+            }
+            Err(error) => failures.push(format!("read the release registry: {error:#}")),
+        },
+        Err(error) => failures.push(format!("configure the release registry: {error:#}")),
+    }
+    let host = sites
+        .first()
+        .map_or_else(String::new, |site| format!(" --host {site}"));
+    json!({
+        "status":"held","issue":"ENG-1500","release":tag,"reasons":failures,
+        "command":format!("navigator forgejo release mirror --url {forge} --version {tag}{host}")
+    })
+}
+
+async fn check_registries(
+    fleet: &Fleet,
+    tag: &str,
+    mut forges: RegistrySites,
+) -> BTreeMap<String, Value> {
+    for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+        let Some(code) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Ok(project) = Coordinates::read(dir, code) else {
+            continue;
+        };
+        for (forge, codes) in &fleet.forgejo_sessions {
+            if codes.contains(code) {
+                forges
+                    .entry(forge.clone())
+                    .or_default()
+                    .insert(project.host.clone());
+            }
+        }
+    }
+    let mut rows = BTreeMap::new();
+    for (forge, sites) in forges {
+        let row = registry_readiness(&forge, tag, &sites).await;
+        rows.insert(forge, row);
+    }
+    rows
+}
+
+/// Verify fleet readiness and publish missing releases without opening reviews.
 async fn readiness(
     fleet: &Fleet,
     tag: &str,
@@ -637,6 +730,7 @@ async fn readiness(
     forgejo_sessions: &BTreeMap<&str, Value>,
 ) -> Value {
     let mut projects = BTreeMap::new();
+    let mut registries = BTreeMap::new();
     for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
         let name = dir
             .file_name()
@@ -644,7 +738,15 @@ async fn readiness(
             .to_string_lossy();
         let mut row = json!({"status":"ready", "holds":[]});
         let mut holds = Vec::new();
-        match project_readiness(dir, tag, dir == &fleet.staging, sessions, &mut row).await {
+        match project_readiness(
+            dir,
+            dir == &fleet.staging,
+            sessions,
+            &mut row,
+            &mut registries,
+        )
+        .await
+        {
             Ok(reasons) => holds = reasons,
             Err(error) => holds.push(format!("{error:#}")),
         }
@@ -653,6 +755,15 @@ async fn readiness(
         }
         row["holds"] = json!(holds);
         projects.insert(name, row);
+    }
+    let registries = check_registries(fleet, tag, registries).await;
+    if let Some(row) = fleet
+        .staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| projects.get_mut(name))
+    {
+        verify_preview_archive(row, &registries, tag).await;
     }
     let mut archives = BTreeMap::new();
     for host in &fleet.production_hosts {
@@ -681,10 +792,11 @@ async fn readiness(
     }
     let release_matches = crate::cli_version() == tag;
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
-        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,
+        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
         "ready":release_matches && sessions.values().all(|row| row.get("login").is_none())
             && forgejo_sessions.values().all(|row| row.get("login").is_none())
             && projects.values().all(|row| row["status"] == "ready")
+            && registries.values().all(|row| row["status"] == "available")
             && archives.values().all(|row| row["status"] == "verified")});
     plan["session_holds"] = json!(sessions
         .iter()
@@ -697,13 +809,38 @@ async fn readiness(
     plan
 }
 
+async fn verify_preview_archive(row: &mut Value, registries: &BTreeMap<String, Value>, tag: &str) {
+    if let Some(forge) = row["primary"]
+        .as_str()
+        .and_then(forgejo_host)
+        .filter(|forge| {
+            registries
+                .get(forge)
+                .is_some_and(|result| result["status"] == "available")
+        })
+    {
+        let registry =
+            project_scaffold::forgejo_release::Registry::<String>::new(&forge, String::new());
+        let verification = async { registry?.verify_archive(tag).await }.await;
+        match verification {
+            Ok(digest) => row["release_archive_sha256"] = json!(digest),
+            Err(error) => {
+                row["status"] = json!("held");
+                if let Some(holds) = row["holds"].as_array_mut() {
+                    holds.push(json!(format!("staging release archive: {error:#}")));
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Collect independent readiness findings in a fixed order.
 async fn project_readiness(
     dir: &Path,
-    tag: &str,
     staging: bool,
     sessions: &BTreeMap<&str, Value>,
     row: &mut Value,
+    registries: &mut RegistrySites,
 ) -> Result<Vec<String>> {
     use super::ReleaseForge as _;
 
@@ -733,6 +870,15 @@ async fn project_readiness(
     let origin = inventory
         .origin
         .context("Project has no recorded source repository")?;
+    for forge in std::iter::once(origin.as_str())
+        .chain(inventory.forgejo.as_deref())
+        .filter_map(forgejo_host)
+    {
+        registries
+            .entry(forge)
+            .or_default()
+            .insert(coordinates.host.clone());
+    }
     let mut holds = Vec::new();
     let github = super::super::lifecycle::github_owner_name(&origin).is_ok();
     row["primary"] = json!(origin);
@@ -797,10 +943,6 @@ async fn project_readiness(
             holds.push("staging delivery requires a recorded Forgejo primary".into());
         } else {
             let forge = cached_forgejo(&origin)?;
-            match forge.release_registry()?.verify_archive(tag).await {
-                Ok(digest) => row["release_archive_sha256"] = json!(digest),
-                Err(error) => holds.push(format!("staging release archive: {error:#}")),
-            }
             if let Err(error) = forge.verify_workspace().await {
                 holds.push(format!("staging Actions settings: {error:#}"));
             }
@@ -1408,6 +1550,42 @@ mod tests {
     fn fleet(root: &Path) -> Result<()> {
         checkout(root, "canary", "staging.example.test")?;
         checkout(root, "matter", "firm.example.test")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_staging_checkout_resolves_inside_the_selected_workspace() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fleet(&root)?;
+        let fleet = Fleet::read(&root, &[], Some(Path::new("canary")))?;
+        assert_eq!(fleet.staging, root.join("canary"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_registry_names_the_operator_command_when_publication_is_unavailable(
+    ) -> Result<()> {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let forge = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex("^/api/packages/"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&forge)
+            .await;
+        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::new()).await;
+        assert_eq!(row["status"], "held");
+        assert_eq!(row["issue"], "ENG-1500");
+        assert_eq!(
+            row["command"],
+            format!(
+                "navigator forgejo release mirror --url {} --version 26.12.11",
+                forge.uri()
+            )
+        );
         Ok(())
     }
 

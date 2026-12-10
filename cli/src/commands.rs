@@ -179,7 +179,7 @@ enum Command {
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report readiness through read-only checks without opening sign-in.
+        /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.
@@ -362,6 +362,9 @@ enum ForgejoReleaseCmd {
         url: String,
         #[arg(long)]
         version: String,
+        /// Navigator site to ask for publication under its Owner session.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -445,11 +448,11 @@ fn run_github(action: GithubCmd) -> ExitCode {
     }
 }
 
-fn run_forgejo(action: ForgejoCmd) -> ExitCode {
+async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
     match action {
         ForgejoCmd::Release {
-            action: ForgejoReleaseCmd::Mirror { url, version },
-        } => match crate::forgejo_release::run(&url, &version) {
+            action: ForgejoReleaseCmd::Mirror { url, version, host },
+        } => match crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("navigator: forgejo release mirror: {error:#}");
@@ -823,7 +826,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::Site { action } => run_site(action),
         Command::Release { action } => runtime().block_on(run_release(action)),
         Command::Github { action } => run_github(action),
-        Command::Forgejo { action } => run_forgejo(action),
+        Command::Forgejo { action } => runtime().block_on(run_forgejo(action)),
         Command::Calendar(args) => runtime().block_on(args.run()),
         Command::Billing { host, json } => {
             runtime().block_on(crate::billing::personal(host.host.as_deref(), json))

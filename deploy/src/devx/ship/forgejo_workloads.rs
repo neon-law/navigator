@@ -169,7 +169,7 @@ fn render_workload_identities(
         let is_firm =
             Uuid::parse_str(&duty).is_ok_and(|firm| !firm.is_nil() && firm.to_string() == duty);
         ensure!(
-            duty == "provisioner" || is_firm,
+            matches!(duty.as_str(), "provisioner" | "release-publisher") || is_firm,
             "invalid Forgejo workload identity directory"
         );
         ensure!(
@@ -307,7 +307,7 @@ mod tests {
         let firm = "6e608601-5fd5-4486-8ef1-02484a475d34";
         let identities = json!({
             "issuer": "https://issuer.example.test/cluster",
-            "audiences": { firm: "u:1:firm", "provisioner": "u:2:provisioner" }
+            "audiences": { firm: "u:1:firm", "provisioner": "u:2:provisioner", "release-publisher": "u:3:release" }
         });
         let coordinates = BTreeMap::from([
             (
@@ -333,9 +333,13 @@ mod tests {
         let sources = pod["volumes"][0]["projected"]["sources"]
             .as_array()
             .unwrap();
-        for (index, (duty, audience)) in [(firm, "u:1:firm"), ("provisioner", "u:2:provisioner")]
-            .into_iter()
-            .enumerate()
+        for (index, (duty, audience)) in [
+            (firm, "u:1:firm"),
+            ("provisioner", "u:2:provisioner"),
+            ("release-publisher", "u:3:release"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let binding: Binding =
                 serde_json::from_str(config_map["data"][duty].as_str().unwrap()).unwrap();
@@ -349,7 +353,7 @@ mod tests {
                 json!({"audience": audience, "expirationSeconds": 600, "path": format!("{duty}/token")})
             );
             assert_eq!(
-                sources[2]["configMap"]["items"][index]["path"],
+                sources[3]["configMap"]["items"][index]["path"],
                 format!("{duty}/binding.json")
             );
         }

@@ -396,10 +396,21 @@ guide](https://forgejo.org/docs/v15.0/admin/actions/registration/#runner-modes).
 Generated workflows install the release `navigator.yaml` pins from Forgejo's generic package
 `<forgejo>/api/packages/navigator/generic/navigator/<version>/navigator-<version>-linux.tar.gz`, and verify it against
 the `.sha256` beside it. A runner therefore never reaches GitHub, whose front-end and release-asset addresses rotate.
-`navigator forgejo release mirror --url <forgejo> --version <tag>` downloads the GitHub Release once on a trusted host,
-checks the digest, creates the public `navigator` organization when it is missing, and uploads both files. It is
-idempotent. The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It
-also mirrors any missing release pinned by a waiting job before starting its runner.
+`navigator forgejo release mirror --url <forgejo> --version <tag> --host <site>` asks the site to publish under an
+unscoped Navigator Owner session. The site matches the Forgejo origin to its deployment, downloads the published archive
+and checksum, verifies the archive and uploads both with its dedicated publisher identity. An invocation without
+`--host` can use Git OAuth directly and uses the site session when Git OAuth cannot read the release organization. The
+current Project host or the sole stored site login identifies that site. Publication is idempotent.
+
+For each site that publishes releases, create a Forgejo Generic JWT integration on a dedicated account with package
+write access in the public `navigator` organization. Bind it to the deployment issuer and the exact
+`system:serviceaccount:<namespace>:navigator-web` subject. Add its generated audience under `release-publisher` in the
+`audiences` map of `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set `NAVIGATOR_FORGEJO_ROOT_URL` to the forge origin, and
+roll the web deployment. The renderer mounts `release-publisher/binding.json` and its rotating ten-minute `token` under
+`NAVIGATOR_FORGEJO_IDENTITY_DIR`. Use a distinct audience for the standing runner publisher.
+
+The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It also mirrors
+any missing release pinned by a waiting job before starting its runner.
 
 ### Runner controller
 
