@@ -27,7 +27,7 @@ use crate::document_sync::{read_manifest, read_pointer, slash_path, write_pointe
 use crate::remote::{DocumentClient, IntegrityAsset, RevisionSummary, RevisionsResponse};
 
 const REWRITE: &str = "rewrite the drifted pointer";
-const WRITE_POINTER: &str = "write the missing pointer";
+pub(super) const WRITE_POINTER: &str = "write the missing pointer";
 const NO_LIVE_DOCUMENT: &str = "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer";
 const MOVE_LEGACY_POINTERS: &str = "move the legacy pointers from documents/ to blobs/";
 

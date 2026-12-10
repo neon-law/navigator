@@ -60,7 +60,7 @@ impl ForgejoForge {
     pub(super) fn release_registry(&self) -> Result<crate::forgejo_release::Registry> {
         crate::forgejo_release::Registry::with_credential(
             &self.root,
-            crate::forgejo_release::Credential::operator(&self.root),
+            crate::forgejo_release::Credential::from(self.token.as_str()),
         )
     }
 
@@ -68,7 +68,7 @@ impl ForgejoForge {
     /// `NAVIGATOR_FORGEJO_ROOT_URL` when set, otherwise the remote's own host,
     /// which callers have already tied to the Project's recorded source. The
     /// credential comes from the person's HTTPS Git OAuth login for that origin.
-    fn from_remote_with(
+    pub(super) fn from_remote_with(
         remote: &str,
         git_token: impl FnOnce(&str) -> Result<String>,
     ) -> Result<Self> {
@@ -469,6 +469,52 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         saved_url: Option<&str>,
     ) -> Result<Option<DeploymentRun>> {
         self.workflow_run(merge, "push", "cd.yml", saved_url).await
+    }
+
+    async fn main_revision(&self) -> Result<String> {
+        let branch: serde_json::Value = self.get("branches/main").await?;
+        branch["commit"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .context("Forgejo main has no commit")
+    }
+
+    async fn verify_protection(&self, base: &str) -> Result<()> {
+        let rules: serde_json::Value = self.get(&format!("branch_protections/{base}")).await?;
+        ensure!(
+            rules["enable_status_check"] == true
+                && rules["status_check_contexts"]
+                    .as_array()
+                    .is_some_and(|contexts| {
+                        contexts
+                            .iter()
+                            .any(|context| context == REQUIRED_CHECK_CONTEXT)
+                    }),
+            "base branch {base} does not require {REQUIRED_CHECK_CONTEXT}"
+        );
+        ensure!(
+            rules["require_signed_commits"] == true
+                && rules["apply_to_admins"] == true
+                && rules["enable_push"] == false
+                && rules["enable_push_whitelist"] == false,
+            "base branch {base} does not require signed commits through review"
+        );
+        let repo: serde_json::Value = self
+            .request(Method::GET, &format!("repos/{}", self.repository), None)
+            .await?;
+        ensure!(
+            repo["allow_squash_merge"] == true
+                && [
+                    "allow_merge_commits",
+                    "allow_rebase",
+                    "allow_rebase_explicit",
+                    "allow_fast_forward_only_merge"
+                ]
+                .iter()
+                .all(|key| repo[*key] == false),
+            "repository does not enforce squash-only reviews"
+        );
+        Ok(())
     }
 
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {

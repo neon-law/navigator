@@ -15,6 +15,8 @@ use std::{
 pub(super) struct Ledger {
     directory: PathBuf,
     _lock: File,
+    scratch: Option<tempfile::TempDir>,
+    pub(super) approved_head: Option<String>,
 }
 
 impl Ledger {
@@ -34,7 +36,40 @@ impl Ledger {
         Ok(Self {
             directory,
             _lock: lock,
+            scratch: None,
+            approved_head: None,
         })
+    }
+
+    pub(super) fn start_scratch(&mut self) -> Result<()> {
+        self.scratch = Some(
+            tempfile::Builder::new()
+                .prefix("navigator-fleet-")
+                .tempdir()?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn bind_scope(&self, rollout_id: &str, scope: &Value) -> Result<()> {
+        let path = self.directory.join(format!("scope-{rollout_id}.json"));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let prior: Value = serde_json::from_slice(&bytes)?;
+                ensure!(
+                    &prior == scope,
+                    "approved Project scope differs for rollout {rollout_id}"
+                );
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+                serde_json::to_writer(&mut file, scope)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(path)
+                    .context("record the approved rollout scope")?;
+            }
+            Err(error) => return Err(error).context("read the approved rollout scope"),
+        }
+        Ok(())
     }
 
     pub(super) fn repository(&self, repository: &str) -> Result<Progress> {
@@ -48,6 +83,11 @@ impl Ledger {
         Ok(Progress {
             receipt,
             path: Some(path),
+            approved_head: self.approved_head.clone(),
+            scratch: self
+                .scratch
+                .as_ref()
+                .map(|directory| directory.path().to_owned()),
         })
     }
 }
@@ -75,12 +115,18 @@ pub(super) struct Receipt {
     pub(super) deployments: Vec<DeploymentRun>,
     pub(super) mirrors: BTreeMap<String, Value>,
     pub(super) verified: bool,
+    #[serde(default)]
+    pub(super) prior_reviews: Vec<ReviewRef>,
+    #[serde(default)]
+    pub(super) approved_advance: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Progress {
     pub(super) receipt: Receipt,
     path: Option<PathBuf>,
+    pub(super) scratch: Option<PathBuf>,
+    pub(super) approved_head: Option<String>,
 }
 
 impl Progress {
@@ -116,4 +162,31 @@ impl Progress {
         self.receipt.deployments.push(run.clone());
         self.save()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scratch_is_private_and_reclaimed_while_scope_survives_resume() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let scope = serde_json::json!({"projects":["sample-one","sample-two"]});
+    let scratch = {
+        let mut ledger = Ledger::open(home.path(), "2.0.0")?;
+        ledger.bind_scope("synthetic-rollout", &scope)?;
+        ledger.start_scratch()?;
+        let progress = ledger.repository("synthetic/sample-one")?;
+        let root = progress.scratch.unwrap();
+        assert_eq!(root.metadata()?.permissions().mode() & 0o777, 0o700);
+        fs::write(root.join("disposable"), "synthetic files")?;
+        root
+    };
+    assert!(!scratch.exists());
+    let ledger = Ledger::open(home.path(), "2.0.0")?;
+    ledger.bind_scope("synthetic-rollout", &scope)?;
+    assert!(ledger
+        .bind_scope(
+            "synthetic-rollout",
+            &serde_json::json!({"projects":["different"]})
+        )
+        .is_err());
+    Ok(())
 }

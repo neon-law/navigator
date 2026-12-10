@@ -88,7 +88,21 @@ pub(crate) fn git_credential_expiry(root: &str) -> Result<i64> {
     git_credential(root, &[]).map(|(_, expires)| expires)
 }
 
+/// Inspect only the platform keychain. An OAuth helper can refresh, persist,
+/// or prompt even during a credential fill.
+pub(crate) fn cached_git_credential(root: &str) -> Result<(String, i64)> {
+    read_git_credential(root, &[], true)
+}
+
 fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
+    read_git_credential(root, env, false)
+}
+
+fn read_git_credential(
+    root: &str,
+    env: &[(&str, &str)],
+    cached_only: bool,
+) -> Result<(String, i64)> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -102,8 +116,24 @@ fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
             "no short-lived Forgejo credential for {authority}: sign in using the Git OAuth helper"
         )
     };
-    let mut child = Command::new("git")
-        .args(["credential", "fill"])
+    let mut command = Command::new("git");
+    if cached_only {
+        command.args(["-c", "credential.helper="]);
+        #[cfg(target_os = "macos")]
+        command.args(["-c", "credential.helper=osxkeychain"]);
+    }
+    // Git's interactive flag only controls Git itself. Keep git-credential-oauth
+    // able to refresh, but prevent its interactive fallback from opening a tab.
+    let no_browser = format!("credential.{root}.oauthBrowser=/usr/bin/false");
+    let mut child = command
+        .args([
+            "-c",
+            &no_browser,
+            "-c",
+            "credential.interactive=false",
+            "credential",
+            "fill",
+        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .envs(env.iter().copied())

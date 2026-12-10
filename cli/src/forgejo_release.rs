@@ -11,7 +11,7 @@
 
 mod credential;
 pub use credential::Credential;
-pub(crate) use credential::{git_credential_expiry, git_credential_token};
+pub(crate) use credential::{cached_git_credential, git_credential_expiry, git_credential_token};
 
 use std::time::Duration;
 
