@@ -546,7 +546,7 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
   .doc { grid-template-columns: 22px minmax(0, 1fr) 70px; }
   .doc .hide-sm { display: none; }
   .page-head h1 { font-size: 21px; }
-  .matter-title .actions { margin-left: 0; width: 100%; }
+  .matter-title .actions { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .filters .search-in { width: 100%; }
   .modal { top: 8px; }
   .bottom-nav {

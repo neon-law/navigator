@@ -64,6 +64,7 @@ cannot decay the way the old seven-line stub did.
 - [`release-notes.md`](release-notes.md) — shipped behavior and remaining release acceptance.
 - [`release-automation.md`](release-automation.md) — the scheduled release cut and the staging-then-production
   rollout: gate, identities, settings, rollback, and how to turn each on.
+- [`release-notes.md`](release-notes.md) — release verification evidence and outstanding fleet checks.
 - [`public-snapshot.md`](public-snapshot.md) — building, verifying, and publishing the fresh public root commit.
 
 ## Authorization and policy

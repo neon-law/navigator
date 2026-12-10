@@ -11,7 +11,7 @@
 //! database itself enforces (a mutation without an actor and event kind is
 //! refused; events are immutable; rows are retained — done is a transition,
 //! never a delete).
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Transaction};
 use uuid::Uuid;
@@ -76,6 +76,8 @@ pub struct ProjectTask {
     pub body: Option<String>,
     pub assignee_id: Option<Uuid>,
     pub due_on: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<DateTime<Utc>>,
     pub state: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_id: Option<Uuid>,
@@ -132,6 +134,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
         body: row.try_get("body")?,
         assignee_id: row.try_get("assignee_id")?,
         due_on: row.try_get("due_on")?,
+        due_at: row.try_get("due_at")?,
         state: parse_state(&row.try_get::<String, _>("state")?)?,
         deadline_id: row.try_get("deadline_id")?,
         inserted_at: row.try_get("inserted_at")?,
@@ -228,6 +231,59 @@ pub(crate) async fn insert_task_on(
     input: &NewProjectTask,
     handoff: Option<&crate::task_handoffs::Handoff>,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    insert_scheduled_task_on(tx, id, project_id, actor_id, input, handoff, None).await
+}
+
+/// Create the timed Task once for a verified Forgejo push receipt. Replays leave edits and completion history intact.
+///
+/// # Errors
+/// Returns the storage error, or refuses a missing receipt or invalid Task.
+pub async fn create_push_time_task(
+    pg: &PostgresDb,
+    receipt_id: Uuid,
+    project_id: Uuid,
+    timekeeper: Uuid,
+    input: &NewProjectTask,
+    due_at: DateTime<Utc>,
+) -> Result<(), ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    sqlx::query("SELECT id FROM forgejo_push_webhook_journal WHERE id=$1 FOR UPDATE")
+        .bind(receipt_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ProjectTaskError::Invalid("Forgejo push receipt"))?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_task WHERE id=$1)")
+        .bind(receipt_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        sqlx::query("SELECT set_config('navigator.project_task_source','forgejo',true)")
+            .execute(&mut *tx)
+            .await?;
+        insert_scheduled_task_on(
+            &mut tx,
+            receipt_id,
+            project_id,
+            timekeeper,
+            input,
+            None,
+            Some(due_at),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn insert_scheduled_task_on(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewProjectTask,
+    handoff: Option<&crate::task_handoffs::Handoff>,
+    due_at: Option<DateTime<Utc>>,
+) -> Result<ProjectTask, ProjectTaskError> {
     validate(input)?;
     let now = Utc::now();
     sqlx::query("SELECT id FROM project WHERE id=$1")
@@ -242,8 +298,8 @@ pub(crate) async fn insert_task_on(
     }
     set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
-        "INSERT INTO project_task(id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at,handoff) \
-         VALUES($1,$2,$3,$4,$5,$6,'todo',$7,$7,$8)",
+        "INSERT INTO project_task(id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at,handoff) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,'todo',$8,$8,$9)",
     )
     .bind(id)
     .bind(project_id)
@@ -251,6 +307,7 @@ pub(crate) async fn insert_task_on(
     .bind(input.body.as_deref().map(str::trim))
     .bind(input.assignee_id)
     .bind(input.due_on)
+    .bind(due_at)
     .bind(now)
     .bind(handoff.map(sqlx::types::Json))
     .execute(&mut **tx)
@@ -528,7 +585,7 @@ async fn update_from(
         return Ok(before);
     }
     set_audit_context(&mut tx, actor_id, "details_changed").await?;
-    sqlx::query("UPDATE project_task SET title=$2,body=$3,due_on=$4,updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE project_task SET title=$2,body=$3,due_on=$4,due_at=CASE WHEN due_on=$4 THEN due_at END,updated_at=now() WHERE id=$1")
         .bind(id)
         .bind(title)
         .bind(body)
@@ -578,7 +635,7 @@ pub async fn list_for_projects(
     project_ids: &[Uuid],
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+        "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
          (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE project_id=ANY($1) AND deleted_at IS NULL \
          ORDER BY (state='done'), due_on NULLS LAST, id",
@@ -632,7 +689,7 @@ pub(crate) async fn fetch_for_update(
     id: Uuid,
 ) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+        "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
          (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
@@ -647,7 +704,7 @@ pub(crate) async fn fetch_for_update(
 
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
-        "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at, \
+        "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
          (handoff->>'deadline_id')::uuid AS deadline_id \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL",
     )
@@ -740,8 +797,9 @@ mod tests {
     // They share the canonical-schema fixture used across the store crate.
     mod database {
         use super::super::{
-            assign, create, delete, find_by_id, list_events, list_for_project, transition,
-            undo_done, update, NewProjectTask, ProjectTaskError, TaskState, TaskUpdate,
+            assign, create, create_push_time_task, delete, find_by_id, list_events,
+            list_for_project, transition, undo_done, update, NewProjectTask, ProjectTaskError,
+            TaskState, TaskUpdate,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
         use crate::postgres::PostgresDb;
@@ -826,6 +884,52 @@ mod tests {
                 assignee_id: assignee,
                 due_on: None,
             }
+        }
+
+        #[tokio::test]
+        async fn manual_time_push_task_replay_preserves_the_cutoff_and_single_event() {
+            use crate::postgres::forgejo_push_webhook_journal::{
+                journal_verified_push, NewPushReceipt,
+            };
+
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let receipt = journal_verified_push(
+                &pg,
+                &NewPushReceipt {
+                    delivered_at: "2026-12-10T18:00:00Z".parse().unwrap(),
+                    repo_full_name: "sample-firm/sample".into(),
+                    ref_updates: serde_json::json!([{"ref": "refs/heads/push/sample"}]),
+                    payload: "{}".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let due_at = "2026-12-11T22:00:00Z".parse().unwrap();
+            let mut input = task_input(Some(seed.assignee));
+            input.due_on = Some("2026-12-11".parse().unwrap());
+            for _ in 0..2 {
+                create_push_time_task(
+                    &pg,
+                    receipt.id,
+                    seed.project_id,
+                    seed.assignee,
+                    &input,
+                    due_at,
+                )
+                .await
+                .unwrap();
+            }
+            let tasks = list_for_project(&pg, seed.project_id).await.unwrap();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].due_at, Some(due_at));
+            assert_eq!(tasks[0].due_on, input.due_on);
+            let events = list_events(&pg, receipt.id).await.unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].source.as_deref(), Some("forgejo"));
         }
 
         #[tokio::test]

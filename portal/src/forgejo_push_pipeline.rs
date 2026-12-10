@@ -41,6 +41,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::America::New_York;
 use uuid::Uuid;
 
 use cloud::forgejo_push_analysis::{self, PushAnalysis};
@@ -306,6 +308,7 @@ impl JjPushPipeline {
         receipt: &ForgejoPushReceipt,
         project_id: Uuid,
         analysis: &PushAnalysis,
+        due_on: Option<NaiveDate>,
     ) -> Result<(), String> {
         let token = self.credentials.slack_bot_token(project_id).await?;
         // The same token, two clients, both pointed at the same origin:
@@ -326,7 +329,7 @@ impl JjPushPipeline {
             .await?;
 
         let commit_url = self.commit_url(receipt, firm_slug, project_code);
-        let blocks = push_blocks(&PushNotice {
+        let mut blocks = push_blocks(&PushNotice {
             project_code,
             timestamp: &receipt
                 .delivered_at
@@ -338,6 +341,15 @@ impl JjPushPipeline {
                 image_file_id: None,
             }],
         });
+        if let Some(due_on) = due_on {
+            let prompt = format!(
+                "How much time went into this change? Record time by {due_on} at 5 p.m. Eastern."
+            );
+            blocks.push(serde_json::json!({
+                "type": "section",
+                "text": { "type": "mrkdwn", "text": prompt }
+            }));
+        }
         slack
             .post_blocks(&channel_id, &blocks)
             .await
@@ -358,11 +370,115 @@ impl PushConsumer for JjPushPipeline {
         let Some(analysis) = self.analyze(receipt, project_id).await? else {
             return Ok(());
         };
-        self.deliver(receipt, project_id, &analysis).await
+        let due_on = self
+            .record_time_task(receipt, project_id, &analysis)
+            .await?;
+        self.deliver(receipt, project_id, &analysis, due_on).await
     }
 }
 
+fn time_task_due(pushed_at: DateTime<Utc>) -> (NaiveDate, Option<DateTime<Utc>>) {
+    use chrono::Datelike as _;
+    let local = pushed_at.with_timezone(&New_York).date_naive();
+    let days = match local.weekday() {
+        chrono::Weekday::Fri => 3,
+        chrono::Weekday::Sat => 2,
+        _ => 1,
+    };
+    let due_on = local
+        .checked_add_days(chrono::Days::new(days))
+        .unwrap_or(local);
+    let due_at = due_on
+        .and_hms_opt(17, 0, 0)
+        .and_then(|time| time.and_local_timezone(New_York).single())
+        .map(|time| time.to_utc());
+    (due_on, due_at)
+}
+
 impl JjPushPipeline {
+    async fn record_time_task(
+        &self,
+        receipt: &ForgejoPushReceipt,
+        project_id: Uuid,
+        analysis: &PushAnalysis,
+    ) -> Result<Option<NaiveDate>, String> {
+        let (owner, code) = repo_coordinates(&receipt.repo_full_name)?;
+        let Some(project) = store::projects::find_by_id(&self.application_store, project_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .filter(|project| matches!(project.status.as_str(), "open" | "pitch"))
+        else {
+            return Ok(None);
+        };
+        let Some(firm_id) = project.firm_id else {
+            return Ok(None);
+        };
+        let firm = store::firms::find_by_id(&self.application_store, firm_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if firm.is_none_or(|firm| firm.slug != owner) {
+            return Err("Push repository does not belong to the Project's Firm".into());
+        }
+        let roles =
+            store::projects::participations_for_project(&self.application_store, project_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        let mut assignee = None;
+        let payload: serde_json::Value = serde_json::from_str(&receipt.payload)
+            .map_err(|_| "Could not decode the verified push receipt")?;
+        let email = payload
+            .pointer("/pusher/email")
+            .and_then(serde_json::Value::as_str);
+        if let Some(email) = email {
+            let person = store::persons::find_by_any_email(&self.application_store, email)
+                .await
+                .map_err(|error| error.to_string())?;
+            assignee = person.map(|person| person.id).filter(|id| {
+                roles.iter().any(|role| {
+                    role.person_id == *id
+                        && !store::projects::PARTICIPATION_CLIENT_SIDE
+                            .contains(&role.participation.as_str())
+                })
+            });
+        }
+        let Some(assignee) = assignee.or_else(|| {
+            roles
+                .iter()
+                .find(|role| role.is_lawyer_dri)
+                .map(|role| role.person_id)
+        }) else {
+            return Ok(None);
+        };
+        let (due_on, due_at) = time_task_due(receipt.delivered_at);
+        let due_at = due_at.ok_or("The next business day is outside the Task calendar")?;
+        let subject: String = analysis.description_summary.chars().take(250).collect();
+        let change = self
+            .commit_url(receipt, owner, code)
+            .unwrap_or_else(|| analysis.change_id.clone());
+        let body = format!(
+            "{}\n{}\nRecord actual time by 5 p.m. Eastern.",
+            subject.trim(),
+            change
+        );
+        let task = store::tasks::NewProjectTask {
+            title: "Record time for pushed change".into(),
+            body: Some(body.trim().into()),
+            assignee_id: Some(assignee),
+            due_on: Some(due_on),
+        };
+        store::tasks::create_push_time_task(
+            &self.journal,
+            receipt.id,
+            project_id,
+            assignee,
+            &task,
+            due_at,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(Some(due_on))
+    }
+
     async fn project_id(&self, project_code: &str) -> Result<Uuid, String> {
         store::projects::id_for_code(&self.application_store, project_code)
             .await
@@ -438,10 +554,18 @@ pub(crate) fn forgejo_root_url_from_env() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{persisted_analysis, repo_coordinates};
+    use super::{persisted_analysis, repo_coordinates, time_task_due};
 
     use store::postgres::forgejo_push_webhook_journal::{ForgejoPushReceipt, ReceiptStatus};
     use uuid::Uuid;
+
+    #[test]
+    fn manual_time_task_due_crosses_a_daylight_saving_weekend() {
+        let pushed_at = "2026-10-31T02:00:00Z".parse().unwrap();
+        let (date, due_at) = time_task_due(pushed_at);
+        assert_eq!(date.to_string(), "2026-11-02");
+        assert_eq!(due_at.unwrap().to_rfc3339(), "2026-11-02T22:00:00+00:00");
+    }
 
     fn receipt(change_id: Option<&str>) -> ForgejoPushReceipt {
         let now = chrono::Utc::now();

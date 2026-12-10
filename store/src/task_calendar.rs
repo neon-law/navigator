@@ -468,6 +468,7 @@ mod tests {
             body: Some("Two pages.".into()),
             assignee_id: None,
             due_on: due,
+            due_at: None,
             deadline_id: None,
             state: TaskState::Todo,
             inserted_at: chrono::Utc::now(),

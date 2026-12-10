@@ -36,6 +36,8 @@ pub struct Filters {
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
+    history: bool,
+    #[serde(default)]
     flash: Option<String>,
     #[serde(default)]
     error: Option<String>,
@@ -69,6 +71,22 @@ impl Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct CommitContext {
+    href: String,
+    day: chrono::NaiveDate,
+    subject: String,
+    author: String,
+    short_sha: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct CommitHistory {
+    repository: Option<String>,
+    commits: Vec<CommitContext>,
+    message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeEntriesView {
     role: ViewerRole,
     today: chrono::NaiveDate,
@@ -81,6 +99,7 @@ pub struct TimeEntriesView {
     attorneys: Vec<(Uuid, String)>,
     matters: Vec<EntryMatter>,
     rows: Vec<Row>,
+    history: Option<CommitHistory>,
     timer: Option<String>,
     csrf: String,
     row_ids: Vec<Uuid>,
@@ -159,6 +178,21 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         Some(day) => (day, day),
         None => range(&period, today),
     };
+    let mut history = None;
+    if filters.history {
+        if let Some(project) = projects
+            .iter()
+            .find(|p| filters.matter.as_ref() == Some(&p.code))
+        {
+            if store::access::matter_viewer(&db, Some(actor), super::store_role(role), project.id)
+                .await
+                .map_err(server_error)?
+                .is_some_and(store::access::MatterViewer::is_firm_side)
+            {
+                history = Some(project_commit_history(&db, project, start, end).await);
+            }
+        }
+    }
     let entries = store::time_entries::for_project_period(&pg, &ids, start, end)
         .await
         .map_err(server_error)?;
@@ -271,10 +305,80 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
             })
             .collect(),
         rows,
+        history,
         timer,
         csrf: csrf.0,
         row_ids: (0..11).map(|_| Uuid::now_v7()).collect(),
     })
+}
+
+#[cfg(feature = "server")]
+async fn project_commit_history(
+    db: &store::application_store::ApplicationStore,
+    project: &store::projects::Project,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> CommitHistory {
+    const PAGE_SIZE: u16 = 50;
+    let mut history = CommitHistory {
+        repository: None,
+        commits: Vec::new(),
+        message: None,
+    };
+    let kms = cloud::runtime_kms_from_env().await;
+    let forge = store::project_surfaces::forgejo_for_project(db, project.id, kms.as_ref(), |key| {
+        std::env::var(key).ok()
+    })
+    .await;
+    let (Ok(forge), Some(repository)) = (forge, project.repository_url.as_deref()) else {
+        history.message = Some("Forgejo history is unavailable for this matter.".into());
+        return history;
+    };
+    if !forge.verify_repository_url(&project.code, repository) {
+        history.message = Some("Forgejo history is unavailable for this matter.".into());
+        return history;
+    }
+    let repository = repository.trim_end_matches('/');
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    history.repository = Some(format!("{repository}/commits/branch/main"));
+    // Bound the interactive lookup. The Forgejo link remains available for longer histories.
+    for page in 1..=4 {
+        let Ok(commits) = forge
+            .commit_history_page(&project.code, page, PAGE_SIZE)
+            .await
+        else {
+            history.message =
+                Some("Forgejo history could not be loaded. Open Forgejo to check the log.".into());
+            return history;
+        };
+        let count = commits.len();
+        history
+            .commits
+            .extend(commits.into_iter().filter_map(|commit| {
+                let day = commit.date().date_naive();
+                let sha = &commit.sha;
+                if !(start..=end).contains(&day)
+                    || !matches!(sha.len(), 40 | 64)
+                    || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return None;
+                }
+                Some(CommitContext {
+                    href: format!("{repository}/commit/{sha}"),
+                    day,
+                    subject: commit.subject().chars().take(2000).collect(),
+                    author: commit.author().to_owned(),
+                    short_sha: sha[..7].to_owned(),
+                })
+            }));
+        if count < usize::from(PAGE_SIZE) {
+            return history;
+        }
+    }
+    history.message = Some(
+        "Showing matches from the latest 200 commits. Open Forgejo to look further back.".into(),
+    );
+    history
 }
 
 #[component]
@@ -401,6 +505,9 @@ fn time_body(view: &TimeEntriesView) -> Element {
             Some(day) => out.push(("day", day.to_string())),
             None => out.push(("period", view.period.clone())),
         }
+        if f.history && except != "matter" {
+            out.push(("history", "true".into()));
+        }
         out.retain(|(k, v)| *k != except && !v.is_empty());
         out
     };
@@ -490,6 +597,45 @@ fn time_body(view: &TimeEntriesView) -> Element {
                             }
                         }
                     }
+                    if !matter.is_empty() {
+                        div { class: "card", style: "margin-top:14px",
+                            div { class: "card-body",
+                                if let Some(history) = &view.history {
+                                    h2 { "Git history" }
+                                    p { "{view.start} to {view.end}" }
+                                    if let Some(repository) = &history.repository {
+                                        a { href: "{repository}", target: "_blank", rel: "noopener noreferrer", "Open Forgejo commit log" }
+                                    }
+                                    if let Some(message) = &history.message { p { "{message}" } }
+                                    else if history.commits.is_empty() { p { "No commits in this period." } }
+                                    if !history.commits.is_empty() {
+                                        ul {
+                                            for commit in &history.commits {
+                                                li { key: "{commit.href}",
+                                                    "{commit.day} · {commit.author} · "
+                                                    a { href: "{commit.href}", target: "_blank", rel: "noopener noreferrer", "{commit.short_sha} {commit.subject}" }
+                                                    " "
+                                                    if commit.day <= view.today && !commit.subject.is_empty() {
+                                                        button { class: "nav-btn nav-btn--secondary", r#type: "button",
+                                                            "data-commit-matter": "{matter}",
+                                                            "data-commit-day": "{commit.day}",
+                                                            "data-commit-subject": "{commit.subject}",
+                                                            "Use in time entry"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if !f.history {
+                                    form { method: "get", action: PATH,
+                                        for (k, v) in hidden("history") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                        button { class: "nav-btn nav-btn--secondary", name: "history", value: "true", "View Git history for this period" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if can_add { {crate::billing_entry::drawers(&form)} }
                     {crate::billing_entry::edit_drawer(&view.csrf, PATH)}
                 }
@@ -539,10 +685,38 @@ mod tests {
                 priceable: false,
             }],
             rows,
+            history: None,
             timer: None,
             csrf: "t".into(),
             row_ids: vec![Uuid::nil(); 11],
         }
+    }
+
+    #[test]
+    fn manual_time_entry_opens_with_commit_context() {
+        let mut view = view(Vec::new());
+        view.filters.matter = Some("sample".into());
+        view.filters.history = true;
+        view.history = Some(CommitHistory {
+            repository: Some(
+                "https://forge.example.test/sample-firm/sample/commits/branch/main".into(),
+            ),
+            message: None,
+            commits: vec![CommitContext {
+                href: "https://forge.example.test/sample-firm/sample/commit/0123456".into(),
+                day: view.today,
+                subject: "Update the draft <for review>".into(),
+                author: "Sample Lawyer".into(),
+                short_sha: "0123456".into(),
+            }],
+        });
+        let html = dioxus_ssr::render_element(time_body(&view));
+        assert!(html.contains("Open Forgejo commit log"));
+        assert!(html.contains("Use in time entry"));
+        assert!(html.contains(r#"data-commit-matter="sample""#));
+        assert!(html.contains(r#"data-commit-day="2026-12-02""#));
+        assert!(html.contains("Update the draft &#60;for review&#62;"));
+        assert!(!html.contains("<for review>"));
     }
 
     #[test]
