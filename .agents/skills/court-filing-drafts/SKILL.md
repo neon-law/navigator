@@ -1,8 +1,9 @@
 ---
 name: court-filing-drafts
 description: >-
-  Mark every draft of a court filing counsel will sign, and clear the marks to finalize it. Use when drafting,
-  exporting, or finalizing a stipulation, motion, declaration, answer, or proposed order.
+  Mark every draft of a court filing counsel will sign, clear the marks to finalize it, and check it against the court's
+  paper rules. Also sets the layout every court filing skill uses for those rules. Use when drafting, exporting, or
+  finalizing a stipulation, motion, declaration, answer, or proposed order, or when writing a court's filing skill.
 ---
 
 # Court filing drafts
@@ -44,5 +45,42 @@ signature as italic `/s/ <name>` on the same rule, from `matter.counsel.name` in
 2. Replace each `/s/ DRAFT` with an italic `/s/ Name`. Sign another attorney's name only with that attorney's written
    authorization.
 3. Fill counsel's dated lines. Leave the judge's date blank.
-4. Keep `[PROPOSED]` in a proposed order's title.
+4. Keep `[PROPOSED]` in a proposed order's title, unless the court's paper rules call for a copy without it.
 5. Remove every placeholder.
+6. Check the paper against the court's **Court paper rules** section, rule by rule.
+
+## Court paper rules
+
+Each court's filing skill carries one section, `Court paper rules`, so a drafted paper comes out in that court's form
+the first time. Statewide rules the court applies go in it too, so one section is the whole checklist. Its subsections
+come in this order; omit one only when no rule exists, and say so under Unverified:
+
+1. **Paper and margins**: size, sides, margins, color, page limits, page counts.
+2. **Caption**: what the caption holds and where.
+3. **Footer**: what every page's footer holds.
+4. **Signature block**: signer, bar number, date, typed name, e-signature.
+5. **Citations**: the jurisdiction's citation format and reporter preference.
+6. **Proposed orders**: labels on the filed copy and the copy presented to the judge.
+7. **Working copies**: when, where, and how marked.
+8. **Shortened time**: the rule, its papers, and ex parte presentation.
+9. **Filing window**: motion deadlines, filing hours, service timing, and fees.
+10. **Unverified**: anything not read from a primary source, stated as an open item, never as a rule.
+
+Write each rule so a reviewer can check it against the paper: one requirement, its value, and a linked pinpoint citation
+such as `LCR 6(g)`. Mark "recommended, not required" where the rule only recommends. Give the date the source was read
+and its effective date.
+
+Verify before writing. Read the rule from the court's current published text, prefer the newest effective version, and
+cite the version read. A rule's lettering can change between versions; a stale PDF or an earlier citation is not
+authority for the current one. When two published copies disagree, follow the one with the latest effective date, and
+name the other as stale in the section.
+
+Before drafting, read the court from `matter.court` in the Project's `navigator.yaml` and load that court's filing
+skill. Its Court paper rules apply to the draft from the first line.
+
+When a rule can be checked from the matter and the notation, put it in the renderer, keyed on the court, and say so at
+the top of the section. A final `notation pdf` or `notation word` then refuses a paper that breaks it, so the rule holds
+without anyone remembering it.
+
+`clark-county-wa-efiling` is the reference module. Its renderer checks are the page count and the PROPOSED labels on a
+filed order and its Presentation Copy.

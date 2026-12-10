@@ -19,6 +19,66 @@ pub fn filing_from(contents: &str) -> Filing {
         hearing_time: field("hearing_time"),
         reservation_id: field("reservation_id"),
         document_code: field("document_code"),
+        presentation_copy: field("presentation_copy").as_deref() == Some("true"),
+    }
+}
+
+/// Words that may precede `ORDER` in an order's title: `[PROPOSED] AGREED
+/// ORDER ...` is an order, `MOTION FOR ORDER ...` is not.
+const ORDER_TITLE_PREFIXES: [&str; 8] = [
+    "PROPOSED",
+    "AGREED",
+    "STIPULATED",
+    "TEMPORARY",
+    "AMENDED",
+    "SUPPLEMENTAL",
+    "FINAL",
+    "EX",
+];
+
+fn is_order_title(title: &str) -> bool {
+    title
+        .to_ascii_uppercase()
+        .replace(['[', ']'], " ")
+        .split_whitespace()
+        .find(|word| !ORDER_TITLE_PREFIXES.contains(word) && *word != "PARTE")
+        == Some("ORDER")
+}
+
+/// Refuse a Clark County, Washington order whose labels break LCR 7(b)(2):
+/// the copy filed with the Clerk says PROPOSED in its caption and footer,
+/// and the presentation copy says it in neither.
+///
+/// # Errors
+/// The labels the order is missing or must drop.
+pub fn require_court_labels(matter: &Matter, filing: &Filing) -> Result<(), String> {
+    if !word::matter::is_clark_county_washington(&matter.court)
+        || !is_order_title(&filing.caption_title)
+    {
+        return Ok(());
+    }
+    let labeled = [
+        ("caption_title", filing.caption_title.as_str()),
+        ("footer_title", filing.footer_title.as_str()),
+    ]
+    .map(|(field, text)| (field, text.to_ascii_uppercase().contains("PROPOSED")));
+    let wrong: Vec<_> = labeled
+        .iter()
+        .filter(|(_, has)| *has == filing.presentation_copy)
+        .map(|(field, _)| *field)
+        .collect();
+    if wrong.is_empty() {
+        Ok(())
+    } else if filing.presentation_copy {
+        Err(format!(
+            "this order cannot be exported: a Clark County presentation copy carries no \"proposed\" in {} (LCR 7(b)(2)(B))",
+            wrong.join(" or ")
+        ))
+    } else {
+        Err(format!(
+            "this order cannot be exported: Clark County files a proposed order with PROPOSED in its caption and footer; add it to {} (LCR 7(b)(2)(A)), or set presentation_copy: true for the judicial officer's copy",
+            wrong.join(" and ")
+        ))
     }
 }
 
@@ -179,4 +239,81 @@ pub fn certificate(
 /// `2026-03-05` as a court writes it: `March 5, 2026`.
 fn court_date(date: chrono::NaiveDate) -> String {
     word::matter::display_date(&date.format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clark() -> Matter {
+        Matter {
+            court: vec![
+                "SUPERIOR COURT OF WASHINGTON".into(),
+                "COUNTY OF CLARK".into(),
+            ],
+            ..Matter::default()
+        }
+    }
+
+    fn order(caption_title: &str, footer_title: &str) -> Filing {
+        Filing {
+            caption_title: caption_title.into(),
+            footer_title: footer_title.into(),
+            ..Filing::default()
+        }
+    }
+
+    /// LCR 7(b)(2)(A): the filed copy says PROPOSED in caption and footer.
+    #[test]
+    fn a_clark_county_proposed_order_is_labeled_in_caption_and_footer() {
+        let labeled = order(
+            "[PROPOSED] ORDER SHORTENING TIME",
+            "PROPOSED ORDER SHORTENING TIME",
+        );
+        assert_eq!(require_court_labels(&clark(), &labeled), Ok(()));
+        let unlabeled = order("ORDER SHORTENING TIME", "ORDER SHORTENING TIME");
+        let refused = require_court_labels(&clark(), &unlabeled).unwrap_err();
+        assert!(
+            refused.contains("caption_title and footer_title"),
+            "{refused}"
+        );
+        assert!(refused.contains("LCR 7(b)(2)(A)"), "{refused}");
+        let footer_only = order("[PROPOSED] AGREED ORDER", "AGREED ORDER");
+        let refused = require_court_labels(&clark(), &footer_only).unwrap_err();
+        assert!(refused.contains("add it to footer_title"), "{refused}");
+    }
+
+    /// LCR 7(b)(2)(B): the judicial officer's copy says it in neither.
+    #[test]
+    fn a_clark_county_presentation_copy_drops_the_label() {
+        let mut copy = order("ORDER SHORTENING TIME", "ORDER SHORTENING TIME");
+        copy.presentation_copy = true;
+        assert_eq!(require_court_labels(&clark(), &copy), Ok(()));
+        copy.footer_title = "PROPOSED ORDER SHORTENING TIME".into();
+        let refused = require_court_labels(&clark(), &copy).unwrap_err();
+        assert!(refused.contains("in footer_title"), "{refused}");
+        assert!(refused.contains("LCR 7(b)(2)(B)"), "{refused}");
+    }
+
+    /// A motion that asks for an order, or another court's order, is not
+    /// held to Clark's labels.
+    #[test]
+    fn only_a_clark_county_order_carries_the_label_rule() {
+        let motion = order("MOTION FOR ORDER SHORTENING TIME", "MOTION");
+        assert_eq!(require_court_labels(&clark(), &motion), Ok(()));
+        let other = Matter {
+            court: vec!["SUPERIOR COURT OF WASHINGTON, COUNTY OF SAMPLE".into()],
+            ..Matter::default()
+        };
+        let unlabeled = order("ORDER SHORTENING TIME", "ORDER SHORTENING TIME");
+        assert_eq!(require_court_labels(&other, &unlabeled), Ok(()));
+        assert!(is_order_title("Ex Parte Order Restraining"));
+    }
+
+    #[test]
+    fn presentation_copy_is_read_from_frontmatter() {
+        let source = "---\ncaption_title: ORDER\npresentation_copy: true\n---\nBody\n";
+        assert!(filing_from(source).presentation_copy);
+        assert!(!filing_from("---\ncaption_title: ORDER\n---\nBody\n").presentation_copy);
+    }
 }

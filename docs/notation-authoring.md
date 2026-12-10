@@ -531,8 +531,11 @@ address, telephone, and email on the right — and the signature block in the bo
 The right cell reads `No.` and the title; department and judge lines print only when the court assigned them, and no
 action-filed or trial dates print. Two `matter:` keys shape the caption: `in_re: the Marriage of` captions the case "In
 re the Marriage of:" with each side introduced by its role ("Petitioner:", "And Respondent:"), and `page_count: true`
-prints the total page count at the top left of page 1 for a Clerk whose local rule asks for it. Before the clerk assigns
-a case number, leave `case_number` out: every style prints a blank `No. __________` line. See the [synthetic Washington
+prints the total page count at the top left of page 1 for a Clerk whose local rule asks for it. A court title naming
+Clark County Superior Court prints it without the key, and a final export of a Clark County order refuses one whose
+`caption_title` and `footer_title` both lack PROPOSED (LCR 7(b)(2)(A)); `presentation_copy: true` marks the
+[Presentation Copy](glossary/presentation-copy.md), which must carry it in neither. Before the clerk assigns a case
+number, leave `case_number` out: every style prints a blank `No. __________` line. See the [synthetic Washington
 matter](../cli/tests/fixtures/synthetic_washington_matter/navigator.yaml).
 
 **The filing** is what differs per notation, in its frontmatter: `caption_title` (the full title in the right cell) and
