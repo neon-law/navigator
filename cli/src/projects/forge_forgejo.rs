@@ -826,6 +826,7 @@ fn set_env(name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::release_review::ReleaseForge as _;
     use super::*;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -878,7 +879,7 @@ mod tests {
             .and(query_param("labels", "self-hosted"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": 1, "repo_id": 7, "status": "waiting"},
-                {"id": 2, "repo_id": 7, "status": ""},
+                {"id": 2, "repo_id": 7},
                 {"id": 3, "repo_id": 9, "status": "running"}
             ])))
             .mount(&server)

@@ -2803,8 +2803,9 @@ mod tests {
                 origin.to_str().unwrap().into(),
             ],
         };
-        let topic = "release/2.0.0";
+        let topic = "refs/heads/release/2.0.0";
         git_text(&dir, &["push", origin.to_str().unwrap(), topic])?;
+        git_text(&dir, &["push", mirror.to_str().unwrap(), topic])?;
         let saved = ReviewRef {
             number: 1,
             head_sha: head.clone(),
@@ -2823,7 +2824,8 @@ mod tests {
 
         let server = MockServer::start().await;
         // `merge_commit` reads the pull with the saved head; `is_draft` then
-        // re-reads it with the advanced head. One read each, in that order.
+        // re-reads it with the advanced head — once for the advance and once
+        // for the resumed checkpoint. The refusal cases stop at preflight.
         Mock::given(method("GET"))
             .and(path("/repos/example/sample/pulls/1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -2843,6 +2845,20 @@ mod tests {
                 "base": {"sha": "base", "ref": "main"},
                 "draft": false, "merged": false, "mergeable": false
             })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        // The refusal cases re-read the saved head before their preflight
+        // refusal, after both advanced-head reads are spent.
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": head, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(2)
             .mount(&server)
             .await;
         let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
@@ -2900,7 +2916,9 @@ mod tests {
         assert_eq!(resumed.receipt.review.as_ref().unwrap().head_sha, advanced);
         assert_eq!(resumed.receipt.approved_advance, None);
 
-        // A tracked-file change is not a pointer advance.
+        // A tracked-file change is not a pointer advance: the refusal rides
+        // on the saved head, where the diff check sees the tracked row.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '2.0.1'\nproject: sample\n",
@@ -2908,7 +2926,7 @@ mod tests {
         git_text(&dir, &["commit", "-aqm", "Tracked change"])?;
         let tracked = git_text(&dir, &["rev-parse", "HEAD"])?;
         let mut refused = Progress::default();
-        assert!(planned_advance(
+        let error = planned_advance(
             &dir,
             &targets,
             &forge,
@@ -2919,17 +2937,21 @@ mod tests {
             synthetic_preflight(&["blobs/receipt-9.yaml"]),
         )
         .await
-        .unwrap_err()
-        .to_string()
-        .contains("changes a tracked file"));
-        git_text(&dir, &["reset", "--hard", &advanced])?;
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("changes a tracked file"),
+            "{error:#}"
+        );
 
-        // A client-visible pointer is refused, exact delta or not.
+        // A client-visible pointer is refused, exact delta or not: the same
+        // internal pointer rebuilt with client visibility, on the saved head.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::create_dir_all(dir.join("blobs"))?;
         std::fs::write(
-            dir.join("blobs/receipt-10.yaml"),
+            dir.join("blobs/receipt-9.yaml"),
             INTERNAL_POINTER.replace("internal", "client"),
         )?;
-        git_text(&dir, &["add", "blobs/receipt-10.yaml"])?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
         git_text(&dir, &["commit", "-qm", "Client-visible pointer"])?;
         let visible = git_text(&dir, &["rev-parse", "HEAD"])?;
         assert!(planned_advance(
@@ -2940,13 +2962,13 @@ mod tests {
             &saved,
             &visible,
             &mut refused,
-            synthetic_preflight(&["blobs/receipt-9.yaml", "blobs/receipt-10.yaml"]),
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
         )
         .await
         .unwrap_err()
         .to_string()
         .contains("client-visible"));
-        git_text(&dir, &["reset", "--hard", &advanced])?;
+        git_text(&dir, &["switch", "-q", "release/2.0.0"])?;
         for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
             assert_eq!(
                 git_text(&dir, &["ls-remote", "--refs", "--", url, topic])?
