@@ -616,7 +616,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                                     a { href: "{commit.href}", target: "_blank", rel: "noopener noreferrer", "{commit.short_sha} {commit.subject}" }
                                                     " "
                                                     if commit.day <= view.today && !commit.subject.is_empty() {
-                                                        button { class: "btn sm", r#type: "button",
+                                                        button { class: "nav-btn nav-btn--secondary", r#type: "button",
                                                             "data-commit-matter": "{matter}",
                                                             "data-commit-day": "{commit.day}",
                                                             "data-commit-subject": "{commit.subject}",
@@ -630,7 +630,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                 } else if !f.history {
                                     form { method: "get", action: PATH,
                                         for (k, v) in hidden("history") { input { r#type: "hidden", name: k, value: "{v}" } }
-                                        button { class: "btn", name: "history", value: "true", "View Git history for this period" }
+                                        button { class: "nav-btn nav-btn--secondary", name: "history", value: "true", "View Git history for this period" }
                                     }
                                 }
                             }

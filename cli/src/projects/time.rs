@@ -539,7 +539,11 @@ mod tests {
         let (method, path, body) = parse(&["delete", &entry.to_string()]).request().unwrap();
         assert_eq!(
             (method.as_str(), path, body),
-            ("POST", format!("time-entries/{entry}/delete"), None)
+            (
+                "POST",
+                format!("time-entries/{entry}/delete"),
+                Some(json!({}))
+            )
         );
         let id = Uuid::now_v7();
         let (method, path, body) = parse(&["edit", &id.to_string(), "--minutes", "18"])
