@@ -14096,6 +14096,8 @@ mod tests {
         let project = store::postgres::projects::FirmProjectSource {
             id: Uuid::from_u128(1),
             code: "sample-matter".into(),
+            status: "open".into(),
+
             repository_url: Some(source),
         };
         let report = super::read_forge_parity(&project, &forge, None, None).await;
