@@ -151,6 +151,11 @@ enum Command {
         #[arg(long, hide = true)]
         ci: bool,
     },
+    /// Inventory and move Agent Skills between workspace layers.
+    Skill {
+        #[command(subcommand)]
+        action: projects::workspace_skill_commands::SkillCommand,
+    },
     /// Synchronize your participating open and pitch Project checkouts, the
     /// workspace `AGENTS.md`, the generic skills, and each of your Firms'
     /// supplemental Firm skills.
@@ -791,6 +796,9 @@ fn dispatch(cli: Cli) -> ExitCode {
             errors_only,
             ci: _,
         } => run_validate(&dir, fix, errors_only),
+        Command::Skill { action } => {
+            runtime().block_on(projects::workspace_skill_commands::run(action))
+        }
         Command::Sync {
             host,
             bump,

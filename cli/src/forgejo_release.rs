@@ -2,7 +2,9 @@
 
 mod credential;
 pub use credential::Credential;
-pub(crate) use credential::{cached_git_credential, git_credential_expiry, git_credential_token};
+pub(crate) use credential::{
+    cached_git_credential, cached_git_http_auth, git_credential_expiry, git_credential_token,
+};
 pub use project_scaffold::forgejo_release::release_version;
 
 use std::{borrow::Cow, future::Future, time::Duration};

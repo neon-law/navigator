@@ -1,0 +1,169 @@
+use super::*;
+use crate::projects::workspace_skills::materialize;
+
+fn write(root: &Path, relative: &str, text: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn link_local(root: &Path, name: &str) {
+    let dir = root.join(CLAUDE_SKILLS);
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(format!("../../{SKILLS}/{name}"), dir.join(name)).unwrap();
+}
+
+const SKILL: &str = "---\nname: demo\ndescription: >-\n  Run the sample procedure.\n---\n\n# Demo\n\nRun the procedure.\n";
+
+#[test]
+fn inventory_flags_all_four_layers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/.navigator-owned",
+        "skill:released\n",
+    );
+    write(
+        root.path(),
+        ".agents/skills/released/SKILL.md",
+        "# Released\n",
+    );
+    write(root.path(), ".firm/sample/skills/demo/SKILL.md", SKILL);
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    write(
+        home.path(),
+        ".claude/skills/demo/SKILL.md",
+        "# Older demo\n",
+    );
+    let user = File::open(home.path().join(".claude/skills/demo/SKILL.md")).unwrap();
+    user.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    let rows = inventory(root.path(), home.path()).unwrap();
+    let json = serde_json::to_value(rows).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 4);
+    assert_eq!(json[0]["layer"], "firm");
+    assert_eq!(json[1]["layer"], "workspace-local");
+    assert_eq!(json[1]["description"], "Run the sample procedure.");
+    assert_eq!(
+        json[1]["flags"],
+        serde_json::json!(["identical-duplicate", "shadows-managed"])
+    );
+    assert_eq!(
+        json[2]["flags"],
+        serde_json::json!(["older-than-workspace"])
+    );
+    assert_eq!(json[3]["layer"], "release");
+}
+
+fn pending(root: &Path, destination: Destination, reviewed: &Snapshot) -> String {
+    let name = "demo";
+    let item = Pending {
+        name: name.into(),
+        destination,
+        id: Uuid::new_v4(),
+        source_digest: Snapshot::read(&root.join(SKILLS).join(name))
+            .unwrap()
+            .digest(),
+        reviewed_digest: reviewed.digest(),
+        review_url: Some("https://forge.example/review/1".into()),
+    };
+    let marker = item.marker();
+    Ledger(BTreeMap::from([(name.into(), item)]))
+        .save(root)
+        .unwrap();
+    marker
+}
+
+#[test]
+fn sync_finishes_a_firm_move_after_linking_the_reviewed_skill() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    link_local(root, "demo");
+    let reviewed = "# Reviewed demo\n";
+    let marker = pending(
+        root,
+        Destination::Firm("sample".into()),
+        &Snapshot::single(reviewed),
+    );
+    let firms = BTreeMap::from([("test-checkout".into(), "sample".into())]);
+    let preserve = BTreeSet::new();
+    let sync = |dry_run| materialize(root, &[], &firms, &preserve, dry_run).unwrap();
+    sync(false);
+    assert_eq!(
+        fs::read_to_string(root.join(".claude/skills/demo/SKILL.md")).unwrap(),
+        SKILL
+    );
+
+    write(
+        root,
+        ".firm/sample/skills/demo/SKILL.md",
+        "# Unrelated demo\n",
+    );
+    sync(false);
+    assert!(root.join(".agents/skills/demo").is_dir());
+    assert!(root.join(".claude/skills/demo").is_symlink());
+
+    write(
+        root,
+        ".firm/sample/skills/demo/SKILL.md",
+        &format!("{reviewed}\nUpdated.\n\n{marker}\n"),
+    );
+    sync(true);
+    assert!(root.join(".agents/skills/demo").is_dir());
+    let report = sync(false);
+    assert!(!root.join(".agents/skills/demo").exists());
+    assert!(!root.join(".claude/skills/demo").is_symlink());
+    assert!(root.join(".agents/skills/sample/demo/SKILL.md").is_file());
+    assert!(report
+        .moves
+        .iter()
+        .any(|line| line.contains("remove workspace-local demo")));
+    assert!(Ledger::load(root).unwrap().0.is_empty());
+    assert!(sync(false).changes.is_empty());
+}
+
+#[test]
+fn sync_keeps_local_edits_and_promotes_release_content_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    link_local(root, "demo");
+    let reviewed = "# Reviewed release demo\n";
+    pending(root, Destination::Release, &Snapshot::single(reviewed));
+    let sync = |contents| {
+        materialize(
+            root,
+            &[("demo", contents)],
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap()
+    };
+    sync("# Unrelated release demo\n");
+    assert_eq!(
+        fs::read_to_string(root.join(".claude/skills/demo/SKILL.md")).unwrap(),
+        SKILL
+    );
+    let edited = format!("{SKILL}\nAn edit after submission.\n");
+    write(root, ".agents/skills/demo/SKILL.md", &edited);
+    sync(reviewed);
+    assert_eq!(
+        fs::read_to_string(root.join(".claude/skills/demo/SKILL.md")).unwrap(),
+        edited
+    );
+
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    let report = sync(reviewed);
+    assert_eq!(
+        fs::read_to_string(root.join(".claude/skills/demo/SKILL.md")).unwrap(),
+        reviewed
+    );
+    assert!(read_owned(&root.join(SKILLS)).contains("skill:demo"));
+    assert!(report
+        .moves
+        .iter()
+        .any(|line| line.contains("complete move of demo")));
+    assert!(Ledger::load(root).unwrap().0.is_empty());
+}

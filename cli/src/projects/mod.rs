@@ -87,6 +87,7 @@ pub mod watch;
 mod workspace;
 pub mod workspace_root;
 mod workspace_sessions;
+pub(crate) mod workspace_skill_commands;
 pub mod workspace_skills;
 
 /// Resolve the explicit matter scope or the enclosing Project checkout.
