@@ -648,13 +648,13 @@ navigator project setup <code>
 navigator project setup --all --json
 ```
 
-`navigator project create` attempts the integration resources after opening an active Project and reports pending
-workspace setup. Run setup for one code to finish or verify that workspace. It initializes an empty private GitHub
-repository with a signed canonical scaffold, applies and checks the required branch protection, and fast-forwards the
-verified Forgejo mirror to the exact GitHub `main`. On a Forgejo-primary Project the provisioner owns initialization and
-setup verifies the configured Forgejo host, branch protection, and a successful Actions run for current `main`. The
-recorded repository URL determines which forge is authoritative. Setup keeps that URL and refuses to overwrite divergent
-history.
+`navigator project create` attempts integration and workspace setup after opening an active Project. Its report names
+the repository provider, the steps verified, and any step that needs attention. Run setup for the same code to retry.
+Setup initializes an empty private GitHub repository with a signed canonical scaffold, applies and checks the required
+branch protection, and fast-forwards the verified Forgejo mirror to the exact GitHub `main`. On a Forgejo-primary
+Project the provisioner owns initialization and setup verifies the configured Forgejo host, branch protection, and a
+successful Actions run for current `main`. The recorded repository URL determines which forge is authoritative. Setup
+keeps that URL and refuses to overwrite divergent history.
 
 A checkout whose repository was opened with an empty source (a `.git` with nothing tracked, and no README or
 `navigator.yaml`) fails `sync-skills` and the gate with `needs scaffold resume` and the exact command. A release bump
@@ -665,8 +665,9 @@ passes the gate. The next bump then lands it.
 Setup fetches or creates the Project's colocated Jujutsu checkout under `<workspace-root>/<code>` without discarding
 local work. If the published manifest has stale coordinates, run `navigator project set --from-live` in that checkout
 and land the change through normal review before retrying setup. Use `navigator project status <code>` to see the source
-and mirror branches and whether a local checkout exists. Setup reports an incomplete step and exits nonzero. The bulk
-command reconciles integration resources and defers local workspace work to single-Project setup.
+and mirror branches and whether a local checkout exists. Single-Project setup exits nonzero when a step needs attention
+and reports any checkout already verified. Bulk setup reconciles integration resources and defers local workspace work
+to single-Project setup.
 
 Setup uses the existing authenticated doors for integrations. The doors enforce their admin, visible-Project, and
 owning-Firm `FirmCapability::UseIntegrations` checks. The text and JSON reports include each resource outcome.
