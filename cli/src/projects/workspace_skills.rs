@@ -24,6 +24,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use super::manifest;
+use super::workspace_skill_commands::Ledger;
 use crate::remote;
 
 /// The generic workspace `AGENTS.md`. Its first line marks it as owned, so a
@@ -38,8 +39,8 @@ pub(super) const FIRM_LIBRARY_DIRECTORY: &str = ".firm-library";
 /// for a generic skill and `firm:<slug>` for a Firm namespace. A name not
 /// listed is local and never removed.
 const OWNED_FILE: &str = ".navigator-owned";
-const SKILLS: &str = ".agents/skills";
-const CLAUDE_SKILLS: &str = ".claude/skills";
+pub(super) const SKILLS: &str = ".agents/skills";
+pub(super) const CLAUDE_SKILLS: &str = ".claude/skills";
 /// The git-ignored folder where each checkout's own Firm's rules load: one
 /// link, `AGENTS.md`, into `.firm/<that checkout's Firm slug>/AGENTS.md`.
 const CLAUDE_RULES: &str = ".claude/rules";
@@ -106,16 +107,25 @@ pub fn checkouts(root: &Path) -> Vec<Checkout> {
 pub struct Report {
     pub changes: Vec<String>,
     pub notes: Vec<String>,
+    pub moves: Vec<String>,
     /// Something a Firm or host needs before its layer is complete.
     pub missing: Vec<String>,
 }
 
 impl Report {
+    pub(super) fn print_moves(&self, dry_run: bool) {
+        let verb = if dry_run { "would " } else { "" };
+        for entry in &self.moves {
+            eprintln!("workspace: {verb}{entry}");
+        }
+    }
+
     pub fn print(&self, dry_run: bool) {
         let verb = if dry_run { "would " } else { "" };
         for change in &self.changes {
             eprintln!("workspace: {verb}{change}");
         }
+        self.print_moves(dry_run);
         for note in &self.notes {
             eprintln!("workspace: {note}");
         }
@@ -156,19 +166,38 @@ fn materialize_selected(
         dry_run,
         report: &mut report,
     };
+    let _lock = Ledger::lock_for_sync(root, dry_run)?;
+    let mut ledger = Ledger::load(root)?;
     restore_agents(root, &mut io)?;
     let skills = root.join(SKILLS);
     let owned = read_owned(&skills);
     let mut now_owned = BTreeSet::new();
 
+    let mut installed_generic = Vec::new();
     for (name, contents) in generic {
+        let key = format!("skill:{name}");
+        if !owned.contains(&key)
+            && !ledger.install_release(
+                root,
+                name,
+                contents,
+                owned.contains(&format!("firm:{name}")),
+                dry_run,
+                io.report,
+            )?
+        {
+            continue;
+        }
         io.write(
             &skills.join(name).join("SKILL.md"),
             contents,
             &format!("{SKILLS}/{name}"),
         )?;
-        now_owned.insert(format!("skill:{name}"));
+        now_owned.insert(key);
+        installed_generic.push((*name, *contents));
     }
+    let release_catalog = generic;
+    let generic = installed_generic.as_slice();
 
     let checkouts = checkouts(root);
     let codes: Vec<String> = checkouts.iter().map(|c| c.code.clone()).collect();
@@ -235,6 +264,7 @@ fn materialize_selected(
         io.write(&skills.join(OWNED_FILE), &listing.join("\n"), "")?;
     }
 
+    ledger.finish(root, &now_owned, release_catalog, dry_run, io.report)?;
     let mut root_links: BTreeMap<String, String> = generic
         .iter()
         .map(|(name, _)| ((*name).to_string(), format!("{ROOT_LINK}{name}")))
@@ -246,13 +276,22 @@ fn materialize_selected(
                 .or_insert_with(|| format!("{ROOT_LINK}{slug}/{name}"));
         }
     }
-    io.links(
-        &root.join(CLAUDE_SKILLS),
-        &root_links,
-        ROOT_LINK,
-        CLAUDE_SKILLS,
-        "SKILL.md",
-    )?;
+    if [".claude", CLAUDE_SKILLS].into_iter().any(|path| {
+        std::fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| metadata.is_symlink())
+    }) {
+        io.report.notes.push(format!(
+            "workspace {CLAUDE_SKILLS} resolves through a symlink; links were skipped"
+        ));
+    } else {
+        Ledger::keep_local_links(root, &mut root_links)?;
+        io.links(
+            &root.join(CLAUDE_SKILLS),
+            &root_links,
+            ROOT_LINK,
+            CLAUDE_SKILLS,
+            "SKILL.md",
+        )?;
+    }
 
     for checkout in checkouts {
         if selected.is_some_and(|codes| !codes.contains(&checkout.code)) {
@@ -540,7 +579,7 @@ fn restore_agents(root: &Path, io: &mut Writer<'_>) -> Result<()> {
     }
 }
 
-fn read_owned(skills: &Path) -> BTreeSet<String> {
+pub(super) fn read_owned(skills: &Path) -> BTreeSet<String> {
     std::fs::read_to_string(skills.join(OWNED_FILE))
         .unwrap_or_default()
         .lines()
@@ -903,6 +942,7 @@ pub(super) async fn sync_selected(
     )?;
     report.changes.append(&mut materialized.changes);
     report.notes.append(&mut materialized.notes);
+    report.moves.append(&mut materialized.moves);
     report.missing.append(&mut materialized.missing);
     Ok(report)
 }

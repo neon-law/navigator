@@ -111,7 +111,7 @@ impl ForgejoForge {
         }
     }
 
-    fn remote_repository(root: &str, remote: &str) -> Result<String> {
+    pub(super) fn remote_repository(root: &str, remote: &str) -> Result<String> {
         let origin = url::Url::parse(root)?;
         let host = origin.host_str().context("Forgejo origin needs a host")?;
         if !remote.contains("://") {

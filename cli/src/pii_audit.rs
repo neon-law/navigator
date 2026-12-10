@@ -279,7 +279,7 @@ struct Detection {
 struct AnalyzeRequest<'a> {
     text: &'a str,
     language: &'static str,
-    entities: [&'static str; 7],
+    entities: &'a [&'static str],
     score_threshold: f64,
 }
 
@@ -335,11 +335,12 @@ async fn analyze(
     client: &reqwest::Client,
     base: &reqwest::Url,
     text: &str,
+    entities: &[&'static str],
 ) -> Result<Vec<Detection>> {
     response(client.post(base.join("analyze")?).json(&AnalyzeRequest {
         text,
         language: "en",
-        entities: ENTITIES,
+        entities,
         score_threshold: 0.4,
     }))
     .await
@@ -355,7 +356,7 @@ impl Scanner<'_> {
     async fn scan_line(&self, text: &str, path: &str, line: usize) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         let chars: Vec<char> = text.chars().collect();
-        for found in analyze(self.client, self.base, text).await? {
+        for found in analyze(self.client, self.base, text, &ENTITIES).await? {
             ensure!(
                 ENTITIES.contains(&found.entity_type.as_str())
                     && found.score.is_finite()
@@ -384,11 +385,19 @@ impl Scanner<'_> {
 /// Scan tracked repository text using the configured local analyzer.
 /// Analyzer failures fail closed. Requests cannot follow redirects or proxies.
 pub async fn audit_tree(root: &Path, analyzer: &str) -> Result<Vec<Finding>> {
-    let base = endpoint(analyzer)?;
     let allow = Allowlist::parse(
         &std::fs::read_to_string(root.join(ALLOWLIST)).context("read PII allowlist")?,
     )?;
     let patterns = Patterns::new()?;
+    let (client, base) = connect(analyzer, &ENTITIES).await?;
+    scan_repository(root, &client, &base, &allow, &patterns).await
+}
+
+async fn connect(
+    analyzer: &str,
+    entities: &[&'static str],
+) -> Result<(reqwest::Client, reqwest::Url)> {
+    let base = endpoint(analyzer)?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -401,16 +410,75 @@ pub async fn audit_tree(root: &Path, analyzer: &str) -> Result<Vec<Finding>> {
     )
     .await?;
     ensure!(
-        ENTITIES.iter().all(|e| supported.iter().any(|s| s == e)),
+        entities.iter().all(|e| supported.iter().any(|s| s == e)),
         "PII analyzer lacks required recognizers"
     );
     ensure!(
-        analyze(&client, &base, NAME_CANARY)
+        analyze(&client, &base, NAME_CANARY, &["PERSON"])
             .await?
             .iter()
             .any(|d| d.entity_type == "PERSON" && d.start == 11 && d.end == 21 && d.score >= 0.4),
         "PII analyzer failed its name-recognition canary"
     );
+    Ok((client, base))
+}
+
+/// Detect names without repository exceptions before publishing one Agent Skill.
+pub(crate) async fn audit_skill(text: &str, analyzer: &str) -> Result<Vec<Finding>> {
+    const NAMES: &[&str] = &["PERSON", "ORGANIZATION"];
+    let (client, base) = connect(analyzer, NAMES).await?;
+    let hits: Vec<Vec<Finding>> = futures::stream::iter(
+        text.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(index, line)| scan_skill_line(&client, &base, index + 1, line, NAMES)),
+    )
+    .buffered(8)
+    .try_collect()
+    .await?;
+    Ok(hits.into_iter().flatten().collect())
+}
+
+async fn scan_skill_line(
+    client: &reqwest::Client,
+    base: &reqwest::Url,
+    line: usize,
+    text: &str,
+    names: &[&'static str],
+) -> Result<Vec<Finding>> {
+    let length = text.chars().count();
+    ensure!(
+        length <= MAX_LINE_CHARS,
+        "PII input line exceeds the analyzer limit"
+    );
+    let mut findings = Vec::new();
+    for found in analyze(client, base, text, names).await? {
+        ensure!(
+            names.contains(&found.entity_type.as_str())
+                && found.score.is_finite()
+                && (0.0..=1.0).contains(&found.score)
+                && found.start < found.end
+                && found.end <= length,
+            "PII analyzer returned an invalid detection"
+        );
+        if found.score >= 0.4 {
+            findings.push(Finding {
+                path: "SKILL.md".into(),
+                line,
+                entity: found.entity_type,
+            });
+        }
+    }
+    Ok(findings)
+}
+
+async fn scan_repository(
+    root: &Path,
+    client: &reqwest::Client,
+    base: &reqwest::Url,
+    allow: &Allowlist,
+    patterns: &Patterns,
+) -> Result<Vec<Finding>> {
     let output = Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root)
@@ -419,10 +487,10 @@ pub async fn audit_tree(root: &Path, analyzer: &str) -> Result<Vec<Finding>> {
     ensure!(output.status.success(), "PII scan requires a Git checkout");
     let paths = std::str::from_utf8(&output.stdout).context("tracked PII paths must be UTF-8")?;
     let scanner = Scanner {
-        client: &client,
-        base: &base,
-        allow: &allow,
-        patterns: &patterns,
+        client,
+        base,
+        allow,
+        patterns,
     };
     let mut inputs = Vec::new();
     for path in paths.split('\0').filter(|p| !p.is_empty()) {
