@@ -1076,12 +1076,14 @@ pub(crate) fn Bands(
                                                     class: "fm-stage-card",
                                                     id: "{card_id(anchor, items, index)}",
                                                     tabindex: "-1",
-                                                    a {
-                                                        class: "fm-stage-card__close",
-                                                        href: "#{anchor}",
-                                                        "data-stage-close": "true",
-                                                        "aria-label": "Close",
-                                                        "×"
+                                                    div { class: "fm-stage-card__bar",
+                                                        a {
+                                                            class: "fm-stage-card__close",
+                                                            href: "#{anchor}",
+                                                            "data-stage-close": "true",
+                                                            "aria-label": "Close",
+                                                            "×"
+                                                        }
                                                     }
                                                     h3 { class: "fm-stage-card__title", "{step.title}" }
                                                     if let Some(price) = step.price.as_ref() {

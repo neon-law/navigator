@@ -1496,8 +1496,13 @@
   }
 }
 
+/* The close link sits alone in its own row so it never reads as a link inside
+   a run of text. */
+.fm-stage-card__bar {
+  text-align: end;
+}
+
 .nav-theme a.fm-stage-card__close {
-  float: right;
   padding: 0.1rem 0.5rem;
   color: var(--nav-color-text-muted);
   font-size: 1.5rem;
