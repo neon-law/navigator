@@ -1450,10 +1450,13 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
     let today = Utc::now().date_naive();
     crate::postgres::accounting::with_test_db(pg.clone(), async move {
         let _store = crate::application_store::ApplicationStore::uninitialized();
-        let invoice =
-            record(project, None, &manual(Source::Stripe, "in_refund", Status::Sent, 8_000))
-                .await
-                .unwrap();
+        let invoice = record(
+            project,
+            None,
+            &manual(Source::Stripe, "in_refund", Status::Sent, 8_000),
+        )
+        .await
+        .unwrap();
         record_payment(
             project,
             invoice.id,
@@ -1543,10 +1546,13 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
 
         // A pending invoice takes no refund, and neither does a
         // non-positive amount.
-        let pending =
-            record(project, None, &manual(Source::Check, "chk_pending", Status::Pending, 1_000))
-                .await
-                .unwrap();
+        let pending = record(
+            project,
+            None,
+            &manual(Source::Check, "chk_pending", Status::Pending, 1_000),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
             record_refund(
                 project,
@@ -1588,17 +1594,25 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
 
         // A dispute or out-of-band refund event resolves its invoice from
         // the payment evidence the ledger recorded (ENG-1441).
-        assert_eq!(for_payment_external(&["ch_none".into()]).await.unwrap(), None);
         assert_eq!(
-            for_payment_external(&["ch_paid".into(), "pi_paid".into()]).await.unwrap(),
+            for_payment_external(&["ch_none".into()]).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            for_payment_external(&["ch_paid".into(), "pi_paid".into()])
+                .await
+                .unwrap(),
             Some((project, invoice.id))
         );
         // The same external id on two invoices cannot be disambiguated, so
         // the lookup declines to guess.
-        let second =
-            record(project, None, &manual(Source::Stripe, "in_second", Status::Sent, 2_000))
-                .await
-                .unwrap();
+        let second = record(
+            project,
+            None,
+            &manual(Source::Stripe, "in_second", Status::Sent, 2_000),
+        )
+        .await
+        .unwrap();
         record_payment(
             project,
             second.id,
@@ -1631,7 +1645,10 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
         )
         .await
         .unwrap();
-        assert_eq!(for_payment_external(&["pi_shared".into()]).await.unwrap(), None);
+        assert_eq!(
+            for_payment_external(&["pi_shared".into()]).await.unwrap(),
+            None
+        );
     })
     .await;
 }

@@ -1,10 +1,6 @@
 //! Local traffic admission and sampled dependency health for the web host.
 
-use std::{
-    future::Future,
-    sync::Mutex,
-    time::Duration,
-};
+use std::{future::Future, sync::Mutex, time::Duration};
 
 use axum::{extract::Extension, http::StatusCode, response::IntoResponse};
 use store::application_store::ApplicationStore;

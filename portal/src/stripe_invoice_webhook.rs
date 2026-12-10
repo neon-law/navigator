@@ -234,9 +234,7 @@ pub(crate) async fn webhook(
             // A dispute or out-of-band refund resolved by ledger evidence:
             // its invoice is known even when Stripe's own account lookup
             // cannot find it.
-            Some((project_id, invoice_id)) => {
-                matter_invoices::find(project_id, invoice_id).await?
-            }
+            Some((project_id, invoice_id)) => matter_invoices::find(project_id, invoice_id).await?,
             None => matter_invoices::for_stripe_account(&account, &stripe_invoice_id).await?,
         };
         let project = match &invoice {
@@ -1092,7 +1090,9 @@ mod tests {
             let stripe =
                 billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
             let open = snapshot("in_confirmed", "open", 2_500, 0);
-            apply_snapshot(&stripe, &draft, &open, false, false).await.unwrap();
+            apply_snapshot(&stripe, &draft, &open, false, false)
+                .await
+                .unwrap();
             let stored = matter_invoices::find(project.id, draft.id)
                 .await
                 .unwrap()
@@ -1102,9 +1102,13 @@ mod tests {
 
             // Apply a newer payment snapshot first, then replay older send evidence.
             let paid = snapshot("in_confirmed", "paid", 2_500, 0);
-            apply_snapshot(&stripe, &draft, &paid, false, false).await.unwrap();
+            apply_snapshot(&stripe, &draft, &paid, false, false)
+                .await
+                .unwrap();
             for _ in 0..2 {
-                apply_snapshot(&stripe, &draft, &open, true, false).await.unwrap();
+                apply_snapshot(&stripe, &draft, &open, true, false)
+                    .await
+                    .unwrap();
             }
             let stored = matter_invoices::for_stripe_account("acct_synthetic", "in_confirmed")
                 .await
@@ -1529,30 +1533,34 @@ mod tests {
 
             wiremock::Mock::given(wiremock::matchers::method("GET"))
                 .and(wiremock::matchers::path("/v1/charges"))
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "data": [{
-                        "id": "ch_ok", "invoice": "in_refunded", "livemode": false,
-                        "amount_refunded": 1_000,
-                        "dispute": { "id": "dp_ok", "status": "needs_response" }
-                    }],
-                    "has_more": false
-                })))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({
+                        "data": [{
+                            "id": "ch_ok", "invoice": "in_refunded", "livemode": false,
+                            "amount_refunded": 1_000,
+                            "dispute": { "id": "dp_ok", "status": "needs_response" }
+                        }],
+                        "has_more": false
+                    }),
+                ))
                 .mount(&server)
                 .await;
             wiremock::Mock::given(wiremock::matchers::method("GET"))
                 .and(wiremock::matchers::path("/v1/refunds"))
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "data": [
-                        // A pending refund is not money moved yet.
-                        {"id": "re_pending", "amount": 200, "created": 1_700_000_000,
-                         "status": "pending", "charge": "ch_ok", "livemode": false},
-                        {"id": "re_ok", "amount": 800, "created": 1_700_000_000,
-                         "status": "succeeded", "charge": "ch_ok", "livemode": false,
-                         "reason": "requested_by_customer",
-                         "balance_transaction": {"fee": 59}}
-                    ],
-                    "has_more": false
-                })))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({
+                        "data": [
+                            // A pending refund is not money moved yet.
+                            {"id": "re_pending", "amount": 200, "created": 1_700_000_000,
+                             "status": "pending", "charge": "ch_ok", "livemode": false},
+                            {"id": "re_ok", "amount": 800, "created": 1_700_000_000,
+                             "status": "succeeded", "charge": "ch_ok", "livemode": false,
+                             "reason": "requested_by_customer",
+                             "balance_transaction": {"fee": 59}}
+                        ],
+                        "has_more": false
+                    }),
+                ))
                 .mount(&server)
                 .await;
 
@@ -1566,17 +1574,26 @@ mod tests {
                 .into_iter()
                 .filter(|row| row.amount_cents < 0)
                 .collect();
-            assert_eq!(refund_rows.len(), 1, "only the succeeded refund is recorded");
+            assert_eq!(
+                refund_rows.len(),
+                1,
+                "only the succeeded refund is recorded"
+            );
             assert_eq!(refund_rows[0].external_id.as_deref(), Some("re_ok"));
             assert_eq!(refund_rows[0].amount_cents, -800);
             assert_eq!(
                 refund_rows[0].fee_cents, 59,
                 "the fee is read at cost off the balance transaction"
             );
-            assert_eq!(refund_rows[0].memo.as_deref(), Some("requested_by_customer"));
+            assert_eq!(
+                refund_rows[0].memo.as_deref(),
+                Some("requested_by_customer")
+            );
 
             // A replay — event or recovery loop — converges on the first row.
-            let replay = read_back_charges(&stripe, &invoice, "in_refunded").await.unwrap();
+            let replay = read_back_charges(&stripe, &invoice, "in_refunded")
+                .await
+                .unwrap();
             assert!(replay);
             assert_eq!(
                 matter_invoices::payments(invoice.id).await.unwrap().len(),
