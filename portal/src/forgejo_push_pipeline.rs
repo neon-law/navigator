@@ -416,7 +416,7 @@ impl JjPushPipeline {
         let firm = store::firms::find_by_id(&self.application_store, firm_id)
             .await
             .map_err(|error| error.to_string())?;
-        if !firm.is_some_and(|firm| firm.slug == owner) {
+        if firm.is_none_or(|firm| firm.slug != owner) {
             return Err("Push repository does not belong to the Project's Firm".into());
         }
         let roles =

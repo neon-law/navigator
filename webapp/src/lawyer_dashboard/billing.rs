@@ -319,6 +319,7 @@ async fn project_commit_history(
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
 ) -> CommitHistory {
+    const PAGE_SIZE: u16 = 50;
     let mut history = CommitHistory {
         repository: None,
         commits: Vec::new(),
@@ -340,7 +341,6 @@ async fn project_commit_history(
     let repository = repository.trim_end_matches('/');
     let repository = repository.strip_suffix(".git").unwrap_or(repository);
     history.repository = Some(format!("{repository}/commits/branch/main"));
-    const PAGE_SIZE: u16 = 50;
     // Bound the interactive lookup. The Forgejo link remains available for longer histories.
     for page in 1..=4 {
         let Ok(commits) = forge
