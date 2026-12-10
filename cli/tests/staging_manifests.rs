@@ -395,6 +395,18 @@ fn gke_web_rolls_with_a_surge_pod_on_per_pod_repository_scratch() {
         repos_volume.get("emptyDir").is_some(),
         "the repository directory is per-pod scratch: {repos_volume:?}"
     );
+    // Readiness answers 503 only for the repo root (ENG-1460): the env the
+    // check reads must name the directory the volume is actually mounted at.
+    assert!(
+        web["volumeMounts"].as_sequence().is_some_and(|mounts| {
+            mounts.iter().any(|mount| {
+                mount["name"].as_str() == Some("repos")
+                    && mount["mountPath"].as_str()
+                        == env_entry(deployment, "NAVIGATOR_GIT_REPO_ROOT")["value"].as_str()
+            })
+        }),
+        "the repository volume is mounted where readiness reads its root"
+    );
     assert!(
         !resources
             .iter()

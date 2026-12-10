@@ -622,6 +622,8 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
             Status::Paid => "paid",
             Status::Void => "void",
             Status::Uncollectible => "uncollectible",
+            // A chargeback holds the invoice while Stripe adjudicates it.
+            Status::Disputed => "disputed",
             _ if invoice.due_on.is_some_and(|d| d < today) && balance > 0 => "overdue",
             _ if invoice.amount_paid_cents > 0 && balance > 0 => "partial",
             _ => "sent",

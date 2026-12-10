@@ -1,6 +1,10 @@
 //! Local traffic admission and sampled dependency health for the web host.
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::Mutex,
+    time::Duration,
+};
 
 use axum::{extract::Extension, http::StatusCode, response::IntoResponse};
 use store::application_store::ApplicationStore;
@@ -52,6 +56,42 @@ pub(super) struct DependencyHealth {
 
 type Snapshot = watch::Receiver<Option<DependencyHealth>>;
 
+/// Repo-storage admission for `/readyz`, evaluated once per process.
+///
+/// The root setting ([`repos::REPO_ROOT_ENV`]) cannot change in a running
+/// process, so re-reading and reconstructing the store on every probe
+/// re-opens a transient volume hiccup the configuration does not have:
+/// one flapped probe tips Kubernetes into killing a pod whose git-repo
+/// cache would have survived (ENG-1460). The check is sticky in both
+/// directions; a configuration change takes a restart, like any other
+/// process environment. Operators debugging a 503 here should look at
+/// `NAVIGATOR_GIT_REPO_ROOT` and the `repos` volume — Postgres and DBOS
+/// problems answer 200 with a `degraded` body by design.
+static REPO_STORAGE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn repo_storage() -> Measurement {
+    let start = Instant::now();
+    let status = *REPO_STORAGE
+        .lock()
+        .expect("repo storage cache")
+        .get_or_insert_with(|| {
+            if repos::RepoStore::from_env().is_ok() {
+                "ok"
+            } else {
+                "unconfigured"
+            }
+        });
+    Measurement {
+        status,
+        latency_ms: start.elapsed().as_millis(),
+    }
+}
+
+#[cfg(test)]
+fn reset_repo_storage() {
+    *REPO_STORAGE.lock().expect("repo storage cache") = None;
+}
+
 async fn sample(
     postgres: impl Future<Output = Result<(), PostgresError>>,
     dbos: impl Future<Output = &'static str>,
@@ -95,16 +135,7 @@ pub(super) fn monitor(application_store: ApplicationStore, dbos: DbosReadiness) 
 /// The local repository configuration gates traffic. Shared dependencies
 /// are sampled independently of requests and their failures remain diagnostic.
 pub(super) async fn readyz(snapshot: Option<Extension<Snapshot>>) -> impl IntoResponse {
-    let start = Instant::now();
-    let storage = if repos::RepoStore::from_env().is_ok() {
-        "ok"
-    } else {
-        "unconfigured"
-    };
-    let storage = Measurement {
-        status: storage,
-        latency_ms: start.elapsed().as_millis(),
-    };
+    let storage = repo_storage();
     let mut failures = Vec::new();
     let status = if let Some(failure) = storage.degradation("git repo storage") {
         storage.log_failure("git repo storage");
@@ -170,13 +201,16 @@ mod tests {
             .layer(Extension(snapshot))
             .with_state(state);
 
-        // Both storage cases run here because the setting is process-global.
+        // Both storage cases run here because the setting is process-global;
+        // the cache resets between them, as a process restart would.
         let previous = std::env::var_os(repos::REPO_ROOT_ENV);
         std::env::remove_var(repos::REPO_ROOT_ENV);
+        reset_repo_storage();
         let (unconfigured_status, unconfigured_body) = probe(&app).await;
 
         let root = tempfile::tempdir().unwrap();
         std::env::set_var(repos::REPO_ROOT_ENV, root.path());
+        reset_repo_storage();
         let (query_started, started) = tokio::sync::oneshot::channel();
         let sampling = tokio::spawn(async move {
             let health = sample(
@@ -220,5 +254,32 @@ mod tests {
         assert_eq!(dbos_stopped.0, StatusCode::OK);
         assert!(dbos_stopped.1.starts_with("degraded\ndbos: stopped ("));
         assert_eq!(recovered, (StatusCode::OK, "ready".to_owned()));
+        reset_repo_storage();
+    }
+
+    #[tokio::test]
+    async fn an_admitted_repo_storage_check_is_not_reopened_by_a_later_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os(repos::REPO_ROOT_ENV);
+        std::env::set_var(repos::REPO_ROOT_ENV, root.path());
+        reset_repo_storage();
+        let state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
+        let app = crate::public_ingress_routes().with_state(state);
+
+        let (admitted, admitted_body) = probe(&app).await;
+        std::env::remove_var(repos::REPO_ROOT_ENV);
+        let (sticky, _) = probe(&app).await;
+
+        match previous {
+            Some(root) => std::env::set_var(repos::REPO_ROOT_ENV, root),
+            None => std::env::remove_var(repos::REPO_ROOT_ENV),
+        }
+        reset_repo_storage();
+
+        assert_eq!(admitted, StatusCode::OK);
+        assert_eq!(admitted_body, "ready");
+        // A running process's environment cannot change, so the check is
+        // answered from the cache instead of re-opening (ENG-1460).
+        assert_eq!(sticky, StatusCode::OK);
     }
 }

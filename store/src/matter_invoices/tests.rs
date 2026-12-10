@@ -1437,3 +1437,201 @@ async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn refunds_take_their_own_negative_row_within_net_paid() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let matter = crate::firm_side::tests::matter(&pg).await;
+    let project = matter.project_id;
+    let today = Utc::now().date_naive();
+    crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        let store = crate::application_store::ApplicationStore::uninitialized();
+        let invoice =
+            record(project, None, &manual(Source::Stripe, "in_refund", Status::Sent, 8_000))
+                .await
+                .unwrap();
+        record_payment(
+            project,
+            invoice.id,
+            None,
+            &NewPayment {
+                amount_cents: 8_000,
+                received_on: today,
+                source: Source::Stripe,
+                external_id: Some("pi_paid".into()),
+                payer: None,
+                memo: None,
+                client_visible: false,
+            },
+        )
+        .await
+        .unwrap();
+        let paid = find(project, invoice.id).await.unwrap().unwrap();
+        assert_eq!(paid.status, Status::Paid);
+
+        let refund = record_refund(
+            project,
+            invoice.id,
+            None,
+            &NewRefund {
+                amount_cents: 3_000,
+                received_on: today,
+                source: Source::Stripe,
+                external_id: "re_sample".into(),
+                payer: None,
+                memo: Some("requested_by_customer".into()),
+                client_visible: false,
+                fee_cents: 0,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(refund.1.amount_cents, -3_000, "the ledger row is negative");
+        assert_eq!(refund.1.fee_cents, 0);
+        let stored = find(project, invoice.id).await.unwrap().unwrap();
+        // A refund does not reopen the invoice: the provider snapshot moves
+        // status; the paid total simply nets down.
+        assert_eq!(stored.status, Status::Paid);
+        assert_eq!(stored.amount_paid_cents, 5_000);
+        assert_eq!(stored.balance_due_cents(), 0);
+
+        // The same source and external id again returns the first refund.
+        let replay = record_refund(
+            project,
+            invoice.id,
+            None,
+            &NewRefund {
+                amount_cents: 3_000,
+                received_on: today,
+                source: Source::Stripe,
+                external_id: "re_sample".into(),
+                payer: None,
+                memo: None,
+                client_visible: false,
+                fee_cents: 0,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.1.id, refund.1.id);
+        assert_eq!(payments(invoice.id).await.unwrap().len(), 2);
+
+        // A refund cannot exceed the invoice's net paid.
+        assert!(matches!(
+            record_refund(
+                project,
+                invoice.id,
+                None,
+                &NewRefund {
+                    amount_cents: 5_001,
+                    received_on: today,
+                    source: Source::Stripe,
+                    external_id: "re_over".into(),
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    fee_cents: 0,
+                },
+            )
+            .await,
+            Err(MatterInvoiceError::Conflict("refund"))
+        ));
+
+        // A pending invoice takes no refund, and neither does a
+        // non-positive amount.
+        let pending =
+            record(project, None, &manual(Source::Check, "chk_pending", Status::Pending, 1_000))
+                .await
+                .unwrap();
+        assert!(matches!(
+            record_refund(
+                project,
+                pending.id,
+                None,
+                &NewRefund {
+                    amount_cents: 100,
+                    received_on: today,
+                    source: Source::Check,
+                    external_id: "re_pending".into(),
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    fee_cents: 0,
+                },
+            )
+            .await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            record_refund(
+                project,
+                invoice.id,
+                None,
+                &NewRefund {
+                    amount_cents: 0,
+                    received_on: today,
+                    source: Source::Stripe,
+                    external_id: "re_zero".into(),
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    fee_cents: 0,
+                },
+            )
+            .await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+
+        // A dispute or out-of-band refund event resolves its invoice from
+        // the payment evidence the ledger recorded (ENG-1441).
+        assert_eq!(for_payment_external(&["ch_none".into()]).await.unwrap(), None);
+        assert_eq!(
+            for_payment_external(&["ch_paid".into(), "pi_paid".into()]).await.unwrap(),
+            Some((project, invoice.id))
+        );
+        // The same external id on two invoices cannot be disambiguated, so
+        // the lookup declines to guess.
+        let second =
+            record(project, None, &manual(Source::Stripe, "in_second", Status::Sent, 2_000))
+                .await
+                .unwrap();
+        record_payment(
+            project,
+            second.id,
+            None,
+            &NewPayment {
+                amount_cents: 2_000,
+                received_on: today,
+                source: Source::Stripe,
+                external_id: Some("pi_shared".into()),
+                payer: None,
+                memo: None,
+                client_visible: false,
+            },
+        )
+        .await
+        .unwrap();
+        let _ = record_payment(
+            project,
+            invoice.id,
+            None,
+            &NewPayment {
+                amount_cents: 100,
+                received_on: today,
+                source: Source::Stripe,
+                external_id: Some("pi_shared".into()),
+                payer: None,
+                memo: None,
+                client_visible: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(for_payment_external(&["pi_shared".into()]).await.unwrap(), None);
+    })
+    .await;
+}

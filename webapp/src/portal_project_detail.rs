@@ -106,6 +106,8 @@ pub(crate) async fn invoice_views(
                     Status::Paid => "Paid",
                     Status::Void => "Void",
                     Status::Uncollectible => "Unpaid",
+                    // A chargeback holds the invoice while Stripe adjudicates it.
+                    Status::Disputed => "In dispute",
                     Status::Pending | Status::Draft => "Draft",
                 };
                 let id = invoice.id;
