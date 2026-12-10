@@ -806,16 +806,50 @@ async fn project_readiness(
             }
         }
     }
-    match super::super::document_check::publish_preflight(dir).await {
-        Ok(report) => {
-            if !report.errors.is_empty() || !report.fixes.is_empty() {
-                holds.push("live document pointers require review".into());
+    if let Ok(sha) = &revision {
+        match snapshot_documents(dir, sha, &coordinates, code).await {
+            Ok(mut report) => {
+                if !report.errors.is_empty() || !report.fixes.is_empty() {
+                    holds.push("live document pointers require review".into());
+                }
+                report
+                    .errors
+                    .sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
+                report
+                    .fixes
+                    .sort_by(|a, b| (&a.path, &a.action).cmp(&(&b.path, &b.action)));
+                row["documents"] =
+                    json!({"revision":sha,"errors":report.errors,"changes":report.fixes});
             }
-            row["documents"] = json!({"errors":report.errors,"changes":report.fixes});
+            Err(error) => holds.push(format!("live document pointer check: {error:#}")),
         }
-        Err(error) => holds.push(format!("live document pointer check: {error:#}")),
     }
     Ok(holds)
+}
+
+async fn snapshot_documents(
+    dir: &Path,
+    sha: &str,
+) -> Result<super::super::document_check::Outcome> {
+    use std::os::unix::fs::PermissionsExt as _;
+    // The preview never fetches into the user's checkout. An unavailable
+    // commit is a hold and has to be synchronized outside preview.
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    release_preflight::checkout(dir, sha, temp.path()).context(
+        "authoritative main is unavailable locally; synchronize the checkout and recheck",
+    )?;
+    release_preflight::check_snapshot_links(temp.path())?;
+    let selected = Coordinates::read(temp.path(), code)?;
+    ensure!(
+        selected.host == expected.host && selected.brand_host == expected.brand_host,
+        "the committed Project host or brand differs from the selected checkout"
+    );
+    super::super::workspace::checkout_project(temp.path(), None)
+        .await
+        .context("verify the committed Project coordinates against the live record")?;
+    super::super::document_check::publish_preflight(temp.path()).await
 }
 
 fn cached_forgejo(remote: &str) -> Result<ForgejoForge> {

@@ -45,6 +45,7 @@ impl Ledger {
         self.scratch = Some(
             tempfile::Builder::new()
                 .prefix("navigator-fleet-")
+                .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?,
         );
         Ok(())
