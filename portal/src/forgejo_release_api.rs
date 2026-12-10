@@ -126,7 +126,7 @@ pub(crate) async fn mirror(
         Err(error) => refused(
             StatusCode::BAD_GATEWAY,
             "forgejo_publication_failed",
-            if error.chain().any(|cause| cause.is::<reqwest::Error>()) {
+            if error.is::<reqwest::Error>() {
                 "The release source or Forgejo registry request failed. Retry publication.".to_owned()
             } else {
                 error.to_string()

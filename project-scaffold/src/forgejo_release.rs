@@ -84,8 +84,8 @@ pub trait ReleaseCredential: Sync {
 }
 
 impl ReleaseCredential for String {
-    async fn read(&self) -> Result<Cow<'_, str>> {
-        Ok(Cow::Borrowed(self))
+    fn read(&self) -> impl Future<Output = Result<Cow<'_, str>>> + Send {
+        std::future::ready(Ok(Cow::Borrowed(self.as_str())))
     }
 }
 

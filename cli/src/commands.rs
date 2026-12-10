@@ -179,7 +179,7 @@ enum Command {
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report readiness without opening sign-in. Publish any missing Forgejo release packages.
+        /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.

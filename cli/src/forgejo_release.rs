@@ -15,8 +15,8 @@ use project_scaffold::forgejo_release::{
 pub type Registry = project_scaffold::forgejo_release::Registry<Credential>;
 
 impl ReleaseCredential for Credential {
-    async fn read(&self) -> Result<Cow<'_, str>> {
-        self.read()
+    fn read(&self) -> impl Future<Output = Result<Cow<'_, str>>> + Send {
+        std::future::ready(self.read())
     }
 }
 

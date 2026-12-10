@@ -90,16 +90,7 @@ impl Fleet {
             }
             projects.insert(code, dir);
         }
-        let staging = if let Some(dir) = staging {
-            root.join(dir)
-                .canonicalize()
-                .or_else(|_| dir.canonicalize())
-                .context("open the staging Project")?
-        } else if let [one] = staging_projects.as_slice() {
-            one.clone()
-        } else {
-            anyhow::bail!("select one synthetic staging checkout with --staging-project");
-        };
+        let staging = staging_checkout(&root, staging, &staging_projects)?;
         let code = staging
             .file_name()
             .and_then(|name| name.to_str())
@@ -138,6 +129,24 @@ impl Fleet {
             site_sessions,
             forgejo_sessions,
         })
+    }
+}
+
+fn staging_checkout(
+    root: &Path,
+    selected: Option<&Path>,
+    discovered: &[PathBuf],
+) -> Result<PathBuf> {
+    if let Some(dir) = selected {
+        return root
+            .join(dir)
+            .canonicalize()
+            .or_else(|_| dir.canonicalize())
+            .context("open the staging Project");
+    }
+    match discovered {
+        [one] => Ok(one.clone()),
+        _ => anyhow::bail!("select one synthetic staging checkout with --staging-project"),
     }
 }
 
@@ -484,14 +493,16 @@ async fn bump_approved(
         return Ok(false);
     }
 
-    let registries = check_registries(&fleet, tag, BTreeMap::new()).await;
-    if registries.values().any(|row| row["status"] == "held") {
-        println!(
-            "{}",
-            json!({"release":tag,"rollout_id":rollout_id,"registries":registries,
+    if !draft {
+        let registries = check_registries(&fleet, tag, BTreeMap::new()).await;
+        if registries.values().any(|row| row["status"] == "held") {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"registries":registries,
             "attention":attention,"ready":false})
-        );
-        return Ok(false);
+            );
+            return Ok(false);
+        }
     }
 
     if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
@@ -752,28 +763,7 @@ async fn readiness(
         .and_then(|name| name.to_str())
         .and_then(|name| projects.get_mut(name))
     {
-        if let Some(forge) = row["primary"]
-            .as_str()
-            .and_then(forgejo_host)
-            .filter(|forge| {
-                registries
-                    .get(forge)
-                    .is_some_and(|result| result["status"] == "available")
-            })
-        {
-            let registry =
-                project_scaffold::forgejo_release::Registry::<String>::new(&forge, String::new());
-            let verification = async { registry?.verify_archive(tag).await }.await;
-            match verification {
-                Ok(digest) => row["release_archive_sha256"] = json!(digest),
-                Err(error) => {
-                    row["status"] = json!("held");
-                    if let Some(holds) = row["holds"].as_array_mut() {
-                        holds.push(json!(format!("staging release archive: {error:#}")));
-                    }
-                }
-            }
-        }
+        verify_preview_archive(row, &registries, tag).await;
     }
     let mut archives = BTreeMap::new();
     for host in &fleet.production_hosts {
@@ -817,6 +807,31 @@ async fn readiness(
     plan["sessions"] = json!(sessions);
     plan["forgejo_sessions"] = json!(forgejo_sessions);
     plan
+}
+
+async fn verify_preview_archive(row: &mut Value, registries: &BTreeMap<String, Value>, tag: &str) {
+    if let Some(forge) = row["primary"]
+        .as_str()
+        .and_then(forgejo_host)
+        .filter(|forge| {
+            registries
+                .get(forge)
+                .is_some_and(|result| result["status"] == "available")
+        })
+    {
+        let registry =
+            project_scaffold::forgejo_release::Registry::<String>::new(&forge, String::new());
+        let verification = async { registry?.verify_archive(tag).await }.await;
+        match verification {
+            Ok(digest) => row["release_archive_sha256"] = json!(digest),
+            Err(error) => {
+                row["status"] = json!("held");
+                if let Some(holds) = row["holds"].as_array_mut() {
+                    holds.push(json!(format!("staging release archive: {error:#}")));
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)] // Collect independent readiness findings in a fixed order.
