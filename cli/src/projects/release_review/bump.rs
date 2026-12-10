@@ -830,6 +830,8 @@ async fn project_readiness(
 async fn snapshot_documents(
     dir: &Path,
     sha: &str,
+    expected: &Coordinates,
+    code: &str,
 ) -> Result<super::super::document_check::Outcome> {
     use std::os::unix::fs::PermissionsExt as _;
     // The preview never fetches into the user's checkout. An unavailable
