@@ -1632,7 +1632,12 @@ mod tests {
         )?;
         git_text(
             dir,
-            &["push", "--quiet", origin, &format!("{merge}:refs/heads/main")],
+            &[
+                "push",
+                "--quiet",
+                origin,
+                &format!("{merge}:refs/heads/main"),
+            ],
         )?;
         Ok(merge)
     }
@@ -1899,6 +1904,18 @@ mod tests {
         let mirror = temp.path().join("mirror.git");
         let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
         let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let base = git_text(&dir, &["rev-parse", "origin/main"])?;
+        // The mirror tracks main at the base so the landing fast-forwards
+        // it to the merge; a mirror with no branch at all is a warning.
+        git_text(
+            &dir,
+            &[
+                "push",
+                "--quiet",
+                mirror.to_str().unwrap(),
+                &format!("{base}:refs/heads/main"),
+            ],
+        )?;
         let targets = Targets {
             primary: origin.to_str().unwrap().into(),
             reference: origin.to_str().unwrap().into(),
@@ -2056,11 +2073,15 @@ mod tests {
         // The cd run concludes; the same receipt resumes to a verified
         // delivery, and the already fast-forwarded mirror is not moved again.
         server.reset().await;
-        get_json(&server, &format!("{repo}/pulls/1"), json!({
-            "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
-            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
-            "merge_commit_sha":merge,"mergeable":false
-        }))
+        get_json(
+            &server,
+            &format!("{repo}/pulls/1"),
+            json!({
+                "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+                "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+                "merge_commit_sha":merge,"mergeable":false
+            }),
+        )
         .await;
         get_json(&server, &format!("{repo}/actions/runs"), run("success")).await;
         get_json(
@@ -2073,7 +2094,13 @@ mod tests {
         assert_eq!(delivery["deployment_pending"], json!(false));
         assert!(progress.receipt.verified);
         assert_eq!(
-            progress.receipt.deployments.last().unwrap().conclusion.as_deref(),
+            progress
+                .receipt
+                .deployments
+                .last()
+                .unwrap()
+                .conclusion
+                .as_deref(),
             Some("success")
         );
         Ok(())
