@@ -208,7 +208,7 @@ fn print_onboarding(onboarding: &serde_json::Value) {
 
 /// The live onboarding envelope and the evidence filed for it.
 fn onboarding_evidence_lines(onboarding: &serde_json::Value) -> Vec<String> {
-    [
+    let mut lines: Vec<String> = [
         ("envelope", "envelope"),
         ("signed PDF", "signed_pdf"),
         ("certificate", "certificate"),
@@ -219,7 +219,17 @@ fn onboarding_evidence_lines(onboarding: &serde_json::Value) -> Vec<String> {
             .as_str()
             .map(|name| format!("onboarding {label}: {name}"))
     })
-    .collect()
+    .collect();
+    // The lawyer's attestation of a manual execution (LAW-654).
+    if let Some(verifier) = onboarding["verified_by"].as_str() {
+        let client_signed_on = onboarding["client_signed_on"].as_str().unwrap_or("unknown");
+        let firm_signed_on = onboarding["firm_signed_on"].as_str().unwrap_or("unknown");
+        lines.push(format!(
+            "onboarding attested by: {verifier} ({method}) · client signed {client_signed_on}, Firm signed {firm_signed_on}",
+            method = onboarding["method"].as_str().unwrap_or("unknown")
+        ));
+    }
+    lines
 }
 
 /// One envelope's heading; a superseded onboarding envelope says so.

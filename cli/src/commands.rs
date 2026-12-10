@@ -1363,6 +1363,11 @@ pub enum ProjectsCmd {
         #[arg(long = "answers-from", alias = "answers-file")]
         answers_from: Option<PathBuf>,
     },
+    /// Verify a manually executed onboarding retainer.
+    Onboarding {
+        #[command(subcommand)]
+        action: projects::onboarding_verify::ProjectOnboardingCmd,
+    },
     /// Open the offboarding letter, then close and archive a signed-off Project.
     Offboard {
         /// Close the Project as of this RFC 3339 timestamp.
@@ -4372,6 +4377,33 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 Path::new("."),
                 answers_from.as_deref(),
                 delivery.as_deref(),
+            )
+            .await
+        }
+        ProjectsCmd::Onboarding {
+            action:
+                projects::onboarding_verify::ProjectOnboardingCmd::Verify {
+                    project_code,
+                    method,
+                    client_signed_on,
+                    firm_signed_on,
+                    envelope_id,
+                    asset,
+                    apply,
+                    json,
+                    host,
+                },
+        } => {
+            projects::onboarding_verify::run(
+                host.host.as_deref(),
+                project_code.as_deref(),
+                &method,
+                client_signed_on,
+                firm_signed_on,
+                envelope_id,
+                asset,
+                apply,
+                json,
             )
             .await
         }

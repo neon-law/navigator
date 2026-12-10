@@ -1,0 +1,197 @@
+//! `navigator project onboarding verify` — the lawyer's attestation of a
+//! manually executed onboarding revision (LAW-654).
+//!
+//! A thin client: the server's session supplies the attesting lawyer, so no
+//! local identity is read here. The verb POSTs the attestation to the
+//! Project's verify door and renders its reply; `--apply` is withheld for
+//! dry runs, which change nothing.
+use std::process::ExitCode;
+
+use anyhow::{anyhow, Context, Result};
+use clap::Subcommand;
+use serde_json::{json, Value};
+
+/// Onboarding verification verbs.
+#[derive(Subcommand, Debug)]
+pub enum ProjectOnboardingCmd {
+    /// Attest that the current onboarding revision was fully executed: by
+    /// hand, on an emailed PDF, or through a Firm-only DocuSign
+    /// countersignature. A revision filed after the attestation is not
+    /// covered by it.
+    Verify {
+        /// Project code. Defaults to `project.name` in the current manifest.
+        project_code: Option<String>,
+        /// How the retainer was executed: `wet_ink`, `emailed_pdf`, or
+        /// `docusign_countersign`.
+        #[arg(long, value_parser = ["wet_ink", "emailed_pdf", "docusign_countersign"])]
+        method: String,
+        /// The client's own signing date, `YYYY-MM-DD`.
+        #[arg(long = "client-signed-on", value_parser = crate::commands::parse_calendar_date)]
+        client_signed_on: chrono::NaiveDate,
+        /// The Firm's countersignature date, `YYYY-MM-DD`; defaults to the
+        /// client's date.
+        #[arg(long = "firm-signed-on", value_parser = crate::commands::parse_calendar_date)]
+        firm_signed_on: Option<chrono::NaiveDate>,
+        /// The Firm's DocuSign envelope UUID, required when the method is
+        /// `docusign_countersign`.
+        #[arg(
+            long = "envelope-id",
+            required_if_eq_all = [("method", "docusign_countersign")]
+        )]
+        envelope_id: Option<uuid::Uuid>,
+        /// The onboarding revision to attest. Defaults to the Project's one
+        /// current onboarding revision; pass the UUID when several are filed.
+        #[arg(long)]
+        asset: Option<uuid::Uuid>,
+        /// Record the attestation. Without this flag the verb is a dry run
+        /// and records nothing.
+        #[arg(long)]
+        apply: bool,
+        /// Print the door's response as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        host: super::HostOpt,
+    },
+}
+
+/// Run `project onboarding verify`.
+pub async fn run(
+    host: Option<&str>,
+    project_code: Option<&str>,
+    method: &str,
+    client_signed_on: chrono::NaiveDate,
+    firm_signed_on: Option<chrono::NaiveDate>,
+    envelope_id: Option<uuid::Uuid>,
+    asset: Option<uuid::Uuid>,
+    apply: bool,
+    as_json: bool,
+) -> ExitCode {
+    match verify(
+        host,
+        project_code,
+        method,
+        client_signed_on,
+        firm_signed_on,
+        envelope_id,
+        asset,
+        apply,
+    )
+    .await
+    {
+        Ok(reply) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&reply).unwrap_or_else(|_| "{}".to_owned())
+                );
+            } else {
+                let applied = if reply["applied"].as_bool() == Some(true) {
+                    ""
+                } else {
+                    " (dry run; pass --apply to record it)"
+                };
+                println!(
+                    "Onboarding verified: {} · client {}, Firm countersigned on {}{applied}.",
+                    reply["method"].as_str().unwrap_or(method),
+                    reply["client_signed_on"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    reply["firm_signed_on"].as_str().unwrap_or_default(),
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn verify(
+    host: Option<&str>,
+    project_code: Option<&str>,
+    method: &str,
+    client_signed_on: chrono::NaiveDate,
+    firm_signed_on: Option<chrono::NaiveDate>,
+    envelope_id: Option<uuid::Uuid>,
+    asset: Option<uuid::Uuid>,
+    apply: bool,
+) -> Result<Value> {
+    let manifest =
+        std::fs::read_to_string(super::manifest::FILE).context("read navigator.yaml")?;
+    let manifest = super::manifest::parse(&manifest).map_err(|error| anyhow!("{error}"))?;
+    let code = project_code
+        .map(str::to_owned)
+        .or(manifest.project)
+        .ok_or_else(|| anyhow!("navigator.yaml has no Project code; pass one"))?;
+    let (base, token) = crate::remote::resolve(host.or(manifest.host.as_deref()))?;
+    let id = super::surfaces::resolve_project_id(&base, &token, &code).await?;
+    let asset = match asset {
+        Some(asset) => asset,
+        None => current_onboarding_asset(&base, &token, id).await?,
+    };
+    let reply = crate::remote::authenticated_client_builder(&base)?
+        .build()?
+        .post(format!("{base}/app/api/projects/{id}/onboarding/verify"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "asset_id": asset,
+            "method": method,
+            "client_signed_on": client_signed_on,
+            "firm_signed_on": firm_signed_on,
+            "envelope_id": envelope_id,
+            "apply": apply,
+        }))
+        .send()
+        .await
+        .context("verify onboarding execution")?;
+    let status = reply.status();
+    let result: Value = reply.json().await.context("read verification result")?;
+    anyhow::ensure!(
+        status.is_success(),
+        "{code} {status}: {}",
+        result["message"]
+            .as_str()
+            .or_else(|| result["error"].as_str())
+            .unwrap_or("Verification refused")
+    );
+    Ok(result)
+}
+
+/// The Project's one current onboarding revision, read from the status door.
+async fn current_onboarding_asset(
+    base: &str,
+    token: &str,
+    id: uuid::Uuid,
+) -> Result<uuid::Uuid> {
+    let reply = crate::remote::authenticated_client_builder(base)?
+        .build()?
+        .get(format!("{base}/app/api/projects/{id}/status"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("read the Project's onboarding documents")?;
+    let status = reply.status();
+    let result: Value = reply.json().await.context("read the Project status")?;
+    anyhow::ensure!(
+        status.is_success(),
+        "read the Project's onboarding documents: {status}: {}",
+        result["message"].as_str().unwrap_or("status refused")
+    );
+    let documents = result["onboarding"]["documents"]
+        .as_array()
+        .ok_or_else(|| anyhow!("The Project status did not list onboarding documents"))?;
+    match documents.as_slice() {
+        [only] => Ok(uuid::Uuid::parse_str(
+            only["id"].as_str().ok_or_else(|| anyhow!("The onboarding document has no id"))?,
+        )?),
+        [] => Err(anyhow!(
+            "No onboarding revision is filed yet; upload the signed PDF first"
+        )),
+        _ => Err(anyhow!(
+            "Several onboarding revisions are filed; pass --asset with the revision to attest"
+        )),
+    }
+}
