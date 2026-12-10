@@ -397,11 +397,14 @@ mod tests {
 
     #[test]
     fn a_detail_panel_never_widens_the_scrollable_area() {
-        let nodes = vec![detailed_node(
-            "contested",
-            &["agree"],
-            &["The flat fee covers the case through the final judgment."],
-        )];
+        let nodes = vec![
+            node("agree", &[]),
+            detailed_node(
+                "contested",
+                &["agree"],
+                &["The flat fee covers the case through the final judgment."],
+            ),
+        ];
         let (width, height, positions, _) = layout(&nodes);
         let (px, _, pw, _) = detail_panel(&nodes[1], positions[1], (width, height)).expect("panel");
         assert!(
