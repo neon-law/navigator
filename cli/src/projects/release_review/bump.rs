@@ -11,7 +11,7 @@ use crate::{
         workspace_root, workspace_skills,
     },
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use model::forge::ForgeBackend;
 use serde_json::{json, Value};
 use std::{
@@ -763,6 +763,30 @@ async fn project_readiness(
     if let Err(error) = primary.verify_protection("main").await {
         holds.push(format!("main protection: {error:#}"));
     }
+    if let Ok(sha) = &revision {
+        // ENG-1492: prove the gate workflow main defines still posts the
+        // check the protection requires — a renamed or removed gate holds
+        // every review on a check run that never posts.
+        match primary.required_check_contexts("main").await {
+            Ok(required) => match gate_workflow_row(dir, sha, github, &required).await {
+                Ok(workflow) => row["gate_workflow"] = workflow,
+                Err(error) => holds.push(format!("gate workflow: {error:#}")),
+            },
+            Err(error) => holds.push(format!("required checks: {error:#}")),
+        }
+        // ENG-1492: standing-runner readiness — the same queue the standing
+        // controller polls must be readable with this credential, or no
+        // runner can ever pick the gate job up.
+        if !github {
+            row["runner_queue"] = match primary.standing_runner_queue().await {
+                Ok(queue) => queue,
+                Err(error) => {
+                    holds.push(format!("standing runner: {error:#}"));
+                    json!({"status": "unavailable"})
+                }
+            };
+        }
+    }
     if github {
         if let Some(mirror) = inventory
             .forgejo
@@ -852,6 +876,50 @@ async fn snapshot_documents(
         .await
         .context("verify the committed Project coordinates against the live record")?;
     super::super::document_check::publish_preflight(temp.path()).await
+}
+
+/// ENG-1492: the gate workflow on the authoritative main, proven in the
+/// preview instead of after every review waits for a check run that never
+/// posts. GitHub primaries compare the context the workflow actually posts
+/// with the contexts the branch protection requires; a Forgejo primary
+/// carries the byte-exact generated gate, whose presence on main is the
+/// readiness fact (`sync-skills` restores it).
+async fn gate_workflow_row(
+    dir: &Path,
+    revision: &str,
+    github: bool,
+    required: &[String],
+) -> Result<Value> {
+    if github {
+        for path in crate::github_setup::CI_WORKFLOW_PATHS {
+            let Ok(workflow) = git_text(dir, &["show", &format!("{revision}:{path}")]) else {
+                continue;
+            };
+            let Some(context) = crate::github_setup::required_check_context_in(
+                &workflow,
+                repository::DEFAULT_WORKFLOW_HOME,
+            )?
+            else {
+                continue;
+            };
+            ensure!(
+                required.is_empty() || required.iter().any(|name| *name == context),
+                "main's {path} posts check context {context:?}, which main's protection does not require"
+            );
+            return Ok(json!({"path": path, "context": context}));
+        }
+        bail!(
+            "no workflow on main defines the required {} job; every review would wait for a check run that never posts",
+            crate::host::REQUIRED_CHECK
+        )
+    }
+    let gate = format!("{revision}:{}", repository::FORGEJO_GATE_WORKFLOW);
+    git_text(dir, &["cat-file", "-e", &gate]).with_context(|| {
+        format!(
+            "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills` with NAVIGATOR_FORGE_BACKEND=forgejo"
+        )
+    })?;
+    Ok(json!({"path": repository::FORGEJO_GATE_WORKFLOW}))
 }
 
 fn cached_forgejo(remote: &str) -> Result<ForgejoForge> {
@@ -1677,6 +1745,90 @@ mod tests {
             error.to_string().contains("pins another release"),
             "{error:#}"
         );
+        Ok(())
+    }
+
+    /// A one-commit git checkout whose main carries exactly `workflow`.
+    fn workflow_checkout(workflow: Option<&str>) -> Result<(tempfile::TempDir, String)> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        git_text(dir, &["init", "-q", "-b", "main"])?;
+        git_text(dir, &["config", "user.email", "test@example.com"])?;
+        git_text(dir, &["config", "user.name", "Test"])?;
+        if let Some(workflow) = workflow {
+            let path = dir.join(".github/workflows/ci.yml");
+            fs::create_dir_all(path.parent().expect("workflow parent"))?;
+            fs::write(path, workflow)?;
+        }
+        fs::write(dir.join("README.md"), "fixture\n")?;
+        git_text(dir, &["add", "-A"])?;
+        git_text(dir, &["commit", "-qm", "workflow"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        Ok((temp, sha))
+    }
+
+    /// ENG-1492: the preview proves main still defines the gate check the
+    /// protection requires — a direct job posts `ci`, a thin caller of the
+    /// shared gate posts `ci / ci`, and a workflow posting anything the
+    /// protection does not require is a hold, not a silent wait.
+    #[tokio::test]
+    async fn the_preview_proves_the_gate_workflow_on_main_posts_the_required_check() -> Result<()> {
+        let direct = "jobs:\n  ci:\n    steps:\n      - run: 'true'\n";
+        let caller = format!(
+            "jobs:\n  ci:\n    uses: {}/.github/workflows/project-gate.yml@26.12.3\n",
+            repository::DEFAULT_WORKFLOW_HOME
+        );
+        let contexts = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<String>>()
+        };
+        let (temp, sha) = workflow_checkout(Some(direct))?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"])).await?;
+        assert_eq!(row["path"], ".github/workflows/ci.yml");
+        assert_eq!(row["context"], "ci");
+
+        let (temp, sha) = workflow_checkout(Some(&caller))?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci / ci"])).await?;
+        assert_eq!(row["context"], "ci / ci");
+        let error = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not require"), "{error}");
+
+        let (temp, sha) = workflow_checkout(None)?;
+        let error = gate_workflow_row(temp.path(), &sha, true, &[])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no workflow on main defines"), "{error}");
+        Ok(())
+    }
+
+    /// ENG-1492: a Forgejo primary's preview holds on a missing generated
+    /// gate workflow with its sync-skills remedy, and passes once main
+    /// carries it.
+    #[tokio::test]
+    async fn the_preview_holds_on_a_missing_forgejo_gate_and_passes_when_present() -> Result<()> {
+        let (temp, sha) = workflow_checkout(None)?;
+        let error = gate_workflow_row(temp.path(), &sha, false, &[])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sync-skills"), "{error}");
+        let dir = temp.path();
+        fs::create_dir_all(dir.join(".forgejo/workflows"))?;
+        fs::write(
+            dir.join(repository::FORGEJO_GATE_WORKFLOW),
+            "on: [push]\njobs:\n  gate:\n    steps:\n      - run: 'true'\n",
+        )?;
+        git_text(dir, &["add", "-A"])?;
+        git_text(dir, &["commit", "-qm", "forgejo gate"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        let row = gate_workflow_row(dir, &sha, false, &[]).await?;
+        assert_eq!(row["path"], repository::FORGEJO_GATE_WORKFLOW);
         Ok(())
     }
 }

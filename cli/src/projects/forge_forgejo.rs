@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use model::forgejo_governance::{Forgejo, MergeRequestOutcome, REQUIRED_CHECK_CONTEXT};
 use reqwest::Method;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
 
@@ -517,6 +517,35 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         Ok(())
     }
 
+    /// ENG-1492: Forgejo governance binds the base branch to exactly one
+    /// required check context.
+    async fn required_check_contexts(&self, _base: &str) -> Result<Vec<String>> {
+        Ok(vec![REQUIRED_CHECK_CONTEXT.to_owned()])
+    }
+
+    /// ENG-1492: the org runner queue endpoint the standing controller polls
+    /// every tick, read with the preview credential. A refusal means no
+    /// standing runner can ever pick the gate job up.
+    async fn standing_runner_queue(&self) -> Result<Value> {
+        let (owner, _) = self
+            .repository
+            .split_once('/')
+            .context("Forgejo repository needs an owner")?;
+        let queue: Vec<serde_json::Value> = self
+            .request(
+                Method::GET,
+                &format!("orgs/{owner}/actions/runners/jobs?labels=self-hosted"),
+                None,
+            )
+            .await
+            .with_context(|| format!("the standing runner queue is unreadable for {owner}"))?;
+        let waiting = queue
+            .iter()
+            .filter(|job| matches!(job["status"].as_str(), None | Some("waiting")))
+            .count();
+        Ok(json!({"status": "ready", "waiting_jobs": waiting}))
+    }
+
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
         #[derive(Deserialize)]
         struct Protection {
@@ -836,6 +865,44 @@ mod tests {
         assert_eq!(hold["reason"], "waiting for a runner");
         assert_eq!(hold["package"], "missing");
         assert_eq!(hold["publisher"], "required");
+    }
+
+    /// ENG-1492: the preview reads the standing runner queue from the same
+    /// org endpoint the in-cluster controller polls, counts the jobs waiting
+    /// for a runner, and refuses an unreadable queue instead of guessing.
+    #[tokio::test]
+    async fn the_standing_runner_queue_is_read_or_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/example/actions/runners/jobs"))
+            .and(query_param("labels", "self-hosted"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 1, "repo_id": 7, "status": "waiting"},
+                {"id": 2, "repo_id": 7, "status": ""},
+                {"id": 3, "repo_id": 9, "status": "running"}
+            ])))
+            .mount(&server)
+            .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample-litigation", "fixture".into())
+            .unwrap();
+        let queue = forge.standing_runner_queue().await.unwrap();
+        assert_eq!(queue["status"], "ready");
+        assert_eq!(queue["waiting_jobs"], 2);
+
+        let refusing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/example/actions/runners/jobs"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&refusing)
+            .await;
+        let forge = ForgejoForge::new(
+            &refusing.uri(),
+            "example/sample-litigation",
+            "fixture".into(),
+        )
+        .unwrap();
+        let error = forge.standing_runner_queue().await.unwrap_err().to_string();
+        assert!(error.contains("standing runner queue"), "{error}");
     }
 
     #[test]

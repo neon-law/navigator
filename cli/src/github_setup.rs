@@ -242,7 +242,8 @@ const CODE_SCANNING_APP_ID: u64 = 57789;
 /// matters — a job whose check run is named `ci` — so the gate accepts either
 /// filename and refuses only when neither file exists or neither defines the
 /// job.
-const CI_WORKFLOW_PATHS: &[&str] = &[".github/workflows/ci.yml", ".github/workflows/gate.yml"];
+pub(crate) const CI_WORKFLOW_PATHS: &[&str] =
+    &[".github/workflows/ci.yml", ".github/workflows/gate.yml"];
 
 /// The merge gate every repository the Firm *develops in* carries, with a
 /// published repository's posture.
@@ -3025,7 +3026,10 @@ fn workflow_job_check_names(workflow: &str) -> Result<Vec<String>> {
 /// gated on `verify`/`notation`/`documents`/`manifest`), so the context that
 /// actually exists is `"ci / ci"` — the caller's job id, a `" / "`, and the
 /// called workflow's own terminal job id.
-fn required_check_context_in(workflow: &str, workflow_home: &str) -> Result<Option<String>> {
+pub(crate) fn required_check_context_in(
+    workflow: &str,
+    workflow_home: &str,
+) -> Result<Option<String>> {
     let document: serde_yaml::Value =
         serde_yaml::from_str(workflow).context("parse the CI workflow as YAML")?;
     let Some(jobs) = document.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
