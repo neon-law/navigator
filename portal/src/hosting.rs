@@ -527,6 +527,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
         github_org: std::env::var(cloud::workspace::NAVIGATOR_GITHUB_ORG)
             .ok()
             .filter(|org| !org.trim().is_empty()),
+        e2e: crate::ci_auth::E2eMintConfig::from_env(),
         oauth,
         storage,
         assets_storage,

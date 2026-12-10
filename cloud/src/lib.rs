@@ -103,7 +103,8 @@ pub use vertex::{
 pub use workspace::{
     documents_prefix, is_navigator_repository, is_valid_slug, DeploymentWorkspace,
     DriveCoordinates, DriveSetup, GoogleWorkspace, WorkspaceConfig, WorkspaceConfigError,
-    WorkspaceCustomer, DEFAULT_GIT_HOST, NAVIGATOR_GCP_PROJECT_ID, NAVIGATOR_GITHUB_ORG,
+    WorkspaceCustomer, DEFAULT_GIT_HOST, NAVIGATOR_E2E_BOT_EMAIL, NAVIGATOR_E2E_BOT_PERSON_ID,
+    NAVIGATOR_E2E_EXPECTED_REPOSITORY, NAVIGATOR_GCP_PROJECT_ID, NAVIGATOR_GITHUB_ORG,
     NAVIGATOR_GIT_HOST, NAVIGATOR_REPOSITORY_URL, PORTAL_MOUNT_SEGMENT, RESERVED_PROJECT_CODES,
     SLUG_MAX_LEN,
 };
