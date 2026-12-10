@@ -266,11 +266,17 @@ mod tests {
     /// LCR 7(b)(2)(A): the filed copy says PROPOSED in caption and footer.
     #[test]
     fn a_clark_county_proposed_order_is_labeled_in_caption_and_footer() {
-        let labeled = order("[PROPOSED] ORDER SHORTENING TIME", "PROPOSED ORDER SHORTENING TIME");
+        let labeled = order(
+            "[PROPOSED] ORDER SHORTENING TIME",
+            "PROPOSED ORDER SHORTENING TIME",
+        );
         assert_eq!(require_court_labels(&clark(), &labeled), Ok(()));
         let unlabeled = order("ORDER SHORTENING TIME", "ORDER SHORTENING TIME");
         let refused = require_court_labels(&clark(), &unlabeled).unwrap_err();
-        assert!(refused.contains("caption_title and footer_title"), "{refused}");
+        assert!(
+            refused.contains("caption_title and footer_title"),
+            "{refused}"
+        );
         assert!(refused.contains("LCR 7(b)(2)(A)"), "{refused}");
         let footer_only = order("[PROPOSED] AGREED ORDER", "AGREED ORDER");
         let refused = require_court_labels(&clark(), &footer_only).unwrap_err();
