@@ -150,7 +150,7 @@ fn identity_seeds_hold_only_the_inventoried_public_firm_facts() {
     let doc = repo_file("docs/public-contributor-safety.md");
 
     let people = records("Person.yaml");
-    assert_eq!(people.len(), 2);
+    assert_eq!(people.len(), 3);
     assert_eq!(text(&people[0], "email"), "nick@neonlaw.com");
     assert_eq!(text(&people[0], "name"), "Nick Shook");
     let bot = people
@@ -158,15 +158,25 @@ fn identity_seeds_hold_only_the_inventoried_public_firm_facts() {
         .find(|p| text(p, "email") == "jev-e2e-bot@neonlaw.com")
         .expect("the E2E bot row is inventoried, not smuggled in");
     assert_eq!(text(bot, "name"), "Jev E2E Bot");
+    let partner = people
+        .iter()
+        .find(|p| text(p, "email") == "waleed@neonlaw.com")
+        .expect("the founding partner is inventoried");
+    assert_eq!(text(partner, "name"), "Waleed Amer");
 
     let users = records("User.yaml");
-    assert_eq!(users.len(), 2);
+    assert_eq!(users.len(), 3);
     assert_eq!(text(&users[0], "role"), "admin");
     let bot_membership = users
         .iter()
         .find(|u| text(&u["person"], "email") == "jev-e2e-bot@neonlaw.com")
         .expect("the E2E bot's role row is inventoried");
     assert_eq!(text(bot_membership, "role"), "lawyer");
+    let partner_membership = users
+        .iter()
+        .find(|u| text(&u["person"], "email") == "waleed@neonlaw.com")
+        .expect("the founding partner's role is inventoried");
+    assert_eq!(text(partner_membership, "role"), "admin");
 
     let entities = records("Entity.yaml");
     assert_eq!(entities.len(), 1);
@@ -208,6 +218,7 @@ fn identity_seeds_hold_only_the_inventoried_public_firm_facts() {
         "5150 Mae Anne Ave Ste 405-9002",
         "nick@neonlaw.com",
         "jev-e2e-bot@neonlaw.com",
+        "waleed@neonlaw.com",
     ] {
         assert!(
             doc.contains(fact),

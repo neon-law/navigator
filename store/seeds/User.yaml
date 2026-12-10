@@ -17,3 +17,6 @@ records:
   - person:
       email: jev-e2e-bot@neonlaw.com
     role: lawyer
+  - person:
+      email: waleed@neonlaw.com
+    role: admin

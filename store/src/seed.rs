@@ -132,7 +132,7 @@ pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 /// canonical `role: admin` assignment for this email; [`seed_practice`]
 /// resolves the row by it, so the two agree on which person opens the
 /// practice's Firm without either spelling the convention twice.
-const PRIMARY_ADMIN_EMAIL: &str = "nick@neonlaw.com";
+const INITIAL_ADMIN_DRI_EMAIL: &str = "waleed@neonlaw.com";
 
 /// The staging E2E bot person. It never signs in through the IdP — the
 /// `/auth/ci/e2e-token` mint door binds short-lived CI sessions to this
@@ -3263,18 +3263,19 @@ async fn seed_brands(
     Ok(())
 }
 
-/// Find or create the canonical practice Firm. The primary admin becomes
-/// Admin DRI only on creation.
+/// Find or create the canonical practice Firm with its initial Admin DRI.
 async fn ensure_practice_firm(
     application_store: &ApplicationStore,
 ) -> anyhow::Result<crate::firms::Firm> {
     let entity = crate::entities::find_by_name(application_store, FIRM_ENTITY_NAME)
         .await?
         .ok_or_else(|| anyhow::anyhow!("canonical seed is missing {FIRM_ENTITY_NAME}"))?;
-    let admin_dri = crate::persons::find_by_email_ci(application_store, PRIMARY_ADMIN_EMAIL)
+    let admin_dri = crate::persons::find_by_email_ci(application_store, INITIAL_ADMIN_DRI_EMAIL)
         .await?
         .ok_or_else(|| {
-            anyhow::anyhow!("canonical seed is missing the primary admin {PRIMARY_ADMIN_EMAIL}")
+            anyhow::anyhow!(
+                "canonical seed is missing the initial Admin DRI {INITIAL_ADMIN_DRI_EMAIL}"
+            )
         })?
         .id;
     match crate::firms::find_by_entity_id(application_store, entity.id).await? {
@@ -3446,7 +3447,8 @@ async fn seed_member_roles(
                 person_id: person.id,
                 firm_id,
                 membership,
-                is_dri: membership == crate::firms::FirmMembership::Admin,
+                // Firm creation assigns the Admin DRI before ordinary memberships are seeded.
+                is_dri: false,
             },
         )
         .await?;

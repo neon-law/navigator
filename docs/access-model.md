@@ -321,9 +321,8 @@ refuses the start. Keep the bootstrap Owner address in its secret configuration;
 
 ## Concrete people in the seed data
 
-- **Nick** (`nick@neonlaw.com`, lowercase) — the primary administrator and lawyer. Role `admin`; sees every project. The
-  lowercase spelling is exact: `store::seed::require_firm_domain` rejects mixed-case owner/admin/clerk seeds at load
-  time.
+- **Nick** (`nick@neonlaw.com`) and **Waleed** (`waleed@neonlaw.com`) hold the `admin` role. Waleed is the initial
+  Admin DRI of Guieb & Shook P.C. The canonical seed requires lowercase addresses for the Owner, Admin, and Clerk roles.
 - **Lawyers** — role `lawyer`. An outside lawyer may use their own email domain and receives only the Projects where
   they have firm-side participation; Lawyer does not confer source-forge access.
 - **Clerks** — supervised non-lawyer firm workers, role `clerk`, also using lowercase `*@neonlaw.com` emails in

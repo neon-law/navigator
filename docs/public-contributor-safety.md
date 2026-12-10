@@ -74,6 +74,9 @@ privately.
 - Reno box `5150 Mae Anne Ave Ste 405-9002`, 89523 (`neon/Address.yaml`): the firm website footer.
 - `nick@neonlaw.com` with the admin role (`Person.yaml`, `User.yaml`): the firm-domain login that keys the
   administrator role; it carries no client data.
+- Waleed Amer, a founding partner ([firm profile](https://www.guiebshook.com/attorneys/waleed-amer)), uses
+  `waleed@neonlaw.com` as his approved Navigator Admin login (`Person.yaml` and `User.yaml`). He is the initial Admin
+  DRI of the seeded Firm.
 - `jev-e2e-bot@neonlaw.com` with the lawyer role (`Person.yaml`, `User.yaml`): a nonidentifying machine identity the CI
   token-minting door binds short-lived staging-test sessions to. It never signs in through the IdP, admits no human, and
   carries no client data.
