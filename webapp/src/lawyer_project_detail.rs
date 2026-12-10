@@ -657,11 +657,28 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 })
             })
             .collect::<Vec<_>>();
+    let onboarding_pg = store::postgres::PostgresDb::application().await.map_err(server_error)?;
+    let onboarding_evidence = store::onboarding::evidence(&onboarding_pg, id)
+        .await
+        .map_err(server_error)?;
+    let onboarding_attestation = onboarding_evidence.verified_by.as_ref().map(|verified_by| {
+        crate::sections::engagement::Attestation {
+            verified_by: verified_by.clone(),
+            method: onboarding_evidence.method.clone().unwrap_or_default(),
+            client_signed_on: onboarding_evidence
+                .client_signed_on
+                .map_or_else(String::new, |date| date.to_string()),
+            firm_signed_on: onboarding_evidence
+                .firm_signed_on
+                .map_or_else(String::new, |date| date.to_string()),
+        }
+    });
     let onboarding = crate::sections::engagement::onboarding_summary(
         &onboarding_runs,
         &onboarding_files,
         &completed_signatures,
         onboarding_status == store::projects::OnboardingStatus::Official,
+        onboarding_attestation.as_ref(),
     );
     let (has_engagement, has_closing) =
         store::projects::matter_lifecycle_sets(&application_store, std::slice::from_ref(&project))

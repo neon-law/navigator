@@ -78,6 +78,17 @@ pub struct ExecutedSignature {
     pub signed_at: String,
 }
 
+/// The lawyer's attestation of a manual execution (LAW-654), as the matter
+/// page renders it: how the retainer was signed, both signing dates, and who
+/// verified.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attestation {
+    pub verified_by: String,
+    pub method: String,
+    pub client_signed_on: String,
+    pub firm_signed_on: String,
+}
+
 /// Resolve actual Notation states and filed signing records into a compact
 /// onboarding summary. A verified `DocuSign` completion remains the authority
 /// for the green, official state.
@@ -88,6 +99,7 @@ pub fn onboarding_summary(
     assets: &[store::assets::Asset],
     signatures: &[ExecutedSignature],
     official: bool,
+    attestation: Option<&Attestation>,
 ) -> OnboardingSummary {
     let signed_notations: std::collections::HashSet<_> = signatures
         .iter()
@@ -150,8 +162,28 @@ pub fn onboarding_summary(
     } else {
         Vec::new()
     };
-    if official && executed.is_empty() {
+    if official && executed.is_empty() && attestation.is_none() {
         executed.push("Onboarding completed through DocuSign".to_string());
+    }
+    // The lawyer's attestation of a manual execution (LAW-654) reads as its
+    // own executed line: how it was signed, both dates, and who verified.
+    if let Some(attestation) = attestation {
+        let signed = match attestation.method.as_str() {
+            "emailed_pdf" => format!("Signed an emailed PDF on {}", attestation.client_signed_on),
+            _ => format!("Signed by hand on {}", attestation.client_signed_on),
+        };
+        let firm = if attestation.method == "docusign_countersign" {
+            format!("Firm countersigned in DocuSign {}", attestation.firm_signed_on)
+        } else {
+            format!(
+                "Firm countersigned {} {}",
+                attestation.method, attestation.firm_signed_on
+            )
+        };
+        executed.push(format!(
+            "{signed} · client {}, {firm} · verified by {}",
+            attestation.method, attestation.verified_by
+        ));
     }
     OnboardingSummary { proposed, executed }
 }
@@ -477,11 +509,30 @@ pub(crate) mod tests {
                 signed_at: "2026-11-19T12:00:00Z".into(),
             }],
             true,
+            None,
         );
         assert!(summary.proposed.is_empty());
         assert_eq!(
             summary.executed,
             ["Sample onboarding letter · Signed through Dropbox Sign on 2026-11-19"]
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_attestation_renders_its_method_dates_and_verifier() {
+        let summary = super::onboarding_summary(&[], &[], &[], true,
+            Some(&super::Attestation {
+                verified_by: "Nick Shook".into(),
+                method: "wet_ink".into(),
+                client_signed_on: "2026-03-14".into(),
+                firm_signed_on: "2026-03-15".into(),
+            }),
+        );
+        assert!(summary.proposed.is_empty());
+        assert_eq!(
+            summary.executed,
+            ["Signed by hand on 2026-03-14 · client wet_ink, Firm countersigned wet_ink 2026-03-15 · verified by Nick Shook"]
         );
     }
 
