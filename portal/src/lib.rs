@@ -427,6 +427,9 @@ pub struct AppState {
     /// The deployment's `NAVIGATOR_GITHUB_ORG`: the one GitHub owner whose
     /// runs `/auth/ci/*-token` binds to a Project recorded at its Forgejo URL.
     pub github_org: Option<String>,
+    /// The deployment's E2E bot configuration. `None` — the default — keeps
+    /// `POST /auth/ci/e2e-token` inert, answering 404 like an unknown route.
+    pub e2e: Option<ci_auth::E2eMintConfig>,
     pub oauth: Option<OAuthConfig>,
     /// Microsoft Entra ID as a **second** browser sign-in provider, alongside
     /// (never instead of) [`Self::oauth`]. `None` — the default, and every
@@ -1750,6 +1753,7 @@ pub fn bootstrap_with_forgejo_oidc(
         forgejo_oidc,
         forgejo_root: ci_auth::CiAuthState::forgejo_root_from_env(),
         canonical_host: state.canonical_host.clone(),
+        e2e: state.e2e.clone(),
     })
     .layer(axum::middleware::from_fn_with_state(
         state.rate_limit.clone(),

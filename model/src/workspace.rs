@@ -49,6 +49,23 @@ pub const NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT: &str =
 /// deployment's Project repositories live in — so it belongs in configuration
 /// and nowhere in source.
 pub const NAVIGATOR_GITHUB_ORG: &str = "NAVIGATOR_GITHUB_ORG";
+/// Environment key naming the person (UUID or email) that mints the
+/// staging E2E bot session at `POST /auth/ci/e2e-token`.
+///
+/// The door stays inert — and answers 404 — until both this (or
+/// [`NAVIGATOR_E2E_BOT_EMAIL`]) and [`NAVIGATOR_E2E_EXPECTED_REPOSITORY`]
+/// are configured. The named person must be a seeded, Lawyer-tier row that
+/// never signs in through the `IdP`.
+pub const NAVIGATOR_E2E_BOT_PERSON_ID: &str = "NAVIGATOR_E2E_BOT_PERSON_ID";
+/// Environment key naming the bot person by email, the fallback form of
+/// [`NAVIGATOR_E2E_BOT_PERSON_ID`]. The UUID takes precedence when both
+/// are configured.
+pub const NAVIGATOR_E2E_BOT_EMAIL: &str = "NAVIGATOR_E2E_BOT_EMAIL";
+/// Environment key naming the exact `owner/name` GitHub repository whose
+/// Actions runs may mint the staging E2E bot session. Without it the
+/// server has no trustworthy way to reject a foreign-repository token,
+/// so the door refuses to arm.
+pub const NAVIGATOR_E2E_EXPECTED_REPOSITORY: &str = "NAVIGATOR_E2E_EXPECTED_REPOSITORY";
 /// Environment key naming the forge host this deployment's repositories live
 /// on.
 ///

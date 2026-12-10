@@ -49,6 +49,10 @@ pub struct CiAuthState {
     /// Forgejo-URL fallback trusts this installation even while Forgejo
     /// Actions, and so its OIDC issuer, is off.
     pub forgejo_root: Option<Url>,
+    /// The deployment's E2E bot configuration (`E2eMintConfig::from_env`).
+    /// `None` — the default — keeps `POST /auth/ci/e2e-token` inert: it
+    /// answers 404, exactly like an unknown route.
+    pub e2e: Option<E2eMintConfig>,
 }
 
 impl CiAuthState {
@@ -59,6 +63,60 @@ impl CiAuthState {
         std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
             .ok()
             .and_then(|root| Url::parse(root.trim()).ok())
+    }
+}
+
+/// TTL of a minted E2E bot session: one harness run's working set. The
+/// staging workflow finishes comfortably inside it, and the session is
+/// worthless after it.
+pub const E2E_SESSION_TTL_SECS: i64 = 30 * 60;
+
+/// The deployment's `POST /auth/ci/e2e-token` configuration. The door is
+/// inert until both halves are configured: the bot identity (by UUID,
+/// [`cloud::workspace::NAVIGATOR_E2E_BOT_PERSON_ID`], or email,
+/// [`cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL`]) and the exact
+/// `owner/name` repository whose Actions runs may mint
+/// ([`cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY`]). Without the
+/// expected repository the server has no trustworthy way to reject a
+/// foreign-repository token, so a partial configuration must not half-arm
+/// the door.
+#[derive(Clone, Debug)]
+pub struct E2eMintConfig {
+    /// The exact `owner/name` repository an Actions token must name.
+    pub expected_repository: String,
+    /// The bot person by UUID. Takes precedence over the email form.
+    pub bot_person_id: Option<uuid::Uuid>,
+    /// The bot person by email, the fallback identity form.
+    pub bot_email: Option<String>,
+}
+
+impl E2eMintConfig {
+    /// Read the configuration from the deployment environment. `None` when
+    /// either half is unset or blank.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        let expected_repository =
+            std::env::var(cloud::workspace::NAVIGATOR_E2E_EXPECTED_REPOSITORY)
+                .ok()
+                .map(|repo| repo.trim().to_string())
+                .filter(|repo| !repo.is_empty())?;
+        let bot_person_id = std::env::var(cloud::workspace::NAVIGATOR_E2E_BOT_PERSON_ID)
+            .ok()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .and_then(|id| uuid::Uuid::parse_str(&id).ok());
+        let bot_email = std::env::var(cloud::workspace::NAVIGATOR_E2E_BOT_EMAIL)
+            .ok()
+            .map(|email| email.trim().to_lowercase())
+            .filter(|email| !email.is_empty());
+        if bot_person_id.is_none() && bot_email.is_none() {
+            return None;
+        }
+        Some(Self {
+            expected_repository,
+            bot_person_id,
+            bot_email,
+        })
     }
 }
 
@@ -79,6 +137,7 @@ pub fn routes(state: CiAuthState) -> Router {
     Router::new()
         .route("/auth/ci/seed-token", post(mint_seed_token))
         .route("/auth/ci/document-token", post(mint_document_token))
+        .route("/auth/ci/e2e-token", post(mint_e2e_token))
         .route(
             "/auth/ci/forgejo/document-token",
             post(mint_forgejo_document_token),
@@ -148,6 +207,151 @@ async fn mint_document_token(
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),
     }
+}
+
+#[derive(Debug, Serialize)]
+struct E2eMintResponse {
+    token: String,
+    exp: i64,
+}
+
+/// `POST /auth/ci/e2e-token` — the staging E2E harness's exchange. The
+/// workflow presents its Actions token and receives a short-lived, Cli-source
+/// session for the seeded bot person, so no human pastes a session token
+/// into the run's secrets. Unconfigured deployments answer 404, exactly like
+/// an unknown route: the door cannot be probed into existence.
+async fn mint_e2e_token(
+    State(state): State<CiAuthState>,
+    headers: HeaderMap,
+    Json(input): Json<MintRequest>,
+) -> Response {
+    let Some(config) = state.e2e.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "not_found",
+                "message": "no E2E bot is configured on this deployment",
+            })),
+        )
+            .into_response();
+    };
+    match mint_e2e_inner(&state, &config, &headers, &input.token).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// The E2E door is stricter than the project doors: it binds the run to the
+/// deployment-configured repository alone and mints only for push and
+/// workflow_dispatch runs on `refs/heads/main`. A pull request's merge ref
+/// never mints — the harness runs from `main` alone.
+fn authorize_e2e_run(
+    claims: &GitHubActionsClaims,
+    expected_repository: &str,
+) -> Result<(), MintError> {
+    let expected_owner = expected_repository
+        .split_once('/')
+        .map(|(owner, _)| owner)
+        .unwrap_or_default();
+    let authorized = claims.repository == expected_repository
+        && claims.repository_owner == expected_owner
+        && claims.git_ref == "refs/heads/main"
+        && matches!(claims.event_name.as_str(), "push" | "workflow_dispatch");
+    if authorized {
+        return Ok(());
+    }
+    Err(MintError::Forbidden(
+        "this GitHub Actions run cannot mint an E2E session: it must be a push or \
+         workflow_dispatch on `refs/heads/main` of the configured repository"
+            .into(),
+    ))
+}
+
+/// Resolve the configured bot identity to its row. The door exists to speak
+/// for one seeded person; a configuration naming a missing or non-Lawyer row
+/// is an operator error the refusal names plainly.
+async fn resolve_e2e_bot(
+    application_store: &store::application_store::ApplicationStore,
+    config: &E2eMintConfig,
+) -> Result<store::persons::Person, MintError> {
+    let person = if let Some(id) = config.bot_person_id {
+        store::persons::find_by_id(application_store, id)
+            .await
+            .map_err(|error| MintError::Internal(error.to_string()))?
+    } else if let Some(email) = &config.bot_email {
+        store::persons::find_by_email_ci(application_store, email)
+            .await
+            .map_err(|error| MintError::Internal(error.to_string()))?
+    } else {
+        None
+    };
+    let Some(person) = person else {
+        return Err(MintError::Forbidden(
+            "the configured E2E bot person does not exist in this deployment".into(),
+        ));
+    };
+    // Least privilege: the bot is a seeded Lawyer and nothing more. An
+    // Owner/Admin row named by the configuration would mint sessions with
+    // system-wide authority the harness never needs, and a Clerk/Client row
+    // could not drive it at all.
+    if person.role.is_admin_tier() || !person.role.is_lawyer_tier() {
+        return Err(MintError::Forbidden(
+            "the configured E2E bot person must be exactly Lawyer-tier".into(),
+        ));
+    }
+    Ok(person)
+}
+
+async fn mint_e2e_inner(
+    state: &CiAuthState,
+    config: &E2eMintConfig,
+    headers: &HeaderMap,
+    github_token: &str,
+) -> Result<E2eMintResponse, MintError> {
+    let (audience, _brand) = github_mint_origin(&state.canonical_host, headers)?;
+    let claims = state
+        .github_oidc
+        .verify(github_token, &audience)
+        .await
+        .map_err(|error| MintError::Unauthorized(error.to_string()))?;
+    // Decided before the token is spent, so a refused run burns nothing.
+    authorize_e2e_run(&claims, &config.expected_repository)?;
+    state
+        .github_oidc
+        .spend_jti(&claims.jti, claims.exp)
+        .map_err(|error| MintError::Unauthorized(error.to_string()))?;
+    let bot = resolve_e2e_bot(&state.application_store, config).await?;
+    let exp = now_unix_secs() + E2E_SESSION_TTL_SECS;
+    // A Cli-source session, deliberately not a new source: the harness's
+    // bearer is read by the same validation path as every CLI session, so
+    // nothing downstream changes. It carries no CI scope — the bot is a
+    // full (Lawyer-tier) principal for the staging harness, bound by the
+    // seeded row's single firm membership rather than by a session scope.
+    let session = SessionData {
+        sub: bot
+            .oidc_subject
+            .clone()
+            .unwrap_or_else(|| bot.id.to_string()),
+        email: Some(bot.email.clone()),
+        person_id: Some(bot.id),
+        exp,
+        role: bot.role,
+        csrf_token: random_token_32(),
+        source: SessionSource::Cli,
+        provider: None,
+        authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
+        email_verified: false,
+        scope: None,
+    };
+    let token = state.sessions.encode(&session);
+    tracing::info!(
+        target: "audit",
+        event = "ci.e2e_token.minted",
+        person_id = %bot.id,
+        repository = %claims.repository,
+        "ci: minted an E2E bot session",
+    );
+    Ok(E2eMintResponse { token, exp })
 }
 
 /// `POST /auth/ci/forgejo/document-token` — Forgejo's separate, deployment-
@@ -824,7 +1028,73 @@ mod tests {
             canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
             github_org: None,
             forgejo_root: None,
+            e2e: None,
         }
+    }
+
+    /// A `CiAuthState` with the E2E door armed for `repository` and the bot
+    /// identified by email — the deployment shape the staging harness runs
+    /// under.
+    fn e2e_state(application_store: store::application_store::ApplicationStore) -> CiAuthState {
+        CiAuthState {
+            e2e: Some(super::E2eMintConfig {
+                expected_repository: "neon-law/navigator".to_string(),
+                bot_person_id: None,
+                bot_email: Some("jev-e2e-bot@neonlaw.com".to_string()),
+            }),
+            ..ci_state(application_store, "neon-law/navigator", "e2e-jti")
+        }
+    }
+
+    /// The seeded staging E2E bot: an admitted Lawyer-tier person at the
+    /// bot mailbox, with exactly one firm membership and the intake-access
+    /// grant — the row the mint door binds to.
+    async fn seed_e2e_bot(
+        db: &store::application_store::ApplicationStore,
+    ) -> store::persons::Person {
+        let (firm_id, _admin) = store::test_support::seed_firm_with_new_brand(db, "neon").await;
+        let bot = store::persons::create(
+            db,
+            &store::persons::NewPerson::with_role(
+                "Jev E2E Bot",
+                "jev-e2e-bot@neonlaw.com",
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::firms::add_membership(
+            db,
+            &store::firms::NewPersonFirmRole {
+                person_id: bot.id,
+                firm_id,
+                membership: store::firms::FirmMembership::Lawyer,
+                is_dri: false,
+            },
+        )
+        .await
+        .unwrap();
+        store::firm_membership_records::set_intake_access(
+            store::persons::Role::Owner,
+            None,
+            firm_id,
+            bot.id,
+            true,
+        )
+        .await
+        .unwrap();
+        bot
+    }
+
+    async fn e2e_mint_request(
+        state: CiAuthState,
+        claims: GitHubActionsClaims,
+    ) -> (StatusCode, serde_json::Value) {
+        let state = CiAuthState {
+            github_oidc: GitHubOidc::fixed(claims),
+            ..state
+        };
+        mint_request(state, "/auth/ci/e2e-token").await
     }
 
     /// A live Project `acme` with a lawyer DRI, recorded at `repository_url`.
@@ -1296,6 +1566,249 @@ mod tests {
             assert_eq!(
                 body["message"],
             "the live project has no lawyer-tier lawyer DRI to attribute CI document verification to"
+            );
+        })
+        .await;
+    }
+
+    fn e2e_claims(jti: &str) -> GitHubActionsClaims {
+        GitHubActionsClaims {
+            repository: "neon-law/navigator".into(),
+            repository_owner: "neon-law".into(),
+            git_ref: "refs/heads/main".into(),
+            event_name: "workflow_dispatch".into(),
+            jti: jti.into(),
+            exp: now_unix_secs() + 300,
+            ..GitHubActionsClaims::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_mints_a_lawyer_cli_session_for_the_seeded_bot() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let bot = seed_e2e_bot(&db).await;
+            let state = e2e_state(db);
+
+            let (status, body) = e2e_mint_request(state.clone(), e2e_claims("e2e-mint-jti")).await;
+
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let session = state
+                .sessions
+                .decode(body["token"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(session.role, store::persons::Role::Lawyer);
+            assert_eq!(session.source, crate::session::SessionSource::Cli);
+            assert_eq!(session.person_id, Some(bot.id));
+            assert_eq!(session.email.as_deref(), Some("jev-e2e-bot@neonlaw.com"));
+            assert_eq!(session.scope, None);
+            let remaining = session.exp - now_unix_secs();
+            assert!(
+                (0..=super::E2E_SESSION_TTL_SECS).contains(&remaining),
+                "the session must live no longer than one run: {remaining}s"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_rejects_a_replayed_token() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            seed_e2e_bot(&db).await;
+            // One verifier for both exchanges, as in production: the state
+            // built once below carries the fixed claims, so the second
+            // request must meet the jti the first request already spent.
+            let state = CiAuthState {
+                github_oidc: GitHubOidc::fixed(e2e_claims("e2e-replay-jti")),
+                ..e2e_state(db)
+            };
+
+            let (first, _) = mint_request(state.clone(), "/auth/ci/e2e-token").await;
+            assert_eq!(first, StatusCode::OK);
+            let (second, body) = mint_request(state, "/auth/ci/e2e-token").await;
+
+            assert_eq!(second, StatusCode::UNAUTHORIZED, "{body}");
+            assert_eq!(
+                body["message"],
+                "GitHub Actions OIDC token has already been exchanged"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_rejects_a_foreign_repository_token() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            seed_e2e_bot(&db).await;
+            let state = e2e_state(db);
+            let mut claims = e2e_claims("e2e-foreign-jti");
+            claims.repository = "someone-else/navigator".into();
+            claims.repository_owner = "someone-else".into();
+
+            let (status, body) = e2e_mint_request(state, claims).await;
+
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_rejects_a_non_main_ref() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            seed_e2e_bot(&db).await;
+            let state = e2e_state(db);
+            let mut claims = e2e_claims("e2e-branch-jti");
+            claims.git_ref = "refs/heads/topic".into();
+
+            let (status, body) = e2e_mint_request(state, claims).await;
+
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_rejects_a_foreign_owner_claiming_the_expected_repository() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            seed_e2e_bot(&db).await;
+            let state = e2e_state(db);
+            let mut claims = e2e_claims("e2e-owner-pin-jti");
+            claims.repository_owner = "someone-else".into();
+            claims.sub = "repo:someone-else/navigator:ref:refs/heads/main".into();
+
+            let (status, body) = e2e_mint_request(state, claims).await;
+
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_answers_404_when_it_is_not_configured() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let state = ci_state(db, "neon-law/navigator", "e2e-unset-jti");
+
+            let (status, body) = mint_request(state, "/auth/ci/e2e-token").await;
+
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert_eq!(body["error"], "not_found");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_refuses_when_the_bot_row_is_missing() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let state = e2e_state(db);
+
+            let (status, body) = e2e_mint_request(state, e2e_claims("e2e-missing-jti")).await;
+
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(
+                body["message"],
+                "the configured E2E bot person does not exist in this deployment"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_e2e_door_refuses_an_owner_tier_bot_row() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_firm_with_new_brand(&db, "neon").await;
+            store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Not the bot",
+                    "jev-e2e-bot@neonlaw.com",
+                    store::persons::Role::Owner,
+                ),
+            )
+            .await
+            .unwrap();
+            let state = e2e_state(db);
+
+            let (status, body) = e2e_mint_request(state, e2e_claims("e2e-owner-tier-jti")).await;
+
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(
+                body["message"],
+                "the configured E2E bot person must be exactly Lawyer-tier"
+            );
+        })
+        .await;
+    }
+
+    /// The coverage proof that de-risks the staging run: a session minted by
+    /// the E2E door drives the harness's own door through the full router's
+    /// bearer and policy middleware, and the batch preview answers 200.
+    #[tokio::test]
+    async fn the_e2e_minted_bot_bearer_reaches_assign_matches() {
+        use axum::body::Body;
+
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            seed_e2e_bot(&db).await;
+            let base = crate::test_support::app_state(db).await;
+            let state = crate::AppState {
+                canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
+                github_oidc: GitHubOidc::fixed(e2e_claims("e2e-router-jti")),
+                e2e: Some(super::E2eMintConfig {
+                    expected_repository: "neon-law/navigator".to_string(),
+                    bot_person_id: None,
+                    bot_email: Some("jev-e2e-bot@neonlaw.com".to_string()),
+                }),
+                ..base
+            };
+            let app = crate::router(state);
+
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/auth/ci/e2e-token")
+                        .header("host", "staging.neonlaw.com")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({"token": "actions-oidc-token"}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let bearer = format!("Bearer {}", body["token"].as_str().unwrap());
+
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/app/api/inbox/assign-matches")
+                        .header("host", "staging.neonlaw.com")
+                        .header("authorization", bearer)
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::json!({"apply": false}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{}",
+                String::from_utf8_lossy(&bytes)
             );
         })
         .await;
