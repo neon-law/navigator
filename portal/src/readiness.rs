@@ -193,8 +193,14 @@ mod tests {
         }
     }
 
+    /// The repo-storage check caches its answer process-wide and these tests
+    /// retarget `REPO_ROOT_ENV` while it runs; they serialize so one test's
+    /// reset cannot answer another test's probe.
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn readyz_stays_ready_during_a_slow_postgres_query() {
+        let _serialized = ENV_LOCK.lock().await;
         let state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
         let (updates, snapshot) = watch::channel(None);
         let app = crate::public_ingress_routes()
@@ -259,6 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_admitted_repo_storage_check_is_not_reopened_by_a_later_probe() {
+        let _serialized = ENV_LOCK.lock().await;
         let root = tempfile::tempdir().unwrap();
         let previous = std::env::var_os(repos::REPO_ROOT_ENV);
         std::env::set_var(repos::REPO_ROOT_ENV, root.path());
