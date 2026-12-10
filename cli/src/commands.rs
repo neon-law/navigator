@@ -5435,7 +5435,9 @@ pub fn standalone_tree_passes(dir: &std::path::Path) -> std::io::Result<Vec<Gate
 
 /// `C004` (LAW-196) — every document file the checkout holds under
 /// `documents/` keeps the `YYYY.MM.DD_name.ext` convention, with the same
-/// shipped-folder exemptions the document walk applies. Name-only: a
+/// shipped-folder exemptions the document walk applies. Each Court Paper
+/// Folder is then held to `C005`–`C012` ([`projects::court_paper`]); their
+/// warnings print without failing the run. Name-only: a
 /// checkout that never downloaded the bytes finds nothing here, and
 /// `project gate --check` still holds the bytes it has to their pointers.
 pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
@@ -5496,6 +5498,19 @@ pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<Gate
                     path.display().to_string(),
                     Some("C004"),
                     message,
+                ));
+            }
+        }
+    }
+    if is_project_repository(dir) && documents.is_dir() {
+        for finding in projects::court_paper::check(&documents)? {
+            let path = finding.path.display().to_string();
+            print_violation(&path, finding.line, finding.code, &finding.message);
+            if rules::severity_for_code(finding.code) == rules::Severity::Error {
+                errors.push(GateError::new(
+                    format!("{path}:{}", finding.line),
+                    Some(finding.code),
+                    finding.message,
                 ));
             }
         }
@@ -7709,6 +7724,19 @@ mod gate_helpers_tests {
         .expect("write");
         let exempt = document_filename_pass(dir.path()).expect("walks");
         assert!(exempt.is_empty());
+
+        // A Court Paper Folder: a stray subfolder only warns, a lock file
+        // is no document, and a File-Ready paper that is not a PDF fails
+        // under C008 rather than C004.
+        let filing = documents.join("Work Product/Motions (Work Product)/Sample Motion");
+        std::fs::create_dir_all(filing.join("Scratch")).expect("mkdir");
+        std::fs::create_dir_all(filing.join("File-Ready")).expect("mkdir");
+        std::fs::create_dir_all(filing.join("Drafts")).expect("mkdir");
+        std::fs::write(filing.join("Drafts/~$sample.docx"), "lock").expect("write");
+        std::fs::write(filing.join("File-Ready/sample.docx"), "bytes").expect("write");
+        let court_paper = document_filename_pass(dir.path()).expect("walks");
+        let codes: Vec<_> = court_paper.iter().map(|e| e.code.as_deref()).collect();
+        assert_eq!(codes, vec![Some("C008")]);
     }
 
     #[test]

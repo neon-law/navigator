@@ -176,10 +176,11 @@ one whose host cannot be reached, exits on what the checkout itself proves.
 
 A rule's severity is either `Error` or `Warning`. An Error-severity violation, a YAML parse failure, a seed-document
 failure, a locale-catalog failure, or a consumed mutable tag all fail the gate (exit code `1`). A Warning-severity
-violation prints alongside everything else but never fails the run — it is a heads-up, not a blocker. Only four codes
-are `Warning`: `N112` (a workflow step is allowed but its automation is not built yet), `M061` (a relative docs link the
-renderer cannot map onto a site route or GitHub), `Y013` (the legacy flat Project-manifest shape), and `Y023` (a
-declared section whose live data source is empty). Every other code, including `Y001` and `Y002`, is `Error`.
+violation prints alongside everything else but never fails the run — it is a heads-up, not a blocker. The `Warning`
+codes are `N112` (a workflow step is allowed but its automation is not built yet), `M061` (a relative docs link the
+renderer cannot map onto a site route or GitHub), `Y013` (the legacy flat Project-manifest shape), `Y023` (a declared
+section whose live data source is empty), and the court-paper advisories `C005`, `C010`, and `C012`, plus the rows the
+tables mark `Warning`. Every other code, including `Y001` and `Y002`, is `Error`.
 
 Every rule-backed finding in the primary listing opens with `error:` or `warning:`, the way `rustc` and `clippy` write
 one, before the `path:line`, the rule code, and the message. The raw YAML-syntax and consumed-tag passes retain their
@@ -304,6 +305,39 @@ diagnostic-only.
 | `C002` | Error | Content page must declare a non-empty `description`. | No |
 | `C003` | Error | Blog post filename must be `YYYYMMDD_slug.md`. | No |
 | `C004` | Error | A document filename is `YYYY.MM.DD_name.ext`; shipped exemptions keep their own names. | No |
+| `C005` | Warning | A Court Paper Folder holds only `Outlines/`, `Drafts/`, `Exhibits/`, and `File-Ready/`. | No |
+| `C006` | Error | A draft, Exhibit Set, or File-Ready paper is named by its folder's convention. | No |
+| `C007` | Error | `Drafts/` holds one current version of each paper. | No |
+| `C008` | Error | `File-Ready/` holds only PDFs. | No |
+| `C009` | Error | A File-Ready paper carries no drafting placeholder. | No |
+| `C010` | Warning | A draft carries a drafting placeholder or highlighted text. | No |
+| `C011` | Error | A File-Ready exhibit cite resolves; no letter sits in two Exhibit Sets. | No |
+| `C012` | Warning | A draft's exhibit cite resolves to an Exhibit Set letter and page. | No |
+
+`C005`–`C012` hold each [Court Paper Folder](glossary/court-paper-folder.md): a directory directly below `Motions (Work
+Product)`, `Pleadings (Work Product)`, or `Stipulations (Work Product)`. No other Matter Folder is read, so a Project
+with no court papers finds nothing. Like `C004`, they read the Git-ignored bytes under `documents/`, so a local gate
+applies them and a CI checkout, which holds none, finds nothing. They make no legal judgment:
+
+- **Layout (`C005`).** Any other subfolder warns. Loose files, such as a memo, are fine.
+- **Names (`C006`, `C007`).** A draft is `YYYY.MM.DD_<kebab-title>-draft-v.N.docx`, an [Exhibit
+  Set](glossary/exhibit-set.md) is `YYYY.MM.DD_exhibits-<letters>-to-declaration-of-<declarant>.pdf`, and a File-Ready
+  paper is `YYYY.MM.DD_<kebab-title>.pdf` with no `draft` word and no version. These names stand in for `C004` inside
+  the three folders. Two drafts of one title in `Drafts/` fail `C007`; keep only the current one.
+- **File-Ready (`C008`).** Only PDFs go in `File-Ready/`.
+- **Placeholders (`C009`, `C010`).** The text of each File-Ready PDF and each `Drafts/` Word document is read for `/s/
+  DRAFT`; `[PROPOSED]` as a bracket, except in a paper whose name says `order` (the proposed order keeps it in its
+  title); a bracketed drafting note, meaning one that opens with a word such as `TBD`, `Note`, `Insert`, or `Cite`, or
+  is two or more capital letters such as `[DATE]`; and a run of six or more underscores, unless that line or the two
+  after it name a case number or a judicial officer. A Word document with highlighted text counts too. File-Ready fails;
+  a draft warns.
+- **Exhibit cites (`C011`, `C012`).** Each `Ex. A at 2`, `Ex. C-2 to C-4`, `Exs. B and D`, or `Exhibit F` must name
+  a letter in an Exhibit Set in `Exhibits/`, and a pin page inside that exhibit. The letters and page counts come from
+  the slip sheets, or from the set's name when no page reads as one; a pin page is then unchecked. A letter in two
+  Exhibit Sets fails `C011`.
+
+Word's `~$` lock files and other editor temporary files are never documents: the gate skips them, and `project sync`
+never uploads them.
 
 ### D-family — matter pages
 

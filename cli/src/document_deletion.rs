@@ -75,6 +75,43 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .flatten()
 }
 
+/// The pointer paths below `root` (`blobs/a.pdf.yaml`) that differ from
+/// `HEAD`: edited, staged, or untracked. `None` when `root` is not a Git
+/// checkout with a commit, so a caller cannot tell an edit from a stale copy.
+#[must_use]
+pub fn edited_pointers(root: &Path) -> Option<BTreeSet<String>> {
+    git(root, &["rev-parse", "--verify", "HEAD"])?;
+    let changed = git(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "--relative",
+            "HEAD",
+            "--",
+            POINTER_DIRECTORY,
+        ],
+    )?;
+    let untracked = git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            POINTER_DIRECTORY,
+        ],
+    )?;
+    Some(
+        changed
+            .lines()
+            .chain(untracked.lines())
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 impl RemovedPointers {
     /// Read the pointer history under `root`: `blobs/`, and the legacy
     /// `documents/` pointers committed before it. A checkout that is not a
@@ -245,6 +282,29 @@ mod tests {
             .unwrap()
             .trim()
             .to_string()
+    }
+
+    /// A committed pointer no edit touched is not reported; an edited or
+    /// untracked one is, and a directory with no commit cannot say.
+    #[test]
+    fn edited_pointers_names_what_differs_from_head() {
+        let root = repo();
+        assert_eq!(edited_pointers(root.path()), None);
+        put(root.path(), "blobs/a/kept.pdf.yaml");
+        put(root.path(), "blobs/a/edited.pdf.yaml");
+        git_in(root.path(), &["add", "."]);
+        git_in(root.path(), &["commit", "--quiet", "-m", "add"]);
+        std::fs::write(
+            root.path().join("blobs/a/edited.pdf.yaml"),
+            "kind: letter\n",
+        )
+        .unwrap();
+        put(root.path(), "blobs/a/new.pdf.yaml");
+        let edited = edited_pointers(root.path()).unwrap();
+        assert_eq!(
+            edited.into_iter().collect::<Vec<_>>(),
+            vec!["blobs/a/edited.pdf.yaml", "blobs/a/new.pdf.yaml"]
+        );
     }
 
     #[test]

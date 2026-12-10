@@ -57,6 +57,17 @@ pub fn package_text(filename: &str, bytes: &[u8]) -> Result<String, WordError> {
     import::accepted_text(bytes).ok_or(WordError::CorruptPackage)
 }
 
+/// The main story's body XML of a validated Word package, for a caller that
+/// reads run properties (highlight, for one) the visible text drops.
+///
+/// # Errors
+/// The same refusals as [`package_text`].
+pub fn package_body_xml(filename: &str, bytes: &[u8]) -> Result<String, WordError> {
+    preflight::validate_filename(filename)?;
+    preflight::validate_zip(bytes)?;
+    import::extract_body_xml(bytes).ok_or(WordError::CorruptPackage)
+}
+
 /// Errors at the Rust-owned document boundary. These variants intentionally
 /// carry no filename, extracted text, package URI, or party data.
 #[derive(Debug, thiserror::Error)]
