@@ -810,6 +810,29 @@ async fn landed(
     base: &str,
     progress: &mut Progress,
 ) -> Result<Value> {
+    landed_for(
+        dir,
+        targets,
+        forge,
+        review,
+        base,
+        progress,
+        push::CHECK_TIMEOUT,
+    )
+    .await
+}
+
+/// The landing, with the cd wait budget as a seam so a test can exercise a
+/// pending deployment without waiting the full check timeout.
+async fn landed_for(
+    dir: &Path,
+    targets: &Targets,
+    forge: &dyn ReleaseForge,
+    review: &ReviewRef,
+    base: &str,
+    progress: &mut Progress,
+    deployment_budget: Duration,
+) -> Result<Value> {
     let observed_merge = read_with_backoff(|| forge.merge_commit(review)).await?;
     let merge = if let Some(saved) = &progress.receipt.merge {
         ensure!(
@@ -834,12 +857,15 @@ async fn landed(
     );
     progress.receipt.merge = Some(merge.clone());
     progress.save()?;
-    let deployment = deployment(forge, &merge, progress).await?;
-    ensure!(
-        deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
-        "deployment {} for {merge} did not succeed",
-        deployment.url
-    );
+    let (deployment, deployment_pending) =
+        deployment_for(forge, &merge, progress, deployment_budget).await?;
+    if !deployment_pending {
+        ensure!(
+            deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
+            "deployment {} for {merge} did not succeed",
+            deployment.url
+        );
+    }
     let main = format!("refs/heads/{base}");
     // The merge landed on the primary. Each other destination follows it by a
     // fast-forward that is read back; one that is ahead or diverged is
@@ -903,10 +929,10 @@ async fn landed(
             "main parity unconfirmed for {merge}"
         );
     }
-    progress.receipt.verified = true;
+    progress.receipt.verified = !deployment_pending;
     progress.save()?;
     Ok(
-        json!({"merge":merge,"deployment":deployment,"main":merge,"mirror":progress.receipt.mirrors,"warnings":warnings}),
+        json!({"merge":merge,"deployment":deployment,"deployment_pending":deployment_pending,"main":merge,"mirror":progress.receipt.mirrors,"warnings":warnings}),
     )
 }
 
@@ -926,18 +952,30 @@ fn warn_mirror(
     Ok(())
 }
 
-async fn deployment(
+/// The URL a re-poll should reuse: a run that is still pending keeps its
+/// record, a success keeps its verified URL, and a failure is left behind
+/// so an explicitly rerun deployment is found instead.
+fn saved_deployment_url(progress: &Progress) -> Option<String> {
+    progress.receipt.deployments.last().and_then(|run| {
+        matches!(run.conclusion.as_deref(), None | Some("success")).then(|| run.url.clone())
+    })
+}
+
+/// ENG-1497: a cd run still executing when the poll budget runs out is
+/// pending, not failed — the release is merged either way. The final read
+/// returns the in-progress run so the row can report pending delivery.
+async fn deployment_for(
     forge: &dyn ReleaseForge,
     merge: &str,
     progress: &mut Progress,
-) -> Result<DeploymentRun> {
-    tokio::time::timeout(push::CHECK_TIMEOUT, async {
+    budget: Duration,
+) -> Result<(DeploymentRun, bool)> {
+    let observed = tokio::time::timeout(budget, async {
         loop {
-            let saved_url = progress.receipt.deployments.last().and_then(|run| {
-                matches!(run.conclusion.as_deref(), None | Some("success"))
-                    .then_some(run.url.as_str())
-            });
-            if let Some(run) = read_with_backoff(|| forge.deployment_run(merge, saved_url)).await? {
+            let saved_url = saved_deployment_url(progress);
+            if let Some(run) =
+                read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref())).await?
+            {
                 ensure!(
                     run.commit == merge,
                     "deployment run belongs to another commit"
@@ -950,8 +988,18 @@ async fn deployment(
             tokio::time::sleep(push::CHECK_POLL).await;
         }
     })
-    .await
-    .context("exact-commit deployment remains unverified")?
+    .await;
+    match observed {
+        Ok(run) => Ok((run?, false)),
+        Err(_) => {
+            let saved_url = saved_deployment_url(progress);
+            let run = read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref()))
+                .await?
+                .filter(|run| run.commit == merge && run.conclusion.is_none())
+                .context("exact-commit deployment remains unverified")?;
+            Ok((run, true))
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)] // The signed topic, protected review, and delivery checkpoints share one receipt.
@@ -1188,6 +1236,11 @@ async fn review(
     } else {
         None
     };
+    // ENG-1497: a review the forge reports as already squash-merged is the
+    // authority on delivery — re-polling its topic head's checks can only
+    // produce a stale hold, so the flow proceeds straight to the landing's
+    // mirror fast-forward.
+    let already_merged = merged.is_some();
     let (review, draft) = if let Some(saved) = progress.receipt.review.clone() {
         let draft = read_with_backoff(|| forge.is_draft(&saved)).await?;
         (saved, draft)
@@ -1253,7 +1306,12 @@ async fn review(
     } else {
         draft
     };
-    match checks(forge, &review, &source.default_branch, tag).await {
+    let check = if already_merged {
+        Ok(None)
+    } else {
+        checks(forge, &review, &source.default_branch, tag).await
+    };
+    match check {
         Err(err) => {
             row["error"] = json!(format!("required checks for {head}: {err:#}"));
             if mode.prepares() {
@@ -1292,6 +1350,11 @@ async fn review(
                     row["delivery"] = delivery;
                     if was_verified {
                         row["status"] = json!("already_current");
+                    }
+                    // ENG-1497: the merge is delivered but its cd run is
+                    // still executing — pending, not failed.
+                    if row["delivery"]["deployment_pending"] == json!(true) {
+                        row["status"] = json!("pending");
                     }
                 }
                 Err(err) => row["error"] = json!(format!("{err:#}")),
@@ -1539,6 +1602,39 @@ mod tests {
         std::fs::write(dir.join("unrelated"), "keep staged")?;
         git_text(dir, &["add", "unrelated"])?;
         Ok(head)
+    }
+
+    /// ENG-1497 fixture: what a squash merge leaves behind — the release
+    /// topic pushed to the origin and a fresh commit on `main` carrying the
+    /// topic's tree. Returns the merge commit.
+    fn squash_merged_main(dir: &Path, origin: &str) -> Result<String> {
+        git_text(
+            dir,
+            &[
+                "push",
+                "--quiet",
+                origin,
+                "release/2.0.0:refs/heads/release/2.0.0",
+            ],
+        )?;
+        let tree = git_text(dir, &["rev-parse", "release/2.0.0^{tree}"])?;
+        let main = git_text(dir, &["rev-parse", "origin/main"])?;
+        let merge = git_text(
+            dir,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &main,
+                "-m",
+                "Update Navigator to 2.0.0",
+            ],
+        )?;
+        git_text(
+            dir,
+            &["push", "--quiet", origin, &format!("{merge}:refs/heads/main")],
+        )?;
+        Ok(merge)
     }
 
     async fn get_json(server: &MockServer, route: &str, body: Value) {
@@ -1789,6 +1885,197 @@ mod tests {
         assert_eq!(delivery["main"], merge);
         assert_eq!(delivery["deployment"]["commit"], merge);
         assert!(delivery["warnings"].as_array().is_some_and(Vec::is_empty));
+        Ok(())
+    }
+
+    /// ENG-1497: an already squash-merged review is the authority on
+    /// delivery — the flow proceeds straight to the mirror fast-forward
+    /// instead of re-polling the topic's checks and exiting held.
+    #[tokio::test]
+    async fn an_already_merged_review_lands_the_mirrors_instead_of_exiting_held() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: origin.to_str().unwrap().into(),
+            destinations: vec![
+                origin.to_str().unwrap().into(),
+                mirror.to_str().unwrap().into(),
+            ],
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let repo = "/api/v1/repos/example/sample";
+        let pull = json!({
+            "number":1,"html_url":"https://forge.example.test/pull/1",
+            "head":{"sha":head,"ref":"release/2.0.0","repo":{"full_name":"example/sample"}},
+            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+            "merge_commit_sha":merge,"mergeable":false
+        });
+        get_json(
+            &server,
+            repo,
+            json!({
+                "archived":false,"default_branch":"main","full_name":"example/sample",
+                "private":true,"permissions":{"push":true},
+                "allow_squash_merge":true,"allow_merge_commits":false,"allow_rebase":false,
+                "allow_rebase_explicit":false,"allow_fast_forward_only_merge":false
+            }),
+        )
+        .await;
+        get_json(&server, &format!("{repo}/pulls"), json!([pull.clone()])).await;
+        get_json(&server, &format!("{repo}/pulls/1"), pull).await;
+        get_json(
+            &server,
+            &format!("{repo}/branch_protections/main"),
+            json!({
+                "enable_status_check":true,"status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT],
+                "require_signed_commits":true,"apply_to_admins":true,"enable_push":false,"enable_push_whitelist":false
+            }),
+        )
+        .await;
+        // A merged review's checks are never re-polled: the topic head's
+        // required check reads stale. expect(0) fails verification if the
+        // flow asks for it anyway.
+        Mock::given(method("GET"))
+            .and(path(&format!("{repo}/commits/{head}/status")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sha":head,
+                "statuses":[{"id":1,"context":model::forgejo_governance::REQUIRED_CHECK_CONTEXT,"status":"failure"}]
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/runs"),
+            json!({"workflow_runs":[{"id":1,"index_in_repo":1,
+            "commit_sha":merge,"workflow_id":"cd.yml","event":"push","html_url":"https://example.test/runs/1","status":"success"}]}),
+        )
+        .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let source = serde_json::from_value(json!({
+            "archived":false,"default_branch":"main","full_name":"example/sample",
+            "private":true,"permissions":{"push":true}
+        }))?;
+        let mut progress = Progress::default();
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Bump { draft: false },
+            &mut progress,
+        )
+        .await?;
+        assert_ne!(row["status"], json!("held"), "{row}");
+        assert!(row.get("error").is_none(), "{row}");
+        assert_eq!(row["delivery"]["main"], merge);
+        assert_eq!(row["delivery"]["deployment"]["commit"], merge);
+        assert_eq!(
+            remote_ref(&dir, mirror.to_str().unwrap(), "refs/heads/main").await?,
+            Some(merge.clone())
+        );
+        server.verify().await;
+        Ok(())
+    }
+
+    /// ENG-1497: a cd run still executing when the poll budget runs out is
+    /// pending, not failed — the merged release's mirrors still follow, the
+    /// receipt stays unverified, and a later resume verifies the concluded
+    /// run without re-fast-forwarding anything.
+    #[tokio::test]
+    async fn an_in_progress_deployment_run_is_pending_not_failed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: origin.to_str().unwrap().into(),
+            destinations: vec![
+                origin.to_str().unwrap().into(),
+                mirror.to_str().unwrap().into(),
+            ],
+        };
+        let review = ReviewRef {
+            number: 1,
+            head_sha: head.clone(),
+            url: "https://example.test/pull/1".into(),
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let repo = "/api/v1/repos/example/sample";
+        let pull = json!({
+            "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+            "merge_commit_sha":merge,"mergeable":false
+        });
+        let run = |status: &str| {
+            json!({"workflow_runs":[{"id":1,"index_in_repo":1,
+            "commit_sha":merge,"workflow_id":"cd.yml","event":"push","html_url":"https://example.test/runs/1","status":status}]})
+        };
+        get_json(&server, &format!("{repo}/pulls/1"), pull).await;
+        get_json(&server, &format!("{repo}/actions/runs"), run("running")).await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let mut progress = Progress::default();
+        let delivery = landed_for(
+            &dir,
+            &targets,
+            &forge,
+            &review,
+            "main",
+            &mut progress,
+            Duration::from_millis(300),
+        )
+        .await?;
+        assert_eq!(delivery["main"], merge);
+        assert_eq!(delivery["deployment_pending"], json!(true));
+        assert!(!progress.receipt.verified);
+        assert_eq!(
+            progress.receipt.deployments.last().unwrap().conclusion,
+            None
+        );
+        // The cd run concludes; the same receipt resumes to a verified
+        // delivery, and the already fast-forwarded mirror is not moved again.
+        server.reset().await;
+        get_json(&server, &format!("{repo}/pulls/1"), json!({
+            "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+            "merge_commit_sha":merge,"mergeable":false
+        }))
+        .await;
+        get_json(&server, &format!("{repo}/actions/runs"), run("success")).await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
+        assert_eq!(delivery["deployment_pending"], json!(false));
+        assert!(progress.receipt.verified);
+        assert_eq!(
+            progress.receipt.deployments.last().unwrap().conclusion.as_deref(),
+            Some("success")
+        );
         Ok(())
     }
 
