@@ -1048,27 +1048,6 @@ pub(crate) fn Bands(
                                                     }
                                                 }
                                             }
-                                            if items.iter().any(|step| step.id.is_none()) {
-                                                div { class: "fm-stages__extras",
-                                                    h3 { class: "fm-stages__extras-title", "Added when your case needs them" }
-                                                    ul { class: "fm-stages__chips",
-                                                        for (index, step) in items.iter().enumerate().filter(|(_, step)| step.id.is_none()) {
-                                                            li {
-                                                                a {
-                                                                    class: "fm-chip",
-                                                                    href: "#{card_id(anchor, items, index)}",
-                                                                    "data-stage": "{card_id(anchor, items, index)}",
-                                                                    "{step.title}"
-                                                                    if let Some(price) = step.price.as_ref() {
-                                                                        " · "
-                                                                        b { "{price}" }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
                                         }
                                         div { class: "fm-stages__cards",
                                             for (index, step) in items.iter().enumerate() {
@@ -1115,6 +1094,27 @@ pub(crate) fn Bands(
                                                                     href: "#{card_id(anchor, items, next)}",
                                                                     "data-stage": "{card_id(anchor, items, next)}",
                                                                     "{items[next].title}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if items.iter().any(|step| step.id.is_none()) {
+                                            div { class: "fm-stages__extras",
+                                                h3 { class: "fm-stages__extras-title", "Added when your case needs them" }
+                                                ul { class: "fm-stages__chips",
+                                                    for (index, step) in items.iter().enumerate().filter(|(_, step)| step.id.is_none()) {
+                                                        li {
+                                                            a {
+                                                                class: "fm-chip",
+                                                                href: "#{card_id(anchor, items, index)}",
+                                                                "data-stage": "{card_id(anchor, items, index)}",
+                                                                "{step.title}"
+                                                                if let Some(price) = step.price.as_ref() {
+                                                                    " · "
+                                                                    b { "{price}" }
                                                                 }
                                                             }
                                                         }
