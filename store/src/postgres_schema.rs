@@ -1618,6 +1618,7 @@ mod tests {
             ("20261211120000_firm_email_domain.sql", include_str!("../postgres/migrations/20261211120000_firm_email_domain.sql")),
             ("20261211120500_scope_assistant_chat.sql", include_str!("../postgres/migrations/20261211120500_scope_assistant_chat.sql")),
             ("20261211121000_personal_workspace_credit_trust.sql", include_str!("../postgres/migrations/20261211121000_personal_workspace_credit_trust.sql")),
+            ("20261211121500_daily_chat_allowance.sql", include_str!("../postgres/migrations/20261211121500_daily_chat_allowance.sql")),
             ("20261211150000_filing_record.sql", include_str!("../postgres/migrations/20261211150000_filing_record.sql")),
         ])
         .expect("timestamped migration assembles");

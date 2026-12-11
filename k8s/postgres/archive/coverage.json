@@ -514,6 +514,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "daily_chat_allowance",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "database_origin",
         "kind": "table",
         "accessible": true

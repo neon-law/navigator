@@ -18,6 +18,10 @@ While it answers, the assistant may call read-only tools from the [Navigator MCP
 glossary lookups `navigator glossary list` and `navigator glossary show` offer on the command line. Each request runs
 through MCP authorization as the chat's owner at the serving Firm and records the access decision in the audit log.
 
+A client prepays with [Workspace Credit](workspace-credit.md) on their personal Project. A Clerk, Lawyer, Admin, or
+Owner pays from their [Daily Chat Allowance](daily-chat-allowance.md). The assistant reserves the maximum cost before
+each provider request and charges the measured cost.
+
 The table is `assistant_chat`.
 
 Schema: [`assistant_chat`](../../store/postgres/schema.sql).

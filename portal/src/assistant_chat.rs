@@ -12,6 +12,7 @@ use store::assistant_chat;
 use store::assistant_turns::{AssistantTurnError, NewTurn, TurnKind};
 use store::persons::Role;
 use store::postgres::PostgresDb;
+use tracing::Instrument;
 use uuid::Uuid;
 use webapp::assistant_chat::PATH;
 
@@ -19,6 +20,9 @@ use crate::agent_router::{
     run_tool_loop, AgentRouter, NullRouter, RouterError, TokenUsage, ToolLoopError, Turn,
 };
 use crate::{AppState, SessionData};
+
+mod billing;
+use billing::{MeteredRouter, Payer};
 
 const MAX_PROMPT: usize = 8_000;
 const MAX_STEPS: usize = 6;
@@ -81,6 +85,8 @@ enum ChatError {
     Person(#[from] store::persons::PersonError),
     #[error("Could not check Project participation")]
     ProjectAccess,
+    #[error("Assistant Chat billing could not be read")]
+    Billing,
 }
 
 impl IntoResponse for ChatError {
@@ -232,7 +238,16 @@ async fn prompt(
             _ => None,
         })
         .collect();
-    let answer = answer(&state, &principal, person, chat_owner.role, history).await;
+    let payer = if chat_owner.role == Role::Client {
+        let project = store::personal_projects::credit_project(&pg, person, firm)
+            .await
+            .map_err(|_| ChatError::Billing)?;
+        Payer::Client(project)
+    } else {
+        Payer::Firm(person)
+    };
+    let meter = MeteredRouter::new(state.router.as_ref(), db, &pg, payer, firm);
+    let answer = answer(&state, &principal, person, chat_owner.role, history, &meter).await;
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
@@ -245,17 +260,34 @@ async fn answer(
     person: Uuid,
     role: Role,
     history: Vec<Turn>,
+    meter: &MeteredRouter<'_>,
 ) -> Vec<NewTurn> {
     let history_len = history.len();
     let tools = mcp::tools::assistant_catalog_for(role);
+    let started = std::time::Instant::now();
+    let span = tracing::info_span!(
+        "assistant_chat.turn",
+        assistant_chat.payer = meter.payer.kind(),
+        assistant_chat.model = tracing::field::Empty,
+        assistant_chat.location = tracing::field::Empty,
+        assistant_chat.latency_ms = tracing::field::Empty,
+        assistant_chat.input_tokens = tracing::field::Empty,
+        assistant_chat.output_tokens = tracing::field::Empty,
+        assistant_chat.cache_write_tokens = tracing::field::Empty,
+        assistant_chat.cache_read_tokens = tracing::field::Empty,
+        assistant_chat.cost_micros = tracing::field::Empty,
+        assistant_chat.tool_names = tracing::field::Empty,
+    );
     let outcome = run_tool_loop(
-        state.router.as_ref(),
+        meter,
         history,
         &tools,
         MAX_STEPS,
         |name, arguments, offered| dispatch_tool(&state.mcp, principal, name, arguments, offered),
     )
+    .instrument(span.clone())
     .await;
+    meter.record_totals(&span, started.elapsed());
     let (text, usage, mut turns) = match outcome {
         Ok(outcome) => {
             let mut usage = outcome.call_usage.into_iter();

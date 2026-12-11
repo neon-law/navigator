@@ -16,7 +16,9 @@ use async_trait::async_trait;
 use cloud::{ClaudeChatRequest, ClaudeMessage, ClaudeToolResult, ClaudeVertexAdapter, VertexError};
 use serde_json::Value;
 
-use crate::agent_router::{AgentRouter, RoutedCall, RouterError, Step, TokenUsage, Turn};
+use crate::agent_router::{
+    AgentRouter, ChatPricing, RoutedCall, RouterError, Step, TokenUsage, Turn,
+};
 
 /// The standing instruction for the Assistant Chat.
 const SYSTEM_PROMPT: &str = "You are the assistant inside Neon Law Navigator, talking with a \
@@ -55,10 +57,33 @@ impl ClaudeVertexRouter {
             model: model.into(),
         }
     }
+
+    fn request(&self, history: &[Turn], skills: &[Value]) -> ClaudeChatRequest {
+        ClaudeChatRequest {
+            project_id: self.project_id.clone(),
+            model: self.model.clone(),
+            location: self.location.clone(),
+            system: SYSTEM_PROMPT.to_string(),
+            messages: messages_for(history),
+            tools: skills.iter().map(claude_tool).collect(),
+            max_tokens: MAX_TOKENS,
+            one_tool_per_turn: true,
+        }
+    }
 }
 
 #[async_trait]
 impl AgentRouter for ClaudeVertexRouter {
+    fn chat_pricing(&self, history: &[Turn], tools: &[Value]) -> Option<ChatPricing<'_>> {
+        let request = self.request(history, tools);
+        Some(ChatPricing {
+            model: &self.model,
+            location: &self.location,
+            input_bytes: u64::try_from(request.body().to_string().len()).ok()?,
+            max_output_tokens: u64::from(request.max_tokens),
+        })
+    }
+
     async fn next_step(&self, history: &[Turn], skills: &[Value]) -> Result<Step, RouterError> {
         self.measured_step(history, skills)
             .await
@@ -77,20 +102,14 @@ impl AgentRouter for ClaudeVertexRouter {
                 }
             }
         }
-        let request = ClaudeChatRequest {
-            project_id: self.project_id.clone(),
-            model: self.model.clone(),
-            location: self.location.clone(),
-            system: SYSTEM_PROMPT.to_string(),
-            messages: messages_for(history),
-            tools: skills.iter().map(claude_tool).collect(),
-            max_tokens: MAX_TOKENS,
-            one_tool_per_turn: true,
-        };
+        let request = self.request(history, skills);
         let reply = self.adapter.send(&request).await.map_err(router_error)?;
         let usage = TokenUsage {
             input: reply.input_tokens,
             output: reply.output_tokens,
+            cache_write_5m: reply.cache_write_5m_tokens,
+            cache_write_1h: reply.cache_write_1h_tokens,
+            cache_read: reply.cache_read_tokens,
         };
         if reply.stop_reason.as_deref() == Some("refusal") {
             return Ok((Step::Done(REFUSAL_TEXT.to_string()), usage));

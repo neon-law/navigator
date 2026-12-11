@@ -127,6 +127,16 @@ pub enum RouterError {
 pub struct TokenUsage {
     pub input: Option<u64>,
     pub output: Option<u64>,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+    pub cache_read: u64,
+}
+
+pub struct ChatPricing<'a> {
+    pub model: &'a str,
+    pub location: &'a str,
+    pub input_bytes: u64,
+    pub max_output_tokens: u64,
 }
 
 #[async_trait]
@@ -143,6 +153,11 @@ pub trait AgentRouter: Send + Sync {
     /// thus the DB — entirely on the handler side, so the router stays
     /// a pure brain with no `McpState` dependency.
     async fn next_step(&self, history: &[Turn], skills: &[Value]) -> Result<Step, RouterError>;
+
+    /// Declare the provider and bound its next request before any call.
+    fn chat_pricing(&self, _history: &[Turn], _tools: &[Value]) -> Option<ChatPricing<'_>> {
+        None
+    }
 
     /// Run one hop and return any token counts this provider reported.
     async fn measured_step(

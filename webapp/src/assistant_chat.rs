@@ -33,6 +33,8 @@ pub struct ChatView {
     pub csrf: String,
     pub invalid_prompt: bool,
     pub read_only: bool,
+    pub client_credit: bool,
+    pub allowance_remaining_cents: Option<i64>,
     pub disclaimer: String,
     pub retention: String,
 }
@@ -84,12 +86,29 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     let chats = store::assistant_chat::list_for(&pg, person, firm)
         .await
         .map_err(server_error)?;
+    let role = store::persons::find_by_id(&db, person)
+        .await
+        .map_err(server_error)?
+        .map(|person| person.role);
+    let client_credit = role == Some(store::persons::Role::Client);
+    let allowance_remaining_cents = if role.is_some() && !client_credit {
+        Some(
+            store::daily_chat_allowance::remaining(&pg, person, chrono::Utc::now())
+                .await
+                .map_err(server_error)?
+                / 10_000,
+        )
+    } else {
+        None
+    };
     let mut view = ChatView {
         found: true,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         chats: chats.iter().map(label).collect(),
         csrf,
         invalid_prompt,
+        client_credit,
+        allowance_remaining_cents,
         disclaimer: crate::public_chrome::marketing_copy("assistant_chat.disclaimer"),
         retention: crate::public_chrome::marketing_copy("assistant_chat.retention"),
         ..ChatView::default()
@@ -175,6 +194,12 @@ pub fn AssistantChatPage(view: ChatView) -> Element {
         div { class: "assistant-chat", id: "assistant-chat",
             nav { aria_label: "Your Assistant Chats", class: "assistant-chat__sidebar",
                 h1 { "Assistant Chat" }
+                if view.client_credit {
+                    a { href: crate::profile::WORKSPACE_CREDIT_HREF, "Top up Workspace Credit" }
+                }
+                if let Some(cents) = view.allowance_remaining_cents {
+                    p { id: "daily-chat-allowance", "Daily Chat Allowance remaining: {crate::portal_project_detail::format_usd(cents)}" }
+                }
                 form { method: "post", action: PATH,
                     input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit", "New chat" }

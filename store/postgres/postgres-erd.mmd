@@ -396,6 +396,15 @@ erDiagram
         string status
         datetime updated_at
     }
+    daily_chat_allowance {
+        datetime allowance_day
+        uuid firm_id
+        uuid id
+        uuid person_id
+        datetime reserved_at
+        int reserved_micros
+        int settled_micros
+    }
     database_origin {
         json authority_contract
         string cluster_name
@@ -2809,6 +2818,8 @@ erDiagram
     stage_definition }o--|| contingency_term_tier : references
     jurisdiction }o--|| credential : references
     person }o--|| credential : references
+    firm }o--|| daily_chat_allowance : references
+    person }o--|| daily_chat_allowance : references
     database_origin }o--|| database_origin_upgrade : references
     database_origin }o--|| database_recovery : references
     person }o--|| deadline_proposal : references
