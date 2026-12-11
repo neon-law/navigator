@@ -9,9 +9,9 @@ title: Navigator
 hero_mark: helm
 tagline: Exacting Agentic Lawyering
 hero_lead: >-
-  Neon Law Navigator is agentic legal software developed by Guieb & Shook P.C.
-  Navigator is used by lawyers and pro se litigants interested in exercising
-  legal rights.
+  Neon Law Navigator is agentic legal software from Neon Law IP LLC, which is
+  not a law firm. Navigator is used by lawyers and pro se litigants interested
+  in exercising legal rights.
 hero_cta:
   label: Find a template
   href: /notations
@@ -36,7 +36,7 @@ bands:
       - title: Talk to a lawyer
         body:
           - - text: Ask the creators of Navigator to represent you.
-          - - text: Navigator provides general information. Guieb Shook gives legal advice under a valid retainer.
+          - - text: Navigator provides general information. Guieb & Shook P.C., a separate law firm, gives legal advice under a valid retainer.
         href: https://guiebshook.com/contact
         href_label: Contact Guieb Shook
       - title: For lawyers

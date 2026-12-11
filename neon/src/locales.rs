@@ -1884,7 +1884,7 @@ mod tests {
         assert_eq!(offer.cadence.as_deref(), Some("/day"));
         for benefit in [
             "Contract-library access",
-            "Name Neon Law as your counsel",
+            "Name Guieb & Shook P.C. as your counsel",
             "$10,000 minimum retainer to start",
             "60 days before daily credits run out",
             "unchanged template for signature at $5",
@@ -2193,7 +2193,7 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
         let text = serde_yaml::to_string(&content).expect("home serializes");
-        assert!(text.contains("developed by Guieb & Shook P.C."));
+        assert!(text.contains("from Neon Law IP LLC, which is not a law firm"));
         assert!(!text.contains("Represent yourself"));
         let Band::Cards { items, .. } = &content.bands[0] else {
             panic!("the home opens on its cards");

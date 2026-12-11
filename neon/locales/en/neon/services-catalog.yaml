@@ -424,8 +424,8 @@ services:
 start:
   formation_disclosure: >-
     Prepare a Nevada LLC draft in your Project. You can download it and file it yourself.
-    Self-service provides document preparation. Legal advice from Neon Law requires an active retainer for
-    this matter. You can request lawyer review separately and see the fee before you decide.
+    Self-service provides document preparation. Legal advice from Guieb & Shook P.C. requires an active
+    retainer for this matter. You can request lawyer review separately and see the fee before you decide.
     You pay for review only when you give final approval.
   resume_formation: Resume Nevada LLC formation
   separate_formation: Start a separate Nevada LLC
@@ -437,7 +437,7 @@ start:
     own pace; your answers save as you go. Nothing is filed or sent to anyone
     until a lawyer has reviewed it.
   disclosure: >-
-    Starting here does not make you a client of Neon Law. A lawyer at the firm
+    Starting here does not make you a client of Guieb & Shook P.C. A lawyer at the firm
     will check for conflicts of interest and decide whether we can take your
     matter. Until we send you a written engagement agreement and you sign it,
     we are not your lawyers, nothing on this site is legal advice, and no fee

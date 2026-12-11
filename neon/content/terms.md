@@ -3,11 +3,18 @@
 By accessing or using the websites and services of Neon Law ("we," "us," or "our"), you agree to be bound by these Terms
 of Service. If you do not agree, please do not use our services.
 
-## Who Provides These Services
+## Who Operates This Site
 
-**Neon Law** (Guieb & Shook P.C.) operates this site and renders every legal service under these Terms. One organization
-provides everything here: there is no second entity behind any part of this site, and nothing on it is supplied by
-anyone else. Every reference to "Neon Law" in these Terms means Guieb & Shook P.C.
+**Neon Law** is Neon Law IP LLC. It operates this site and the Navigator software, and it owns the NEON LAW mark. Neon
+Law IP LLC is not a law firm: it does not practice law, give legal advice, or represent anyone, and it does not direct a
+lawyer's professional judgment. Guieb & Shook P.C. is a separate company. Every reference to "Neon Law" in these Terms
+means Neon Law IP LLC.
+
+## Who Provides Legal Services
+
+Every legal service offered through this site is provided by Guieb & Shook P.C. (the "Firm"), a law firm, and only under
+a written engagement agreement with the Firm. The Firm and its lawyers alone are responsible for the legal services they
+render.
 
 ## No Legal Advice Without Engagement
 
@@ -17,14 +24,14 @@ Shook P.C.
 
 ## Conflicts of Interest
 
-If taking your matter would conflict with any current or former client of any of our attorneys, we will tell you and
-decline the matter rather than screen it internally. To do this, our attorneys share incoming-matter information with
-one another. Contacting us does not create an attorney–client relationship, and we keep what you send us confidential
-whether or not we end up representing you.
+If taking your matter would conflict with any current or former client of any of the Firm's attorneys, the Firm will
+tell you and decline the matter rather than screen it internally. To do this, the Firm's attorneys share incoming-matter
+information with one another. Contacting us does not create an attorney–client relationship, and what you send us is
+kept confidential whether or not the Firm ends up representing you.
 
 ## Use of Services
 
-Our resources are intended for lawful purposes consistent with the firm's professional obligations. You agree not to
+Our resources are intended for lawful purposes consistent with the Firm's professional obligations. You agree not to
 misuse any information or services provided, and to provide accurate information when requesting legal assistance.
 
 ## Accounts and Security
@@ -44,8 +51,8 @@ your confidential information.
 
 ## Fees and Engagement Agreements
 
-Our legal fees are set in a written engagement agreement, not in these Terms. If an engagement agreement and these Terms
-conflict about a matter we handle for you, the engagement agreement controls.
+Legal fees are set in a written engagement agreement with the Firm, not in these Terms. If an engagement agreement and
+these Terms conflict about a matter the Firm handles for you, the engagement agreement controls.
 
 ## Text Messaging
 
@@ -80,10 +87,10 @@ Use of this site and our services is at your sole risk. We make commercially rea
 and to safeguard the information you provide, but we make no warranty, express or implied, regarding outcome,
 availability, or freedom from defect or compromise.
 
-To the maximum extent permitted by law, you release, indemnify, and hold harmless Guieb & Shook P.C. and its officers,
-employees, attorneys, contractors, agents, and volunteers from any claim, loss, liability, or expense — direct,
-indirect, incidental, consequential, or punitive — arising from your use of the services, excepting only our gross
-negligence or willful misconduct.
+To the maximum extent permitted by law, you release, indemnify, and hold harmless Neon Law, the Firm, and their
+officers, employees, attorneys, contractors, agents, and volunteers from any claim, loss, liability, or expense —
+direct, indirect, incidental, consequential, or punitive — arising from your use of the services, excepting only our
+gross negligence or willful misconduct.
 
 Our aggregate liability, if any, is capped at the lesser of fees you paid us in the preceding twelve months or one
 hundred United States dollars. This limitation survives termination.
