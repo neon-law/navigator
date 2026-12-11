@@ -45,3 +45,47 @@ the mirror warning surfaces in the fleet row; mirror parity is verified before a
 behavior and its tests landed in `04e3786d` (#1494), with live parity reporting from `6bbeaa39` (#1221). Residual: live
 fleet readback — the LAW-490 row must show the mirror warning on an operator-visible readback after a production
 rollout.
+
+## Forgejo credentials and identity
+
+### ENG-1500 — release mirror publishes under a Navigator Owner session
+
+`navigator forgejo release mirror` falls back to the site when Git OAuth cannot read the release organization: an
+unscoped Navigator Owner session authorizes `POST /app/api/forgejo/releases/mirror`, and the deployment publishes with
+its dedicated release-publisher projection — the projected ten-minute grant — using the same checksum and immutable
+upload logic as the runner controller. Publication is idempotent, and a 409 conflict requires an anonymous read-back
+byte match. Landed in `8b0b2519` (#1568) with the authorization-boundary, CLI-fallback, and conflict tests
+(`a_denied_git_organization_read_uses_the_owner_session`, `an_upload_conflict_requires_matching_anonymous_readback`).
+Residual: staging evidence that a release missing from the registry publishes through the Owner door without a 403.
+
+### ENG-1494 — one sign-in for all scoped credentials
+
+`navigator forgejo login` is the trusted cross-host operator exchange: one Navigator sign-in, then the site's `POST
+/app/api/forgejo/git-credential` door mints a short-lived, repository-scoped Git credential for each Forgejo origin the
+checkout's remotes name — always the caller's own forge account. The CLI stores each credential with a ten-minute
+`password_expiry_utc` through `git credential approve`; hosts with a still-valid cached credential are reused without a
+mint. The minting identity is a dedicated projection (`operator-git`), never a person's login and never the reserved
+administrator seat. Landed with the two-host acceptance test
+(`one_exchange_reuses_a_cached_credential_and_mints_the_missing_one`), the terminal-refusal and transient-retry tests,
+and the cloud minting client's rotation tests. Residual: staging evidence that an operator signs in once and pushes to
+two Forgejo origins without a second browser flow, and that the minted credential fails on the forge after the account's
+token is revoked.
+
+### ENG-1493 — separate uploader/verifier identities for Git-bundle archives
+
+The bundle archive uploader holds exactly `storage.objects.create` and the verifier exactly `{objects.get,
+objects.list}`; any excess permission refuses, and the bucket keeps locked retention. Landed with the
+`archive_iam_refuses_each_excess_permission` test. Residual: live IAM-denial and impersonation verification on the
+deployment's bucket.
+
+### ENG-1457 — scoped rules workload identity
+
+Per-Firm projected service-account tokens with distinct audiences, bindings, and identity directories drive Firm rules
+validation; the projection is validated at every read. Landed in `4838c75b` (#1390). Residual: deployment evidence —
+staging shows a Firm's rules workload presenting its projected token and the forge accepting it.
+
+### ENG-1439 — per-job OIDC token exchange in CI
+
+CI seed, document, and e2e tokens mint through Forgejo's and GitHub's separate OIDC doors, each retry issuing a fresh
+token because Forgejo can return identical JWTs within a second and the server refuses spent tokens. Landed in
+`efac2a66` (#1395) and `4ccbf6ad`. Residual: live evidence from a real CI run on both forges.

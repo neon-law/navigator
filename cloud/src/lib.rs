@@ -31,6 +31,7 @@ pub mod forge;
 pub mod forge_sync;
 pub mod forgejo_forge;
 pub mod forgejo_governance;
+pub mod forgejo_operator;
 pub mod forgejo_organization;
 pub mod forgejo_push_analysis;
 pub mod forgejo_user_keys;

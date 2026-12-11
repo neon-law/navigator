@@ -188,6 +188,20 @@ application, issues access tokens for one hour, and rotates a refresh token on u
 synthetic user before withdrawing an existing credential. Verify that the same credential fails after revocation. Git
 commit signing and SSH server host identity have separate keys.
 
+An operator who works across several Forgejo origins signs in once instead of once per origin. `navigator forgejo login`
+signs in to Navigator, then asks `POST /app/api/forgejo/git-credential` for each Forgejo origin the checkout's remotes
+name (plus any `--forge` arguments). The door finds the session Person's Forgejo account by exact email, replaces that
+account's single managed `navigator:git` access token (`read:repository`, `write:repository`), and returns the fresh
+credential, which the CLI stores with a ten-minute `password_expiry_utc` through `git credential approve`. Hosts whose
+cached credential is still push-ready are reused without a mint. The deployment stores nothing; the managed token on the
+account is replaced at every mint, so an account never accumulates Navigator-minted tokens. Provision a dedicated
+Forgejo account for the minting identity with user-token administration, bind a Generic JWT integration to it, add its
+generated audience under `operator-git` in `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set
+`NAVIGATOR_FORGEJO_OPERATOR_LOGIN` to that account's login, and roll the web deployment so the renderer mounts
+`operator-git/binding.json` and its rotating token under `NAVIGATOR_FORGEJO_IDENTITY_DIR`. The reserved
+`navigator-admin` seat never mints. Forgejo-side enforcement of a short token lifetime is the deployment's
+responsibility; the CLI's ten-minute reserve bounds only the stored copy.
+
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for
 the observer, another for the controller, and a third for the release publisher. Each integration trusts the exact

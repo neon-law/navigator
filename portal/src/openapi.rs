@@ -1722,6 +1722,14 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/forgejo/git-credential": {
+          "post": {
+            "summary": "Mint the caller's own short-lived Forgejo Git credential",
+            "description": "The operator exchange (ENG-1494). Requires an unscoped interactive session with a linked Person and a matching deployment Forgejo origin. Finds the caller's Forgejo account by exact email, replaces the account's single managed `navigator:git` access token (repository read and write scopes) through the operator-minting projection, and returns the fresh credential with its ten-minute push-ready lifetime. The deployment stores nothing. A scoped (CI) session is refused. A Person with no Forgejo account answers `404 no_forgejo_account`; the remedy is one Forgejo sign-in.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["forge"], "properties": { "forge": { "type": "string", "format": "uri" } } } } } },
+            "responses": { "200": { "description": "A minted credential", "content": { "application/json": { "schema": { "type": "object", "required": ["login", "password", "ttl_seconds"], "properties": { "login": { "type": "string" }, "password": { "type": "string" }, "ttl_seconds": { "type": "integer" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Scoped session or no linked Person" }, "404": { "description": "No Forgejo account carries the Person's email" }, "409": { "description": "More than one Forgejo account carries the email" }, "422": { "description": "The requested Forgejo does not match the deployment origin" }, "502": { "description": "Forgejo refused or failed the mint" }, "503": { "description": "The deployment Forgejo or operator-minting projection is unavailable" } }
+          }
+        },
         "/app/api/forgejo/releases/mirror": {
           "post": {
             "summary": "Mirror an exact Navigator release to this site's Forgejo",

@@ -295,6 +295,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::forgejo_release_api::mirror),
         ),
         (
+            "POST",
+            "/app/api/forgejo/git-credential",
+            post(crate::forgejo_operator_api::git_credential),
+        ),
+        (
             "GET",
             "/app/api/firm-libraries",
             get(crate::firm_forgejo_api::libraries),
