@@ -812,6 +812,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(crate::deadlines_api::list_deadlines),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/handoffs",
+            get(crate::handoffs_api::preview),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/handoffs",
             post(crate::handoffs_api::prepare),
@@ -4931,6 +4936,9 @@ struct ListDocumentsQuery {
     /// A lawyer asks for soft-deleted documents too. A client lens ignores it.
     #[serde(default)]
     include_deleted: bool,
+    /// Require the complete Firm-side view used by packet and export review.
+    #[serde(default)]
+    firm_inventory: bool,
 }
 
 /// `GET /app/api/projects/{id}/documents` — the matter's filed documents. The
@@ -4955,7 +4963,10 @@ async fn list_documents_door(
     .map_err(ApiError::Db)?
     .ok_or(ApiError::NotFound)?;
     let client_lens = matches!(lens, store::access::ProjectLens::Client);
-    let mut docs = if query.include_deleted && !client_lens {
+    if query.firm_inventory && client_lens {
+        return Err(ApiError::NotFound);
+    }
+    let mut docs = if query.include_deleted && !query.firm_inventory && !client_lens {
         store::assets::for_project_including_deleted(&state.application_store, id).await
     } else {
         store::assets::for_project(&state.application_store, id).await
@@ -4968,6 +4979,9 @@ async fn list_documents_door(
             doc.deleted_by_person_id = None;
             doc.deleted_commit_sha = None;
         }
+    }
+    if query.firm_inventory {
+        return Ok(Json(serde_json::json!({ "documents": docs })).into_response());
     }
     Ok((StatusCode::OK, Json(docs)).into_response())
 }

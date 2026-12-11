@@ -39,6 +39,22 @@ End with a clear attorney-of-record decision: approved for filing, changes requi
 record in the matter workspace. Keep client names, contact details, matter facts, source PDFs, and legal work product
 out of this public repository and any external planning surface.
 
+## Recheck revised papers
+
+When a revision changes a factual claim or citation, reopen the affected finding. Record the exact paragraph or page,
+read the surrounding text and sequence, and repeat the check on the revised copy. Carry unresolved findings into the
+lawyer's decision. Use the Firm's private review instructions when they apply.
+
+For a PDF that uses the Project Brand's letterhead, use the existing distribution-copy command from the Project
+checkout. Supply the approved letterhead reference and review the output against the approved source.
+
+```bash
+navigator site document sanitize --project <code> --file <source.pdf> --out <new.pdf> --letterhead <approved.pdf>
+```
+
+Run `navigator site document filing-packet-check` on the exact reviewed Document revisions immediately before the
+lawyer's filing handoff. When an item changes, record a new review of the current source and its PDF.
+
 ## After a ruling
 
 Compare the proposed order line by line with the entered order. Record additions, deletions, changed findings, narrowed

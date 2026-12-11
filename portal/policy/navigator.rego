@@ -28,6 +28,17 @@ ci_matter_content_denied if {
     input.path[0] == "app"
     input.path[1] == "api"
     input.path[2] == "projects"
+    input.path[4] == "handoffs"
+    count(input.path) == 5
+    input.method == "GET"
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.session.scope.project_id
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
     input.path[4] == "section-counts"
     not own_section_counts
 }
@@ -1051,7 +1062,7 @@ route_allow if {
     is_lawyer(input.session)
 }
 
-# Legal-files-only handoffs: POST /app/api/projects/{id}/handoffs (lawyer tier)
+# Legal-files-only handoffs: GET and POST /app/api/projects/{id}/handoffs (lawyer tier)
 # and GET .../handoffs/{handoff} and .../handoffs/{handoff}/bundle (any
 # authenticated session; the handler admits only a lawyer on the matter or the
 # handoff's own recipient and answers anyone else 404).
@@ -1061,7 +1072,7 @@ route_allow if {
     input.path[2] == "projects"
     input.path[4] == "handoffs"
     count(input.path) == 5
-    input.method == "POST"
+    input.method in {"GET", "POST"}
     is_lawyer(input.session)
 }
 
@@ -1741,6 +1752,7 @@ route_allow if {
     not billing_report_path
     not input.path[4] == "labels"
     not input.path[4] == "references"
+    not input.path[4] == "handoffs"
     is_authenticated(input.session)
 }
 
