@@ -822,6 +822,26 @@ fn the_public_host_image_publishes_on_the_same_runner_and_clock_as_it_builds() {
     let publish_timeout = publish["timeout-minutes"]
         .as_u64()
         .expect("the publish-service job must declare timeout-minutes");
+    let compile_timeout = |job: &serde_yaml::Value, name: &str| {
+        job["steps"]
+            .as_sequence()
+            .expect("the image job must declare steps")
+            .iter()
+            .find(|step| step["name"].as_str() == Some(name))
+            .and_then(|step| step["timeout-minutes"].as_u64())
+            .expect("the Docker compile step must declare timeout-minutes")
+    };
+    let build_compile = compile_timeout(build, "build and load (ephemeral CI tag)");
+    let publish_compile = compile_timeout(publish, "build");
+    assert!(
+        build_compile > 90 && build_compile < build_timeout,
+        "the Docker compile must outlast the observed 90-minute cold-build timeout \
+         and leave time for setup and artifact uploads"
+    );
+    assert!(
+        publish_compile >= build_compile && publish_compile < publish_timeout,
+        "the publishing compile needs the same build headroom and time for the push"
+    );
     assert!(
         publish_timeout >= build_timeout,
         "publish-service compiles what build compiles and then pushes it, so its \
