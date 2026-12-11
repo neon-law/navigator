@@ -88,6 +88,16 @@ impl SourceFile<'_> {
         kind: &str,
         provenance: serde_json::Value,
     ) -> Result<(String, DocumentPointer, Evidence)> {
+        if let Some(pin) = self
+            .checkout
+            .and_then(crate::projects::manifest::read)
+            .and_then(|manifest| manifest.version)
+        {
+            ensure!(
+                crate::release::parse(&pin)? >= semver::Version::new(26, 12, 5),
+                "this Project pins {pin}, which cannot read the Emails folder. File with the pinned Navigator release or update the Project pin first"
+            );
+        }
         let digest = model::documents::sha256_hex(bytes);
         let evidence = self.evidence(parsed, &digest)?;
         let filename = self

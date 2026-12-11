@@ -22,5 +22,8 @@ Resolve the booking link from the lawyer's or Firm's configured booking instruct
 it for the lawyer. Keep substantive terms and specific questions when revising an existing draft. Preserve the
 recipients, thread, signature, attachments and quoted history. Read the draft back before reporting it ready for review.
 
+When asking the client to call or text the lawyer directly, use the signed-in lawyer's mobile Person Phone. Follow the
+[email-draft skill](../email-draft/SKILL.md#invite-a-client-to-call-or-text). Flag a missing mobile number.
+
 The Gmail MCP connector is the only way agents touch Gmail. Use the owning Firm's Outlook draft workflow for Microsoft
 365 matters. Every message remains an unsent draft for the lawyer to review and send personally.

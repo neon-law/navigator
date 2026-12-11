@@ -259,6 +259,11 @@ thread ID.
 b@example.test --cc c@example.test`. Omit recipient flags to compose before you know the destination. With `--draft-id
 <id> --to <address>`, add a recipient to that draft. Other recipient headers are retained.
 
+## Client callback number
+
+In a body file for `navigator mail draft`, use `{{lawyer_mobile}}` to insert the signed-in lawyer's mobile Person Phone.
+The command names a missing mobile number before saving the draft. The counsel block uses the Firm's office number.
+
 ## Attachments
 
 `navigator mail draft --attach <path>` adds a file to the draft; repeat the flag for more files. It works with `--to`,
@@ -284,7 +289,8 @@ source path, checkout commit, and attachment SHA-256. `--project <code>` stores 
 in the local CLI state. After the lawyer sends the message, apply the Project's Gmail label and use `navigator mail
 sync` to file the sent Communication.
 
-The draft stays unsent; there is still no send operation.
+From the Project checkout, a Gmail draft also writes an unsent copy to the git-ignored `mail/` folder. The local copy
+carries an `X-Unsent` header and cannot be filed as a Communication.
 
 ### Review and remove unsent Gmail drafts
 
@@ -347,17 +353,25 @@ makes for a whole thread, but for a single message the lawyer points at:
 
 Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID
 (or content digest when absent) and dated attachment names identify each filing. In the Project checkout, `parse` writes
-the dated YAML pointers under `blobs/mail/`. Repeating the filing with a Gmail URL or its saved copy reuses the same
+the dated YAML pointers under `blobs/Emails/`. Repeating the filing with a Gmail URL or its saved copy reuses the same
 documents and pointers. `--kind` classifies the attachments. `--project` and `--host` default to `navigator.yaml`.
 
 Use `--body-as receipt` to render the body as a dated Receipt Document. Chrome or Chromium prints the body with embedded
 MIME images in a private profile. Set `CHROME_BINARY` to the executable when Chrome or Chromium is installed elsewhere.
 Inline logos used by the body stay in the original and the PDF. Pass `--receipt <yaml>` to set the expense details.
 
+With a Gmail message, `mail parse --land` reports a thread ready to archive only after verifying delivery of the filed
+pointers and reading back that there are no other non-draft messages in the thread. If the pointers are already on
+`main`, check the deployment separately before archiving.
+
+The Project's pinned release must recognize the `Emails` document folder. The command names an incompatible pin before
+uploading bytes or writing pointers.
+
 ## Save a message's .eml copy
 
 `navigator mail save <gmail-web-url-or-id>` fetches the message with `format=raw` — the complete RFC 822 copy — and
-writes it into the Project checkout's git-ignored `mail/` folder.
+writes it into `mail/`. From a Project checkout, it also files the message using the same Communication and document
+path as `mail parse`. Use `--dir <path>` to save only.
 
 ```bash
 navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"
@@ -370,7 +384,7 @@ classification beside its original bytes. Parsing a Gmail message and parsing th
 identifier, or the message digest when there is no Message-ID, to file the Communication exactly once. URL filing also
 records the Gmail message ID under the source mailbox.
 
-- **Default path.** `mail/` in the current directory; `--dir` moves it.
+- **Default path.** `mail/` in the current directory. An explicit `--dir` saves locally without filing.
 - **Filename convention.** The default name is `YYYY.MM.DD_<subject>.eml`, the send date first, the subject as a
   path-safe slug. When that name holds another message, the CLI appends the Gmail message ID before `.eml`.
 - **Never clobbers.** Saving the same message again reuses its existing copy. An explicit `--name` must carry the
@@ -380,8 +394,7 @@ records the Gmail message ID under the source mailbox.
 
 `mail/` is git-ignored — saved mail is a matter fact, never Git — and the Project gate refuses it. It is also where
 `navigator project sync` keeps the bytes of every document whose slug begins `mail/` (pointer under `blobs/mail/`), such
-as the attachments `navigator site mail file` stages. Saving is a read of Gmail and a write to disk; it never sends, and
-it does not archive or label the message in Gmail.
+as the attachments `navigator site mail file` stages. Saving reads Gmail without modifying the message or its labels.
 
 ## Save a message's attachments
 

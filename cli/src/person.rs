@@ -279,7 +279,7 @@ async fn add_phone(
     Ok(serde_json::json!({ "outcome": outcome, "phone": phone }))
 }
 
-async fn request_person(
+pub(crate) async fn request_person(
     (base, token): &(String, String),
     endpoint: &str,
     email: &str,
