@@ -224,6 +224,7 @@ to resolve it.
 | `S104` | Error | A file's declared `kind:` must agree with its notation/event structure. | No |
 | `S105` | Error | Teaching prose must use Pointer, Blob, and Matter Folder consistently with the glossary. | No |
 | `S106` | Error | Markdown is not valid UTF-8, has a control char, U+FFFD, or a disallowed non-ASCII char. | Yes |
+| `S107` | Error | A filing Agent Skill must declare `metadata.kind`; a court card, its court, e-filing system, vendor, and frame. | No |
 
 `S102` runs on notation templates as well as prose, because a template renders into an instrument a client signs; the
 rule's own guards hold back the structured YAML. The single exception is a GitHub intake notation under

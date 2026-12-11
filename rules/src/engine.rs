@@ -614,6 +614,9 @@ pub fn navigator_default_rules() -> Vec<Box<dyn Rule>> {
         // a property of every Markdown file, template or prose. See the
         // rule's module doc for the PR #142 corruption it exists to catch.
         Box::new(crate::s106::S106MarkdownHygiene),
+        // S107 reads only `.agents/skills/*/SKILL.md`: a filing skill's
+        // metadata is what makes courts searchable by vendor and county.
+        Box::new(crate::S107CourtFilingMetadata),
         Box::new(F101FrontmatterTitle),
         Box::new(F102RespondentType),
         Box::new(F103SnakeCaseFilename),
@@ -1194,14 +1197,14 @@ mod tests {
     /// literally so this test fails loudly if a future change
     /// silently reorders or drops a rule.
     const EXPECTED_DEFAULT_RULE_CODES: &[&str] = &[
-        "S101", "S102", "S103", "S104", "S105", "S106", "N101", "N102", "N103", "N104", "N105",
-        "N106", "N107", "N108", "N109", "N110", "N112", "N113", "N114", "N115", "N116", "N117",
-        "N118", "N120", "N121", "N122", "N123", "N125", "N128", "N129", "N130", "N131", "N132",
-        "N133", "N134", "N136", "E002", "M001", "M003", "M004", "M005", "M007", "M009", "M010",
-        "M011", "M012", "M018", "M019", "M020", "M021", "M022", "M023", "M024", "M025", "M026",
-        "M027", "M028", "M029", "M030", "M031", "M032", "M034", "M035", "M037", "M038", "M039",
-        "M040", "M042", "M045", "M046", "M047", "M048", "M049", "M050", "M051", "M052", "M053",
-        "M054", "M055", "M056", "M057", "M058", "M059", "M060", "M061",
+        "S101", "S102", "S103", "S104", "S105", "S106", "S107", "N101", "N102", "N103", "N104",
+        "N105", "N106", "N107", "N108", "N109", "N110", "N112", "N113", "N114", "N115", "N116",
+        "N117", "N118", "N120", "N121", "N122", "N123", "N125", "N128", "N129", "N130", "N131",
+        "N132", "N133", "N134", "N136", "E002", "M001", "M003", "M004", "M005", "M007", "M009",
+        "M010", "M011", "M012", "M018", "M019", "M020", "M021", "M022", "M023", "M024", "M025",
+        "M026", "M027", "M028", "M029", "M030", "M031", "M032", "M034", "M035", "M037", "M038",
+        "M039", "M040", "M042", "M045", "M046", "M047", "M048", "M049", "M050", "M051", "M052",
+        "M053", "M054", "M055", "M056", "M057", "M058", "M059", "M060", "M061",
     ];
 
     #[test]
