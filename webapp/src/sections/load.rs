@@ -302,8 +302,7 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 16] = [
-        "ActivityLog",
+    const UNLOADED: [&str; 15] = [
         "AssertionPanel",
         "ClaimCards",
         "CommentRail",

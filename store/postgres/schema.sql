@@ -8287,6 +8287,10 @@ BEGIN
 END;
 $$;
 
+-- Migration: 20261211050000_hearing_work.sql
+ALTER TABLE project_deadlines
+    ADD COLUMN hearing_work JSONB NOT NULL DEFAULT '{}';
+
 -- Migration: 20261211120000_firm_email_domain.sql
 -- An optional Firm policy for new firm-side assignments. The primary Person email is
 -- authoritative, including when an operator looked up a Person by an alias.
