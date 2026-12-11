@@ -132,6 +132,11 @@ pub struct PublicChrome {
     /// The legal person the footer's copyright names, resolved from the firm
     /// brand on both faces.
     pub legal_entity: String,
+    /// The company that operates the site when it is not `legal_entity`
+    /// (`views::brand::SiteBrand::site_operator`). The footer's copyright
+    /// names it in place of the firm. Empty when the firm runs its own site.
+    #[serde(default)]
+    pub site_operator: String,
     #[serde(default)]
     pub disclosure: crate::components::site_footer::FooterDisclosure,
     /// "A practice of Guieb & Shook P.C.", when the name on the masthead is not
@@ -264,15 +269,23 @@ pub fn PublicFooter(chrome: PublicChrome) -> Element {
             }
         }
         SiteFooterLegal {
-            // The copyright names the legal person that renders the legal
-            // services, resolved from the firm brand, so it is the same name at
-            // the bottom of every page.
-            copyright_holder: chrome.legal_entity.clone(),
+            // The copyright names the company that operates the site: the
+            // firm itself, unless a separate operator runs it (Neon Law IP LLC
+            // on neonlaw.com), whose name is never linked to the firm's home.
+            copyright_holder: if chrome.site_operator.is_empty() {
+                chrome.legal_entity.clone()
+            } else {
+                chrome.site_operator.clone()
+            },
             disclosure: chrome.disclosure.clone(),
             membership_badge_href: chrome.membership_badge_href.clone(),
             tagline: chrome.tagline,
             attribution: if practice_footer { String::new() } else { chrome.attribution.clone() },
-            copyright_href: if practice_footer { chrome.firm_home_href.clone() } else { String::new() },
+            copyright_href: if practice_footer && chrome.site_operator.is_empty() {
+                chrome.firm_home_href.clone()
+            } else {
+                String::new()
+            },
             disclaimer: chrome.disclaimer.clone(),
             copyright_year: chrome.copyright_year,
             logo_href: chrome.firm_logo_href.clone(),
@@ -434,6 +447,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
         firm_logo_href: FIRM_BRAND.logo_href.to_string(),
         firm_home_href: FIRM_BRAND.home_href.to_string(),
         legal_entity: FIRM_BRAND.legal_entity.to_string(),
+        site_operator: FIRM_BRAND.site_operator.to_string(),
         disclosure: crate::components::site_footer::FooterDisclosure::default(),
         membership_badge_href: if FIRM_BRAND.legal_entity == "Guieb & Shook P.C." {
             views::assets::asset_url(views::assets::GUIEB_SHOOK_GVC_BADGE_KEY)
@@ -562,6 +576,7 @@ pub fn apply_resolved_firm_footer(
                 replace_legal_entity(&chrome.disclaimer, &old_entity, &model.legal_entity);
         }
         chrome.firm_name.clone_from(&model.legal_entity);
+        chrome.site_operator.clear();
         chrome.firm_logo_href.clear();
         chrome.firm_email.clear();
         // The voice line stays: a moved Brand keeps answering its number,
@@ -1055,11 +1070,22 @@ mod tests {
                     .contains("Legal advice and representation require a separate engagement."));
             }
             let copyright = element_text(&out, "site-footer__copyright");
-            assert!(
-                copyright.contains(branding.firm.legal_entity),
-                "{name}'s page names {} as the publisher: {copyright}",
+            let publisher = if branding.firm.site_operator.is_empty() {
                 branding.firm.legal_entity
+            } else {
+                branding.firm.site_operator
+            };
+            assert!(
+                copyright.contains(publisher),
+                "{name}'s page names {publisher} as the publisher: {copyright}"
             );
+            if *key == views::brand::BrandKey::Neon {
+                // neonlaw.com is Neon Law IP LLC's site; the firm is named
+                // only as the provider of legal services, never as publisher.
+                assert_eq!(publisher, "Neon Law IP LLC");
+                assert!(!copyright.contains("Guieb"), "{copyright}");
+                assert!(disclaimer.contains("is not a law firm"), "{disclaimer}");
+            }
         }
     }
 

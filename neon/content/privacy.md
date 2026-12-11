@@ -1,11 +1,17 @@
-_Last updated: November 18, 2026._
+_Last updated: December 11, 2026._
 
 Privacy is a fundamental human right. This policy explains what we collect, why we collect it, who we share it with, and
 the choices you have.
 
 ## Who We Are
 
-**Neon Law** (Guieb & Shook P.C.) or its affiliate lawyers are legal providers that render services through this site.
+Guieb & Shook P.C. (the "Firm"), a law firm, and its lawyers render the legal services offered through this site.
+
+## Who Operates This Site
+
+**Neon Law** is Neon Law IP LLC, a separate company that operates this site and the Navigator software. Neon Law IP LLC
+is not a law firm. It handles the information you give this site for the Firm, as the Firm's service provider. In this
+policy, "we" means Neon Law IP LLC and the Firm.
 
 ## Information We Collect
 
@@ -43,8 +49,8 @@ we do not share it with third parties for their own marketing.
 
 ## Text Messaging (SMS)
 
-Neon Law (Guieb & Shook P.C.) runs a text-messaging program so that people who contact us, and clients, can reach the
-firm and hear back from it by text. This section is the complete terms of that program.
+Guieb & Shook P.C. runs a text-messaging program so that people who contact us, and clients, can reach the firm and hear
+back from it by text. This section is the complete terms of that program.
 
 **How you join.** You agree to receive texts from us in one of three ways: by checking the text-message box on a contact
 form on one of our sites, which covers texts about that inquiry; by texting us first at +1 (510) 800-2090, which covers
@@ -94,9 +100,10 @@ in California), we honor these rights as that law requires.
 
 ## Attorney-Client Privilege
 
-Once an attorney-client relationship is formed, your communications with our attorneys are protected by attorney-client
-privilege to the fullest extent permitted by law, and we do not disclose confidential client communications without your
-consent. Browsing this site or sending a general inquiry does not by itself create that relationship.
+Once an attorney-client relationship is formed, your communications with the Firm's attorneys are protected by
+attorney-client privilege to the fullest extent permitted by law, and we do not disclose confidential client
+communications without your consent. Browsing this site or sending a general inquiry does not by itself create that
+relationship.
 
 ## Data Security and Retention
 

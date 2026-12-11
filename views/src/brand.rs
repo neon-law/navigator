@@ -68,8 +68,9 @@ pub struct SiteBrand {
     /// gated here — the footer always shows the firm's via
     /// [`firm_disclaimer`].
     pub is_law_firm: bool,
-    /// The legal person the footer's copyright names — the entity that owns
-    /// the site and renders the firm's legal services. A configurable identity
+    /// The legal person that renders the firm's legal services: retainers and
+    /// letterheads name it, and so does the footer's copyright unless
+    /// [`Self::site_operator`] names another company. A configurable identity
     /// so a rename is a manifest edit, not a code change. Empty for a non-firm
     /// brand, which falls back to noticing its own wordmark. Sourced from
     /// `brand.firm_legal_entity` in the manifest;
@@ -78,6 +79,12 @@ pub struct SiteBrand {
     /// Kept in step with `store::seed::FIRM_ENTITY_NAME`, the firm Entity row
     /// the application refuses to delete.
     pub legal_entity: &'static str,
+    /// The company that operates the site and its software when that is not
+    /// [`Self::legal_entity`]: the footer's copyright names it, and the Terms
+    /// and Privacy Policy say it is not a law firm. Empty when the firm runs
+    /// its own site. Retainers, letterheads, and signature flows keep naming
+    /// `legal_entity`, the firm that renders the legal services.
+    pub site_operator: &'static str,
 }
 
 /// One header nav entry. A `NavLink` is either a leaf (no children)
@@ -618,12 +625,12 @@ pub static DEFAULT_BRANDING: Branding = Branding {
         //
         // Deliberately NOT [`SiteBrand::legal_entity`], which is Guieb & Shook
         // P.C. One is the signature the site is presented under; the other is
-        // the legal person the footer's copyright and the retainer must name.
+        // the legal person the retainer must name.
         // A law firm may trade under a mark, but it may not obscure who the
         // client is actually engaging, which is why both are published.
         site_name: "Neon Law",
         home_href: "/",
-        tagline: "Flat-fee legal services for emerging technology companies, with every price on the page.",
+        tagline: "Agentic legal software from Neon Law IP LLC. Legal services from Guieb & Shook P.C.",
         // Guieb & Shook P.C.'s own box, the entity of record.
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         // The NL mark, in teal.
@@ -639,11 +646,12 @@ pub static DEFAULT_BRANDING: Branding = Branding {
         nav: NEON_NAV,
         is_law_firm: true,
         // The professional corporation a client engages and the entity that renders the
-        // legal services, so it is what the footer's copyright names — and,
-        // matching it, what `store::seed::FIRM_ENTITY_NAME` protects as the
-        // firm's Entity row. Never equal to `site_name` here: the site trades
-        // as Neon Law, and a copyright notice has to name a legal person.
+        // legal services — and, matching it, what `store::seed::FIRM_ENTITY_NAME`
+        // protects as the firm's Entity row. Never equal to `site_name` here.
         legal_entity: "Guieb & Shook P.C.",
+        // Neon Law is Neon Law IP LLC, a separate company that owns the NEON
+        // LAW mark and Navigator and is not a law firm.
+        site_operator: "Neon Law IP LLC",
     },
     // The address the public site publishes, on the host `support_domain` names
     // below. The local part is `contact@`, not `support@`, which is the second
@@ -667,9 +675,9 @@ pub static DEFAULT_BRANDING: Branding = Branding {
     privacy_url: "/privacy",
     base_url: "",
     primary_domain: "neonlaw.com",
-    firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "How Neon Law makes routine legal services affordable without sacrificing correctness, and what a licensed attorney in the loop actually buys you.",
-    service_description: "Flat-fee legal services from Neon Law, with every price published.",
+    firm_disclaimer: "Attorney advertisement. Neon Law IP LLC operates this site and is not a law firm. Legal services come only from Guieb & Shook P.C. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
+    mission_description: "How Neon Law IP LLC's Navigator software and Guieb & Shook P.C.'s lawyers make routine legal services affordable without sacrificing correctness, and what a licensed attorney in the loop actually buys you.",
+    service_description: "Flat-fee legal services from Guieb & Shook P.C., with every price published.",
     portal_only: false,
     brand_key: BrandKey::Neon,
 };
@@ -689,6 +697,7 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
         nav: &[],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
     },
     firm_email: "contact@deleteyourdata.com",
     support_domain: "deleteyourdata.com",
@@ -726,6 +735,7 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
         nav: &[],
         is_law_firm: true,
         legal_entity: "Guieb & Shook P.C.",
+        site_operator: "",
     },
     firm_email: "info@guiebshook.com",
     support_domain: "guiebshook.com",
@@ -767,6 +777,7 @@ pub static VESTA_BRANDING: Branding = Branding {
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
     },
     firm_email: "contact@vestaestateplanning.com",
     support_domain: "vestaestateplanning.com",
@@ -803,6 +814,7 @@ pub static ABHAYA_BRANDING: Branding = Branding {
         nav: FIRM_NAV,
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
     },
     firm_email: "contact@abhayaimmigration.com",
     support_domain: "abhayaimmigration.com",
@@ -839,6 +851,7 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
         nav: &[NavLink::leaf("How it works", "/services"), NavLink::leaf("Talk to PandA Law", "https://www.pandalawfirm.com/contact/")],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
     },
     firm_email: "contact@deleteyourdebt.com",
     support_domain: "deleteyourdebt.com",
@@ -877,6 +890,7 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
     },
     firm_email: "contact@daybridgedivorce.com",
     support_domain: "daybridgedivorce.com",
@@ -1736,6 +1750,12 @@ impl Branding {
                         DEFAULT_BRANDING.firm.legal_entity
                     },
                 ),
+                // Likewise the operator: a renamed firm is another company's site.
+                site_operator: if brand.firm.is_some() {
+                    ""
+                } else {
+                    DEFAULT_BRANDING.firm.site_operator
+                },
                 ..DEFAULT_BRANDING.firm
             },
             firm_email: firm_support_email(

@@ -63,38 +63,35 @@ pub async fn get_legal_page() -> Result<LegalPageView, ServerFnError> {
 
 /// The document as the request's brand publishes it.
 ///
-/// The documents are written for Neon Law, the trade name of one Guieb & Shook
-/// P.C. brand. Every other Guieb & Shook P.C. brand publishes them under the firm's
-/// own name: the trade name becomes the legal entity, the clause defining it
-/// and the Neon Law trademark section drop out, and the contact addresses are
-/// the brand's own.
+/// The documents are written for neonlaw.com, where Neon Law IP LLC operates
+/// the site and Guieb & Shook P.C. provides the legal services. Every other
+/// Guieb & Shook P.C. brand is the firm's own site, so it publishes them under
+/// the firm's name: the sections about Neon Law IP LLC and its mark drop out,
+/// the trade name becomes the firm, and the contact addresses are the brand's own.
 #[cfg(feature = "server")]
 fn firm_named_body(body_html: &str, chrome: &PublicChrome) -> String {
     const TRADE_NAME: &str = "Neon Law";
     const FIRM: &str = "Guieb &amp; Shook P.C.";
+    const NEON_ONLY_SECTIONS: [&str; 2] =
+        ["<h2>Who Operates This Site</h2>", "<h2>Trademarks</h2>"];
     if chrome.legal_entity != "Guieb & Shook P.C." || chrome.brand_name == TRADE_NAME {
         return body_html.to_string();
     }
-    let body = match body_html.split_once("<h2>Trademarks</h2>") {
-        Some((before, after)) => {
-            let rest = after.find("<h2>").map_or("", |next| &after[next..]);
-            format!("{before}{rest}")
-        }
-        None => body_html.to_string(),
-    };
-    body.replace(
-        &format!("<strong>{TRADE_NAME}</strong> ({FIRM})"),
-        &format!("<strong>{FIRM}</strong>"),
-    )
-    .replace(&format!("{TRADE_NAME} ({FIRM})"), FIRM)
-    .replace(
-        // `FIRM` ends in its own period, which closes this sentence.
-        &format!("Every reference to \"{TRADE_NAME}\" in these Terms means {FIRM}"),
-        "",
-    )
-    .replace("contact@neonlaw.com", &chrome.firm_email)
-    .replace("support@neonlaw.com", &chrome.firm_email)
-    .replace(TRADE_NAME, FIRM)
+    let body = NEON_ONLY_SECTIONS
+        .iter()
+        .fold(body_html.to_string(), |body, heading| {
+            match body.split_once(heading) {
+                Some((before, after)) => {
+                    let rest = after.find("<h2>").map_or("", |next| &after[next..]);
+                    format!("{before}{rest}")
+                }
+                None => body,
+            }
+        });
+    body.replace(&format!("{TRADE_NAME}, the Firm,"), FIRM)
+        .replace("contact@neonlaw.com", &chrome.firm_email)
+        .replace("support@neonlaw.com", &chrome.firm_email)
+        .replace(TRADE_NAME, FIRM)
 }
 
 /// The legal document page.
@@ -200,8 +197,9 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn a_sibling_brand_publishes_the_document_under_the_firm_name() {
-        const BODY: &str = "<p><strong>Neon Law</strong> (Guieb &amp; Shook P.C.) serves you. \
-            Every reference to \"Neon Law\" in these Terms means Guieb &amp; Shook P.C.</p>\
+        const BODY: &str = "<p>Neon Law serves you.</p>\
+            <h2>Who Operates This Site</h2><p>Neon Law is Neon Law IP LLC.</p>\
+            <h2>Liability</h2><p>Hold harmless Neon Law, the Firm, and their agents.</p>\
             <h2>Trademarks</h2><p>Neon Law is a mark.</p>\
             <h2>Contact</h2><p>Neon Law answers contact@neonlaw.com and support@neonlaw.com.</p>";
         let chrome = |brand_name: &str, legal_entity: &str| PublicChrome {
@@ -213,10 +211,15 @@ mod tests {
 
         let sibling = firm_named_body(BODY, &chrome("Sibling Practice", "Guieb & Shook P.C."));
         assert!(
-            sibling.starts_with("<p><strong>Guieb &amp; Shook P.C.</strong> serves you. </p>"),
+            sibling.starts_with("<p>Guieb &amp; Shook P.C. serves you.</p><h2>Liability</h2>"),
+            "{sibling}"
+        );
+        assert!(
+            sibling.contains("Hold harmless Guieb &amp; Shook P.C. and their agents."),
             "{sibling}"
         );
         assert!(!sibling.contains("Neon Law"), "{sibling}");
+        assert!(!sibling.contains("IP LLC"), "{sibling}");
         assert!(!sibling.contains("Trademarks"), "{sibling}");
         assert!(!sibling.contains("neonlaw.com"), "{sibling}");
         assert!(
