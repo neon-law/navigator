@@ -127,6 +127,8 @@ pub struct PeopleView {
     pub sort: String,
     pub filter_name: String,
     pub filter_email: String,
+    #[serde(default)]
+    pub search: String,
     /// Listing former members (deactivated people) instead of current ones: `filter[status]=former`.
     #[serde(default)]
     pub former: bool,
@@ -186,6 +188,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
     let sort = params.sort_param();
     let filter_name = params.filter("name").to_string();
     let filter_email = params.filter("email").to_string();
+    let search = params.filter("search").to_string();
 
     // Defense in depth: the admin console is admin-only. `require_admin` reads
     // the injected tier and commits a real 403 for a non-admin (the status the
@@ -229,6 +232,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 sort,
                 filter_name,
                 filter_email,
+                search,
                 former: params.filter("status") == "former",
                 role,
                 error,
@@ -269,6 +273,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         sort,
         filter_name,
         filter_email,
+        search,
         former: params.filter("status") == "former",
         role,
         error,
@@ -303,37 +308,31 @@ fn person_row(
     }
 }
 
-/// The `?sort=` link for a sortable column header: toggles that column between
-/// ascending and descending while preserving the active filters, so a header
-/// click navigates (a real anchor, working pre-hydration).
-fn sort_href(
-    column: &str,
-    active_sort: &str,
-    filter_name: &str,
-    filter_email: &str,
-    base_path: &str,
-) -> String {
-    let next = if active_sort == column {
-        format!("-{column}")
-    } else {
-        column.to_string()
-    };
-    list_href(&next, filter_name, filter_email, base_path)
-}
+impl PeopleView {
+    fn filters(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("filter[name]", self.filter_name.as_str()),
+            ("filter[email]", self.filter_email.as_str()),
+            ("filter[search]", self.search.as_str()),
+            ("filter[status]", if self.former { "former" } else { "" }),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .collect()
+    }
 
-/// The list's link for a sort and the active filters — the first page of
-/// that order. Page links append their cursor to it.
-fn list_href(sort: &str, filter_name: &str, filter_email: &str, base_path: &str) -> String {
-    use std::fmt::Write as _;
-    let mut query = format!("{base_path}?");
-    if !filter_email.is_empty() {
-        let _ = write!(query, "filter[email]={}&", encode(filter_email));
+    /// Switch to the first page of the new sort with the same filters.
+    fn sort_href(&self, column: &str) -> String {
+        use std::fmt::Write as _;
+
+        let mut href = format!("{LIST_PATH}?");
+        for (name, value) in self.filters() {
+            let _ = write!(href, "{name}={}&", encode(value));
+        }
+        let direction = if self.sort == column { "-" } else { "" };
+        let _ = write!(href, "sort={direction}{column}");
+        href
     }
-    if !filter_name.is_empty() {
-        let _ = write!(query, "filter[name]={}&", encode(filter_name));
-    }
-    let _ = write!(query, "sort={}", encode(sort));
-    query
 }
 
 /// Map a `store::entity::Role` token (as produced by `Role::as_str()`:
@@ -395,21 +394,15 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
 
     match view {
         Some(view) => {
-            let name_href = sort_href(
-                "name",
-                &view.sort,
-                &view.filter_name,
-                &view.filter_email,
-                LIST_PATH,
-            );
-            let email_href = sort_href(
-                "email",
-                &view.sort,
-                &view.filter_name,
-                &view.filter_email,
-                LIST_PATH,
-            );
-            let is_empty = view.rows.is_empty();
+            let name_href = view.sort_href("name");
+            let email_href = view.sort_href("email");
+            let filters = view.filters();
+            let is_filtered = filters.iter().any(|(name, _)| *name != "filter[status]");
+            let clear_href = if view.former {
+                "/app/admin/people?filter%5Bstatus%5D=former"
+            } else {
+                LIST_PATH
+            };
             let error = view.error.clone();
             let title = format!("{} | Admin | People", view.firm_name);
             rsx! {
@@ -433,6 +426,18 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                         if let Some(error) = error.as_ref() {
                             p { class: "nav-form-error", role: "alert", "{error}" }
                         }
+                        form { class: "filters", method: "get", action: LIST_PATH, role: "search", "aria-label": "People",
+                            input { r#type: "hidden", name: "sort", value: "{view.sort}" }
+                            for (name, value) in filters.iter().filter(|(name, _)| *name != "filter[search]") {
+                                input { r#type: "hidden", name: "{name}", value: "{value}" }
+                            }
+                            input { class: "field search-in", r#type: "search", name: "filter[search]", value: "{view.search}",
+                                placeholder: "Name or email", "aria-label": "Search people" }
+                            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Search" }
+                            if is_filtered {
+                                a { class: "nav-link", href: "{clear_href}", "Clear search" }
+                            }
+                        }
                         div { class: "nav-table-wrap",
                             table { class: "nav-table",
                                 thead {
@@ -445,9 +450,15 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                                     }
                                 }
                                 tbody {
-                                    if is_empty {
+                                    if view.rows.is_empty() {
                                         tr {
-                                            td { class: "people-empty", colspan: "5", "No people yet." }
+                                            td { class: "people-empty", colspan: "5",
+                                                if is_filtered {
+                                                    "No people match your search."
+                                                } else {
+                                                    "No people yet."
+                                                }
+                                            }
                                         }
                                     }
                                     for row in view.rows.iter().cloned() {
@@ -488,12 +499,11 @@ fn people_pager(view: &PeopleView) -> Element {
         return rsx! {};
     }
     let mut extra = vec![("sort".to_string(), view.sort.clone())];
-    if !view.filter_name.is_empty() {
-        extra.push(("filter[name]".to_string(), view.filter_name.clone()));
-    }
-    if !view.filter_email.is_empty() {
-        extra.push(("filter[email]".to_string(), view.filter_email.clone()));
-    }
+    extra.extend(
+        view.filters()
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
     if view.page_size > 0 && view.page_size != store_default_page_size() {
         extra.push(("page[size]".to_string(), view.page_size.to_string()));
     }
