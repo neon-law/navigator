@@ -416,7 +416,7 @@ mod tests {
         assert!(!exchange_session_needed(Some(&credential(now + 600)), now));
     }
 
-    /// CodeQL treats values parsed from responses as secrets
+    /// `CodeQL` treats values parsed from responses as secrets
     /// (`rust/cleartext-logging`); the report must not print one.
     #[test]
     fn the_report_lines_never_interpolate_the_minted_password() {
