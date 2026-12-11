@@ -1662,6 +1662,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/onboarding/verify",
+            post(verify_onboarding_door),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/documents/{asset_id}/reconcile-retainer",
             post(onboarding_reconciliation_api::reconcile),
         ),
@@ -3959,6 +3964,11 @@ async fn project_status_door(
             "signed_pdf": evidence.signed_pdf,
             "certificate": evidence.certificate,
             "envelope": onboarding_envelope,
+            // The lawyer's attestation of a manual execution (LAW-654).
+            "verified_by": evidence.verified_by,
+            "method": evidence.method,
+            "client_signed_on": evidence.client_signed_on,
+            "firm_signed_on": evidence.firm_signed_on,
         },
         "repository_remotes": remotes,
         "envelopes": envelopes,
@@ -8553,12 +8563,11 @@ async fn verified_upload_metadata(
         .ok_or(ApiError::EnvelopeAdoption(
             "Document metadata must be an object.",
         ))?;
+    // The executed copy keeps its accurate envelope reference; promotion
+    // past pitch is the lawyer's `onboarding verify` attestation alone
+    // (LAW-654), so the verified key is deliberately not written here.
     fields.insert(
         DOCUSIGN_ENVELOPE_METADATA_KEY.to_string(),
-        serde_json::json!(id),
-    );
-    fields.insert(
-        VERIFIED_ONBOARDING_ENVELOPE_KEY.to_string(),
         serde_json::json!(id),
     );
     Ok(metadata)
@@ -11785,6 +11794,205 @@ async fn verify_dropbox_sign_door(
         return Ok(conflict("verification_conflict", "The Project is closed, the revision or its signing details changed, or this request is already recorded."));
     }
     Ok(Json(serde_json::json!({ "asset_id": asset_id, "signed_on": input.signed_on, "applied": input.apply })).into_response())
+}
+
+/// The request body for `POST /app/api/projects/{id}/onboarding/verify` (LAW-654).
+#[derive(Deserialize)]
+struct VerifyOnboardingRequest {
+    /// The current onboarding revision the lawyer attests.
+    asset_id: Uuid,
+    /// How the retainer was executed outside a provider workflow.
+    method: String,
+    /// The client's own signing date.
+    client_signed_on: chrono::NaiveDate,
+    /// The Firm's countersignature date. Defaults to the client's date.
+    #[serde(default)]
+    firm_signed_on: Option<chrono::NaiveDate>,
+    /// The Firm's DocuSign envelope id, required for `docusign_countersign`.
+    #[serde(default)]
+    envelope_id: Option<Uuid>,
+    #[serde(default)]
+    apply: bool,
+}
+
+/// The Firm's signing date, defaulting to the client's; neither may be in
+/// the future.
+fn attested_firm_signed_on(
+    client_signed_on: chrono::NaiveDate,
+    firm_signed_on: Option<chrono::NaiveDate>,
+) -> Result<chrono::NaiveDate, Response> {
+    if client_signed_on > chrono::Utc::now().date_naive() {
+        return Err(bad_request(
+            "invalid_client_signed_on",
+            "The client's signing date cannot be in the future.",
+        ));
+    }
+    let firm_signed_on = firm_signed_on.unwrap_or(client_signed_on);
+    if firm_signed_on > chrono::Utc::now().date_naive() {
+        return Err(bad_request(
+            "invalid_firm_signed_on",
+            "The Firm's signing date cannot be in the future.",
+        ));
+    }
+    Ok(firm_signed_on)
+}
+
+/// The countersign envelope to cite, if the method needs one.
+fn attested_envelope_id(
+    method: store::documents::AttestedMethod,
+    envelope_id: Option<Uuid>,
+) -> Result<Option<Uuid>, Response> {
+    match (method, envelope_id) {
+        (store::documents::AttestedMethod::DocusignCountersign, Some(envelope))
+            if !envelope.is_nil() =>
+        {
+            Ok(Some(envelope))
+        }
+        (store::documents::AttestedMethod::DocusignCountersign, _) => Err(bad_request(
+            "invalid_envelope_id",
+            "A DocuSign countersignature requires the Firm's envelope UUID.",
+        )),
+        (_, Some(_)) => Err(bad_request(
+            "invalid_envelope_id",
+            "An envelope ID applies only to a DocuSign countersignature.",
+        )),
+        (_, None) => Ok(None),
+    }
+}
+
+/// The Firm's own countersignature envelope: the client is not a recipient,
+/// so the automatic adoption matcher is not exercised — the lawyer pairs the
+/// completed envelope with this Project.
+async fn verify_countersign_envelope(
+    state: &ApiState,
+    project_id: Uuid,
+    envelope_id: Uuid,
+) -> Result<(), ApiError> {
+    let scoped = state
+        .signature_provider
+        .for_project(&state.application_store, project_id)
+        .await
+        .map_err(ApiError::SignatureUnavailable)?;
+    let provider =
+        crate::firm_docusign::resolved(scoped.as_ref(), state.signature_provider.as_ref());
+    let envelope = provider
+        .read_external_envelope(envelope_id)
+        .await
+        .map_err(|_| {
+            ApiError::EnvelopeAdoption(
+                "The owning Firm could not verify the DocuSign envelope. Check the ID and Firm connection.",
+            )
+        })?;
+    if envelope.envelope_id != envelope_id || envelope.status != "completed" {
+        return Err(ApiError::EnvelopeAdoption(
+            "The DocuSign envelope must be completed.",
+        ));
+    }
+    crate::signature_adoption::validate(&envelope)
+}
+
+/// `POST /app/api/projects/{id}/onboarding/verify` — the responsible lawyer
+/// attests that the current onboarding revision was fully executed: by hand,
+/// on an emailed PDF, or through a Firm-only DocuSign countersignature.
+/// Promotion past pitch is this door's alone; an upload never promotes.
+async fn verify_onboarding_door(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(project_id): Path<Uuid>,
+    JsonOrForm(input): JsonOrForm<VerifyOnboardingRequest>,
+) -> Result<Response, ApiError> {
+    let db = &state.application_store;
+    if !participates_as_firm(&state, &lawyer, project_id).await {
+        return Err(ApiError::NotFound);
+    }
+    let actor = lawyer.0.person_id.ok_or(ApiError::NotFound)?;
+    let Some(method) = store::documents::AttestedMethod::parse(input.method.trim()) else {
+        return Ok(bad_request(
+            "invalid_method",
+            "Use one of: wet_ink, emailed_pdf, docusign_countersign.",
+        ));
+    };
+    let firm_signed_on = match attested_firm_signed_on(input.client_signed_on, input.firm_signed_on)
+    {
+        Ok(date) => date,
+        Err(response) => return Ok(response),
+    };
+    let envelope_id = match attested_envelope_id(method, input.envelope_id) {
+        Ok(envelope_id) => envelope_id,
+        Err(response) => return Ok(response),
+    };
+    let asset = store::assets::find_by_id(db, input.asset_id)
+        .await
+        .map_err(ApiError::Asset)?
+        .filter(|asset| asset.project_id == Some(project_id) && asset.deleted_at.is_none())
+        .ok_or(ApiError::NotFound)?;
+    if asset.kind.as_deref() != Some("onboarding")
+        || store::documents::upload_content_type(
+            Some(&asset.content_type),
+            asset.slug.as_deref().unwrap_or_default(),
+        ) != "application/pdf"
+    {
+        return Err(ApiError::EnvelopeAdoption(
+            "File the signed PDF as Onboarding before verification.",
+        ));
+    }
+    let project = store::projects::find_by_id(db, project_id)
+        .await
+        .map_err(crate::signature_adoption::internal)?
+        .ok_or(ApiError::NotFound)?;
+    let firm_id = project.firm_id.ok_or(ApiError::EnvelopeAdoption(
+        "The Project has no owning Firm.",
+    ))?;
+    let participants = store::projects::participations_for_project(db, project_id)
+        .await
+        .map_err(crate::signature_adoption::internal)?;
+    let client_id = project_client_dri(project.client_dri_person_id, &participants).ok_or(
+        ApiError::EnvelopeAdoption(
+            "Designate the Project's client before verifying the signed retainer.",
+        ),
+    )?;
+    let client = store::persons::find_by_id(db, client_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(envelope_id) = envelope_id {
+        verify_countersign_envelope(&state, project_id, envelope_id).await?;
+    }
+    let account_email = lawyer
+        .0
+        .email
+        .clone()
+        .unwrap_or_else(|| format!("{actor}@session.invalid"));
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(crate::signature_adoption::internal)?;
+    let evidence = store::onboarding::AttestedDocument {
+        asset_id: input.asset_id,
+        project_id,
+        firm_id,
+        client_id,
+        client_email: &client.email,
+        sha256: &asset.sha256_hex,
+        method,
+        envelope_id,
+        account_email: &account_email,
+        client_signed_on: input.client_signed_on,
+        firm_signed_on,
+        actor,
+    };
+    if !store::onboarding::record_attested_document(&pg, &evidence, !input.apply)
+        .await
+        .map_err(crate::signature_adoption::internal)?
+    {
+        return Ok(conflict("verification_conflict", "The Project is closed, the revision changed, or this request is already recorded with different details."));
+    }
+    Ok(Json(serde_json::json!({
+        "asset_id": input.asset_id,
+        "method": method.as_str(),
+        "client_signed_on": input.client_signed_on,
+        "firm_signed_on": firm_signed_on,
+        "applied": input.apply,
+    }))
+    .into_response())
 }
 
 /// Request body for `POST .../documents/{asset_id}/delete`.

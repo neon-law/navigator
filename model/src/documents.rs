@@ -292,6 +292,8 @@ pub enum SigningMethod {
     WetInk,
     Docusign,
     DropboxSign,
+    EmailedPdf,
+    DocusignCountersign,
 }
 
 /// A placement returned by the signature provider. Coordinates remain in the provider's frame.
@@ -339,7 +341,13 @@ pub fn validate_onboarding_envelope(
 
 impl SigningMethod {
     /// Every method, in the order help and errors name them.
-    pub const ALL: [Self; 3] = [Self::WetInk, Self::Docusign, Self::DropboxSign];
+    pub const ALL: [Self; 5] = [
+        Self::WetInk,
+        Self::Docusign,
+        Self::DropboxSign,
+        Self::EmailedPdf,
+        Self::DocusignCountersign,
+    ];
 
     /// The stored and committed spelling.
     #[must_use]
@@ -348,6 +356,8 @@ impl SigningMethod {
             Self::WetInk => "wet_ink",
             Self::Docusign => "docusign",
             Self::DropboxSign => "dropbox_sign",
+            Self::EmailedPdf => "emailed_pdf",
+            Self::DocusignCountersign => "docusign_countersign",
         }
     }
 
@@ -358,7 +368,19 @@ impl SigningMethod {
             Self::WetInk => "Signed in wet ink",
             Self::Docusign => "Signed through DocuSign",
             Self::DropboxSign => "Signed through Dropbox Sign",
+            Self::EmailedPdf => "Signed on an emailed PDF",
+            Self::DocusignCountersign => "Signed by hand, countersigned through DocuSign",
         }
+    }
+
+    /// Whether a lawyer's attestation, not a provider workflow, verified the
+    /// execution (LAW-654).
+    #[must_use]
+    pub const fn is_lawyer_attested(self) -> bool {
+        matches!(
+            self,
+            Self::WetInk | Self::EmailedPdf | Self::DocusignCountersign
+        )
     }
 
     /// Parse the stored and committed spelling.
@@ -378,6 +400,52 @@ impl SigningMethod {
 pub struct Signing {
     pub method: SigningMethod,
     pub signed_on: chrono::NaiveDate,
+}
+
+/// How a retainer was executed outside a provider workflow, attested by the
+/// responsible lawyer (LAW-654). `DocusignCountersign` covers a Firm-only
+/// `DocuSign` countersignature on a copy the client signed by hand.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AttestedMethod {
+    WetInk,
+    EmailedPdf,
+    DocusignCountersign,
+}
+
+impl AttestedMethod {
+    /// Every method, in the order help and errors name them.
+    pub const ALL: [Self; 3] = [Self::WetInk, Self::EmailedPdf, Self::DocusignCountersign];
+
+    /// The stored and committed spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WetInk => "wet_ink",
+            Self::EmailedPdf => "emailed_pdf",
+            Self::DocusignCountersign => "docusign_countersign",
+        }
+    }
+
+    /// The document signing method this attestation describes.
+    #[must_use]
+    pub const fn signing_method(self) -> SigningMethod {
+        match self {
+            Self::WetInk => SigningMethod::WetInk,
+            Self::EmailedPdf => SigningMethod::EmailedPdf,
+            Self::DocusignCountersign => SigningMethod::DocusignCountersign,
+        }
+    }
+
+    /// Parse the stored and committed spelling.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|method| method.as_str() == value)
+    }
 }
 
 /// How a notarial acknowledgment was taken: before a notary in person, or
