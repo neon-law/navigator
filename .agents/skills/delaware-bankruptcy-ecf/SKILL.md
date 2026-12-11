@@ -125,12 +125,15 @@ Use the lawyer's Chrome through Claude in Chrome, in a new tab.
 - Paper service is required for papers under FRBP 7004, a motion starting a contested matter, or a subpoena
   (L.R. 5005-4(c)(iii)). Anyone not on CM/ECF and not consenting to email is served by mail (+3 days, FRBP 9006(f)).
 - File a certificate of service naming the document, the date, each party served with address or email, and the
-  method; date it the day service actually happens.
+  method. Use the actual service date. For service by mail, follow the [certified mail
+  skill](../certified-mail/SKILL.md) for the signature request and the [signed proof
+  workflow](../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail) through acceptance on CM/ECF.
 
 ## 6. After filing
 
 - The NEF arrives from a `deb.uscourts.gov` reply address (observed; the court does not publish it).
-  Save it from the matter repository with `navigator mail save <gmail-url>`.
+  Use the Gmail MCP connector for all mailbox operations. Follow the [triage email skill](../triage-email/SKILL.md) to
+  save the original message privately under the Project's ignored `mail/` directory.
 - File the documents it points at (the NEF's free look is limited; run it promptly):
 
 ```bash
