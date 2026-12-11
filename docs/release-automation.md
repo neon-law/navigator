@@ -11,12 +11,14 @@ structural claim below is also a test. If this document and a workflow disagree,
 
 ## What `release-cut.yml` does
 
-Once enabled, a 09:00 UTC schedule opens a pull request that is exactly `ops cut-release`'s output — a version bump, a
-refreshed `Cargo.lock`, and swept action pins — nothing else. A `merge` job waits for the required `ci` check, then
-re-verifies the PR's actual diff touches only `Cargo.toml`, `Cargo.lock`, or a workflow/action pin file before merging
-it with a narrowly scoped release App token (`contents: write` + `pull_requests: write`, no `workflows` permission — the
-same shape `docs/gitops.md`'s auto-merge identity callout describes). That merge is an ordinary push to `main`;
-`deploy.yml` takes over from there exactly as it does for a human-opened bump.
+Once enabled, the 09:00 UTC schedule prepares a version bump, updates `Cargo.lock`, and sweeps action pins with `ops
+cut-release`. The cut job mints a repository-scoped GitHub App token after preparing the commit. It uses that token to
+push the branch and open the PR so required CI starts unattended. The writer token has Contents, Pull requests, and
+Workflows write access because the pin sweep can update workflow files.
+
+The merge job checks that the PR touches only `Cargo.toml`, `Cargo.lock`, or workflow/action pin files before waiting on
+required CI. Its separate App token has Contents and Pull requests write access. The merge pushes to `main` and
+`deploy.yml` publishes the release.
 
 The release PR follows the same merge policy as every other PR. `production` requires the `ci` check, linear history,
 resolved threads, and squash-only merging, but no approving review.
@@ -268,6 +270,8 @@ retains the ten newest versions per image.
    recorded. Rehearse a failed staging roll and a rollback dispatch the same way.
 4. **Set `DEPLOY_AUTOMATION_ENABLED=true`.** The next stable tag `deploy.yml` publishes rolls to staging and then
    production unattended.
-5. **Provision the release App** (`contents: write` + `pull_requests: write`, nothing else), set `vars.RELEASE_APP_ID`
-   and `secrets.RELEASE_APP_PRIVATE_KEY`, dry-run `release-cut.yml`'s `cut` job by hand, and then set
-   `RELEASE_TRAIN_ENABLED=true`.
+5. **Provision the release App.** Register a private organization-owned GitHub App with the webhook disabled and
+   repository permissions **Contents**, **Pull requests**, and **Workflows** set to **Read and write**. Install it only
+   on the Navigator repository. In the repository's Actions settings, put the numeric App ID in the `RELEASE_APP_ID`
+   variable and the App's PEM private key in the `RELEASE_APP_PRIVATE_KEY` secret. After both are in place, set the
+   repository variable `RELEASE_TRAIN_ENABLED` to `true` to enable the next scheduled run.
