@@ -550,7 +550,7 @@ pub async fn reconcile<D: DriveService + ?Sized>(
         ProjectFolderSlot::ClientSubmissions,
         None,
         &policy.projects_parent_id,
-        &format!("{} - Client Submissions", project.code),
+        &crate::project_folders::client_submissions_folder_name(&project.code),
     )
     .await?;
     // Establish verified alternative client intake before removing a direct root grant.

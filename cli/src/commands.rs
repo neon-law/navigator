@@ -1582,6 +1582,17 @@ pub enum ProjectsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Change the Project code. The code stays unique within the Firm, and unique
+    /// across Firms because it is the matter URL. The site records a DevOps
+    /// follow-up for Forgejo, the Project Folder, and the storage prefixes.
+    Rename {
+        /// Project code to rename. Defaults to `project.name` in the checkout.
+        project_code: Option<String>,
+        /// The new code: lowercase letters, digits, and single hyphens.
+        new_code: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Open a matter through the live site's `POST /app/api/projects`, the
     /// caller's own bearer token attached so the conflict attestation stays
     /// a personal act.
@@ -1591,8 +1602,8 @@ pub enum ProjectsCmd {
         name: String,
         /// The matter's code, e.g. `shook-estate`, stored exactly as given.
         /// Required — lowercase letters, digits, and single hyphens. A code
-        /// is chosen once at matter-open and never changes; a code already
-        /// in use by another matter is refused, not disambiguated.
+        /// is unique within the Firm. A code already in use is refused, not
+        /// disambiguated. Change it later with `project rename`.
         #[arg(long)]
         code: String,
         /// Email of the pre-existing **client** Person this matter is
@@ -4698,6 +4709,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 }
             }
         }
+        ProjectsCmd::Rename {
+            project_code,
+            new_code,
+            host,
+        } => projects::rename::run(host.host.as_deref(), project_code.as_deref(), &new_code).await,
         ProjectsCmd::Set {
             project_code,
             from_live,

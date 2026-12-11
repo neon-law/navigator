@@ -11,6 +11,12 @@ use uuid::Uuid;
 use crate::document_pointers::MatterFolder;
 use crate::postgres::PostgresDb;
 
+/// The Drive name of the Client Submissions folder for one Project code.
+#[must_use]
+pub fn client_submissions_folder_name(code: &str) -> String {
+    format!("{code} - Client Submissions")
+}
+
 /// A provider folder's position in the Project's fixed tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectFolderSlot {

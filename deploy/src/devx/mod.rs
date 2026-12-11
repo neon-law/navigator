@@ -939,6 +939,13 @@ fn dispatch_with_dns_provider(
         crate::Command::Ops(crate::OpsCmd::Forgejo(
             crate::ForgejoPolicyCmd::RenameOrganization(args),
         )) => forgejo::namespace_move::run(&args),
+        crate::Command::Ops(crate::OpsCmd::Forgejo(
+            crate::ForgejoPolicyCmd::ApplyProjectCodeRename {
+                job,
+                apply,
+                complete,
+            },
+        )) => forgejo::project_code_rename::run(job, apply, complete.as_deref()),
         crate::Command::Ops(crate::OpsCmd::Forgejo(crate::ForgejoPolicyCmd::SshKeys {
             action: crate::ForgejoSshKeysCmd::Sync { person, dry_run },
         })) => crate::ssh_keys::sweep(person.as_deref(), dry_run),

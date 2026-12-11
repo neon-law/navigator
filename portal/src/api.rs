@@ -1420,6 +1420,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/code",
+            post(rename_project_code),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/conversation/messages",
             post(post_conversation_message_door),
         ),
@@ -5487,7 +5492,7 @@ struct OpenProjectRequest {
     /// The matter's code, stored exactly as given. Required — no
     /// `serde(default)`, so an omitted `code` is a 422 at deserialize.
     /// `store::projects::open_matter` does not generate or append anything to
-    /// it: a code is chosen once and never changes (`docs/glossary/project.md`),
+    /// it: a code is unique within its Firm (`docs/glossary/project.md`),
     /// so a collision with an existing matter's code is a 409, not silently
     /// resolved.
     code: String,
@@ -5642,6 +5647,71 @@ pub(crate) async fn require_firm_administration(
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameProjectCodeRequest {
+    code: String,
+}
+
+/// `POST /app/api/projects/{id}/code` — rename the matter's code.
+///
+/// Owner, or an Admin who oversees the owning Firm, may rename. The code stays
+/// unique within the Firm and unique across Firms because it is the matter URL.
+/// The response carries the DevOps follow-up for Forgejo, the Project Folder,
+/// and the storage prefixes. A direct patch still cannot change `code`.
+async fn rename_project_code(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    Json(body): Json<RenameProjectCodeRequest>,
+) -> Result<Response, ApiError> {
+    let project = store::projects::find_by_id(&state.application_store, id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(firm_id) = project.firm_id {
+        let decision = store::firm_capability::FirmCapability::OverseeProjects
+            .resolve(
+                &state.application_store,
+                lawyer.0.role,
+                lawyer.0.person_id,
+                firm_id,
+            )
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        if !decision.is_allowed() {
+            return Err(ApiError::NotFound);
+        }
+    } else if lawyer.0.role != store::persons::Role::Owner {
+        return Err(ApiError::NotFound);
+    }
+    match store::project_code_rename::rename_project_code(&state.application_store, id, &body.code)
+        .await
+    {
+        Ok(renamed) => Ok(Json(renamed).into_response()),
+        Err(store::project_code_rename::RenameCodeError::Invalid(message)) => Err(
+            ApiError::Project(store::projects::ProjectCommandError::Invalid(message)),
+        ),
+        Err(store::project_code_rename::RenameCodeError::NotFound) => Err(ApiError::NotFound),
+        Err(store::project_code_rename::RenameCodeError::CodeTaken) => Err(ApiError::OpenMatter(
+            store::projects::OpenMatterError::CodeConflict,
+        )),
+        Err(store::project_code_rename::RenameCodeError::Pending) => Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "rename_pending",
+                "message": "A Project code rename is already waiting on its DevOps follow-up."
+            })),
+        )
+            .into_response()),
+        Err(store::project_code_rename::RenameCodeError::UnknownFollowUp)
+        | Err(store::project_code_rename::RenameCodeError::RepositoryUrlChanged) => Err(
+            ApiError::Db("project code rename follow-up was not writable".into()),
+        ),
+        Err(store::project_code_rename::RenameCodeError::Db(message)) => Err(ApiError::Db(message)),
+    }
 }
 
 /// `PATCH /app/api/projects/{id}` — update a matter's descriptive fields (name,

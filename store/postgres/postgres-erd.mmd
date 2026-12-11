@@ -2109,6 +2109,17 @@ erDiagram
         string owner_mailbox
         uuid project_id
     }
+    project_code_rename {
+        datetime completed_at
+        string completed_targets
+        uuid firm_id
+        json follow_ups
+        uuid id
+        datetime inserted_at
+        string new_code
+        string old_code
+        uuid project_id
+    }
     project_cost_events {
         uuid actor_person_id
         json after_state
@@ -3013,6 +3024,8 @@ erDiagram
     project }o--|| project_calendar_guest_override : references
     firm }o--|| project_calendar_retirement : references
     project }o--|| project_calendar_retirement : references
+    firm }o--|| project_code_rename : references
+    project }o--|| project_code_rename : references
     person }o--|| project_cost_events : references
     project_costs }o--|| project_cost_events : references
     asset }o--|| project_costs : references

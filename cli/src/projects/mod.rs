@@ -67,6 +67,7 @@ pub mod push;
 pub mod reference;
 pub(crate) mod release_preflight;
 pub(crate) mod release_review;
+pub(crate) mod rename;
 pub mod repository;
 pub mod retainer;
 mod reviews;

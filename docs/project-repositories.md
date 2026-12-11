@@ -75,13 +75,15 @@ refusals.
 A Project code is **lowercase letters, digits, and single hyphens**, alphanumeric at both ends, at most 80 characters —
 no uppercase, no underscores, no other punctuation, no spaces. `store::projects::is_valid_code` is the one definition
 and [the glossary](glossary/project.md) carries the rationale for each restriction. The code is the matter's whole
-public identity: its show page and its repository name are all that one word — and it is **immutable**, chosen once at
-matter-open and never changed. `open_matter` stores the code exactly as the lawyer supplies it — it never generates or
-appends anything to it. In the normal order of operations the repository comes first: a repository's `navigator.yaml`
-names its `project:` code before the matter is ever opened, so Navigator inventing a different code at matter-open would
-strand that repository (and the matter's Drive folder name and Notion `Project code` URL, set the same way) on a value
-it can never adopt, since the code is `READONLY` once written. A code already in use by another matter is refused as a
-conflict rather than resolved by generation, so two matters can never share one code.
+public identity: its show page and its repository name are all that one word. It is unique within its Firm, and unique
+across Firms because the show page is addressed by code. `open_matter` stores the code exactly as the lawyer supplies it
+— it never generates or appends anything to it. A later rename goes through `navigator project rename`, which records
+the DevOps follow-up for the repository, the folder names, and the storage prefixes. A direct update still cannot change
+the code. In the normal order of operations the repository comes first: a repository's `navigator.yaml` names its
+`project:` code before the matter is ever opened, so Navigator inventing a different code at matter-open would strand
+that repository (and the matter's Drive folder name and Notion `Project code` URL, set the same way). A code already in
+use by another matter is refused as a conflict rather than resolved by generation, so two matters can never share one
+code.
 
 ```text
 /app/projects/<project-code>            the matter's show page — never its internal UUID

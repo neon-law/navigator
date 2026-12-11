@@ -199,11 +199,9 @@ pub enum ProjectStoreError {
     ExternalIdentity(Box<crate::external_identities::ExternalIdentityError>),
     #[error("that project code is already in use")]
     CodeTaken,
-    /// A direct write tried to change `code` on an existing row. The engine
-    /// refuses this itself (`project.code` is `READONLY`); this variant only
-    /// gives the refusal a message that points at the rule.
+    /// A direct write tried to change `code` outside the rename command.
     #[error(
-        "a Project code cannot be changed after it is chosen at matter-open — see \
+        "a Project code changes only through the rename command — see \
          docs/glossary/project.md"
     )]
     CodeImmutable,
@@ -3076,15 +3074,15 @@ pub struct OpenMatterCommand {
     /// The matter's code, stored exactly as supplied (after normalizing case
     /// and whitespace — see [`normalize_code`]). This *is* the stored code:
     /// [`open_matter`] does not generate or append anything to it. A code is
-    /// chosen once and never changes — `project.code` is `READONLY` (see
-    /// [`docs/glossary/project.md`](../../docs/glossary/project.md)) — and it
-    /// is a coordinate shared with three systems Navigator does not own (a
-    /// repository's `navigator.yaml`, the matter's Drive folder name, and its
-    /// Notion `Project code` URL), so the caller — not Navigator — must own
-    /// picking it. A collision with an already-open matter is refused with
-    /// [`OpenMatterError::CodeConflict`] rather than silently resolved. The
-    /// code must still pass [`is_valid_code`]: lowercase letters, digits, and
-    /// single hyphens, alphanumeric at both ends, and not a reserved word.
+    /// unique within its Firm, and unique across Firms because it is the matter
+    /// URL. A later rename goes through [`crate::project_code_rename`] and
+    /// records the DevOps follow-up; a direct update still cannot change it.
+    /// It is a coordinate shared with the repository `navigator.yaml`, the
+    /// matter's Drive folder name, and its Notion `Project code` URL, so the
+    /// caller — not Navigator — must own picking it. A collision is refused
+    /// with [`OpenMatterError::CodeConflict`] rather than silently resolved.
+    /// The code must still pass [`is_valid_code`]: lowercase letters, digits,
+    /// and single hyphens, alphanumeric at both ends, and not a reserved word.
     pub code: String,
     /// The client of record — a pre-existing `Role::Client` person, never a
     /// firm attorney (the firm-as-its-own-client default is a loyalty problem

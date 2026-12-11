@@ -190,6 +190,7 @@ pub mod project_collaboration;
 pub mod project_costs;
 pub mod project_deadlines;
 pub mod project_folder_reconcile;
+pub mod project_code_rename;
 pub mod project_folders;
 pub mod project_handoffs;
 pub mod project_modules;

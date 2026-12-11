@@ -103,12 +103,18 @@ one caller that has no operator-supplied code to begin with, the self-serve reta
 Uppercase and underscores stay out deliberately: the code is also the repository name (see
 [`project-repositories`](../project-repositories.md)).
 
-**The code is immutable.** It is chosen once, at matter-open, and never changes — not on a client rename, not for a
-nicer slug, not ever. `code` addresses things Navigator does not own: the matter's route (`/app/projects/{code}`), its
-portal mount (`/app/projects/{code}/portal/`), and its documents-bucket prefix (`projects/{code}/documents`) all key off
-the spelling picked at creation. The PostgreSQL `project_code_immutable` trigger refuses a direct change;
-`UpdateProjectCommand` carries no `code` field. There is no rename path. The refusal is a rule with a reason, not an
-absence waiting to be filled in.
+**The code is unique within its Firm.** `project_code_available` is the check matter-open and rename both run, and
+`UNIQUE (code)` keeps the same spelling off every other Firm as well, because `/app/projects/{code}` addresses one
+Project. A collision is `OpenMatterError::CodeConflict` or `RenameCodeError::CodeTaken`.
+
+**Rename goes through one command.** `navigator project rename` and `POST /app/api/projects/{id}/code` change the code
+for an Owner, or an Admin who oversees the owning Firm. The same transaction records a [Project Code
+Rename](project-code-rename.md): the DevOps follow-up for the Forgejo repository (`<firm-slug>/<code>`), the Project
+Folder names, the documents prefix (`projects/<code>/documents`), the finance prefix (`finance/<code>`), and
+`repository_url` when its last segment is the old code. `hudson ops forgejo apply-project-code-rename` renames the
+Forgejo repository and writes that URL. Folder names and object prefixes stay on the job until the operator marks each
+one complete. A direct `UPDATE` of `code`, and `UpdateProjectCommand`, still cannot change it. A second rename waits
+until the open follow-up is finished.
 
 **`brand` records the [Brand](brand.md) assigned to this Project.** It is a key validated against the live Brand
 catalog. At matter-open the server uses the request brand by default; an Owner or authorized Firm Admin may select a

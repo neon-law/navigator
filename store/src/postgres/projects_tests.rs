@@ -736,3 +736,145 @@ async fn approved_email_domain_gates_firm_and_project_grants() {
         "client"
     );
 }
+
+#[tokio::test]
+async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() {
+    use super::projects as records;
+    use crate::project_code_rename::{
+        apply_repository_url, complete_follow_up, load, rename_on, RenameCodeError,
+    };
+
+    let Some(Fixture { pg, input }) = fixture().await else {
+        return;
+    };
+    let created = records::create_on(&pg, &input).await.unwrap();
+    sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+        .bind(created.id)
+        .bind("https://forge.example/synthetic-firm/synthetic-project.git")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let renamed = rename_on(&pg, created.id, "Renamed-Project").await.unwrap();
+    assert_eq!(renamed.project.code, "renamed-project");
+    assert_eq!(renamed.job.old_code, "synthetic-project");
+    assert!(renamed
+        .job
+        .pending()
+        .iter()
+        .any(|step| step.target == "forgejo_repository"));
+    assert!(matches!(
+        rename_on(&pg, created.id, "another-name").await,
+        Err(RenameCodeError::Pending)
+    ));
+    let other = records::create_on(
+        &pg,
+        &NewProject {
+            code: "other-project".into(),
+            name: "Other Synthetic Project".into(),
+            ..input.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rename_on(&pg, other.id, "renamed-project").await,
+        Err(RenameCodeError::CodeTaken)
+    ));
+    let taken_in_firm: bool = sqlx::query_scalar("SELECT project_code_available($1, $2, $3)")
+        .bind(input.firm_id)
+        .bind("renamed-project")
+        .bind(other.id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    assert!(!taken_in_firm);
+    let (entity_type, jurisdiction): (Uuid, Uuid) =
+        sqlx::query_as("SELECT entity_type_id, jurisdiction_id FROM entity WHERE id=$1")
+            .bind(input.entity_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    let entity = Uuid::new_v4();
+    let second_firm = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Other Synthetic Entity',$2,$3)",
+    )
+    .bind(entity)
+    .bind(entity_type)
+    .bind(jurisdiction)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,'Other Synthetic Firm','other-firm','active',$2)",
+    )
+    .bind(second_firm)
+    .bind(entity)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Other Synthetic Brand', 'other-synthetic-brand', $1)",
+    )
+    .bind(second_firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, 'other-synthetic-brand')")
+        .bind(second_firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let elsewhere = records::create_on(
+        &pg,
+        &NewProject {
+            code: "elsewhere-project".into(),
+            name: "Elsewhere Synthetic Project".into(),
+            firm_id: Some(second_firm),
+            entity_id: entity,
+            brand: "other-synthetic-brand".into(),
+            ..input
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rename_on(&pg, elsewhere.id, "renamed-project").await,
+        Err(RenameCodeError::CodeTaken)
+    ));
+    let url = apply_repository_url(&pg, renamed.job.id).await.unwrap();
+    assert!(url.completed_targets.contains(&"repository_url".into()));
+    let live = records::find_by_code_on(&pg, "renamed-project")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        live.repository_url.as_deref(),
+        Some("https://forge.example/synthetic-firm/renamed-project.git")
+    );
+    let mut job = url;
+    for target in [
+        "forgejo_repository",
+        "project_folder_root",
+        "project_folder_client_submissions",
+        "documents_prefix",
+        "finance_prefix",
+    ] {
+        job = complete_follow_up(&pg, renamed.job.id, target)
+            .await
+            .unwrap();
+    }
+    assert!(job.completed_at.is_some());
+    assert!(load(&pg, renamed.job.id)
+        .await
+        .unwrap()
+        .pending()
+        .is_empty());
+    let again = rename_on(&pg, created.id, "renamed-again").await.unwrap();
+    assert_eq!(again.project.code, "renamed-again");
+    let blocked = sqlx::query("UPDATE project SET code='blocked-rename' WHERE id=$1")
+        .bind(created.id)
+        .execute(pg.pool())
+        .await;
+    assert!(blocked.is_err());
+}
