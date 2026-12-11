@@ -2082,7 +2082,7 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     let hearing_board = dioxus_app::csrf_page_router(
-        model::hearing_coverage::BOARD_PATH,
+        webapp::app_chrome::HEARINGS_PATH,
         webapp::hearing_coverage::HearingBoard,
         state.application_store.clone(),
         state.sessions.clone(),

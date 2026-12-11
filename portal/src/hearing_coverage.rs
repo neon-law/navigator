@@ -544,7 +544,7 @@ pub(crate) async fn show(
         });
     }
     let back = if lawyer {
-        hearing_coverage::BOARD_PATH.into()
+        webapp::app_chrome::HEARINGS_PATH.into()
     } else {
         format!("/app/projects/{}", project.code)
     };

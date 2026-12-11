@@ -1,8 +1,10 @@
 //! The hearing coverage board and its per-Hearing Matter Page.
 
 use dioxus::prelude::*;
-use model::hearing_coverage::{Board, Flag, Mode, BOARD_PATH};
+use model::hearing_coverage::{Board, Flag, Mode};
 use serde::{Deserialize, Serialize};
+
+use crate::app_chrome::HEARINGS_PATH;
 
 #[cfg(feature = "server")]
 pub struct Reader {
@@ -107,13 +109,18 @@ pub fn HearingBoard() -> Element {
     let data = data.read();
     rsx! {
         document::Title { "Hearings · Navigator" }
-        main { class: "workspace",
-            h1 { "Hearings" }
-            a { href: "/app/deadlines", "Deadlines" }
-            match data.as_ref() {
-                Some(Ok(board)) => board_body(board),
-                Some(Err(_)) => rsx! { p { role: "alert", "Hearings could not be loaded." } },
-                None => rsx! { p { "Loading hearings…" } }
+        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+        crate::redesign::AppShell { active: "Hearings", path: HEARINGS_PATH,
+            div { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
+                header { class: "page-header",
+                    h1 { "Hearings" }
+                    a { href: "/app/deadlines", "Deadlines" }
+                }
+                match data.as_ref() {
+                    Some(Ok(board)) => board_body(board),
+                    Some(Err(_)) => rsx! { p { role: "alert", "Hearings could not be loaded." } },
+                    None => rsx! { p { "Loading hearings…" } }
+                }
             }
         }
     }
@@ -141,7 +148,7 @@ fn board_body(board: &Board) -> Element {
         .map(|row| row.starts_at.date_naive())
         .collect();
     rsx! {
-        form { action: BOARD_PATH, method: "get", class: "filters",
+        form { action: HEARINGS_PATH, method: "get", class: "filters",
             label { "From" input { name: "from", r#type: "date", value: "{from}" } }
             label { "Through" input { name: "through", r#type: "date", value: "{through}" } }
             label { "Lawyer" input { name: "lawyer", value: "{lawyer}", placeholder: "Person ID" } }
@@ -161,13 +168,13 @@ fn board_body(board: &Board) -> Element {
         if board.rows.is_empty() { p { "No hearings in this date range." } }
         for day in days {
             section {
-                h2 { "{day.format(\"%A, %B %-d\")}" }
-                table {
+                h2 { {day.format("%A, %B %-d").to_string()} }
+                table { class: "nav-table",
                     thead { tr { th { "Time" } th { "Matter and hearing" } th { "Court" } th { "Mode" } th { "Lawyers" } th { "Coverage" } th { "Readiness" } } }
                     tbody {
                         for row in board.rows.iter().filter(|row| row.starts_at.date_naive() == day) {
                             tr {
-                                td { "{row.starts_at.format(\"%H:%M %:z\")}" if let Some(zone) = &row.zone { div { "{zone}" } } }
+                                td { {row.starts_at.format("%H:%M %:z").to_string()} if let Some(zone) = &row.zone { div { "{zone}" } } }
                                 td {
                                     if let Some(href) = row.href() { a { href, "{row.project}" } }
                                     else { "{row.project}" }
@@ -202,7 +209,8 @@ pub fn HearingPage() -> Element {
     let data = data.read();
     rsx! {
         document::Title { "Hearing · Navigator" }
-        main { class: "workspace",
+        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+        main { class: "workspace-agenda nav-theme",
             match data.as_ref() {
                 Some(Ok(Some(page))) => page_body(page),
                 Some(Ok(None)) => rsx! { h1 { "Hearing not found" } },

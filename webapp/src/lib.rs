@@ -78,6 +78,7 @@ pub mod catalog_slides;
 pub mod catalog_step;
 pub mod contact_profile;
 pub mod court_date_review;
+#[cfg(feature = "server")]
 pub mod hearing_coverage;
 pub mod deployment_keys;
 mod document_folder;

@@ -78,7 +78,6 @@ use uuid::Uuid;
 use crate::project_deadlines::{Hearing, HearingAttendance, HearingMode, SchedulingPolicy};
 
 pub const API_PATH: &str = "/app/api/lawyer/hearings";
-pub const BOARD_PATH: &str = "/app/lawyer/hearings";
 pub const SHOW_PATH: &str = "/app/hearings/{id}";
 
 #[must_use]

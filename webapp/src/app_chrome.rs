@@ -58,6 +58,9 @@ pub const APP_ADMIN_HREF: &str = "/app/admin";
 /// end-session endpoint is a separate hop.
 pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 
+/// The lawyer workspace's hearing coverage board.
+pub const HEARINGS_PATH: &str = "/app/lawyer/hearings";
+
 /// The `/app` destinations a viewer of `role` may see, in render order.
 ///
 /// Links, not access decisions: the route middleware and each handler's own gate
@@ -113,7 +116,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             crate::workspace_documents::DOCUMENTS,
         ));
         destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
-        destinations.push(AppNavLink::new("Hearings", model::hearing_coverage::BOARD_PATH));
+        destinations.push(AppNavLink::new("Hearings", HEARINGS_PATH));
         destinations.push(AppNavLink::new(
             "Reports",
             crate::lawyer_dashboard::reports::PATH,
