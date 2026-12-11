@@ -1752,6 +1752,7 @@ route_allow if {
     not billing_report_path
     not input.path[4] == "labels"
     not input.path[4] == "references"
+    not input.path[4] == "handoffs"
     is_authenticated(input.session)
 }
 
