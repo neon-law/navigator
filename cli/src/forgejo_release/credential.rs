@@ -84,6 +84,51 @@ pub(crate) fn cached_git_http_auth(root: &str) -> Result<(String, String)> {
     ))
 }
 
+/// Store a minted credential under the origin, with its expiry, so git and
+/// [`cached_git_credential`] find it for exactly as long as it stays
+/// push-ready. `env` lets a test isolate git's configuration.
+pub(crate) fn approve_git_credential(
+    root: &str,
+    username: &str,
+    password: &str,
+    expires_at: i64,
+    env: &[(&str, &str)],
+) -> Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let url = validate_origin(root)?;
+    let host = url.host_str().context("Forgejo origin needs a host")?;
+    let authority = url
+        .port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    let mut child = Command::new("git")
+        .args(["credential", "approve"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("run git credential approve")?;
+    child
+        .stdin
+        .take()
+        .context("git credential stdin")?
+        .write_all(
+            format!(
+                "protocol={}\nhost={authority}\nusername={username}\npassword={password}\npassword_expiry_utc={expires_at}\n\n",
+                url.scheme()
+            )
+            .as_bytes(),
+        )?;
+    ensure!(
+        child.wait_with_output()?.status.success(),
+        "git credential approve failed for {authority}"
+    );
+    Ok(())
+}
+
 fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
     let (token, expiration, _) = read_git_credential(root, env, false)?;
     Ok((token, expiration))

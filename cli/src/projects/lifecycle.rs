@@ -470,7 +470,7 @@ fn template_path(root: &Path, kind: &str) -> Result<PathBuf> {
 }
 
 /// Resolve direct GitHub URLs and `OpenSSH` aliases using the local SSH configuration.
-pub(super) async fn github_origin(dir: &Path, remote: &str) -> Option<(String, String)> {
+pub(crate) async fn github_origin(dir: &Path, remote: &str) -> Option<(String, String)> {
     if let Ok(repository) = github_owner_name(remote) {
         return Some(repository);
     }

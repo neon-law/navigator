@@ -185,6 +185,7 @@ pub mod expunge_request_route;
 pub mod expunge_route;
 mod firm_docusign;
 pub mod forgejo_oidc;
+mod forgejo_operator_api;
 pub mod forgejo_push_pipeline;
 mod forgejo_release_api;
 pub mod forgejo_webhook;
