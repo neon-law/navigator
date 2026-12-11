@@ -112,7 +112,7 @@ pub(crate) async fn git_credential(
                  under NAVIGATOR_FORGEJO_IDENTITY_DIR.",
             )
         }
-        Err(error) => return mint_failure(error),
+        Err(error) => return mint_failure(&error),
     };
     let person = match store::persons::find_by_id(&state.application_store, person_id).await {
         Ok(Some(person)) => person,
@@ -139,12 +139,12 @@ pub(crate) async fn git_credential(
             "ttl_seconds": GIT_CREDENTIAL_TTL_SECONDS,
         }))
         .into_response(),
-        Err(error) => mint_failure(error),
+        Err(error) => mint_failure(&error),
     }
 }
 
-fn mint_failure(error: OperatorMintError) -> Response {
-    match &error {
+fn mint_failure(error: &OperatorMintError) -> Response {
+    match error {
         OperatorMintError::InvalidConfig(_) => refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "forgejo_operator_unconfigured",
