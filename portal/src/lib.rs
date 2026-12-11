@@ -2829,7 +2829,7 @@ pub fn bootstrap_with_forgejo_oidc(
         ))
         .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(host_layer)
-        .layer(axum::middleware::from_fn(app_error_pages_in_inter))
+        .layer(axum::middleware::from_fn(app_error_pages_workspace_type))
         .layer(PropagateRequestIdLayer::new(X_REQUEST_ID))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
@@ -2903,10 +2903,8 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
     })
 }
 
-/// An error page under `/app` is shown inside the portal, so it reads in Navigator's Inter like every other signed-in
-/// page (Waleed, 2026-12-05), whichever handler refused and whichever error page it chose. Only HTML error responses
-/// under `/app` that do not already carry the type are rewritten.
-async fn app_error_pages_in_inter(req: Request<axum::body::Body>, next: Next) -> Response {
+/// Apply workspace typography to HTML errors served outside the Dioxus document middleware.
+async fn app_error_pages_workspace_type(req: Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path();
     let in_app = path == "/app" || path.starts_with("/app/");
     let response = next.run(req).await;
@@ -2924,14 +2922,15 @@ async fn app_error_pages_in_inter(req: Request<axum::body::Body>, next: Next) ->
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let html = String::from_utf8_lossy(&bytes);
-    if html.contains("Inter Prototype") || !html.contains("</head>") {
+    if html.contains("data-navigator-type") || !html.contains("</head>") {
         return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
-    let html = html.replacen(
-        "</head>",
-        &format!("{}</head>", webapp::error_pages::NAVIGATOR_INTER),
-        1,
-    );
+    let font_head = if html.contains("GORPSerif-Regular.woff2") {
+        webapp::redesign::WORKSPACE_TYPE
+    } else {
+        dioxus_app::workspace_font_head()
+    };
+    let html = html.replacen("</head>", &format!("{font_head}</head>"), 1);
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(html))
 }
@@ -2974,9 +2973,8 @@ mod app_error_type_tests {
     use axum::{body::Body, http::Request, routing::get, Router};
     use tower::ServiceExt as _;
 
-    /// A handler's visitor 404 under `/app` comes back in Navigator's Inter; the same page off `/app` is untouched.
     #[tokio::test]
-    async fn an_app_error_page_reads_in_inter_and_a_public_one_does_not() {
+    async fn only_app_errors_receive_workspace_typography() {
         let refuse = || async {
             (
                 axum::http::StatusCode::NOT_FOUND,
@@ -2986,7 +2984,9 @@ mod app_error_type_tests {
         let router = Router::new()
             .route("/app/projects/x", get(refuse))
             .route("/somewhere", get(refuse))
-            .layer(axum::middleware::from_fn(super::app_error_pages_in_inter));
+            .layer(axum::middleware::from_fn(
+                super::app_error_pages_workspace_type,
+            ));
         let body = |uri: &'static str| {
             let router = router.clone();
             async move {
@@ -3003,8 +3003,10 @@ mod app_error_type_tests {
         };
         assert!(body("/app/projects/x?preview=client")
             .await
-            .contains("Inter Prototype"));
-        assert!(!body("/somewhere").await.contains("Inter Prototype"));
+            .contains(webapp::redesign::WORKSPACE_TYPE));
+        assert!(!body("/somewhere")
+            .await
+            .contains(webapp::redesign::WORKSPACE_TYPE));
     }
 }
 

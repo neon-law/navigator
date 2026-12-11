@@ -24,8 +24,6 @@ form.seg, form.right, form.filters { margin: 0; }
 /* Billing's drawers start closed; the billing stylesheet's display rules must not reopen them. */
 .billing-app [hidden] { display: none !important; }
 .billing-app label.erow { cursor: pointer; }
-/* Billing shares the workspace typeface. */
-.billing-embed .billing-app { --body: var(--font); --wide: var(--font); }
 /* In the prototype billing fills a fixed-height frame; here it is part of the page and grows with it. */
 .billing-embed { height: auto; min-height: calc(100vh - var(--topbar)); }
 .billing-embed .billing-app { min-height: inherit; }

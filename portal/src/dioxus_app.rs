@@ -187,15 +187,6 @@ fn bundle_assets_router(dir: &std::path::Path) -> Router {
 ///
 /// Only the HTML render response is rewritten; the wasm/glue assets pass
 /// through untouched.
-/// The prototype's Inter for every signed-in page, whatever the brand (Waleed, 2026-12-05).
-fn signed_in_type(path: &str) -> &'static str {
-    if path == "/app" || path.starts_with("/app/") {
-        webapp::redesign::SIGNED_IN_TYPE
-    } else {
-        ""
-    }
-}
-
 pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // Navigator publishes one language. The `PageLayout` set `<html lang>`
     // and the Dioxus port has no `PageLayout`, so it is stamped onto the SSR
@@ -256,11 +247,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     let html = stamp_document_title(&html, &path, views::brand::FIRM_BRAND.site_name);
     let html = html
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
-        .replacen(
-            "</head>",
-            &format!("{viewport}{brand_assets}{}</head>", signed_in_type(&path)),
-            1,
-        );
+        .replacen("</head>", &format!("{viewport}{brand_assets}</head>"), 1);
     let html = if *SAMPLE_MATTERS {
         open_with_banner(&html, &SAMPLE_MATTERS_BANNER)
     } else {
@@ -453,8 +440,8 @@ fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) ->
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if workspace.is_some() {
-        WORKSPACE_FONT_HEAD.to_string()
+    let font_head = if path == "/app" || path.starts_with("/app/") {
+        workspace_font_head().to_string()
     } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
     } else if brand_fonts.contains("EB Garamond") {
@@ -579,8 +566,13 @@ static WORKSPACE_FONT_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::n
         ));
     }
     head.push_str("</style>");
+    head.push_str(webapp::redesign::WORKSPACE_TYPE);
     head
 });
+
+pub(crate) fn workspace_font_head() -> &'static str {
+    &WORKSPACE_FONT_HEAD
+}
 
 /// DeleteYourData.com's Plus Jakarta Sans, built from the process asset
 /// origin exactly as GORP's is: the faces are bucket-served on the same
@@ -6286,10 +6278,10 @@ mod tests {
             !public_html.contains(navigator_favicon_fragment(views::brand::brand_key())),
             "public pages keep their firm-branded favicon: {public_html}"
         );
-        // Every signed-in page reads in the prototype's Inter, whatever the brand; a brand's public site keeps its face.
         assert!(
-            portal_html.contains(webapp::redesign::SIGNED_IN_TYPE),
-            "the portal page pins the brand font variables to Inter: {portal_html}"
+            portal_html.contains(webapp::redesign::WORKSPACE_TYPE)
+                && portal_html.contains("GORPSerif-Regular.woff2"),
+            "the portal page applies and loads its workspace font: {portal_html}"
         );
         assert!(
             !public_html.contains("data-navigator-type"),
