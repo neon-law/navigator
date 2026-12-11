@@ -234,7 +234,7 @@ fn schedule_refusal(input: &SchedulePost, message: &str) -> String {
         ("video_asset", "Uploaded video asset", &input.video_asset),
         (
             "tiktok_ai_generated",
-            "AI-generated video (true or false)",
+            "Model-generated video (true or false)",
             &input.tiktok_ai_generated,
         ),
     ] {

@@ -151,8 +151,8 @@ bands:
       - title: Your matter workspace
         body:
           - - text: >-
-                Questions you ask an AI model are charged at what Google charges us, with no
-                markup. Using the workspace is optional.
+                We pass through what Google charges us for model inference, with no markup.
+                Using the workspace is optional.
   - kind: cards
     anchor: work
     overline: The work
@@ -215,14 +215,14 @@ bands:
     overline: Your matter workspace
     heading: Ask questions about your case, any time
     description: >-
-      Sign in to a private workspace for your matter and ask an AI model about
-      your case. Your lawyer can see what you ask and correct anything wrong.
+      Sign in to your private matter workspace to ask the Navigator assistant
+      about your case. You can share a response with your lawyer for review.
     items:
       - title: Answers grounded in your file
         body:
           - - text: >-
-                Ask frontier AI models questions about your divorce, with your
-                case documents available to them. The models run on Google
+                Ask questions about your divorce. The Navigator assistant uses language
+                models that can read your case documents. The models run on Google
                 Cloud under the firm's account, with settings that do not use
                 your information to train them.
       - title: Not legal advice

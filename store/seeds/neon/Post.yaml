@@ -192,8 +192,9 @@ records:
       license requirement.
 
       The standard license supplies warranty disclaimers and limitations of liability, subject to applicable law and written
-      agreements. Contributions use the same license without a separate CLA, and contributors retain copyright. AI-assisted
-      work is welcome; a merge is not a promise of human review or correctness.
+      agreements. Contributions use the same license without a separate CLA, and contributors retain copyright.
+      Contributions made with help from language models are welcome. A merge carries no promise of human review or
+      correctness.
 
       Third-party code, fonts, assets, and government material keep their own terms and notices. See [current
       licensing](/glossary/neon-law-navigator) and the repository LICENSE for the grant.
@@ -539,10 +540,10 @@ records:
       reviewed Relationship Edges describe connections. Project assignment is a separate link. A message can contribute to
       contact history without belonging to a matter, and recording a person grants them no access.
 
-      ## AI as mise en place
+      ## Language models as mise en place
 
-      In a kitchen, mise en place means getting the ingredients ready before you cook. That's how I think about AI preparing a
-      matter: assemble the requests, stated dates, missing information, and sources so the lawyer can choose the next step.
+      In a kitchen, mise en place means getting the ingredients ready before you cook. A language model can help prepare a matter
+      the same way by assembling the requests, stated dates, missing information, and sources for the lawyer to review.
 
       Navigator already has a durable email-summary workflow using Gemini through Vertex. Its result has a deliberately small
       shape. This is the Rust type from the implementation:
