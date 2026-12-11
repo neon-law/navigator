@@ -98,6 +98,8 @@ pub mod graph_views;
 #[cfg(feature = "server")]
 pub mod guieb_shook;
 pub mod harvard_outline;
+#[cfg(feature = "server")]
+pub mod hearing_coverage;
 pub mod home;
 pub mod html_escape;
 pub mod inbox;

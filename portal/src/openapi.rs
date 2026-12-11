@@ -3063,6 +3063,33 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/lawyer/hearings": {
+          "get": {
+            "summary": "List Hearings across the signed-in lawyer's dashboard Projects",
+            "description": "Defaults to upcoming Hearings through the next 14 court-local dates, including today. Returns recorded Hearings, pending dates, and court events without a Deadline.",
+            "parameters": [
+              { "name": "from", "in": "query", "schema": { "type": "string", "format": "date" } },
+              { "name": "through", "in": "query", "schema": { "type": "string", "format": "date" } },
+              { "name": "lawyer", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+              { "name": "state", "in": "query", "schema": { "type": "string" } },
+              { "name": "mode", "in": "query", "schema": { "type": "string", "enum": ["remote_approved", "remote_requested", "in_person", "unknown"] } },
+              { "name": "needs_coverage", "in": "query", "schema": { "type": "boolean", "default": false } }
+            ],
+            "responses": {
+              "200": { "description": "Filtered Hearing rows and Projects whose Calendars could not be read", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["filter", "rows", "unreadable_calendars"],
+                "properties": {
+                  "filter": { "type": "object" },
+                  "rows": { "type": "array", "items": { "type": "object", "required": ["project", "title", "starts_at", "mode", "coverage_status", "flags"] } },
+                  "unreadable_calendars": { "type": "array", "items": { "type": "string" } }
+                }
+              } } } },
+              "400": { "description": "Invalid Hearing filters" },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Interactive lawyer session required" }
+            }
+          }
+        },
         "/app/api/lawyer/deadline-projects": {
           "get": {
             "summary": "List Projects for the signed-in lawyer's Deadline reports",

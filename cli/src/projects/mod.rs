@@ -38,6 +38,7 @@ pub mod forge;
 pub mod forge_forgejo;
 pub mod forge_github;
 pub mod gate;
+pub mod hearing_coverage;
 pub mod ics;
 pub mod invite;
 pub mod invoice;

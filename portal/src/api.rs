@@ -702,6 +702,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/lawyer/deadline-projects",
             get(lawyer_deadline_projects),
         ),
+        (
+            "GET",
+            model::hearing_coverage::API_PATH,
+            get(crate::hearing_coverage::get),
+        ),
         // Own noun, same reason as `project-repositories`: this reads every
         // matter's lifecycle without granting a matter-content read.
         (
@@ -3684,35 +3689,26 @@ fn deadline_batch_filter(
     })
 }
 
-/// Read the host Firm's dashboard inventory by default. The personal Deadline
-/// batch covers every open Project where the caller participates on the Firm side.
-async fn lawyer_deadline_projects(
-    State(state): State<ApiState>,
-    lawyer: LawyerSession,
-    axum::extract::RawQuery(raw): axum::extract::RawQuery,
-) -> Result<Response, ApiError> {
-    let query = match DeadlineProjectQuery::parse(raw.as_deref().unwrap_or("")) {
-        Ok(query) => query,
-        Err(response) => return Ok(response),
-    };
-    let mut projects = store::access::visible_projects_as_lawyer(
-        &state.application_store,
-        lawyer.0.person_id,
-        lawyer.0.role,
-    )
-    .await
-    .map_err(ApiError::Db)?;
-    let firm_id = store::firms::firm_id_for_brand_key(
-        &state.application_store,
-        views::brand::brand_key().as_str(),
-    )
-    .await
-    .map_err(|error| ApiError::Db(error.to_string()))?;
+pub(crate) async fn deadline_dashboard_projects(
+    state: &ApiState,
+    person: Option<Uuid>,
+    role: store::persons::Role,
+    brand: &str,
+    participating: bool,
+    include_pitch: bool,
+) -> Result<(Uuid, Vec<store::projects::Project>), ApiError> {
+    let mut projects =
+        store::access::visible_projects_as_lawyer(&state.application_store, person, role)
+            .await
+            .map_err(ApiError::Db)?;
+    let firm_id = store::firms::firm_id_for_brand_key(&state.application_store, brand)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
     let firm_id = firm_id.ok_or_else(|| ApiError::Db("host brand has no Firm".into()))?;
-    if query.participating {
+    if participating {
         projects.retain(|project| {
             matches!(project.status.as_str(), "open" | "closed")
-                || (query.include_pitch && project.status == "pitch")
+                || (include_pitch && project.status == "pitch")
         });
     } else {
         let firm_brands = store::firms::brand_keys_for_firm(&state.application_store, firm_id)
@@ -3720,7 +3716,7 @@ async fn lawyer_deadline_projects(
             .map_err(|error| ApiError::Db(error.to_string()))?;
         projects.retain(|project| {
             deadline_project_in_dashboard_scope(
-                if query.include_pitch && project.status == "pitch" {
+                if include_pitch && project.status == "pitch" {
                     "open"
                 } else {
                     &project.status
@@ -3732,6 +3728,29 @@ async fn lawyer_deadline_projects(
             )
         });
     }
+    Ok((firm_id, projects))
+}
+
+/// Read the host Firm's dashboard inventory by default. The personal Deadline
+/// batch covers every open Project where the caller participates on the Firm side.
+async fn lawyer_deadline_projects(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
+) -> Result<Response, ApiError> {
+    let query = match DeadlineProjectQuery::parse(raw.as_deref().unwrap_or("")) {
+        Ok(query) => query,
+        Err(response) => return Ok(response),
+    };
+    let (firm_id, projects) = deadline_dashboard_projects(
+        &state,
+        lawyer.0.person_id,
+        lawyer.0.role,
+        views::brand::brand_key().as_str(),
+        query.participating,
+        query.include_pitch,
+    )
+    .await?;
     let project_ids = projects
         .iter()
         .map(|project| project.id)

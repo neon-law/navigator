@@ -2163,13 +2163,33 @@ ci_matter_content_denied if {
 
 # Read the signed-in lawyer dashboard's Firm-scoped open Project inventory.
 route_allow if {
-    input.path == ["app", "api", "lawyer", "deadline-projects"]
+    input.path in {["app", "api", "lawyer", "deadline-projects"], ["app", "api", "lawyer", "hearings"]}
     input.method == "GET"
     is_lawyer(input.session)
 }
 
 ci_matter_content_denied if {
-    input.path == ["app", "api", "lawyer", "deadline-projects"]
+    input.path in {["app", "api", "lawyer", "deadline-projects"], ["app", "api", "lawyer", "hearings"]}
+    input.session.source == "ci"
+}
+
+# The hearing page resolves the viewer's Project participation before preparing a lens.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "hearings"
+    count(input.path) == 3
+    input.method == "GET"
+    is_authenticated(input.session)
+}
+
+ci_matter_content_denied if {
+    input.path[0] == "app"
+    input.path[1] == "hearings"
+    input.session.source == "ci"
+}
+
+ci_matter_content_denied if {
+    input.path == ["app", "lawyer", "hearings"]
     input.session.source == "ci"
 }
 

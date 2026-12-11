@@ -728,6 +728,11 @@ async fn recorded_agenda_entries(
             d.category.as_deref(),
         );
         let slot = deadline_slot(&d);
+        let href = if d.is_court_hearing() && d.due_on.is_none() {
+            model::hearing_coverage::hearing_href(d.id)
+        } else {
+            item_href(&p.code, "deadlines", d.id)
+        };
         entries.push(Entry {
             slot,
             overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
@@ -739,7 +744,7 @@ async fn recorded_agenda_entries(
             category: d.category,
             title,
             project: p.name.clone(),
-            href: item_href(&p.code, "deadlines", d.id),
+            href,
             state: d.status,
             done_href: None,
             time,

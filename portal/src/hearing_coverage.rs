@@ -1,0 +1,613 @@
+//! Firm-scoped hearing reads over the existing deadline and calendar inventory.
+
+use std::collections::{HashMap, HashSet};
+
+use axum::extract::{Query, State};
+use axum::Json;
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono_tz::Tz;
+use model::hearing_coverage::{self, Board, Filter, Mode, Row};
+use store::calendar_links::LinkedItem;
+use store::project_deadlines::{BatchFilter, Deadline};
+use store::projects::Project;
+use uuid::Uuid;
+
+use crate::api::{ApiError, ApiState, LawyerSession};
+
+pub(crate) async fn get(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Query(filter): Query<Filter>,
+) -> Result<Json<Board>, ApiError> {
+    if session.source == crate::session::SessionSource::Ci {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(Json(
+        load(
+            &state,
+            session.person_id,
+            session.role,
+            views::brand::brand_key().as_str(),
+            filter,
+            Utc::now(),
+        )
+        .await?,
+    ))
+}
+
+fn db_error(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Db(error.to_string())
+}
+
+#[allow(clippy::too_many_lines)] // Keep the firm-scoped inputs and board assembly together.
+pub(crate) async fn load(
+    state: &ApiState,
+    person: Option<Uuid>,
+    role: store::persons::Role,
+    brand: &str,
+    filter: Filter,
+    now: DateTime<Utc>,
+) -> Result<Board, ApiError> {
+    if !role.is_lawyer_tier() {
+        return Err(ApiError::Forbidden);
+    }
+    let (firm, projects) =
+        crate::api::deadline_dashboard_projects(state, person, role, brand, false, false).await?;
+    let db = &state.application_store;
+    let date_at_utc = |date: NaiveDate| date.and_time(chrono::NaiveTime::MIN).and_utc();
+    // Court-local civil dates can straddle either adjacent UTC day.
+    let from = filter
+        .from
+        .and_then(|date| date.pred_opt())
+        .map_or(now - TimeDelta::days(1), date_at_utc);
+    let through = filter
+        .through
+        .and_then(|date| date.checked_add_days(chrono::Days::new(2)))
+        .map_or(now + TimeDelta::days(15), date_at_utc);
+    if through <= from {
+        return Ok(Board {
+            filter,
+            ..Board::default()
+        });
+    }
+
+    let project_ids: Vec<_> = projects.iter().map(|project| project.id).collect();
+    let deadlines = store::project_deadlines::filtered_for_projects(
+        &project_ids,
+        &BatchFilter {
+            statuses: Some(vec!["open".into()]),
+            due_from: Some(from),
+            due_to: Some(through),
+        },
+    )
+    .await
+    .map_err(db_error)?;
+    let pg = crate::court_dates_api::database().await?;
+    let proposals = store::deadline_proposals::pending_for_projects(&pg, &project_ids)
+        .await
+        .map_err(db_error)?;
+    let policy = store::project_deadlines::scheduling_policy(Some(firm))
+        .await
+        .map_err(db_error)?;
+
+    let mut rows = Vec::new();
+    let mut unreadable_calendars = Vec::new();
+    for project in &projects {
+        let zone = store::projects::calendar_timezone(db, project)
+            .await
+            .map_err(db_error)?;
+        let cases = store::cases::for_project(db, project.id)
+            .await
+            .map_err(db_error)?;
+        let mut active = cases.iter().filter(|case| case.status != "closed");
+        let case = active.next().filter(|_| active.next().is_none());
+        let pending_ids: HashSet<_> = proposals
+            .iter()
+            .filter(|proposal| proposal.project_id == project.id)
+            .filter_map(|proposal| proposal.deadline_id)
+            .collect();
+        for deadline in deadlines.iter().filter(|row| row.project_id == project.id) {
+            if let Some(mut row) = deadline_row(project, deadline, zone) {
+                row.unverified |= pending_ids.contains(&deadline.id);
+                rows.push(row);
+            }
+        }
+        for proposal in proposals.iter().filter(|row| row.project_id == project.id) {
+            let draft = &proposal.draft;
+            if proposal.deadline_id.is_some()
+                || !model::project_deadlines::is_court_hearing(
+                    if draft.calendar_role == Some(model::project_deadlines::CalendarRole::Hearing)
+                    {
+                        "hearing"
+                    } else {
+                        ""
+                    },
+                    draft.category,
+                )
+            {
+                continue;
+            }
+            if let Some(start) = draft.due_at {
+                rows.push(Row {
+                    proposal_id: Some(proposal.id),
+                    project: project.code.clone(),
+                    title: draft.title.clone(),
+                    starts_at: start.with_timezone(&draft.timezone).fixed_offset(),
+                    zone: Some(draft.timezone.to_string()),
+                    unverified: true,
+                    ..Row::default()
+                });
+            }
+        }
+        if let Some(calendar_id) = project.calendar_id.as_deref() {
+            match crate::attorney_calendars_api::project_events(
+                state,
+                project,
+                from.fixed_offset(),
+                through.fixed_offset(),
+            )
+            .await
+            {
+                Ok(Ok(events)) => {
+                    let links: HashMap<_, _> =
+                        store::calendar_links::for_calendar(&pg, calendar_id, true)
+                            .await
+                            .map_err(db_error)?
+                            .into_iter()
+                            .map(|link| (link.event_id, link.item))
+                            .collect();
+                    for event in events {
+                        let mirror_id = event
+                            .private_property(store::deadline_calendar::DEADLINE_ID_KEY)
+                            .and_then(|id| id.parse::<Uuid>().ok());
+                        let linked_id = match links.get(&event.id) {
+                            Some(LinkedItem::Deadline(id)) => Some(*id),
+                            _ => mirror_id,
+                        };
+                        if let Some(id) = linked_id {
+                            if store::project_deadlines::find(db, project.id, id)
+                                .await
+                                .map_err(db_error)?
+                                .is_some()
+                            {
+                                continue;
+                            }
+                        }
+                        if let Some(row) = calendar_row(project, event, zone) {
+                            rows.push(row);
+                        }
+                    }
+                }
+                Ok(Err(_)) | Err(_) => unreadable_calendars.push(project.code.clone()),
+            }
+        }
+        for row in rows
+            .iter_mut()
+            .rev()
+            .take_while(|row| row.project == project.code)
+        {
+            if let Some(case) = case {
+                row.court.clone_from(&case.forum);
+                row.judicial_officer.clone_from(&case.judge);
+                row.state.clone_from(&case.jurisdiction);
+            }
+        }
+    }
+
+    let ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.responsible)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let names: HashMap<_, _> = store::persons::find_by_ids(db, &ids)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect();
+    for row in &mut rows {
+        row.responsible_name = row.responsible.and_then(|id| names.get(&id).cloned());
+    }
+    let rows = hearing_coverage::board(rows, policy)
+        .into_iter()
+        .filter(|row| filter.includes_date(row, now) && filter.includes(row))
+        .collect();
+    let mut rows: Vec<Row> = rows;
+    for row in &mut rows {
+        row.objectives_missing = row.readiness_gap(now);
+    }
+    Ok(Board {
+        filter,
+        rows,
+        unreadable_calendars,
+    })
+}
+
+pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> Option<Row> {
+    if !deadline.is_court_hearing() || deadline.due_on.is_some() {
+        return None;
+    }
+    let starts_at = DateTime::parse_from_rfc3339(&deadline.due_at).ok()?;
+    let details = deadline.hearing.as_ref();
+    let attendance = details.and_then(|hearing| hearing.attendance.as_ref());
+    Some(Row {
+        deadline_id: Some(deadline.id),
+        project: project.code.clone(),
+        title: deadline.title.clone().unwrap_or_else(|| "Hearing".into()),
+        starts_at: starts_at.with_timezone(&zone).fixed_offset(),
+        zone: Some(zone.to_string()),
+        duration_minutes: details
+            .and_then(|hearing| hearing.duration_minutes)
+            .map(std::num::NonZero::get),
+        mode: Mode::from_hearing(details),
+        travel_minutes: attendance
+            .filter(|value| value.mode() == model::project_deadlines::HearingMode::InPerson)
+            .map(|value| value.travel_minutes),
+        responsible: deadline.owner_person_id,
+        unverified: deadline.calendar_review_pending,
+        remote_request_on_time: attendance.and_then(|attendance| {
+            Some(attendance.remote_requested_at? <= attendance.request_cutoff?)
+        }),
+        details: deadline.hearing.clone(),
+        ..Row::default()
+    })
+}
+
+fn calendar_row(project: &Project, event: cloud::ProjectCalendarEvent, zone: Tz) -> Option<Row> {
+    let hidden = matches!(
+        event.visibility.as_deref(),
+        Some("private" | "confidential")
+    );
+    let title = event.summary?;
+    if !is_court_event(&title) {
+        return None;
+    }
+    let start = DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?).ok()?;
+    let end = event
+        .end
+        .date_time
+        .as_deref()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
+    Some(Row {
+        project: project.code.clone(),
+        title: if hidden {
+            "Private calendar event".into()
+        } else {
+            title
+        },
+        starts_at: start.with_timezone(&zone).fixed_offset(),
+        zone: Some(zone.to_string()),
+        duration_minutes: end.and_then(|end| u32::try_from((end - start).num_minutes()).ok()),
+        ..Row::default()
+    })
+}
+
+fn is_court_event(title: &str) -> bool {
+    let title = title.to_ascii_lowercase();
+    let words: Vec<_> = title.split(|ch: char| !ch.is_alphanumeric()).collect();
+    !words
+        .iter()
+        .any(|word| matches!(*word, "prep" | "preparation" | "file" | "filing" | "draft"))
+        && words
+            .iter()
+            .any(|word| matches!(*word, "hearing" | "arraignment" | "trial"))
+}
+
+// The route admits authenticated sessions. Project participation and the current host's
+// client visibility rule decide whether a hearing can be rendered.
+#[allow(clippy::too_many_lines)] // Keep the lens checks beside each section that uses them.
+pub(crate) async fn show(
+    state: &ApiState,
+    viewer: webapp::hearing_coverage::Viewer,
+    id: Uuid,
+) -> Result<Option<webapp::hearing_coverage::Page>, ApiError> {
+    use store::access::MatterViewer;
+    use webapp::hearing_coverage::{Fact, Page, Section};
+
+    let db = &state.application_store;
+    let Some(deadline) = store::project_deadlines::find_by_id(db, id)
+        .await
+        .map_err(db_error)?
+    else {
+        return Ok(None);
+    };
+    let role = store_role(viewer.role);
+    let Some(lens) = store::access::matter_viewer(db, viewer.person, role, deadline.project_id)
+        .await
+        .map_err(ApiError::Db)?
+    else {
+        return Ok(None);
+    };
+    let Some(project) = store::projects::find_by_id(db, deadline.project_id)
+        .await
+        .map_err(db_error)?
+    else {
+        return Ok(None);
+    };
+    let client = matches!(lens, MatterViewer::Client | MatterViewer::ClientDri);
+    if client && (deadline.client_lead_days.is_none() || project.brand != viewer.brand) {
+        return Ok(None);
+    }
+
+    let zone = store::projects::calendar_timezone(db, &project)
+        .await
+        .map_err(db_error)?;
+    let Some(row) = deadline_row(&project, &deadline, zone) else {
+        return Ok(None);
+    };
+    let cases = store::cases::for_project(db, project.id)
+        .await
+        .map_err(db_error)?;
+    let mut active = cases.iter().filter(|case| case.status != "closed");
+    let case = active.next().filter(|_| active.next().is_none());
+    let lawyer = lens.is_firm_side();
+    let verified = !deadline.calendar_review_pending
+        && (!deadline.authority.trim().is_empty() || deadline.source_document_id.is_some());
+    let source = verified.then(|| {
+        if lawyer && !deadline.authority.trim().is_empty() {
+            deadline.authority.clone()
+        } else {
+            "Reviewed Deadline".into()
+        }
+    });
+    let fact = |label: &str, value: Option<String>, source: Option<String>| Fact {
+        label: label.into(),
+        value,
+        source,
+        href: None,
+    };
+    let recorded = |label: &str, value| fact(label, value, source.clone());
+    let case_fact = |label, value| fact(label, value, case.map(|_| "Case record".into()));
+    let section = |title: &str, facts| Section {
+        title: title.into(),
+        facts,
+        prompt: None,
+    };
+    let location = deadline
+        .hearing
+        .as_ref()
+        .and_then(|details| details.location.clone());
+    let mode = match row.mode {
+        Mode::RemoteRequested => Some("Requested, not approved".into()),
+        Mode::Unknown => None,
+        mode => Some(mode.label().into()),
+    };
+    let mut sections = vec![section(
+        "When and where",
+        vec![
+            recorded(
+                "Start",
+                Some(
+                    row.starts_at
+                        .format("%A, %B %-d, %Y at %H:%M %:z")
+                        .to_string(),
+                ),
+            ),
+            recorded("Time zone", row.zone.clone()),
+            recorded(
+                "Duration",
+                row.duration_minutes
+                    .map(|minutes| format!("{minutes} minutes")),
+            ),
+            case_fact("Court", case.and_then(|case| case.forum.clone())),
+            fact("Department", None, None),
+            case_fact("Judicial officer", case.and_then(|case| case.judge.clone())),
+            recorded("Address or remote link", location),
+            fact("Meeting ID", None, None),
+            fact("Passcode", None, None),
+            fact("Dial-in", None, None),
+            recorded("Attendance mode", mode.clone()),
+        ],
+    )];
+
+    if !client {
+        let owner = match row.responsible {
+            Some(id) => store::persons::find_by_id(db, id)
+                .await
+                .map_err(db_error)?
+                .map(|person| person.name),
+            None => None,
+        };
+        let mut who = vec![
+            fact(
+                "Responsible lawyer",
+                owner,
+                Some("Deadline assignment".into()),
+            ),
+            fact("Covering lawyer and acceptance", None, None),
+            fact("Client attendance", None, None),
+            fact("Opposing party or prosecutor and counsel", None, None),
+        ];
+        if lawyer {
+            who.push(fact("Client day-of phone", None, None));
+        }
+        sections.push(section("Who", who));
+        sections.push(section(
+            "What this hearing is",
+            vec![
+                recorded("Hearing type", deadline.title.clone()),
+                fact("What the court decides", None, None),
+                fact("What is outside the scope", None, None),
+            ],
+        ));
+        if lawyer {
+            sections.push(Section {
+                title: "Objectives".into(),
+                facts: Vec::new(),
+                prompt: Some("Add up to three outcomes to pursue at this hearing.".into()),
+            });
+        }
+
+        let mut previous = store::cases::docket_for_project(db, project.id)
+            .await
+            .map_err(db_error)?;
+        previous.sort_by_key(|entry| std::cmp::Reverse(entry.scheduled_on));
+        let history = previous
+            .into_iter()
+            .filter_map(|entry| {
+                let date = entry.scheduled_on?;
+                if date >= row.starts_at || !matches!(entry.kind.as_str(), "hearing" | "trial") {
+                    return None;
+                }
+                Some(fact(
+                    &date.with_timezone(&zone).format("%B %-d, %Y").to_string(),
+                    Some(entry.title),
+                    Some(entry.entry_number.map_or_else(
+                        || "Docket entry".into(),
+                        |number| format!("Docket entry {number}"),
+                    )),
+                ))
+            })
+            .collect();
+        sections.push(section("History", history));
+    }
+
+    let mut bring = vec![fact(
+        if client {
+            "What to bring"
+        } else {
+            "File-Ready papers and exhibits"
+        },
+        None,
+        None,
+    )];
+    if client {
+        bring.push(recorded("How to attend", mode));
+    } else if lawyer {
+        let console = store::matter_pages::list_for_project(db, project.id)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .find(|page| page.entry.dashboard_kind() == Some(rules::kind::Kind::HearingConsole));
+        if let Some(console) = console {
+            let href = format!("/app/projects/{}/{}", project.code, console.entry.slug);
+            if let Some(draft) = console.entry.draft.as_deref() {
+                use webapp::sections::notations::{load_notations, NotationsSource};
+                let preparation = load_notations(
+                    db,
+                    &state.storage,
+                    &NotationsSource {
+                        project_id: project.id,
+                        code: &project.code,
+                        draft: Some(draft),
+                        lens: webapp::sections::PageLens::Lawyer,
+                        document_on_page: false,
+                        workstreams_on_page: false,
+                    },
+                )
+                .await
+                .map_err(db_error)?;
+                for stage in preparation.stages {
+                    bring.push(fact(
+                        &stage.label,
+                        Some(format!("{} · {}", stage.detail, stage.status)),
+                        Some("Trial preparation Notation".into()),
+                    ));
+                }
+                for exchange in preparation.exchanges.exchanges {
+                    for (label, turn) in [
+                        ("Our point", exchange.point),
+                        ("Expected response", exchange.response),
+                        ("Our reply", exchange.reply),
+                    ] {
+                        bring.push(fact(
+                            &format!("{} · {label}", exchange.title),
+                            Some(turn.text),
+                            Some(turn.authority),
+                        ));
+                    }
+                }
+            }
+            bring.push(Fact {
+                label: "Hearing console".into(),
+                value: Some(console.entry.title),
+                source: Some("Matter Page".into()),
+                href: Some(href),
+            });
+        } else {
+            bring.push(fact("Script and Argument Exchange", None, None));
+        }
+        bring.push(fact("Stipulations and offers", None, None));
+    }
+    sections.push(section(
+        if client {
+            "What to bring and how to attend"
+        } else {
+            "Bring and say"
+        },
+        bring,
+    ));
+    if !client {
+        sections.push(Section {
+            title: "After".into(),
+            facts: Vec::new(),
+            prompt: lawyer.then(|| "The lawyer who appeared files the outcome report.".into()),
+        });
+    }
+    let back = if lawyer {
+        webapp::app_chrome::HEARINGS_PATH.into()
+    } else {
+        format!("/app/projects/{}", project.code)
+    };
+    Ok(Some(Page {
+        heading: if client { "Hearing".into() } else { row.title },
+        back,
+        sections,
+    }))
+}
+
+fn store_role(role: webapp::people::ViewerRole) -> store::persons::Role {
+    use store::persons::Role;
+    use webapp::people::ViewerRole;
+    match role {
+        ViewerRole::Owner => Role::Owner,
+        ViewerRole::Admin => Role::Admin,
+        ViewerRole::Lawyer => Role::Lawyer,
+        ViewerRole::Clerk => Role::Clerk,
+        ViewerRole::Client => Role::Client,
+    }
+}
+
+pub(crate) fn reader(state: ApiState) -> webapp::hearing_coverage::Reader {
+    let board = state.clone();
+    webapp::hearing_coverage::Reader {
+        board: Box::new(move |viewer, filter| {
+            let state = board.clone();
+            Box::pin(async move {
+                load(
+                    &state,
+                    viewer.person,
+                    store_role(viewer.role),
+                    &viewer.brand,
+                    filter,
+                    Utc::now(),
+                )
+                .await
+                .map_err(|_| "The hearing board is unavailable.".into())
+            })
+        }),
+        page: Box::new(move |viewer, id| {
+            let state = state.clone();
+            Box::pin(async move {
+                show(&state, viewer, id)
+                    .await
+                    .map_err(|_| "The hearing page is unavailable.".into())
+            })
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_court_appearances_are_distinct_from_preparation() {
+        assert!(is_court_event("Status hearing"));
+        assert!(is_court_event("Arraignment"));
+        assert!(!is_court_event("Consultation"));
+        assert!(!is_court_event("Pretrial filing"));
+        assert!(!is_court_event("Hearing preparation"));
+    }
+}

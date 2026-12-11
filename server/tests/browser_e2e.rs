@@ -3548,6 +3548,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/contacts",
             "/app/documents",
             "/app/portal",
+            webapp::app_chrome::HEARINGS_PATH,
             webapp::lawyer_dashboard::reports::PATH,
             "/app/forms",
             "/purchases",

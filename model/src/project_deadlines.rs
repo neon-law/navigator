@@ -253,6 +253,9 @@ pub struct HearingAttendance {
     #[serde(default)]
     pub travel_minutes: u16,
     pub request_cutoff: Option<DateTime<FixedOffset>>,
+    /// When the remote appearance request was filed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_requested_at: Option<DateTime<FixedOffset>>,
 }
 
 impl HearingAttendance {
@@ -282,6 +285,12 @@ impl HearingAttendance {
         }
         if self.travel_minutes > 720 || self.request_cutoff.is_some_and(|cutoff| cutoff >= start) {
             return Err("hearing travel is limited to 720 minutes and the request cutoff must precede the hearing");
+        }
+        if self
+            .remote_requested_at
+            .is_some_and(|request| request >= start)
+        {
+            return Err("the remote appearance request must precede the hearing");
         }
         Ok(())
     }
