@@ -110,6 +110,7 @@ pub(crate) struct CreateTaskRequest {
     body: Option<String>,
     assignee_id: Option<Uuid>,
     due_on: Option<chrono::NaiveDate>,
+    filing: Option<store::project_deadlines::FilingRecord>,
     reminder_minutes: Option<Vec<i64>>,
 }
 
@@ -121,6 +122,7 @@ impl CreateTaskRequest {
             body: self.body,
             assignee_id: self.assignee_id,
             due_on: self.due_on,
+            filing: checked_filing(self.filing)?,
         };
         Ok((input, reminders))
     }
@@ -134,6 +136,10 @@ pub(crate) struct UpdateTaskRequest {
     title: Option<String>,
     body: Option<String>,
     due_on: Option<chrono::NaiveDate>,
+    /// `null` clears the filing record.
+    #[serde(default, deserialize_with = "crate::deadlines_api::present")]
+    #[allow(clippy::option_option)]
+    filing: Option<Option<store::project_deadlines::FilingRecord>>,
     reminder_minutes: Option<Vec<i64>>,
 }
 
@@ -144,9 +150,20 @@ impl UpdateTaskRequest {
             title: self.title,
             body: self.body,
             due_on: self.due_on,
+            filing: self.filing.map(checked_filing).transpose()?,
         };
         Ok((input, reminders))
     }
+}
+
+/// A filing record the API was given, refused with the allowed systems named before anything is written.
+fn checked_filing(
+    filing: Option<store::project_deadlines::FilingRecord>,
+) -> Result<Option<store::project_deadlines::FilingRecord>, ApiError> {
+    filing
+        .map(store::project_deadlines::FilingRecord::validate)
+        .transpose()
+        .map_err(|reason| ApiError::DeadlineInvalid(format!("filing: {reason}")))
 }
 
 /// A reminder list the API was given, cleaned and checked before anything is written.

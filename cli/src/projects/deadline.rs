@@ -770,6 +770,52 @@ fn insert<T: serde::Serialize>(
     }
 }
 
+/// The filing record of the paper a Deadline or Task tracks.
+#[derive(clap::Args, Debug, Default)]
+pub struct FilingOpts {
+    /// E-filing system the paper goes through, such as efilenv, nyscef, cm-ecf, serv-u, or none.
+    #[arg(long, value_parser = efiling_system)]
+    efiling_system: Option<String>,
+    /// The court's filing code for the paper, such as a motion code.
+    #[arg(long, requires = "efiling_system")]
+    filing_code: Option<String>,
+    /// The court-filing Agent Skill that documents the court, such as clark-county-nv-efiling.
+    #[arg(long, requires = "efiling_system")]
+    court_skill: Option<String>,
+}
+
+impl FilingOpts {
+    /// The `filing` field of a request body; `clear` sends `null` to remove the stored record.
+    pub(crate) fn field(self, clear: bool) -> Result<Option<Value>> {
+        if clear {
+            return Ok(Some(Value::Null));
+        }
+        self.efiling_system
+            .map(|efiling_system| {
+                model::project_deadlines::FilingRecord {
+                    efiling_system,
+                    filing_code: self.filing_code,
+                    court_skill: self.court_skill,
+                }
+                .validate()
+                .map(|record| json!(record))
+                .map_err(|reason| anyhow!("filing: {reason}"))
+            })
+            .transpose()
+    }
+}
+
+fn efiling_system(value: &str) -> std::result::Result<String, String> {
+    if rules::court_filing::is_efiling_system(value) {
+        return Ok(value.to_string());
+    }
+    let allowed: Vec<_> = rules::court_filing::EFILING_SYSTEMS
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    Err(format!("must be one of {}", allowed.join(", ")))
+}
+
 fn export_row(base: &str, code: &str, row: &Value, location: Option<&str>) -> Result<String> {
     let url = reqwest::Url::parse(base)?;
     let mut row = row.clone();
@@ -998,6 +1044,7 @@ pub async fn create(
     mut hearing: Option<model::project_deadlines::Hearing>,
     deposition: DepositionOptions,
     effort_minutes: Option<i32>,
+    filing: FilingOpts,
     authority_kind: String,
     authority: Option<String>,
     source: Option<String>,
@@ -1032,6 +1079,7 @@ pub async fn create(
             insert(object, "due_on", due_on);
             insert(object, "hearing", hearing);
             insert(object, "effort_minutes", effort_minutes);
+            insert(object, "filing", filing.field(false)?);
             insert(object, "authority_kind", Some(authority_kind));
             insert(object, "calendar_role", Some(calendar_role));
             insert(object, "title", title);
@@ -1125,6 +1173,8 @@ pub async fn update(
     due_on: Option<model::project_deadlines::DueOnInput>,
     hearing: Option<model::project_deadlines::Hearing>,
     effort_minutes: Option<i32>,
+    filing: FilingOpts,
+    clear_filing: bool,
     authority_kind: Option<String>,
     authority: Option<String>,
     source: Option<String>,
@@ -1148,6 +1198,7 @@ pub async fn update(
             insert(object, "due_on", due_on);
             insert(object, "hearing", hearing);
             insert(object, "effort_minutes", effort_minutes);
+            insert(object, "filing", filing.field(clear_filing)?);
             insert(object, "authority_kind", authority_kind);
             insert(object, "authority", authority);
             insert(object, "source", source);
@@ -1778,6 +1829,7 @@ mod tests {
                 None,
                 super::DepositionOptions::default(),
                 None,
+                super::FilingOpts::default(),
                 "contract".into(),
                 Some("Synthetic agreement".into()),
                 Some("lawyer".into()),
@@ -1852,6 +1904,8 @@ mod tests {
                 None,
                 None,
                 Some(45),
+                super::FilingOpts::default(),
+                false,
                 Some("rule".into()),
                 Some("Local rule 7".into()),
                 Some("lawyer".into()),

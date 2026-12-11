@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::postgres::project_deadlines::{Normalized, StoredDeadline};
 pub use model::project_deadlines::{
-    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, Hearing,
-    SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
+    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, FilingRecord,
+    Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
 };
 
 pub const STATUS_OPEN: &str = "open";
@@ -32,6 +32,9 @@ pub struct Deadline {
     pub hearing: Option<Hearing>,
     #[serde(default)]
     pub effort_minutes: i32,
+    /// The e-filing system, filing code, and court-filing skill of the paper this Deadline tracks.
+    #[serde(default)]
+    pub filing: Option<FilingRecord>,
     pub authority_kind: String,
     pub authority: String,
     pub source: String,
@@ -89,6 +92,7 @@ pub struct NewDeadline {
     pub due_on: Option<DueOn>,
     pub hearing: Option<Hearing>,
     pub effort_minutes: Option<i32>,
+    pub filing: Option<FilingRecord>,
     pub authority_kind: String,
     pub authority: String,
     pub source: String,
@@ -112,6 +116,8 @@ pub struct DeadlinePatch {
     pub due_on: Option<DueOn>,
     pub hearing: Option<Hearing>,
     pub effort_minutes: Option<i32>,
+    /// `Some(None)` clears the filing record.
+    pub filing: Option<Option<FilingRecord>>,
     pub authority_kind: Option<String>,
     pub authority: Option<String>,
     pub source: Option<String>,
@@ -132,6 +138,7 @@ struct DeadlineInput<'a> {
     due_on: Option<&'a DueOn>,
     hearing: Option<&'a Hearing>,
     effort_minutes: Option<i32>,
+    filing: Option<&'a FilingRecord>,
     authority_kind: &'a str,
     authority: &'a str,
     source: &'a str,
@@ -200,6 +207,28 @@ fn normalized_time(
     Ok(due_at)
 }
 
+fn lead_days(internal: Option<i64>, client: Option<i64>) -> Result<(), DeadlineError> {
+    for (name, days) in [
+        ("internal_lead_days", internal),
+        ("client_lead_days", client),
+    ] {
+        if days.is_some_and(|days| days < 0) {
+            return Err(DeadlineError::Invalid(format!(
+                "{name} must be zero or more days"
+            )));
+        }
+    }
+    match (internal, client) {
+        (None, Some(_)) => Err(DeadlineError::Invalid(
+            "a client lead time requires an internal lead time".into(),
+        )),
+        (Some(internal), Some(client)) if internal < client => Err(DeadlineError::Invalid(
+            "the internal lead time must be at least the client lead time".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
     let DeadlineInput {
         title,
@@ -208,6 +237,7 @@ fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
         due_on,
         hearing,
         effort_minutes,
+        filing,
         authority_kind,
         authority,
         source,
@@ -218,6 +248,11 @@ fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
         replay_key,
     } = *input;
     let due_at = normalized_time(due_at, due_on, hearing, calendar_role, category)?;
+    let filing = filing
+        .cloned()
+        .map(FilingRecord::validate)
+        .transpose()
+        .map_err(|reason| DeadlineError::Invalid(format!("filing: {reason}")))?;
     if !AUTHORITY_KINDS.contains(&authority_kind) {
         return Err(DeadlineError::Invalid(format!(
             "authority_kind must be one of {}",
@@ -243,28 +278,7 @@ fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
             CATEGORIES.join(", ")
         )));
     }
-    for (name, days) in [
-        ("internal_lead_days", internal_lead_days),
-        ("client_lead_days", client_lead_days),
-    ] {
-        if days.is_some_and(|days| days < 0) {
-            return Err(DeadlineError::Invalid(format!(
-                "{name} must be zero or more days"
-            )));
-        }
-    }
-    if client_lead_days.is_some() && internal_lead_days.is_none() {
-        return Err(DeadlineError::Invalid(
-            "a client lead time requires an internal lead time".into(),
-        ));
-    }
-    if let (Some(internal), Some(client)) = (internal_lead_days, client_lead_days) {
-        if internal < client {
-            return Err(DeadlineError::Invalid(
-                "the internal lead time must be at least the client lead time".into(),
-            ));
-        }
-    }
+    lead_days(internal_lead_days, client_lead_days)?;
     let source = {
         let trimmed = source.trim();
         if trimmed.is_empty() {
@@ -290,6 +304,7 @@ fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
         due_on: due_on.cloned(),
         hearing: hearing.cloned(),
         effort_minutes,
+        filing,
         authority_kind: authority_kind.to_string(),
         authority,
         source,
@@ -1034,6 +1049,7 @@ pub(crate) async fn record_claim_filing(
         due_on: Some(&due_on),
         hearing: None,
         effort_minutes: None,
+        filing: None,
         authority_kind: "contract",
         authority: "Verified Legal Plan filing rule",
         source: "legal_plan_claim",
@@ -1140,6 +1156,7 @@ pub async fn create_as(
         due_on: new.due_on.as_ref(),
         hearing: new.hearing.as_ref(),
         effort_minutes: new.effort_minutes,
+        filing: new.filing.as_ref(),
         authority_kind: &new.authority_kind,
         authority: &new.authority,
         source: &new.source,
@@ -1328,6 +1345,7 @@ pub(crate) async fn publish_reviewed(
         due_on: due_on.as_ref(),
         hearing: draft.hearing.as_ref(),
         effort_minutes: prior.map(|row| row.effort_minutes),
+        filing: prior.and_then(|row| row.filing.as_ref()),
         title: Some(&draft.title),
         description: prior.and_then(|d| d.description.as_deref()),
         source: prior.map_or("lawyer", |d| d.source.as_str()),
@@ -1566,6 +1584,7 @@ async fn update_as(
         .source_document_id
         .unwrap_or(existing.source_document_id);
     let owner_person_id = patch.owner_person_id.unwrap_or(existing.owner_person_id);
+    let filing = patch.filing.clone().unwrap_or(existing.filing);
     let mut normalized = normalize(&DeadlineInput {
         title: title.as_deref(),
         description: description.as_deref(),
@@ -1573,6 +1592,7 @@ async fn update_as(
         due_on: due_on.as_ref(),
         hearing: hearing.as_ref(),
         effort_minutes: patch.effort_minutes.or(Some(existing.effort_minutes)),
+        filing: filing.as_ref(),
         authority_kind: &authority_kind,
         authority: &authority,
         source: &source,
@@ -1618,6 +1638,7 @@ fn deadline_schedule(existing: &Deadline) -> Result<Normalized, DeadlineError> {
         due_on: existing.due_on.as_ref(),
         hearing: existing.hearing.as_ref(),
         effort_minutes: Some(existing.effort_minutes),
+        filing: existing.filing.as_ref(),
         authority_kind: &existing.authority_kind,
         authority: &existing.authority,
         source: &existing.source,
@@ -1836,6 +1857,7 @@ mod tests {
             description: None,
             hearing: None,
             effort_minutes: None,
+            filing: None,
             due_on: None,
             due_at: "2026-11-02T17:00:00-08:00".into(),
             authority_kind: "statute".into(),
@@ -1897,6 +1919,43 @@ mod tests {
 
     async fn pg_list(db: &ApplicationStore, project: Uuid) -> Result<Vec<Deadline>, DeadlineError> {
         super::list(db, project).await
+    }
+
+    #[tokio::test]
+    async fn a_filing_record_reads_back_and_clears() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = pg_project(&db).await;
+            let mut input = sample(project);
+            input.filing = Some(FilingRecord {
+                efiling_system: "efilenv".into(),
+                filing_code: Some(" MOT ".into()),
+                court_skill: Some("clark-county-nv-efiling".into()),
+            });
+            let row = pg_create(&db, &input).await.unwrap();
+            let stored = pg_find(&db, project, row.id).await.unwrap().unwrap();
+            assert_eq!(stored.filing.unwrap().filing_code.as_deref(), Some("MOT"));
+            input.filing = Some(FilingRecord {
+                efiling_system: "pacer".into(),
+                filing_code: None,
+                court_skill: None,
+            });
+            let refused = pg_create(&db, &input).await.unwrap_err();
+            assert!(refused.to_string().contains("efilenv"), "{refused}");
+            let cleared = pg_update(
+                &db,
+                project,
+                row.id,
+                &DeadlinePatch {
+                    filing: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(cleared.filing, None);
+        })
+        .await;
     }
 
     #[tokio::test]

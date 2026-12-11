@@ -175,6 +175,66 @@ pub struct Hearing {
     pub prep: Option<Vec<PreparationDeadline>>,
 }
 
+/// How a paper tracked by a Deadline or Task reaches the court: the e-filing system, the court's code for the
+/// paper, and the court-filing Agent Skill that documents that court.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilingRecord {
+    /// One of [`rules::court_filing::EFILING_SYSTEMS`].
+    pub efiling_system: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub court_skill: Option<String>,
+}
+
+impl FilingRecord {
+    /// The record trimmed, with a blank filing code or skill absent.
+    ///
+    /// # Errors
+    /// Names the allowed systems for an unknown `efiling_system`, and refuses a filing code or skill name longer
+    /// than 100 characters or a skill name outside `[a-z0-9-]`.
+    pub fn validate(self) -> Result<Self, String> {
+        let present = |value: Option<String>| {
+            value
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        let efiling_system = self.efiling_system.trim().to_string();
+        if !rules::court_filing::is_efiling_system(&efiling_system) {
+            let allowed: Vec<_> = rules::court_filing::EFILING_SYSTEMS
+                .iter()
+                .map(|(id, _)| *id)
+                .collect();
+            return Err(format!(
+                "efiling_system must be one of {}",
+                allowed.join(", ")
+            ));
+        }
+        let filing_code = present(self.filing_code);
+        let court_skill = present(self.court_skill);
+        if filing_code
+            .as_ref()
+            .is_some_and(|code| code.chars().count() > 100)
+        {
+            return Err("filing_code must be at most 100 characters".into());
+        }
+        if court_skill.as_ref().is_some_and(|skill| {
+            skill.len() > 100
+                || !skill
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        }) {
+            return Err("court_skill must be an Agent Skill directory name: at most 100 characters of a-z, 0-9, and -".into());
+        }
+        Ok(Self {
+            efiling_system,
+            filing_code,
+            court_skill,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HearingMode {
@@ -806,6 +866,47 @@ pub fn default_reminders(
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    fn filing(system: &str, code: Option<&str>, skill: Option<&str>) -> FilingRecord {
+        FilingRecord {
+            efiling_system: system.into(),
+            filing_code: code.map(Into::into),
+            court_skill: skill.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_filing_record_round_trips_and_drops_a_blank_code() {
+        let json = serde_json::json!({"efiling_system": "efilenv", "filing_code": "MOT", "court_skill": "clark-county-nv-efiling"});
+        let record: FilingRecord = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(record.validate().unwrap()).unwrap(),
+            json
+        );
+        let blank = filing(" nyscef ", Some("  "), None).validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(blank).unwrap(),
+            serde_json::json!({"efiling_system": "nyscef"})
+        );
+    }
+
+    #[test]
+    fn a_filing_record_refuses_unknown_systems_and_bad_skill_names() {
+        let error = filing("pacer", None, None).validate().unwrap_err();
+        assert!(
+            error.contains("efilenv") && error.contains("cm-ecf"),
+            "{error}"
+        );
+        for skill in ["Clark_County", "clark county", &"a".repeat(101)] {
+            assert!(
+                filing("efilenv", None, Some(skill)).validate().is_err(),
+                "{skill}"
+            );
+        }
+        assert!(filing("efilenv", Some(&"x".repeat(101)), None)
+            .validate()
+            .is_err());
+    }
 
     #[test]
     fn court_hearings_respect_the_ordinary_buffer_when_it_is_longer() {

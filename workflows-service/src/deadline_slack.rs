@@ -718,6 +718,7 @@ mod tests {
                     internal_lead_days: None,
                     client_lead_days: None,
                     replay_key: None,
+                    filing: None,
                 },
             )
             .await
@@ -1011,6 +1012,7 @@ mod tests {
                     internal_lead_days: None,
                     client_lead_days: None,
                     replay_key: None,
+                    filing: None,
                 },
             )
             .await
@@ -1041,6 +1043,7 @@ mod tests {
                     internal_lead_days: None,
                     client_lead_days: None,
                     replay_key: None,
+                    filing: None,
                 },
             )
             .await

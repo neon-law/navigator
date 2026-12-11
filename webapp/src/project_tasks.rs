@@ -507,6 +507,7 @@ mod tests {
             ),
             inserted_at: DateTime::default(),
             updated_at: DateTime::default(),
+            filing: None,
         }
     }
 

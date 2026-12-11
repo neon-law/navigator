@@ -596,6 +596,7 @@ fn native_deadline(project_id: uuid::Uuid) -> crate::project_deadlines::NewDeadl
         internal_lead_days: Some(14),
         client_lead_days: Some(7),
         replay_key: Some("synthetic-deadline".into()),
+        filing: None,
     }
 }
 

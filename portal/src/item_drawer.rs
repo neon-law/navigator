@@ -522,6 +522,7 @@ async fn edit(
                     title: Some(title),
                     body: Some(description),
                     due_on: date,
+                    filing: None,
                 },
             )
             .await

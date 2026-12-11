@@ -8335,3 +8335,9 @@ CREATE TRIGGER project_email_domain_update BEFORE UPDATE ON person_project_role
             OR (NOT OLD.is_lawyer_dri AND NEW.is_lawyer_dri)
         )
     ) EXECUTE FUNCTION enforce_firm_email_domain();
+
+-- Migration: 20261211150000_filing_record.sql
+-- The filing record of the paper a Deadline or Task tracks: its e-filing system, the court's filing code, and the
+-- court-filing Agent Skill. Rust validates the vocabulary, so registering a system needs no migration.
+ALTER TABLE project_deadlines ADD COLUMN filing JSONB CHECK (filing IS NULL OR jsonb_typeof(filing) = 'object');
+ALTER TABLE project_task ADD COLUMN filing JSONB CHECK (filing IS NULL OR jsonb_typeof(filing) = 'object');
