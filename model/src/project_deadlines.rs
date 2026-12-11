@@ -286,7 +286,10 @@ impl HearingAttendance {
         if self.travel_minutes > 720 || self.request_cutoff.is_some_and(|cutoff| cutoff >= start) {
             return Err("hearing travel is limited to 720 minutes and the request cutoff must precede the hearing");
         }
-        if self.remote_requested_at.is_some_and(|request| request >= start) {
+        if self
+            .remote_requested_at
+            .is_some_and(|request| request >= start)
+        {
             return Err("the remote appearance request must precede the hearing");
         }
         Ok(())

@@ -110,8 +110,11 @@ mod tests {
         );
         assert_eq!(
             venue_zone(
-                [(Some("District Court, Family Division, Clark County, Nevada"), Some("Nevada"))]
-                    .into_iter()
+                [(
+                    Some("District Court, Family Division, Clark County, Nevada"),
+                    Some("Nevada")
+                )]
+                .into_iter()
             ),
             Some(America::Los_Angeles)
         );

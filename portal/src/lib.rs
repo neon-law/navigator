@@ -100,7 +100,6 @@ pub mod cron_schedules;
 pub(crate) mod deadline_evidence;
 mod deadline_scheduling;
 pub(crate) mod deadlines_api;
-mod hearing_coverage;
 pub mod deployment_keys;
 #[cfg(debug_assertions)]
 mod dev_reload;
@@ -112,6 +111,7 @@ pub(crate) mod firm_admin_api;
 pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
 pub(crate) mod handoffs_api;
+mod hearing_coverage;
 pub(crate) mod inbox_import_api;
 pub(crate) mod item_drawer;
 pub(crate) mod lawyer_mailbox;

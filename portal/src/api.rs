@@ -3697,19 +3697,13 @@ pub(crate) async fn deadline_dashboard_projects(
     participating: bool,
     include_pitch: bool,
 ) -> Result<(Uuid, Vec<store::projects::Project>), ApiError> {
-    let mut projects = store::access::visible_projects_as_lawyer(
-        &state.application_store,
-        person,
-        role,
-    )
-    .await
-    .map_err(ApiError::Db)?;
-    let firm_id = store::firms::firm_id_for_brand_key(
-        &state.application_store,
-        brand,
-    )
-    .await
-    .map_err(|error| ApiError::Db(error.to_string()))?;
+    let mut projects =
+        store::access::visible_projects_as_lawyer(&state.application_store, person, role)
+            .await
+            .map_err(ApiError::Db)?;
+    let firm_id = store::firms::firm_id_for_brand_key(&state.application_store, brand)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
     let firm_id = firm_id.ok_or_else(|| ApiError::Db("host brand has no Firm".into()))?;
     if participating {
         projects.retain(|project| {
@@ -3748,15 +3742,15 @@ async fn lawyer_deadline_projects(
         Ok(query) => query,
         Err(response) => return Ok(response),
     };
-    let (firm_id, projects) =
-        deadline_dashboard_projects(
-            &state,
-            lawyer.0.person_id,
-            lawyer.0.role,
-            views::brand::brand_key().as_str(),
-            query.participating,
-            query.include_pitch,
-        ).await?;
+    let (firm_id, projects) = deadline_dashboard_projects(
+        &state,
+        lawyer.0.person_id,
+        lawyer.0.role,
+        views::brand::brand_key().as_str(),
+        query.participating,
+        query.include_pitch,
+    )
+    .await?;
     let project_ids = projects
         .iter()
         .map(|project| project.id)
