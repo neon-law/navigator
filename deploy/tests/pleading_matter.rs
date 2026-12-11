@@ -425,7 +425,7 @@ fn pending_assignments_are_refused_by_final_pdf_and_word_without_writing() {
 
 /// LAW-239: a draft's counsel signature is `/s/ DRAFT` with `DRAFT` and the
 /// open date highlighted; the final render signs `/s/ <matter.counsel.name>`
-/// on the same rule.
+/// with italic underlined text.
 #[test]
 fn a_counsel_signature_is_draft_in_a_preview_and_signed_in_a_final_render() {
     let work = matter_tree();
@@ -460,16 +460,19 @@ fn a_counsel_signature_is_draft_in_a_preview_and_signed_in_a_final_render() {
         "{document}"
     );
     assert_eq!(document.matches("<w:pBdr>").count(), 1, "{document}");
+    assert!(!document.contains("/s/ Pat Sample"), "{document}");
 
     let out = work.path().join("final.docx");
     let result = render("word", &template, &out);
     assert!(result.status.success(), "{}", stderr(&result));
     let document = docx_part(&fs::read(&out).unwrap(), "word/document.xml");
     assert!(
-        document.contains("<w:i/></w:rPr><w:t xml:space=\"preserve\">/s/ Pat Sample</w:t>"),
+        document.contains(
+            "<w:i/><w:u w:val=\"single\"/></w:rPr><w:t xml:space=\"preserve\">/s/ Pat Sample</w:t>"
+        ),
         "{document}"
     );
-    assert_eq!(document.matches("<w:pBdr>").count(), 1, "{document}");
+    assert!(!document.contains("<w:pBdr>"), "{document}");
     assert!(!document.contains("DRAFT"), "{document}");
     assert!(!document.contains("w:highlight"), "{document}");
 

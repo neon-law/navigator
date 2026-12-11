@@ -572,8 +572,8 @@ body.
 **A [Counsel Signature](glossary/counsel-signature.md)** is `<!-- counsel-signature -->` in its own paragraph. A
 `--preview` draws it as italic `/s/ DRAFT` on a signature rule, the paragraph's bottom border, with `DRAFT` highlighted
 yellow, and the Word preview highlights each unanswered placeholder and open drafting marker as the PDF does. A final
-render signs it italic `/s/ <name>` from `matter.counsel.name`. A judge's lines on a proposed order are plain text with
-a rule, which no render marks. The `court-filing-drafts` skill carries the drafting practice.
+render underlines the italic `/s/ <name>` from `matter.counsel.name`. A judge's lines on a proposed order are plain text
+with a rule. The `court-filing-drafts` skill carries the drafting practice.
 
 **Briefs** can use Markdown footnotes such as `[^record]` and a definition beginning with `[^record]:`. Each referenced
 definition prints once, even when the body cites it more than once.

@@ -115,13 +115,13 @@ struct Paragraph {
     /// Byte ranges styled as Markdown emphasis; the import baseline stays plain text.
     italics: Vec<std::ops::Range<usize>>,
     bold: Vec<std::ops::Range<usize>>,
+    underlines: Vec<std::ops::Range<usize>>,
     /// Byte ranges highlighted yellow: an open item in a draft.
     highlights: Vec<std::ops::Range<usize>>,
     /// Byte ranges set white at 4pt: an e-signature provider's anchor on a
     /// signing line, there for the provider and invisible to a reader.
     anchors: Vec<std::ops::Range<usize>>,
-    /// The paragraph carries a counsel signature, so its bottom border is
-    /// the signature rule the `/s/` line sits on.
+    /// Draw the signature rule beneath a draft counsel or provider signing line.
     signature_rule: bool,
     /// The `<!-- keep -->` group this paragraph belongs to. Paragraphs
     /// sharing a group are kept on one page: each is told to stay with the
@@ -768,7 +768,11 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                         for (offset, _) in &mut paragraph.fields {
                             *offset += 4;
                         }
-                        for range in &mut paragraph.italics {
+                        for range in paragraph
+                            .italics
+                            .iter_mut()
+                            .chain(&mut paragraph.underlines)
+                        {
                             range.start += 4;
                             range.end += 4;
                         }
@@ -895,7 +899,8 @@ fn document_xml(
         let keep_lines = paragraph.group.is_some();
         let justify = stipulation
             && matches!(paragraph.style, None | Some("PleadingBody"))
-            && !paragraph.signature_rule;
+            && !paragraph.signature_rule
+            && paragraph.underlines.is_empty();
         if paragraph.style.is_some() || keep_lines || paragraph.signature_rule || justify {
             body.push_str("<w:pPr>");
             if let Some(style) = paragraph.style {
@@ -994,13 +999,18 @@ fn append_anchor(paragraph: &mut Paragraph, anchor: &str) {
 
 /// Append a counsel signature's `/s/` line to `paragraph` and draw its rule.
 fn append_counsel_signature(paragraph: &mut Paragraph, signature: &crate::paper::CounselSignature) {
+    let signature_start = paragraph.text.len();
     append_text(paragraph, "/s/ ", true, false);
     let start = paragraph.text.len();
     append_text(paragraph, signature.name(), true, false);
     if *signature == crate::paper::CounselSignature::Draft {
         paragraph.highlights.push(start..paragraph.text.len());
+        paragraph.signature_rule = true;
+    } else {
+        paragraph
+            .underlines
+            .push(signature_start..paragraph.text.len());
     }
-    paragraph.signature_rule = true;
 }
 
 /// Highlight every open item a preview carries: each unanswered
@@ -1041,6 +1051,7 @@ fn paragraph_runs_xml(paragraph: &Paragraph, bold: bool) -> String {
         .italics
         .iter()
         .chain(&paragraph.bold)
+        .chain(&paragraph.underlines)
         .chain(&paragraph.highlights)
         .chain(&paragraph.anchors)
     {
@@ -1075,6 +1086,7 @@ fn paragraph_runs_xml(paragraph: &Paragraph, bold: bool) -> String {
         let style = RunStyle {
             bold: bold || covers(&paragraph.bold, start),
             italic: covers(&paragraph.italics, start),
+            underline: covers(&paragraph.underlines, start),
             highlight: covers(&paragraph.highlights, start),
             anchor: covers(&paragraph.anchors, start),
         };
@@ -1137,6 +1149,7 @@ fn footnotes_xml(notes: &[(String, String)]) -> String {
 struct RunStyle {
     bold: bool,
     italic: bool,
+    underline: bool,
     highlight: bool,
     anchor: bool,
 }
@@ -1148,13 +1161,16 @@ fn runs_xml(text: &str, style: RunStyle) -> String {
         return String::new();
     }
     let mut weight = String::new();
-    if style.bold || style.italic || style.highlight || style.anchor {
+    if style.bold || style.italic || style.underline || style.highlight || style.anchor {
         weight.push_str("<w:rPr>");
         if style.bold {
             weight.push_str("<w:b/>");
         }
         if style.italic {
             weight.push_str("<w:i/>");
+        }
+        if style.underline {
+            weight.push_str(r#"<w:u w:val="single"/>"#);
         }
         if style.highlight {
             weight.push_str("<w:highlight w:val=\"yellow\"/>");
@@ -1932,12 +1948,12 @@ mod tests {
         assert!(body_style.contains(r#"w:firstLine="720""#));
         assert!(body_style.contains(r#"w:next w:val="PleadingBody""#));
         let document = part(&bytes, "word/document.xml");
-        let styled = document
+        let body_paragraphs = document
             .split("</w:p>")
             .filter(|paragraph| paragraph.contains(r#"w:pStyle w:val="PleadingBody""#))
             .collect::<Vec<_>>();
-        assert_eq!(styled.len(), 1);
-        assert!(styled[0].contains("Ordinary body text."));
+        assert_eq!(body_paragraphs.len(), 1);
+        assert!(body_paragraphs[0].contains("Ordinary body text."));
     }
 
     #[test]
@@ -2821,10 +2837,9 @@ mod tests {
         assert_eq!(document.matches("<w:pBdr>").count(), 1, "{document}");
     }
 
-    /// A final render signs `/s/ <counsel>` on the same rule, nothing
-    /// highlighted.
+    /// The synthetic final signature underlines its text.
     #[test]
-    fn a_signed_counsel_signature_names_counsel_on_the_rule() {
+    fn a_signed_counsel_signature_underlines_its_text() {
         let signed = PROPOSED_ORDER
             .replace("{{custom_datetime__signed_on}}", "1 March 2027")
             .replace(
@@ -2833,14 +2848,8 @@ mod tests {
             );
         let document = proposed_order(&signed, false);
         let signature = paragraph_with(&document, ">/s/ Pat Sample</w:t>");
-        assert!(
-            signature.contains("<w:pBdr><w:bottom w:val=\"single\""),
-            "{signature}"
-        );
-        assert!(
-            signature.contains("<w:i/></w:rPr><w:t xml:space=\"preserve\">/s/ Pat Sample</w:t>"),
-            "{signature}"
-        );
+        assert!(!signature.contains("<w:pBdr>"), "{signature}");
+        assert!(signature.contains(r#"<w:i/><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">/s/ Pat Sample</w:t>"#), "{signature}");
         assert!(!document.contains("DRAFT"), "{document}");
         assert!(!document.contains("w:highlight"), "{document}");
         assert!(!document.contains("counsel-signature"), "{document}");

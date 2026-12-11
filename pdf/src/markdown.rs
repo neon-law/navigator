@@ -595,19 +595,18 @@ fn signing_line_typst(line: &word::paper::SigningLine, captioned: bool) -> Strin
     }
 }
 
-/// A counsel signature line: italic `/s/` and the name in a three-and-a-half
-/// inch box whose bottom stroke is the signature rule. A draft's `DRAFT` is
-/// washed yellow.
+/// A draft keeps its signature rule and highlighted label. A completed
+/// counsel signature underlines only the italic text.
 fn counsel_signature_typst(signature: &word::paper::CounselSignature) -> String {
     let name = escape_text(signature.name()).replace('/', "\\/");
-    let name = if *signature == word::paper::CounselSignature::Draft {
-        format!("#highlight(fill: rgb(\"{PLACEHOLDER_HIGHLIGHT}\"))[{name}]")
+    if *signature == word::paper::CounselSignature::Draft {
+        let name = format!("#highlight(fill: rgb(\"{PLACEHOLDER_HIGHLIGHT}\"))[{name}]");
+        format!(
+            "#box(width: 3.5in, inset: (bottom: 2pt), stroke: (bottom: 0.5pt + black))[#emph[\\/s\\/ {name}]]"
+        )
     } else {
-        name
-    };
-    format!(
-        "#box(width: 3.5in, inset: (bottom: 2pt), stroke: (bottom: 0.5pt + black))[#emph[\\/s\\/ {name}]]"
-    )
+        format!("#underline[#emph[\\/s\\/ {name}]]")
+    }
 }
 
 /// The wash behind an unanswered `{{placeholder}}`. A soft highlighter
@@ -977,7 +976,11 @@ mod tests {
         crate::render(&draft).expect("a draft signature compiles through Typst");
 
         let signed = to_typst(&word::paper::signed_counsel_signature("Pat Sample"));
-        assert!(signed.contains("[#emph[\\/s\\/ Pat Sample]]"), "{signed}");
+        assert!(
+            signed.contains("#underline[#emph[\\/s\\/ Pat Sample]]"),
+            "{signed}"
+        );
+        assert!(!signed.contains("#box"), "{signed}");
         assert!(!signed.contains("#highlight"), "{signed}");
         crate::render(&signed).expect("a signed signature compiles through Typst");
     }
