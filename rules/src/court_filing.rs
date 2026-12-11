@@ -156,7 +156,7 @@ pub fn problems(name: &str, metadata: Option<&[(String, String)]>) -> Vec<String
     }
     let mut out = Vec::new();
     match kind {
-        Some(KIND_GUIDE) => {}
+        Some(KIND_GUIDE) | None => {}
         Some(KIND_COURT) => {
             for key in REQUIRED_KEYS {
                 if get(key).is_none_or(str::is_empty) {
@@ -167,7 +167,6 @@ pub fn problems(name: &str, metadata: Option<&[(String, String)]>) -> Vec<String
         Some(other) => out.push(format!(
             "`metadata.kind: {other}` is not `{KIND_COURT}` or `{KIND_GUIDE}`"
         )),
-        None => {}
     }
     let mut check = |key: &str, allowed: &mut dyn Iterator<Item = &str>| {
         if let Some(value) = get(key).filter(|value| !value.is_empty()) {

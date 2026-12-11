@@ -168,10 +168,10 @@ fn sync_keeps_local_edits_and_promotes_release_content_in_place() {
     assert!(Ledger::load(root).unwrap().0.is_empty());
 }
 
-const KERN: &str = "---\nname: kern-county-ca-efiling\ndescription: File in Kern.\nmetadata:\n  kind: court-filing\n  \
+const KERN: &str = "---\nname: sample-county-ca-efiling\ndescription: File in Kern.\nmetadata:\n  kind: court-filing\n  \
 jurisdiction: CA\n  county: Kern\n  vendor: tyler\n  efiling-system: california-efsp\n---\n";
 const ALBANY: &str =
-    "---\nname: albany-county-ny-filing\ndescription: File in Albany.\nmetadata:\n  \
+    "---\nname: example-county-ny-filing\ndescription: File in Albany.\nmetadata:\n  \
 kind: court-filing\n  jurisdiction: NY\n  county: Albany\n  vendor: nys-ucs\n---\n";
 
 #[test]
@@ -180,12 +180,12 @@ fn list_filters_court_skills_by_metadata() {
     let home = tempfile::tempdir().unwrap();
     write(
         root.path(),
-        ".agents/skills/kern-county-ca-efiling/SKILL.md",
+        ".agents/skills/sample-county-ca-efiling/SKILL.md",
         KERN,
     );
     write(
         root.path(),
-        ".agents/skills/albany-county-ny-filing/SKILL.md",
+        ".agents/skills/example-county-ny-filing/SKILL.md",
         ALBANY,
     );
     write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
@@ -200,17 +200,17 @@ fn list_filters_court_skills_by_metadata() {
             .map(|row| row.name.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(&[("vendor", "Tyler")]), ["kern-county-ca-efiling"]);
-    assert_eq!(names(&[("county", "albany")]), ["albany-county-ny-filing"]);
+    assert_eq!(names(&[("vendor", "Tyler")]), ["sample-county-ca-efiling"]);
+    assert_eq!(names(&[("county", "albany")]), ["example-county-ny-filing"]);
     assert_eq!(
         names(&[("kind", "court-filing"), ("jurisdiction", "ca")]),
-        ["kern-county-ca-efiling"]
+        ["sample-county-ca-efiling"]
     );
     assert_eq!(names(&[]).len(), 3);
     let json = serde_json::to_value(&rows).unwrap();
-    assert_eq!(json[1]["metadata"]["county"], "Kern");
-    assert!(json[0].get("metadata").is_some());
-    assert!(json[2].get("metadata").is_none());
+    assert!(json[0].get("metadata").is_none());
+    assert_eq!(json[1]["metadata"]["county"], "Albany");
+    assert_eq!(json[2]["metadata"]["vendor"], "tyler");
     assert_eq!(
         parse_filter("efiling-system=nyscef").unwrap(),
         ("efiling-system".to_string(), "nyscef".to_string())
