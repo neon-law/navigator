@@ -69,6 +69,10 @@ pub enum Action<'a> {
         mode: RetireMode<'a>,
         dry_run: bool,
     },
+    AdminDri {
+        slug: &'a str,
+        person_id: Option<uuid::Uuid>,
+    },
     AddMember {
         slug: &'a str,
         email: &'a str,
@@ -123,6 +127,40 @@ impl Site {
             "set Firm hearing policy",
         )
         .await
+    }
+
+    async fn admin_dri(&self, slug: &str, person_id: Option<uuid::Uuid>) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        let path = format!("/app/api/firms/{}/admin-dri", firm.id);
+        if let Some(person_id) = person_id {
+            self.send(
+                reqwest::Method::PUT,
+                &path,
+                &serde_json::json!({"person_id": person_id}),
+                "transfer Firm Admin DRI",
+            )
+            .await?;
+        }
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?;
+        let value: serde_json::Value = response.json().await?;
+        let saved = value
+            .get("person_id")
+            .context("site omitted the Firm Admin DRI")?;
+        let saved: Option<uuid::Uuid> = serde_json::from_value(saved.clone())?;
+        anyhow::ensure!(
+            person_id.is_none() || saved == person_id,
+            "the site did not confirm the Firm Admin DRI"
+        );
+        Ok(match saved {
+            Some(id) => format!("{}: Admin DRI {id}", firm.slug),
+            None => format!("{}: no Admin DRI", firm.slug),
+        })
     }
 
     async fn add_member(&self, slug: &str, email: &str) -> Result<String> {
@@ -460,6 +498,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
             mode,
             dry_run,
         } => site.retire(slug, &mode, dry_run).await,
+        Action::AdminDri { slug, person_id } => site.admin_dri(slug, person_id).await,
         Action::AddMember { slug, email } => site.add_member(slug, email).await,
         Action::RemoveMember { slug, email } => site.remove_member(slug, email).await,
         Action::MoveBrand { key, to } => {
@@ -1282,6 +1321,16 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Read the Firm's Admin DRI. An Owner can transfer the designation with --person-id.
+    AdminDri {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// The Person UUID, as `navigator site person show` prints it.
+        #[arg(long)]
+        person_id: Option<uuid::Uuid>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Give an existing Person a membership at this Firm: the membership
     /// their role names. Owner, or an Admin of the Firm for a Person already
     /// in its directory; only the Owner grants an Admin membership.
@@ -1499,6 +1548,20 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
                 Action::ApprovedEmailDomain {
                     slug: &slug,
                     domain: &domain,
+                },
+            )
+            .await
+        }
+        SiteFirmCmd::AdminDri {
+            slug,
+            person_id,
+            host,
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::AdminDri {
+                    slug: &slug,
+                    person_id,
                 },
             )
             .await

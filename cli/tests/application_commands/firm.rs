@@ -195,3 +195,40 @@ async fn firm_secret_verbs_report_what_the_deployment_refused() {
         .await
         .refused(1, "Firm secret operation refused (404 Not Found)");
 }
+
+#[tokio::test]
+async fn firm_admin_dri_confirms_the_designation_after_transfer() {
+    let site = directory().await;
+    let endpoint = format!("/app/api/firms/{DUPLICATE}/admin-dri");
+    site.answer("GET", &endpoint, 200, json!({"person_id": SURVIVOR}))
+        .await;
+    site.answer("PUT", &endpoint, 204, json!(null)).await;
+    let show = ["site", "firm", "admin-dri", "example-duplicate"];
+    let result = site.navigator(&show).await;
+    assert_eq!(
+        result.succeeded().trim(),
+        format!("example-duplicate: Admin DRI {SURVIVOR}")
+    );
+
+    let result = site
+        .navigator(&[&show[..], &["--person-id", SURVIVOR]].concat())
+        .await;
+    assert_eq!(
+        result.succeeded().trim(),
+        format!("example-duplicate: Admin DRI {SURVIVOR}")
+    );
+    let requests = site.server.received_requests().await.unwrap();
+    let write = requests.iter().find(|req| req.method == "PUT").unwrap();
+    assert_eq!(write.url.path(), endpoint);
+    assert_eq!(
+        write.body_json::<serde_json::Value>().unwrap(),
+        json!({"person_id": SURVIVOR})
+    );
+    assert_eq!(site.last_request().await.0, "GET");
+
+    let mismatch = site
+        .navigator(&[&show[..], &["--person-id", DUPLICATE]].concat())
+        .await;
+    assert_eq!(mismatch.code, Some(1));
+    assert!(mismatch.stderr.contains("did not confirm"));
+}

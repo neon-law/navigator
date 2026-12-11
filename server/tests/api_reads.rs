@@ -709,6 +709,104 @@ async fn a_firm_admin_removes_a_lawyer_and_no_one_else_can() {
 }
 
 #[tokio::test]
+async fn firm_admin_dri_transfer_is_owner_only_and_reads_back_the_sole_designation() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let pg = PostgresDb::application().await.unwrap();
+        let firm: Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+            .bind(fx.project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let person = |email: &'static str| {
+            let pg = &pg;
+            async move {
+                sqlx::query_scalar::<_, Uuid>("SELECT id FROM person WHERE email=$1")
+                    .bind(email)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            }
+        };
+        let owner = person("owner@example.com").await;
+        let lawyer = person("lawyer@example.com").await;
+        let outside_email = "dri-outsider@example.test";
+        let _outside = bearer_common::bearer_new_person(
+            &fx.application_store,
+            outside_email,
+            Role::Admin,
+            None,
+        )
+        .await;
+        let outside_admin = person(outside_email).await;
+        let path = format!("/app/api/firms/{firm}/admin-dri");
+        let request = |method: &str, auth: &str, body: Body| {
+            fx.app.clone().oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(&path)
+                    .header("authorization", auth)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .unwrap(),
+            )
+        };
+        let current = || async {
+            let response = request("GET", &fx.unassigned_owner, Body::empty())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let transfer = |auth: &str, target: Uuid| {
+            request(
+                "PUT",
+                auth,
+                Body::from(serde_json::json!({"person_id": target}).to_string()),
+            )
+        };
+        let original = current().await;
+        assert_eq!(
+            transfer(&fx.unassigned_admin, owner)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        for target in [lawyer, outside_admin] {
+            assert_eq!(
+                transfer(&fx.unassigned_owner, target)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(current().await, original);
+        for _ in 0..2 {
+            assert_eq!(
+                transfer(&fx.unassigned_owner, owner)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(current().await, serde_json::json!({"person_id": owner}));
+        }
+        let dris = sqlx::query_scalar::<_, Uuid>(
+            "SELECT person_id FROM person_firm_role WHERE firm_id=$1 AND is_dri",
+        )
+        .bind(firm)
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(dris, vec![owner]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn project_member_rate_is_bound_to_the_verified_benefit() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
