@@ -135,6 +135,7 @@ pub mod claim_packets;
 pub mod contact_preferences;
 pub mod court_date_forgejo;
 pub mod deadline_proposals;
+pub mod hearing_work;
 pub mod deadline_task_disposition;
 pub mod notarizations;
 pub mod notation_clauses;

@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub(crate) mod appearance;
+pub(crate) mod hearing_work;
 pub(crate) mod triage;
 
 use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};

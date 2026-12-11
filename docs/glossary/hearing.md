@@ -27,3 +27,11 @@ Deadline. A calendar read failure leaves the recorded dates visible and identifi
 Open a recorded Hearing from the board, the Project's Deadline list, or the Navigator calendar. The page shows the
 recorded attendance details, their sources, and prior appearances from the docket. Client access follows the Project's
 Brand and the Deadline's client visibility.
+
+The responsible lawyer records one to three objectives before the hearing. After the appearance, the lawyer who appeared
+files the outcome from the Hearing page. The report records who appeared, the result of each objective, and the court's
+decision. A next date stated in court enters Court date review as unverified. The report appears in the Hearing history,
+and the Activity Log records its filing date.
+
+`navigator project deadline objectives` and `navigator project deadline report` accept `--dry-run` and return JSON. Use
+each command's `--help` for its inputs.

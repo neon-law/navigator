@@ -83,6 +83,14 @@ pub(crate) async fn load(
     .await
     .map_err(db_error)?;
     let pg = crate::court_dates_api::database().await?;
+    let deadline_ids: Vec<_> = deadlines
+        .iter()
+        .filter(|row| row.is_court_hearing())
+        .map(|row| row.id)
+        .collect();
+    let hearing_work = store::hearing_work::read(&pg, &deadline_ids)
+        .await
+        .map_err(db_error)?;
     let proposals = store::deadline_proposals::pending_for_projects(&pg, &project_ids)
         .await
         .map_err(db_error)?;
@@ -109,6 +117,9 @@ pub(crate) async fn load(
         for deadline in deadlines.iter().filter(|row| row.project_id == project.id) {
             if let Some(mut row) = deadline_row(project, deadline, zone) {
                 row.unverified |= pending_ids.contains(&deadline.id);
+                row.objectives_written = hearing_work
+                    .get(&deadline.id)
+                    .is_some_and(|work| !work.objectives.is_empty());
                 rows.push(row);
             }
         }
@@ -342,6 +353,15 @@ pub(crate) async fn show(
     let mut active = cases.iter().filter(|case| case.status != "closed");
     let case = active.next().filter(|_| active.next().is_none());
     let lawyer = lens.is_firm_side();
+    let work = if lawyer {
+        store::hearing_work::read(&crate::court_dates_api::database().await?, &[id])
+            .await
+            .map_err(db_error)?
+            .remove(&id)
+            .unwrap_or_default()
+    } else {
+        model::hearing_work::HearingWork::default()
+    };
     let verified = !deadline.calendar_review_pending
         && (!deadline.authority.trim().is_empty() || deadline.source_document_id.is_some());
     let source = verified.then(|| {
@@ -434,8 +454,22 @@ pub(crate) async fn show(
         if lawyer {
             sections.push(Section {
                 title: "Objectives".into(),
-                facts: Vec::new(),
-                prompt: Some("Add up to three outcomes to pursue at this hearing.".into()),
+                facts: work
+                    .objectives
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| {
+                        fact(
+                            &format!("Objective {}", index + 1),
+                            Some(line.clone()),
+                            Some("Responsible lawyer".into()),
+                        )
+                    })
+                    .collect(),
+                prompt: work
+                    .objectives
+                    .is_empty()
+                    .then(|| "Add up to three outcomes to pursue at this hearing.".into()),
             });
         }
 
@@ -443,7 +477,7 @@ pub(crate) async fn show(
             .await
             .map_err(db_error)?;
         previous.sort_by_key(|entry| std::cmp::Reverse(entry.scheduled_on));
-        let history = previous
+        let mut history: Vec<Fact> = previous
             .into_iter()
             .filter_map(|entry| {
                 let date = entry.scheduled_on?;
@@ -460,6 +494,50 @@ pub(crate) async fn show(
                 ))
             })
             .collect();
+        if let Some(report) = &work.report {
+            let source = Some("Outcome report".into());
+            history.splice(
+                0..0,
+                [
+                    fact(
+                        "Appearance",
+                        Some(report.details.appearances.clone()),
+                        source.clone(),
+                    ),
+                    fact(
+                        "Mode",
+                        Some(
+                            match report.details.mode {
+                                model::project_deadlines::HearingMode::InPerson => "In person",
+                                model::project_deadlines::HearingMode::Remote => "Remote",
+                                model::project_deadlines::HearingMode::Unknown => "Unverified",
+                            }
+                            .into(),
+                        ),
+                        source.clone(),
+                    ),
+                    fact(
+                        "Court order",
+                        Some(report.details.order.clone()),
+                        source.clone(),
+                    ),
+                ],
+            );
+            for (objective, result) in work.objectives.iter().zip(&report.details.results) {
+                history.push(fact(objective, Some(result.label().into()), source.clone()));
+            }
+            if let Some(next) = report.details.next_at {
+                history.push(fact(
+                    "Next date stated in court",
+                    Some(
+                        next.with_timezone(&zone)
+                            .format("%B %-d, %Y at %H:%M %:z")
+                            .to_string(),
+                    ),
+                    Some("Unverified · Court date review".into()),
+                ));
+            }
+        }
         sections.push(section("History", history));
     }
 
@@ -542,7 +620,8 @@ pub(crate) async fn show(
         sections.push(Section {
             title: "After".into(),
             facts: Vec::new(),
-            prompt: lawyer.then(|| "The lawyer who appeared files the outcome report.".into()),
+            prompt: (lawyer && work.report.is_none())
+                .then(|| "The lawyer who appeared files the outcome report.".into()),
         });
     }
     let back = if lawyer {
@@ -550,10 +629,23 @@ pub(crate) async fn show(
     } else {
         format!("/app/projects/{}", project.code)
     };
+    let now = Utc::now();
+    let can_edit_objectives = row.responsible == viewer.person && now < row.starts_at;
+    let forms = (lawyer
+        && work.report.is_none()
+        && deadline.status != store::project_deadlines::STATUS_CANCELLED)
+        .then(|| webapp::hearing_coverage::HearingForms {
+            action: format!("{}/work", hearing_coverage::hearing_href(id)),
+            csrf: String::new(),
+            objectives: work.objectives,
+            can_edit_objectives,
+            can_report: now >= row.starts_at,
+        });
     Ok(Some(Page {
         heading: if client { "Hearing".into() } else { row.title },
         back,
         sections,
+        forms,
     }))
 }
 

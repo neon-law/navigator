@@ -2180,6 +2180,25 @@ ci_matter_content_denied if {
     input.session.source == "ci"
 }
 
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "hearings"
+    input.path[6] == "work"
+    count(input.path) == 7
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "hearings"
+    input.session.source == "ci"
+}
+
 # The hearing page resolves the viewer's Project participation before preparing a lens.
 route_allow if {
     input.path[0] == "app"
@@ -2187,6 +2206,15 @@ route_allow if {
     count(input.path) == 3
     input.method == "GET"
     is_authenticated(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "hearings"
+    input.path[3] == "work"
+    count(input.path) == 4
+    input.method == "POST"
+    is_lawyer(input.session)
 }
 
 ci_matter_content_denied if {

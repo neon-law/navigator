@@ -711,6 +711,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             model::hearing_coverage::API_PATH,
             get(crate::hearing_coverage::get),
         ),
+        (
+            "POST",
+            "/app/api/projects/{id}/hearings/{deadline}/work",
+            post(crate::hearing_work::write),
+        ),
+        (
+            "POST",
+            "/app/hearings/{id}/work",
+            post(crate::hearing_work::submit),
+        ),
         // Own noun, same reason as `project-repositories`: this reads every
         // matter's lifecycle without granting a matter-content read.
         (

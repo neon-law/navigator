@@ -323,7 +323,9 @@
           el(
             "p",
             row.review_error ||
-              "This proposal needs a date and supporting evidence before confirmation.",
+              (row.kind === "reported"
+                ? "Unverified date stated in court. Add operative evidence before confirmation."
+                : "This proposal needs a date and supporting evidence before confirmation."),
           ),
         );
       }
@@ -340,6 +342,7 @@
       }
     }
     kind(row) {
+      if (row.kind === "reported") return "Unverified hearing date";
       return row.kind === "signed_order" ? "Express date" : "Calculated date";
     }
     open(...children) {
