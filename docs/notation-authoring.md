@@ -575,6 +575,10 @@ yellow, and the Word preview highlights each unanswered placeholder and open dra
 render underlines the italic `/s/ <name>` from `matter.counsel.name`. A judge's lines on a proposed order are plain text
 with a rule. The `court-filing-drafts` skill carries the drafting practice.
 
+A declared signer such as `manager` can use `from: entity_role` and `of: entity__company` on the `signers:` entry.
+Opening the Notation resolves that role on the Project's bound Entity and pins the name and email of its sole holder.
+The named Entity question confirms the bound Entity. The reviewer sees the source of the pinned signing identity.
+
 **Briefs** can use Markdown footnotes such as `[^record]` and a definition beginning with `[^record]:`. Each referenced
 definition prints once, even when the body cites it more than once.
 

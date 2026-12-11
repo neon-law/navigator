@@ -66,6 +66,10 @@ struct QuestionnaireDefinition {
     audiences: BTreeMap<String, String>,
     #[serde(default)]
     choices: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(skip)]
+    entity_signer_sources: Vec<rules::SignerRole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entity_role_signers: Vec<store::notations::EntityRoleSigner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -146,6 +150,12 @@ impl AnswerAuthor<'static> {
 pub enum NotationSessionError {
     #[error("template `{0}` not found")]
     TemplateNotFound(String),
+    #[error("signer `{role}` on Entity state `{entity_state}`: {reason}")]
+    EntityRoleSigner {
+        role: String,
+        entity_state: String,
+        reason: &'static str,
+    },
     #[error(
         "the first notation on a matter must be the engagement that opens it — a retainer or an \
          onboarding — not `{code}` (kind: {kind})"
@@ -267,6 +277,7 @@ impl NotationSessionError {
             Self::SnapshotEncode(message) | Self::SnapshotDecode(message) => {
                 Some(format!("questionnaire snapshot: {message}"))
             }
+            Self::EntityRoleSigner { .. } => Some(self.to_string()),
             _ => None,
         }
     }
@@ -435,7 +446,21 @@ async fn start_resolved_notation(
         project_id,
         entity_id,
     } = request;
-    let definition = questionnaire_definition_for(application_store, storage, template_row).await?;
+    let mut definition =
+        questionnaire_definition_for(application_store, storage, template_row).await?;
+    definition.entity_role_signers = resolve_entity_role_signers(
+        application_store,
+        project_id,
+        entity_id,
+        &definition.entity_signer_sources,
+    )
+    .await?;
+    let entity_id = entity_id.or_else(|| {
+        definition
+            .entity_role_signers
+            .first()
+            .map(|signer| signer.entity_id)
+    });
     let snapshot = questionnaire_snapshot_from_definition(&definition)?;
 
     let mut new_notation = store::notations::NewNotation::new(
@@ -462,6 +487,104 @@ async fn start_resolved_notation(
         .await?;
     let next = first_step(application_store, &definition, notation_id).await?;
     Ok(StartOutcome { notation_id, next })
+}
+
+async fn resolve_entity_role_signers(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    entity_id: Option<Uuid>,
+    declarations: &[rules::SignerRole],
+) -> Result<Vec<store::notations::EntityRoleSigner>, NotationSessionError> {
+    let Some(first) = declarations.first() else {
+        return Ok(Vec::new());
+    };
+    let project = store::projects::find_by_id(application_store, project_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?
+        .filter(|project| entity_id.is_none_or(|id| project.entity_id == id))
+        .ok_or_else(|| entity_role_error(first, "select the Entity bound to this Project"))?;
+    let entity = store::entities::find_by_id(application_store, project.entity_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?
+        .ok_or_else(|| entity_role_error(first, "the Project's bound Entity could not be read"))?;
+    let ties = store::entity_roles::for_entity(application_store, project.entity_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?;
+    let mut signers = Vec::with_capacity(declarations.len());
+    for declaration in declarations {
+        if declaration.entity_state != first.entity_state {
+            return Err(entity_role_error(
+                declaration,
+                "all Entity Role signers must refer to the same bound Entity state",
+            ));
+        }
+        let tie = unique_role_holder(&ties, declaration)?;
+        let person = store::persons::find_by_id(application_store, tie.person_id)
+            .await
+            .map_err(|error| NotationSessionError::Db(error.to_string()))?
+            .filter(|person| !person.name.trim().is_empty() && person.email.contains('@'))
+            .ok_or_else(|| {
+                entity_role_error(declaration, "the role holder needs a name and an email")
+            })?;
+        signers.push(store::notations::EntityRoleSigner {
+            role: declaration.role.clone(),
+            entity_state: declaration.entity_state.clone().unwrap_or_default(),
+            entity_id: project.entity_id,
+            entity_name: entity.name.clone(),
+            person_id: person.id,
+            name: person.name,
+            email: person.email,
+        });
+    }
+    Ok(signers)
+}
+
+fn unique_role_holder<'a>(
+    ties: &'a [store::entity_roles::EntityRole],
+    declaration: &rules::SignerRole,
+) -> Result<&'a store::entity_roles::EntityRole, NotationSessionError> {
+    let mut matches = ties.iter().filter(|tie| tie.role == declaration.role);
+    let first = matches.next().ok_or_else(|| {
+        entity_role_error(declaration, "no Person holds the role on the bound Entity")
+    })?;
+    if matches.next().is_some() {
+        return Err(entity_role_error(
+            declaration,
+            "more than one Person holds the role on the bound Entity",
+        ));
+    }
+    Ok(first)
+}
+
+fn entity_role_error(
+    declaration: &rules::SignerRole,
+    reason: &'static str,
+) -> NotationSessionError {
+    NotationSessionError::EntityRoleSigner {
+        role: declaration.role.clone(),
+        entity_state: declaration.entity_state.clone().unwrap_or_default(),
+        reason,
+    }
+}
+
+fn ensure_bound_entity_answer(
+    definition: &QuestionnaireDefinition,
+    state: &str,
+    value: &str,
+    reference_id: Option<Uuid>,
+) -> Result<(), NotationSessionError> {
+    if let Some(signer) = definition.entity_role_signers.iter().find(|signer| {
+        signer.entity_state == state
+            && (reference_id.is_some_and(|id| id != signer.entity_id)
+                || value.trim() != signer.entity_name)
+    }) {
+        return Err(NotationSessionError::EntityRoleSigner {
+            role: signer.role.clone(),
+            entity_state: state.to_owned(),
+            reason: "answer with the Entity bound when the Notation opened",
+        });
+    }
+    Ok(())
 }
 
 /// After a Project repository miss, persist `template_code` from the Firm
@@ -701,6 +824,12 @@ pub async fn questionnaire_snapshot_for_template(
     template_row: &store::templates::Template,
 ) -> Result<serde_json::Value, NotationSessionError> {
     let definition = questionnaire_definition_for(application_store, storage, template_row).await?;
+    if let Some(declaration) = definition.entity_signer_sources.first() {
+        return Err(entity_role_error(
+            declaration,
+            "open this Notation from its Project to bind the signer",
+        ));
+    }
     questionnaire_snapshot_from_definition(&definition)
 }
 
@@ -1074,6 +1203,7 @@ pub async fn answer_step_with_reference(
     // question-code and completeness checks above: an off-list value must
     // not advance the walk, and must not be stored for a later render.
     ensure_declared_choice(&definition.choices, question_code, value)?;
+    ensure_bound_entity_answer(&definition, question_code, value, reference_id)?;
 
     // The Answer row is application data; the worker doesn't know
     // about it, so we own the write here. Single insert — no txn.
@@ -1527,6 +1657,7 @@ pub async fn record_intake_answer(
         ));
     }
     ensure_declared_choice(&definition.choices, question_code, value)?;
+    ensure_bound_entity_answer(&definition, question_code, value, reference_id)?;
     store::answers::record(
         application_store,
         &store::answers::NewAnswer::new(
@@ -1585,6 +1716,7 @@ fn check_reask_route(
             return Err(NotationSessionError::QuestionNotOnRoute);
         }
         ensure_declared_choice(&definition.choices, code, value)?;
+        ensure_bound_entity_answer(definition, code, value, None)?;
     }
     let mut corrected = taken.clone();
     corrected.extend(answers.clone());
@@ -1739,6 +1871,8 @@ fn definition_from_yaml(yaml: &str) -> Result<QuestionnaireDefinition, NotationS
         prompts,
         audiences: audiences_from_yaml(yaml)?,
         choices,
+        entity_signer_sources: Vec::new(),
+        entity_role_signers: Vec::new(),
     })
 }
 
@@ -1750,11 +1884,19 @@ fn definition_from_body(body: &str) -> Result<QuestionnaireDefinition, NotationS
     let choices = choices_from_template(body)?;
     let spec = questionnaire_spec_from_template(body)?;
     spec.validate_routes(&choices)?;
+    let entity_signer_sources = rules::signer_set(body)
+        .map_err(NotationSessionError::SnapshotEncode)?
+        .signers
+        .into_iter()
+        .filter(|signer| signer.entity_state.is_some())
+        .collect();
     Ok(QuestionnaireDefinition {
         spec,
         prompts,
         audiences: audiences_from_template(body)?,
         choices,
+        entity_signer_sources,
+        entity_role_signers: Vec::new(),
     })
 }
 
@@ -1871,7 +2013,9 @@ pub async fn record_extracted_answer(
     // an error: the caller reports a skipped finding as uncovered, which is
     // the right outcome — the lawyer is asked the question instead of being
     // shown a proposal the questionnaire never offered.
-    if ensure_declared_choice(&definition.choices, state_name, value).is_err() {
+    if ensure_declared_choice(&definition.choices, state_name, value).is_err()
+        || ensure_bound_entity_answer(&definition, state_name, value, None).is_err()
+    {
         return Ok(false);
     }
     let author = AnswerAuthor::extracted();
@@ -2096,6 +2240,34 @@ pub fn localize_prompt_for_state(prompt: &str, state: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_entity_role_signer_requires_exactly_one_person() {
+        let signer = rules::SignerRole {
+            role: "manager".into(),
+            routing_order: 1,
+            delivery: rules::SignerDelivery::Emailed,
+            name: None,
+            email: None,
+            entity_state: Some("entity__company".into()),
+        };
+        let make_tie = |id| store::entity_roles::EntityRole {
+            person_id: uuid::Uuid::from_u128(id),
+            entity_id: uuid::Uuid::from_u128(1),
+            role: "manager".into(),
+            inserted_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        assert!(super::unique_role_holder(&[], &signer).is_err());
+        let single = [make_tie(2)];
+        assert_eq!(
+            super::unique_role_holder(&single, &signer)
+                .unwrap()
+                .person_id,
+            uuid::Uuid::from_u128(2)
+        );
+        assert!(super::unique_role_holder(&[make_tie(2), make_tie(3)], &signer).is_err());
+    }
+
     use super::{
         answer_value_for_state, answered_client_states, is_author_facing_help,
         localize_prompt_for_state, NotationSessionError, AUTHOR_FACING_HELP_CODES,

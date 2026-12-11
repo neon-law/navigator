@@ -79,7 +79,8 @@ pub struct Notation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::postgres::matter::present_json"
+        deserialize_with = "crate::postgres::matter::present_json",
+        serialize_with = "serialize_questionnaire_snapshot"
     )]
     pub questionnaire_snapshot: Option<Json>,
     /// Commit SHA in the Project's repo holding this notation's rendered
@@ -113,6 +114,64 @@ pub struct Notation {
     pub rendered_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// A Project Entity's uniquely resolved signer, frozen when the Notation opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityRoleSigner {
+    pub role: String,
+    pub entity_state: String,
+    pub entity_id: Uuid,
+    pub entity_name: String,
+    pub person_id: Uuid,
+    pub name: String,
+    pub email: String,
+}
+
+impl Notation {
+    /// Read the signer identities frozen in the Notation's questionnaire snapshot.
+    pub fn entity_role_signers(&self) -> Result<Vec<EntityRoleSigner>, serde_json::Error> {
+        self.questionnaire_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get("entity_role_signers"))
+            .map_or_else(
+                || Ok(Vec::new()),
+                |signers| serde_json::from_value(signers.clone()),
+            )
+    }
+}
+
+/// Keep recipient addresses out of serialized Notation metadata.
+#[expect(
+    clippy::ref_option,
+    reason = "Serde passes the complete field by reference"
+)]
+fn serialize_questionnaire_snapshot<S: serde::Serializer>(
+    snapshot: &Option<Json>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if let Some(fields) = snapshot
+        .as_ref()
+        .and_then(Json::as_object)
+        .filter(|fields| fields.contains_key("entity_role_signers"))
+    {
+        let mut fields = fields.clone();
+        fields.remove("entity_role_signers");
+        fields.serialize(serializer)
+    } else {
+        snapshot.serialize(serializer)
+    }
+}
+
+#[test]
+fn serialized_notation_metadata_excludes_the_entity_role_signer_snapshot() {
+    let snapshot = Some(serde_json::json!({
+        "spec": {},
+        "entity_role_signers": [{"email": "synthetic@example.invalid"}]
+    }));
+    let visible =
+        serialize_questionnaire_snapshot(&snapshot, serde_json::value::Serializer).unwrap();
+    assert_eq!(visible, serde_json::json!({"spec": {}}));
 }
 
 /// Everything [`create`] needs to open a Notation.

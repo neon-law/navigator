@@ -228,6 +228,7 @@ fn map_notation_err(err: NotationSessionError) -> ToolError {
         }
         error @ (NotationSessionError::QuestionNotOnRoute
         | NotationSessionError::QuestionnaireRouteChanged
+        | NotationSessionError::EntityRoleSigner { .. }
         | NotationSessionError::QuestionnaireAuthorityMissing) => {
             ToolError::InvalidArguments(error.to_string())
         }

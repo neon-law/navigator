@@ -5,6 +5,8 @@
 //! pass through [`render`]. The result is a HTML string a caller drops into its
 //! content slot.
 
+use std::collections::BTreeMap;
+
 use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 
 use crate::components::code;
@@ -13,15 +15,25 @@ use crate::components::code;
 /// contributes markup, apart from the signing fields added by the renderer.
 #[must_use]
 pub fn render_document(src: &str) -> String {
-    render_document_events(src, None::<fn(usize) -> String>)
+    render_document_with_signers(src, &BTreeMap::new())
+}
+
+/// Render a document with names for its pinned signers.
+#[must_use]
+pub fn render_document_with_signers(src: &str, signer_names: &BTreeMap<String, String>) -> String {
+    render_document_events(src, None::<fn(usize) -> String>, signer_names)
 }
 
 /// Render the same document with each top-level block made into a reading step.
 pub(crate) fn render_document_steps(src: &str, section: impl Fn(usize) -> String) -> String {
-    render_document_events(src, Some(section))
+    render_document_events(src, Some(section), &BTreeMap::new())
 }
 
-fn render_document_events(src: &str, section: Option<impl Fn(usize) -> String>) -> String {
+fn render_document_events(
+    src: &str,
+    section: Option<impl Fn(usize) -> String>,
+    signer_names: &BTreeMap<String, String>,
+) -> String {
     let base = url::Url::parse("https://example.invalid")
         .expect("invariant: constant document link base is a valid URL");
     let safe_destination = |destination: &mut CowStr<'_>| {
@@ -53,7 +65,7 @@ fn render_document_events(src: &str, section: Option<impl Fn(usize) -> String>) 
                 event => event,
             })
         })
-        .flat_map(document_fields);
+        .flat_map(|event| document_fields(event, signer_names));
     if let Some(section) = section {
         let mut depth = 0;
         let mut index = 0;
@@ -80,7 +92,10 @@ fn render_document_events(src: &str, section: Option<impl Fn(usize) -> String>) 
     out
 }
 
-fn document_fields(event: Event<'_>) -> Vec<Event<'_>> {
+fn document_fields<'a>(
+    event: Event<'a>,
+    signer_names: &BTreeMap<String, String>,
+) -> Vec<Event<'a>> {
     let Event::Text(text) = event else {
         return vec![event];
     };
@@ -105,19 +120,37 @@ fn document_fields(event: Event<'_>) -> Vec<Event<'_>> {
             continue;
         };
         result.push(Event::Text(text[start..field.offset].to_owned().into()));
+        let label = signer_names
+            .get(&field.signer)
+            .filter(|_| field.field == "signature")
+            .cloned()
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{} {}",
+                    first.to_ascii_uppercase(),
+                    letters.as_str(),
+                    field.field
+                )
+            });
         result.push(Event::InlineHtml(
-            format!(
-                "<span class=\"notation-signing-field\">{}{} {}</span>",
-                first.to_ascii_uppercase(),
-                letters.as_str(),
-                field.field
-            )
-            .into(),
+            "<span class=\"notation-signing-field\">".into(),
         ));
+        result.push(Event::Text(label.into()));
+        result.push(Event::InlineHtml("</span>".into()));
         start = field.end;
     }
     result.push(Event::Text(text[start..].to_owned().into()));
     result
+}
+
+#[test]
+fn a_pinned_signer_name_is_escaped_inside_the_signature_field() {
+    let signers = BTreeMap::from([("manager".into(), "Synthetic <Signer>".into())]);
+    let html = render_document_with_signers("{{manager.signature}}", &signers);
+    assert!(
+        html.contains(r#"<span class="notation-signing-field">Synthetic &lt;Signer&gt;</span>"#)
+    );
+    assert!(!html.contains("<Signer>"));
 }
 
 fn markdown_options() -> Options {
