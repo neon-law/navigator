@@ -86,7 +86,7 @@ pub(crate) async fn service_lines(
     for row in rows {
         let method = store::project_service::ServiceMethod::parse(&row.method)
             .map_or(row.method.clone(), |method| {
-                method.certificate_phrase().to_string()
+                method.delivery_phrase().to_string()
             });
         let counsel = row
             .counsel_for

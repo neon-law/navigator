@@ -331,10 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn every_method_round_trips_and_has_a_certificate_phrase() {
+    fn every_method_round_trips_and_has_a_delivery_phrase() {
         for method in ServiceMethod::ALL {
             assert_eq!(ServiceMethod::parse(method.as_str()), Some(method));
-            assert!(method.certificate_phrase().starts_with("by "));
+            assert!(method.delivery_phrase().starts_with("by "));
         }
         assert_eq!(ServiceMethod::parse("fax"), None);
     }

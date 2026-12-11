@@ -182,7 +182,7 @@ impl Matrix {
                 let _ = writeln!(
                     out,
                     "  - {} to {}: {}.",
-                    delivery.method.certificate_phrase(),
+                    delivery.method.delivery_phrase(),
                     delivery.address,
                     papers
                         .iter()
