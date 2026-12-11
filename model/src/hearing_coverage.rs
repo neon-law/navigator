@@ -144,6 +144,7 @@ impl Mode {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // These fields expose coverage, verification, and readiness in the read response.
 pub struct Row {
     pub deadline_id: Option<Uuid>,
     pub proposal_id: Option<Uuid>,

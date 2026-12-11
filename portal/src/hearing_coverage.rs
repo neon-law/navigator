@@ -39,6 +39,7 @@ fn db_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::Db(error.to_string())
 }
 
+#[allow(clippy::too_many_lines)] // Keep the firm-scoped inputs and board assembly together.
 pub(crate) async fn load(
     state: &ApiState,
     person: Option<Uuid>,
@@ -238,7 +239,7 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
         zone: Some(zone.to_string()),
         duration_minutes: details
             .and_then(|hearing| hearing.duration_minutes)
-            .map(|minutes| minutes.get()),
+            .map(std::num::NonZero::get),
         mode: Mode::from_hearing(details),
         travel_minutes: attendance
             .filter(|value| value.mode() == model::project_deadlines::HearingMode::InPerson)
@@ -295,6 +296,7 @@ fn is_court_event(title: &str) -> bool {
 
 // The route admits authenticated sessions. Project participation and the current host's
 // client visibility rule decide whether a hearing can be rendered.
+#[allow(clippy::too_many_lines)] // Keep the lens checks beside each section that uses them.
 pub(crate) async fn show(
     state: &ApiState,
     viewer: webapp::hearing_coverage::Viewer,
