@@ -884,6 +884,19 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
+    let signed_out = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}/app/chat", base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_out.status(), reqwest::StatusCode::SEE_OTHER);
+    assert!(signed_out.headers()["location"]
+        .to_str()
+        .unwrap()
+        .starts_with("/auth/login"));
     login_as_lawyer(&c).await;
     c.goto(&format!("{}/app/chat", base_url())).await.unwrap();
     let retention = "Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily.";
@@ -939,8 +952,140 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .await
         .unwrap();
     assert!(transcript.contains("What is a Matter?"));
-    assert!(transcript.contains("Assistant is not configured in this environment"));
+    assert!(transcript.contains("A Matter is a legal engagement."));
+    assert!(c
+        .find(Locator::Css("[data-tool-name='glossary_show']"))
+        .await
+        .is_ok());
     c.close().await.unwrap();
+}
+
+async fn seed_client_chat_projects(
+    db: &store::application_store::ApplicationStore,
+    firm: Uuid,
+    client: Uuid,
+) {
+    let first =
+        store::test_support::seed_project_on_firm(db, Some(firm), "Example Chat Orchid").await;
+    let second =
+        store::test_support::seed_project_on_firm(db, Some(firm), "Example Chat Lantern").await;
+    let _unrelated =
+        store::test_support::seed_project_on_firm(db, Some(firm), "Example Chat Unrelated").await;
+    for project in [first.id, second.id] {
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                person_id: client,
+                project_id: project,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn client_chat_shows_profile_credit_and_searches_two_own_projects() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    let db = postgres_browser_store().await.unwrap();
+    let pg = db.postgres().await.unwrap();
+    let client = store::persons::find_by_email_ci(&db, "client@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+        .await
+        .unwrap()
+        .unwrap();
+    seed_client_chat_projects(&db, firm, client.id).await;
+
+    login_as_client(&browser).await;
+    browser
+        .goto(&format!("{}/app/chat", base_url()))
+        .await
+        .unwrap();
+    let profile = "a[href='/app/profile#workspace-credit']";
+    assert!(browser
+        .find(Locator::Css(profile))
+        .await
+        .unwrap()
+        .is_displayed()
+        .await
+        .unwrap());
+    browser
+        .find(Locator::Css(profile))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    let credit = browser
+        .wait()
+        .for_element(Locator::Id("workspace-credit"))
+        .await
+        .unwrap();
+    assert!(credit.text().await.unwrap().contains("$0.00"));
+    assert!(browser
+        .find(Locator::Css("#workspace-credit button[type='submit']"))
+        .await
+        .unwrap()
+        .is_enabled()
+        .await
+        .unwrap());
+
+    // Credit a captured, synthetic top-up through the ledger used by Stripe activation.
+    let personal = store::personal_projects::ensure_credit_project(&pg, client.id, firm, "neon")
+        .await
+        .unwrap();
+    let key = format!("browser-chat-top-up:{}", Uuid::now_v7());
+    store::workspace_credit::top_up(&db, &pg, firm, personal, 10_000_000, &key)
+        .await
+        .unwrap();
+    browser
+        .goto(&format!("{}/app/chat", base_url()))
+        .await
+        .unwrap();
+    wait_for_text(
+        &browser,
+        "Workspace Credit: $10.00",
+        Duration::from_secs(10),
+    )
+    .await;
+    scroll_and_js_click(&browser, "form[action='/app/chat'] button").await;
+    browser
+        .wait()
+        .for_element(Locator::Id("assistant-chat-prompt"))
+        .await
+        .unwrap();
+    fill_text_field(
+        &browser,
+        "#assistant-chat-prompt",
+        "Which Projects can I see?",
+    )
+    .await;
+    scroll_and_js_click(&browser, ".assistant-chat__composer button").await;
+    wait_for_text(&browser, "Example Chat Lantern", Duration::from_secs(10)).await;
+    let transcript = browser
+        .find(Locator::Css(".assistant-chat__transcript"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(transcript.contains("Example Chat Orchid"));
+    assert!(!transcript.contains("Example Chat Unrelated"));
+    assert!(
+        store::workspace_credit::balance(&pg, firm, personal)
+            .await
+            .unwrap()
+            .settled_micros
+            < 10_000_000
+    );
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -1215,6 +1360,38 @@ async fn project_show_opens_and_exits_the_client_preview() {
         .for_element(Locator::Css(".client-preview #portal-project"))
         .await
         .expect("the client page renders in the preview shell");
+    let db = postgres_browser_store().await.unwrap();
+    let pg = db.postgres().await.unwrap();
+    let client = store::persons::find_by_email_ci(&db, "client@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+        .await
+        .unwrap()
+        .unwrap();
+    let private = store::assistant_chat::create_scoped(&pg, client.id, firm, None)
+        .await
+        .unwrap();
+    browser
+        .goto(&format!(
+            "{}/app/client/chat?as=client&of=sample-litigation",
+            base_url()
+        ))
+        .await
+        .unwrap();
+    wait_for_text(
+        &browser,
+        "A client's chats are private to them",
+        Duration::from_secs(10),
+    )
+    .await;
+    let private_link = format!("a[href='/app/chat/{}']", private.id);
+    assert!(browser
+        .find_all(Locator::Css(&private_link))
+        .await
+        .unwrap()
+        .is_empty());
     click_and_reach(
         &browser,
         ".client-preview a.preview-exit[href='/app/projects/sample-litigation']",
@@ -7698,35 +7875,23 @@ async fn a_lawyer_changes_the_sample_project_calendar_invitation_setting() {
     browser.close().await.unwrap();
 }
 
-/// The firm side of a Workspace matter sees its credit balance in the page a
-/// real browser renders. Firm-side participants never see the add-credit
-/// link; a client's view lives on the Brand's own host, where the server and
-/// rendering tests cover the link at zero.
 #[tokio::test]
-async fn matter_workspace_shows_the_firm_the_credit_balance() {
+async fn matter_workspace_opens_a_chat_with_the_lawyers_allowance() {
     let Some(browser) = new_client_or_skip().await else {
         return;
     };
     let db = postgres_browser_store().await.unwrap();
-    let pg = store::postgres::PostgresDb::application().await.unwrap();
     let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
         .await
         .unwrap()
         .unwrap();
-    let project = store::test_support::seed_project(&db, "Synthetic workspace credit").await;
-    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
         .await
+        .unwrap()
         .unwrap();
-    sqlx::query(
-        "INSERT INTO brand (name, brand_key) VALUES ('Daybridge', 'daybridge') \
-         ON CONFLICT (brand_key) DO NOTHING",
-    )
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    sqlx::query("UPDATE project SET brand = 'daybridge' WHERE id = $1")
-        .bind(project.id)
-        .execute(pg.pool())
+    let project =
+        store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic chat scope").await;
+    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
         .await
         .unwrap();
 
@@ -7739,15 +7904,52 @@ async fn matter_workspace_shows_the_firm_the_credit_balance() {
         ))
         .await
         .unwrap();
-    wait_for_text(&browser, "Workspace credit", Duration::from_secs(20)).await;
-    let balance = browser
-        .find(Locator::Id("matter-workspace-balance"))
+    assert!(browser
+        .current_url()
+        .await
+        .unwrap()
+        .path()
+        .starts_with("/app/chat/"));
+    let allowance = browser
+        .wait()
+        .for_element(Locator::Id("daily-chat-allowance"))
         .await
         .unwrap();
-    assert_eq!(balance.text().await.unwrap(), "$0.00");
+    assert!(allowance
+        .text()
+        .await
+        .unwrap()
+        .contains("Daily Chat Allowance remaining"));
     assert!(browser
-        .find(Locator::Id("matter-workspace-top-up-link"))
+        .find(Locator::Css("a[href='/app/profile#workspace-credit']"))
         .await
         .is_err());
+    let pg = db.postgres().await.unwrap();
+    let now = chrono::Utc::now();
+    let remaining = store::daily_chat_allowance::remaining(&pg, lawyer.id, now)
+        .await
+        .unwrap();
+    let hold = store::daily_chat_allowance::reserve(&pg, lawyer.id, firm, remaining - 10_000, now)
+        .await
+        .unwrap()
+        .unwrap();
+    fill_text_field(
+        &browser,
+        "#assistant-chat-prompt",
+        "Synthetic allowance test",
+    )
+    .await;
+    scroll_and_js_click(&browser, ".assistant-chat__composer button").await;
+    let refusal = browser
+        .wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::XPath(
+            "//li[contains(., 'It resets at midnight Pacific time.')]",
+        ))
+        .await;
+    store::daily_chat_allowance::settle(&pg, &hold, 0)
+        .await
+        .unwrap();
+    assert!(refusal.is_ok(), "the pass is refused when one cent remains");
     browser.close().await.unwrap();
 }

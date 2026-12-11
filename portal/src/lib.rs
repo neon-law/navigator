@@ -213,7 +213,6 @@ pub mod list_api;
 pub mod mail_signature_edit;
 pub mod marketing;
 pub mod matter_documents;
-pub mod matter_workspace;
 mod mcp_oauth;
 pub mod mcp_principal;
 pub(crate) mod nef_pipeline;
@@ -1623,6 +1622,7 @@ pub fn bootstrap_with_forgejo_oidc(
         })
         .unwrap_or_else(mcp::tools::list_templates::public_site_href);
     mcp_state.site_origin.clone_from(&origin);
+    let assistant_chat = assistant_chat::routes(&state, mcp_state.clone());
     let mcp_oauth = mcp_oauth::OAuth::new(&state, &origin);
     let mcp_layered = |mcp_state: mcp::McpState| {
         mcp::build_router(mcp_state)
@@ -2493,8 +2493,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // active-subscription layer; build it before `state` moves into the
     // chain below.
     let sandbox = legal_sandbox::routes(&state);
-    let workspace = matter_workspace::routes(&state);
-    let assistant_chat = assistant_chat::routes(&state);
+    let profile_credit = credit_top_ups::profile_routes(&state);
     let firm_context_store = state.application_store.clone();
     let mut router = mount_brand_assets(router, brand_bundle.as_ref())
         .route("/site-brand.json", get(site_brand::site_brand))
@@ -2517,7 +2516,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(cli_auth)
         .merge(seed_token_auth)
         .merge(sandbox)
-        .merge(workspace)
+        .merge(profile_credit)
         .merge(assistant_chat);
     if let Some(oauth) = oauth_routes {
         router = router.merge(oauth);

@@ -483,6 +483,27 @@ pub struct ClaudeChatRequest {
     pub one_tool_per_turn: bool,
 }
 
+impl ClaudeChatRequest {
+    /// The same serialized body is measured for the preflight reservation and sent to Vertex.
+    #[must_use]
+    pub fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "anthropic_version": CLAUDE_VERTEX_VERSION,
+            "max_tokens": self.max_tokens,
+            "system": self.system,
+            "messages": self.messages,
+        });
+        if !self.tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(self.tools.clone());
+            if self.one_tool_per_turn {
+                body["tool_choice"] =
+                    serde_json::json!({ "type": "auto", "disable_parallel_tool_use": true });
+            }
+        }
+        body
+    }
+}
+
 /// A tool the model asked to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeToolUse {
@@ -499,6 +520,9 @@ pub struct ClaudeReply {
     pub stop_reason: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_write_5m_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+    pub cache_read_tokens: u64,
     pub latency_ms: u128,
 }
 
@@ -573,19 +597,7 @@ impl ClaudeVertexAdapter {
             &request.model,
             "rawPredict",
         );
-        let mut body = serde_json::json!({
-            "anthropic_version": CLAUDE_VERTEX_VERSION,
-            "max_tokens": request.max_tokens,
-            "system": request.system,
-            "messages": request.messages,
-        });
-        if !request.tools.is_empty() {
-            body["tools"] = serde_json::Value::Array(request.tools.clone());
-            if request.one_tool_per_turn {
-                body["tool_choice"] =
-                    serde_json::json!({ "type": "auto", "disable_parallel_tool_use": true });
-            }
-        }
+        let body = request.body();
         let started = Instant::now();
         let value = post_json(&self.client, &url, &token, &body).await?;
         let content = value["content"]
@@ -596,11 +608,24 @@ impl ClaudeVertexAdapter {
         if content.is_empty() && stop_reason.as_deref() != Some("refusal") {
             return Err(VertexError::InvalidModelOutput);
         }
+        let usage = &value["usage"];
+        let write = usage["cache_creation_input_tokens"]
+            .as_u64()
+            .unwrap_or_default();
+        let write_hour = usage["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .unwrap_or_default()
+            .min(write);
         Ok(ClaudeReply {
             content,
             stop_reason,
             input_tokens: value["usage"]["input_tokens"].as_u64(),
-            output_tokens: value["usage"]["output_tokens"].as_u64(),
+            output_tokens: usage["output_tokens"].as_u64(),
+            cache_write_5m_tokens: write - write_hour,
+            cache_write_1h_tokens: write_hour,
+            cache_read_tokens: usage["cache_read_input_tokens"]
+                .as_u64()
+                .unwrap_or_default(),
             latency_ms: started.elapsed().as_millis(),
         })
     }

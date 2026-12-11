@@ -13,6 +13,139 @@ pub fn personal_code(owner: Uuid) -> String {
     format!("navigator-{owner}")
 }
 
+fn firm_credit_code(owner: Uuid, firm: Uuid) -> String {
+    format!("navigator-{}-{}", owner.simple(), firm.simple())
+}
+
+const CREDIT_PROJECT: &str = "SELECT id FROM project
+    WHERE self_serve AND status='open' AND client_dri_person_id=$1 AND firm_id=$2
+      AND code IN ($3,$4)
+    ORDER BY (code=$3) DESC LIMIT 1";
+
+/// The owner's principal personal Project at this Firm, if one exists.
+pub async fn credit_project(
+    pg: &PostgresDb,
+    owner: Uuid,
+    firm: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    find_credit_project(pg.pool(), owner, firm).await
+}
+
+async fn find_credit_project<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    owner: Uuid,
+    firm: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(CREDIT_PROJECT)
+        .bind(owner)
+        .bind(firm)
+        .bind(personal_code(owner))
+        .bind(firm_credit_code(owner, firm))
+        .fetch_optional(executor)
+        .await
+}
+
+async fn owner_lock(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: Uuid,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("SELECT name FROM person WHERE id=$1 AND role='client' AND is_admitted AND deactivated_at IS NULL FOR UPDATE")
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+async fn project_entity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner_name: &str,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO entity (name,entity_type_id,jurisdiction_id)
+         SELECT $1,t.id,j.id FROM entity_type t,jurisdiction j
+         WHERE t.name='Human' AND j.code='US' RETURNING id",
+    )
+    .bind(owner_name)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Create the single personal Project for Workspace Credit at this Firm.
+/// Concurrent top-ups use the same Project, with Nevada as its initial trust jurisdiction.
+pub async fn ensure_credit_project(
+    pg: &PostgresDb,
+    owner: Uuid,
+    firm: Uuid,
+    brand: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let mut tx = pg.pool().begin().await?;
+    let owner_name = owner_lock(&mut tx, owner).await?;
+    sqlx::query("SELECT firm_id FROM firm_brand WHERE brand_key=$1 AND firm_id=$2 FOR SHARE")
+        .bind(brand)
+        .bind(firm)
+        .fetch_one(&mut *tx)
+        .await?;
+    let project = if let Some(project) = find_credit_project(&mut *tx, owner, firm).await? {
+        project
+    } else {
+        crate::durable_object_handover::hold_creation_epoch(&mut tx).await?;
+        let entity = project_entity(&mut tx, &owner_name).await?;
+        let code = available_personal_code(&mut tx, owner, firm).await?;
+        create_owned(
+            &mut tx,
+            &code,
+            "My Navigator Project",
+            owner,
+            entity,
+            firm,
+            brand,
+        )
+        .await?
+    };
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE project SET jurisdiction_id=COALESCE(jurisdiction_id,(SELECT id FROM jurisdiction WHERE code='NV'))
+         WHERE id=$1 RETURNING jurisdiction_id",
+    )
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(project)
+}
+
+async fn available_personal_code(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: Uuid,
+    firm: Uuid,
+) -> Result<String, sqlx::Error> {
+    let code = personal_code(owner);
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project WHERE code=$1)")
+        .bind(&code)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(if taken {
+        firm_credit_code(owner, firm)
+    } else {
+        code
+    })
+}
+
+/// Personal Workspace Credit posts through the project ledger, which also
+/// works before any engagement Notation exists.
+pub(crate) async fn has_credit_jurisdiction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project p JOIN jurisdiction j ON j.id=p.jurisdiction_id
+         WHERE p.id=$1 AND p.self_serve AND j.jurisdiction_type='state'
+           AND p.code IN ('navigator-' || p.client_dri_person_id::text,
+             'navigator-' || replace(p.client_dri_person_id::text,'-','') || '-' || replace(p.firm_id::text,'-','')))",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 pub struct Formation {
     pub id: Uuid,
     pub project_code: String,
@@ -142,21 +275,18 @@ pub async fn start_formation(
          WHERE b.brand_key=$1 AND t.code=$3 AND t.project_id IS NULL AND (t.firm_id IS NULL OR t.firm_id=b.firm_id)
          FOR SHARE OF b,t",
     ).bind(brand).bind(template).bind(FORMATION).fetch_one(&mut *tx).await?;
-    let code = personal_code(owner);
-    let project: Option<Uuid> = sqlx::query_scalar(
-        "SELECT p.id FROM project p JOIN person_project_role r ON r.project_id=p.id
-         WHERE p.code=$1 AND p.brand=$2 AND p.firm_id=$3 AND p.self_serve AND p.status='open'
-           AND p.client_dri_person_id=$4 AND r.person_id=$4 AND r.participation='client' AND r.is_client_dri FOR SHARE OF p,r",
-    ).bind(&code).bind(brand).bind(firm).bind(owner).fetch_optional(&mut *tx).await?;
-    let project = if let Some(existing) = project {
-        existing
+    let existing = find_credit_project(&mut *tx, owner, firm).await?;
+    let (project, code) = if let Some(existing) = existing {
+        sqlx::query_as("SELECT id,code FROM project WHERE id=$1 AND brand=$2 FOR SHARE")
+            .bind(existing)
+            .bind(brand)
+            .fetch_one(&mut *tx)
+            .await?
     } else {
         crate::durable_object_handover::hold_creation_epoch(&mut tx).await?;
-        let entity: Uuid = sqlx::query_scalar(
-                "INSERT INTO entity (name,entity_type_id,jurisdiction_id)
-                 SELECT $1,t.id,j.id FROM entity_type t,jurisdiction j WHERE t.name='Human' AND j.name='United States' RETURNING id",
-            ).bind(owner_name).fetch_one(&mut *tx).await?;
-        create_owned(
+        let entity = project_entity(&mut tx, &owner_name).await?;
+        let code = available_personal_code(&mut tx, owner, firm).await?;
+        let project = create_owned(
             &mut tx,
             &code,
             "My Navigator Project",
@@ -165,7 +295,8 @@ pub async fn start_formation(
             firm,
             brand,
         )
-        .await?
+        .await?;
+        (project, code)
     };
     let new =
         NewNotation::new(template, owner, project, "BEGIN").with_questionnaire_snapshot(snapshot);
@@ -226,16 +357,16 @@ pub async fn separate_formation(
     if formation.project_code == destination {
         return Ok(Some(formation.intake_path()));
     }
-    if formation.project_code != personal_code(owner) {
-        return Ok(None);
-    }
     let source: Option<(Uuid,Uuid,Uuid)> = sqlx::query_as(
         "SELECT p.id,p.entity_id,p.firm_id FROM project p JOIN notation n ON n.project_id=p.id
          JOIN person_project_role r ON r.project_id=p.id AND r.person_id=n.person_id
          JOIN firm_brand b ON b.brand_key=p.brand AND b.firm_id=p.firm_id
          WHERE n.id=$1 AND n.state='BEGIN' AND n.person_id=$2 AND p.client_dri_person_id=$2
            AND r.is_client_dri AND r.participation='client' AND p.code=$3 AND p.self_serve AND p.status='open'
-           AND p.brand=$4 AND n.package_id IS NULL FOR UPDATE OF n,p,r,b",
+           AND p.brand=$4 AND n.package_id IS NULL
+           AND p.code IN ('navigator-' || $2::uuid::text,
+             'navigator-' || replace($2::uuid::text,'-','') || '-' || replace(p.firm_id::text,'-',''))
+         FOR UPDATE OF n,p,r,b",
     ).bind(id).bind(owner).bind(&formation.project_code).bind(brand).fetch_optional(&mut *tx).await?;
     let Some((source, entity, firm)) = source else {
         return Ok(None);
@@ -269,4 +400,68 @@ pub async fn separate_formation(
                  VALUES ($1,$2,$3,$4)").bind(id).bind(source).bind(project).bind(owner).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Some(format!("/app/projects/{destination}/intake/{id}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{seed_firm_with_new_brand, with_native_application_fixture};
+
+    #[tokio::test]
+    async fn workspace_credit_reuses_one_personal_project_per_firm_and_posts_to_trust() {
+        with_native_application_fixture(|db, pg| async move {
+            let owner = crate::persons::create(
+                &db,
+                &crate::persons::NewPerson::with_role(
+                    "Synthetic chat owner",
+                    "chat-owner@example.test",
+                    crate::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            let (first, _) = seed_firm_with_new_brand(&db, "synthetic-credit-a").await;
+            let (second, outsider) = seed_firm_with_new_brand(&db, "synthetic-credit-b").await;
+            crate::entity_types::find_or_create(&db, "Human").await.unwrap();
+            for (name, code, kind) in [
+                ("United States", "US", "country"),
+                ("Nevada", "NV", "state"),
+            ] {
+                crate::jurisdictions::create(
+                    &db,
+                    &crate::jurisdictions::NewJurisdiction::new(name, code, kind),
+                )
+                .await
+                .unwrap();
+            }
+
+            let (a, replay) = tokio::join!(
+                ensure_credit_project(&pg, owner.id, first, "synthetic-credit-a"),
+                ensure_credit_project(&pg, owner.id, first, "synthetic-credit-a"),
+            );
+            let a = a.unwrap();
+            assert_eq!(a, replay.unwrap());
+            let b = ensure_credit_project(&pg, owner.id, second, "synthetic-credit-b")
+                .await.unwrap();
+            assert_ne!(a, b);
+
+            for (firm, project, amount) in [(first, a, 10_000_000), (second, b, 15_000_000)] {
+                assert_eq!(credit_project(&pg, owner.id, firm).await.unwrap(), Some(project));
+                crate::workspace_credit::top_up(&db, &pg, firm, project, amount, "fixture-top-up")
+                    .await.unwrap();
+                let balance = crate::workspace_credit::balance(&pg, firm, project).await.unwrap();
+                let trust = crate::workspace_credit::trust_position(&db, project).await.unwrap();
+                assert_eq!(balance.settled_micros, amount);
+                assert_eq!(trust.held_cents(), amount / 10_000);
+            }
+            let state: String = sqlx::query_scalar(
+                "SELECT j.code FROM project p JOIN jurisdiction j ON j.id=p.jurisdiction_id WHERE p.id=$1",
+            ).bind(a).fetch_one(pg.pool()).await.unwrap();
+            assert_eq!(state, "NV");
+            let err = sqlx::query(
+                "INSERT INTO person_project_role (project_id,person_id,participation) VALUES ($1,$2,'admin')",
+            ).bind(a).bind(outsider).execute(pg.pool()).await.unwrap_err();
+            assert!(err.to_string().contains("personal Project requires owner participation"));
+        }).await;
+    }
 }

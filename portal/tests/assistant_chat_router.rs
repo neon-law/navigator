@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -5,7 +6,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use portal::agent_router::{
-    AgentRouter, NullRouter, RoutedCall, RouterError, Step, TokenUsage, Turn,
+    AgentRouter, ChatPricing, NullRouter, RoutedCall, RouterError, Step, TokenUsage, Turn,
 };
 use portal::policy::PolicyClient;
 use portal::{AppState, SessionData, SessionSource, SessionStore};
@@ -16,6 +17,467 @@ use store::persons::Role;
 use store::postgres::PostgresDb;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+#[tokio::test]
+async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_private() {
+    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use store::projects::DriSide;
+
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let lawyer = person(&pg, Role::Lawyer).await;
+        let client = person(&pg, Role::Client).await;
+        let lawyer_session = session(lawyer, Role::Lawyer);
+        let client_session = session(client, Role::Client);
+        let (router, sessions) = router(Arc::new(NullRouter)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic preview").await;
+        for (person_id, side) in [(lawyer, DriSide::Lawyer), (client, DriSide::Client)] {
+            store::participation::add_participant(
+                &db,
+                &AddParticipantCommand {
+                    project_id: project.id,
+                    person_id,
+                    dri: DriRequest::Designate(side),
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let lawyers_chat = new_chat(&router, &sessions, &lawyer_session).await;
+        let clients_chat = new_chat(&router, &sessions, &client_session).await;
+        let law_page =
+            html(send(&router, &sessions, &lawyer_session, "/app/chat", None).await).await;
+        assert!(law_page.contains("Use Navigator in Claude"));
+        assert!(law_page.contains("Use Navigator in ChatGPT"));
+        assert!(law_page.contains("Start a chat"));
+        assert!(law_page.contains(&lawyers_chat));
+        assert!(!law_page.contains(&clients_chat));
+        let client_page = html(
+            send(
+                &router,
+                &sessions,
+                &client_session,
+                "/app/client/chat",
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert!(client_page.contains(&clients_chat));
+        assert!(client_page.contains("Workspace Credit"));
+        let preview = format!("/app/client/chat?as=client-dri&of={}", project.code);
+        let response = send(&router, &sessions, &lawyer_session, &preview, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = html(response).await;
+        assert!(page.contains("Viewing as the Client DRI"));
+        assert!(page.contains("so a preview does not show them."));
+        assert!(!page.contains("Start a chat"));
+        assert!(!page.contains(&clients_chat));
+        assert!(!page.contains(&lawyers_chat));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridge_skill() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let lawyer = person(&pg, Role::Lawyer).await;
+        let owner = session(lawyer, Role::Lawyer);
+        let outsider = session(person(&pg, Role::Lawyer).await, Role::Lawyer);
+        let (router, sessions) = router(Arc::new(DaybridgeSkill)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic divorce").await;
+        sqlx::query("UPDATE project SET brand='daybridge' WHERE id=$1")
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        store::projects::add_participation(&db, project.id, lawyer, "lawyer")
+            .await
+            .unwrap();
+        let path = format!("/app/projects/{}/workspace", project.code);
+        let denied = send(&router, &sessions, &outsider, &path, None).await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        let response = send(&router, &sessions, &owner, &path, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let href = location(&response).to_owned();
+        let opened = store::assistant_chat::get_for(&pg, lawyer, chat_id(&href))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.project_id, Some(project.id));
+        let replay = send(&router, &sessions, &owner, &path, None).await;
+        assert_eq!(location(&replay), href);
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
+        assert!(page.contains("Applied the Daybridge skill."));
+    })
+    .await;
+}
+
+struct DaybridgeSkill;
+
+#[async_trait::async_trait]
+impl AgentRouter for DaybridgeSkill {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        panic!("the narrowed chat omitted its system context")
+    }
+
+    async fn measured_chat_step(
+        &self,
+        _: &[Turn],
+        _: &[Value],
+        system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        assert!(system.contains("divorce-client-questions"));
+        Ok((
+            Step::Done("Applied the Daybridge skill.".into()),
+            TokenUsage {
+                input: Some(23),
+                output: Some(7),
+                ..TokenUsage::default()
+            },
+        ))
+    }
+}
+
+#[tokio::test]
+async fn an_empty_personal_balance_keeps_the_prompt_without_invoking_the_router() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let owner = session(person(&pg, Role::Client).await, Role::Client);
+        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let href = new_chat(&router, &sessions, &owner).await;
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic+question")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let entries = store::assistant_chat::turns(&pg, owner.person_id.unwrap(), chat_id(&href))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].content, "Synthetic question");
+        assert!(entries[1].content.contains("Workspace Credit"));
+        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
+        assert!(page.contains("/app/profile#workspace-credit"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lawyer_with_one_cent_remaining_cannot_invoke_the_router() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let person = person(&pg, Role::Lawyer).await;
+        let owner = session(person, Role::Lawyer);
+        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let href = new_chat(&router, &sessions, &owner).await;
+        let request = format!("{href}/turns");
+        let refused = send(
+            &router,
+            &sessions,
+            &owner,
+            &request,
+            Some(prompt_form(&owner, "Synthetic+question")),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic allowance scope")
+                .await;
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: person,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let hold =
+            store::daily_chat_allowance::reserve(&pg, person, firm, 19_990_000, chrono::Utc::now())
+                .await
+                .unwrap()
+                .unwrap();
+        store::daily_chat_allowance::settle(&pg, &hold, 19_990_000)
+            .await
+            .unwrap();
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic+question")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
+        assert!(page.contains("Daily Chat Allowance remaining: $0.01"));
+        assert!(page.contains("It resets at midnight Pacific time."));
+    })
+    .await;
+}
+
+struct NoCompletion;
+
+#[async_trait::async_trait]
+impl AgentRouter for NoCompletion {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        panic!("an unfunded chat invoked the router");
+    }
+}
+
+#[tokio::test]
+async fn client_chat_audits_the_owner_and_refuses_a_tool_outside_its_catalog() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let owner_id = person(&pg, Role::Client).await;
+        let owner = session(owner_id, Role::Client);
+        let (router, sessions) = router(Arc::new(RefusedTool)).await;
+        fund_client(&pg, owner_id).await;
+        let href = new_chat(&router, &sessions, &owner).await;
+        let audit = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::clone(&audit);
+        let capture_thread = std::thread::current().id();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+            .with_writer(move || -> Box<dyn std::io::Write> {
+                if std::thread::current().id() == capture_thread {
+                    Box::new(AuditWriter(Arc::clone(&events)))
+                } else {
+                    Box::new(std::io::sink())
+                }
+            })
+            .try_init()
+            .unwrap();
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Private+synthetic+question")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let audit = String::from_utf8(audit.lock().unwrap().clone()).unwrap();
+        let events: Vec<_> = audit
+            .lines()
+            .filter(|line| line.contains("mcp.tool.authorization"))
+            .collect();
+        assert_eq!(events.len(), 2, "{audit}");
+        for event in &events {
+            assert!(event.contains(&format!("person_id={owner_id}")), "{event}");
+            assert!(event.contains(r#"role="client""#), "{event}");
+        }
+        assert!(events[0].contains(r#"outcome="forbidden""#));
+        assert!(events[1].contains(r#"outcome="ok""#));
+        let turn = audit
+            .lines()
+            .find(|line| line.contains("Assistant Chat turn finished"))
+            .unwrap_or_else(|| panic!("Missing turn summary in captured log: {audit}"));
+        for field in [
+            "input_tokens=",
+            "output_tokens=",
+            "cost_micros=",
+            "latency_ms=",
+        ] {
+            assert!(turn.contains(field), "{turn}");
+        }
+        assert!(!audit.contains("Private synthetic question"));
+        assert!(!audit.contains("I looked up the definition."));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation() {
+    use store::participation::DriRequest;
+    use store::projects::DriSide;
+    use store::test_support::seed_project_on_firm;
+
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let client = session(person(&pg, Role::Client).await, Role::Client);
+        let clerk = session(person(&pg, Role::Clerk).await, Role::Clerk);
+        let lawyer = person(&pg, Role::Lawyer).await;
+        let (router, sessions) = router(Arc::new(ProjectList)).await;
+        fund_client(&pg, client.person_id.unwrap()).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let (foreign, _) = store::test_support::seed_firm_with_new_brand(&db, "foreign-chat").await;
+        let local = seed_project_on_firm(&db, Some(firm), "Synthetic Local")
+            .await
+            .id;
+        let second = seed_project_on_firm(&db, Some(firm), "Synthetic Second")
+            .await
+            .id;
+        let unrelated = seed_project_on_firm(&db, Some(firm), "Synthetic Unrelated")
+            .await
+            .id;
+        let foreign = seed_project_on_firm(&db, Some(foreign), "Synthetic Foreign")
+            .await
+            .id;
+        for (person_id, project_id, dri) in [
+            (client.person_id.unwrap(), local, DriRequest::Unchanged),
+            (client.person_id.unwrap(), second, DriRequest::Unchanged),
+            (client.person_id.unwrap(), foreign, DriRequest::Unchanged),
+            (clerk.person_id.unwrap(), local, DriRequest::Unchanged),
+            (lawyer, local, DriRequest::Designate(DriSide::Lawyer)),
+        ] {
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id,
+                    person_id,
+                    dri,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for (owner, scope, question) in [
+            (&client, None, "List+both"),
+            (&client, Some(local), "List+one"),
+            (&clerk, None, "List+one"),
+        ] {
+            let mut body = format!("_csrf={}", owner.csrf_token);
+            if let Some(project) = scope {
+                write!(body, "&project_id={project}").unwrap();
+            }
+            let created = send(&router, &sessions, owner, "/app/chat", Some(body)).await;
+            assert_eq!(created.status(), StatusCode::SEE_OTHER);
+            let response = send(
+                &router,
+                &sessions,
+                owner,
+                &format!("{}/turns", location(&created)),
+                Some(prompt_form(owner, question)),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        }
+        for project in [unrelated, foreign] {
+            let forbidden = send(
+                &router,
+                &sessions,
+                &client,
+                "/app/chat",
+                Some(format!("_csrf={}&project_id={project}", client.csrf_token)),
+            )
+            .await;
+            assert_eq!(forbidden.status(), StatusCode::NOT_FOUND);
+        }
+    })
+    .await;
+}
+
+struct ProjectList;
+
+#[async_trait::async_trait]
+impl AgentRouter for ProjectList {
+    async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+        assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
+        if let Some(Turn::Result { content, .. }) = history.last() {
+            let projects = content["structuredContent"]["projects"].as_array().unwrap();
+            let names = projects
+                .iter()
+                .map(|project| project["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            let expected: &[&str] = match &history[0] {
+                Turn::User(prompt) if prompt == "List both" => &[
+                    "My Navigator Project",
+                    "Synthetic Local",
+                    "Synthetic Second",
+                ],
+                _ => &["Synthetic Local"],
+            };
+            assert_eq!(names, expected);
+            return Ok(Step::Done("I found your Project.".into()));
+        }
+        Ok(Step::Call(RoutedCall::named("list_projects", json!({}))))
+    }
+}
+
+struct AuditWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for AuditWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct RefusedTool;
+
+#[async_trait::async_trait]
+impl AgentRouter for RefusedTool {
+    async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+        assert!(!tools.iter().any(|tool| tool["name"] == "create_person"));
+        match history.last() {
+            Some(Turn::Result {
+                tool_name, content, ..
+            }) if tool_name == "create_person" => {
+                assert_eq!(content["isError"], true);
+                assert!(content["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("forbidden:"));
+                Ok(Step::Call(RoutedCall::named(
+                    "glossary_show",
+                    json!({"term": "Matter"}),
+                )))
+            }
+            Some(Turn::Result { content, .. }) => {
+                assert_eq!(content["structuredContent"]["title"], "Matter");
+                Ok(Step::Done("I looked up the definition.".into()))
+            }
+            _ => Ok(Step::Call(RoutedCall::named("create_person", json!({})))),
+        }
+    }
+}
 
 #[tokio::test]
 async fn assistant_chat_routes_require_an_interactive_session() {
@@ -71,6 +533,7 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         let owner = session(person(&pg, Role::Client).await, Role::Client);
         let outsider = session(person(&pg, Role::Owner).await, Role::Owner);
         let (router, sessions) = router(Arc::new(Scripted)).await;
+        fund_client(&pg, owner.person_id.unwrap()).await;
         let href = new_chat(&router, &sessions, &owner).await;
         let action = format!("{href}/turns");
         let submitted = send(
@@ -118,6 +581,7 @@ async fn invalid_forms_store_nothing_and_unconfigured_chat_answers_explicitly() 
         let pg = PostgresDb::application().await.unwrap();
         let owner = session(person(&pg, Role::Client).await, Role::Client);
         let (router, sessions) = router(Arc::new(NullRouter)).await;
+        fund_client(&pg, owner.person_id.unwrap()).await;
         let href = new_chat(&router, &sessions, &owner).await;
         let action = format!("{href}/turns");
         let no_csrf = send(
@@ -196,13 +660,8 @@ struct Scripted;
 #[async_trait::async_trait]
 impl AgentRouter for Scripted {
     async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool["name"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["glossary_list", "glossary_show"]
-        );
+        assert!(tools.iter().any(|tool| tool["name"] == "glossary_show"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "create_person"));
         if let Some(Turn::Result { content, .. }) = history.last() {
             assert_eq!(content["structuredContent"]["title"], "Matter");
             return Ok(Step::Done("A Matter is a legal engagement.".into()));
@@ -223,16 +682,77 @@ impl AgentRouter for Scripted {
             TokenUsage {
                 input: Some(23),
                 output: Some(7),
+                ..TokenUsage::default()
             },
         ))
     }
 }
 
+struct Priced(Arc<dyn AgentRouter>);
+
+#[async_trait::async_trait]
+impl AgentRouter for Priced {
+    fn chat_pricing(&self, _: &[Turn], _: &[Value], _: &str) -> Option<ChatPricing<'_>> {
+        Some(ChatPricing {
+            model: gateway::rates::SONNET_5_5,
+            location: "global",
+            input_bytes: 2_000,
+            max_output_tokens: 4_096,
+        })
+    }
+
+    async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+        self.0.next_step(history, tools).await
+    }
+
+    async fn measured_chat_step(
+        &self,
+        history: &[Turn],
+        tools: &[Value],
+        system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        let (step, mut usage) = self.0.measured_chat_step(history, tools, system).await?;
+        usage.input.get_or_insert(23);
+        usage.output.get_or_insert(7);
+        Ok((step, usage))
+    }
+}
+
+async fn fund_client(pg: &PostgresDb, person: Uuid) {
+    let db = ApplicationStore::uninitialized();
+    store::entity_types::find_or_create(&db, "Human")
+        .await
+        .unwrap();
+    for (name, code, kind) in [
+        ("United States", "US", "country"),
+        ("Nevada", "NV", "state"),
+    ] {
+        store::jurisdictions::create(
+            &db,
+            &store::jurisdictions::NewJurisdiction::new(name, code, kind),
+        )
+        .await
+        .unwrap();
+    }
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+        .await
+        .unwrap()
+        .unwrap();
+    let project = store::personal_projects::ensure_credit_project(pg, person, firm, "neon")
+        .await
+        .unwrap();
+    store::workspace_credit::top_up(&db, pg, firm, project, 10_000_000, "synthetic-top-up")
+        .await
+        .unwrap();
+}
+
 async fn router(provider: Arc<dyn AgentRouter>) -> (Router, SessionStore) {
+    let db = ApplicationStore::uninitialized();
+    store::test_support::seed_compiled_brands_postgres(&db).await;
     let state = AppState {
         policy: PolicyClient::embedded().unwrap(),
-        assistant_chat_router: Some(provider),
-        ..portal::test_support::app_state(ApplicationStore::uninitialized()).await
+        assistant_chat_router: Some(Arc::new(Priced(provider))),
+        ..portal::test_support::app_state(db).await
     };
     let sessions = state.sessions.clone();
     // The page renders on Dioxus's own task, which reaches the fixture pool through the request.
@@ -257,6 +777,7 @@ async fn person(pg: &PostgresDb, role: Role) -> Uuid {
 fn session(person_id: Uuid, role: Role) -> SessionData {
     SessionData {
         person_id: Some(person_id),
+        email: Some(format!("{person_id}@example.com")),
         ..SessionData::fresh("synthetic-chat-viewer", role)
     }
 }

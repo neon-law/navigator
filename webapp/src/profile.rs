@@ -49,6 +49,10 @@ pub const PROFILE_MAIL_SIGNATURE_PATH: &str = "/app/profile/mail-signature";
 /// The calendar invitation card's native form posts here.
 pub const PROFILE_CALENDAR_INVITES_PATH: &str = "/app/profile/calendar-invites";
 
+pub const WORKSPACE_CREDIT_HREF: &str = "/app/profile#workspace-credit";
+pub const WORKSPACE_CREDIT_TOP_UP_PATH: &str = "/app/profile/workspace-credit/top-up";
+pub const WORKSPACE_CREDIT_RETURN_PATH: &str = "/app/profile/workspace-credit/return";
+
 /// The `?ssh_key=` / `?signature=` outcome the profile page's forms redirect
 /// back with — fixed codes, never the submitted text.
 #[derive(Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
@@ -65,6 +69,8 @@ pub struct ProfileQuery {
     pub birth_details: Option<String>,
     #[serde(default)]
     pub calendar_invites: Option<String>,
+    #[serde(default)]
+    pub top_up: Option<String>,
 }
 
 /// The calendar invitation card: whether the person gets invitations to every event on their matters.
@@ -269,6 +275,70 @@ pub struct ProfileFields {
     /// The calendar invitation card, for a Firm-tier viewer only.
     #[serde(default)]
     pub calendar_invites: Option<CalendarInvitesCard>,
+    #[serde(default)]
+    workspace_credit: Option<WorkspaceCreditCard>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct WorkspaceCreditCard {
+    cents: i64,
+    notice: Option<String>,
+}
+
+#[cfg(feature = "server")]
+async fn load_workspace_credit(
+    db: &store::application_store::ApplicationStore,
+    person: uuid::Uuid,
+    outcome: Option<&str>,
+) -> Result<Option<WorkspaceCreditCard>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let brand = crate::app_chrome::request_brand().await;
+    let Some(firm) = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await
+        .map_err(server_error)?
+    else {
+        return Ok(None);
+    };
+    let pg = db.postgres().await.map_err(server_error)?;
+    let cents = match store::personal_projects::credit_project(&pg, person, firm)
+        .await
+        .map_err(server_error)?
+    {
+        Some(project) => store::workspace_credit::balance(&pg, firm, project)
+            .await
+            .map_err(server_error)?
+            .display_cents(),
+        None => 0,
+    };
+    let notice = match outcome {
+        Some("minimum") => Some("Enter a whole dollar amount of at least $10."),
+        Some("open") => Some("You already have a top-up in progress."),
+        Some("unavailable") => Some("Checkout is unavailable. Try again later."),
+        Some("pending") => Some("Your balance updates once Stripe confirms payment."),
+        _ => None,
+    }
+    .map(str::to_owned);
+    Ok(Some(WorkspaceCreditCard { cents, notice }))
+}
+
+fn workspace_credit_card(card: &WorkspaceCreditCard, csrf: &str) -> Element {
+    let balance = crate::portal_project_detail::format_usd(card.cents);
+    rsx! {
+        section { id: "workspace-credit", class: "nav-card", aria_label: "Workspace Credit",
+            h2 { "Workspace Credit" }
+            p { "Available for Assistant Chat at this Firm: {balance}" }
+            if let Some(notice) = &card.notice {
+                p { role: "status", "{notice}" }
+            }
+            form { method: "post", action: WORKSPACE_CREDIT_TOP_UP_PATH,
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                label { r#for: "credit-dollars", "Top-up amount in dollars" }
+                input { id: "credit-dollars", class: "nav-input", r#type: "number",
+                    name: "dollars", min: "10", step: "1", value: "10", required: true }
+                button { r#type: "submit", class: "nav-btn nav-btn--primary", "Top up" }
+            }
+        }
+    }
 }
 
 /// Read the viewer's SSH keys for the card. A store that cannot be reached
@@ -378,15 +448,16 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     let firm_name = crate::app_chrome::firm_name_from_context().await;
     let logo = crate::app_chrome::app_logo_from_context().await;
 
+    let profile = |fields| ProfileView {
+        tokens_href,
+        firm_name,
+        role,
+        fields,
+        logo,
+        account_settings_href: account_settings_href(),
+    };
     let Some(person_id) = person_id else {
-        return Ok(ProfileView {
-            tokens_href,
-            firm_name,
-            role,
-            fields: None,
-            logo,
-            account_settings_href: account_settings_href(),
-        });
+        return Ok(profile(None));
     };
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
@@ -394,14 +465,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
     let Some(person) = person else {
-        return Ok(ProfileView {
-            tokens_href,
-            firm_name,
-            role,
-            fields: None,
-            logo,
-            account_settings_href: account_settings_href(),
-        });
+        return Ok(profile(None));
     };
 
     let firm_tier = !matches!(person.role, store::persons::Role::Client);
@@ -429,6 +493,11 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     } else {
         None
     };
+    let workspace_credit = if firm_tier {
+        None
+    } else {
+        load_workspace_credit(&application_store, person_id, query.top_up.as_deref()).await?
+    };
     let (ssh_keys, signature) = if firm_tier {
         (
             Some(load_ssh_keys(person_id, query.clone()).await),
@@ -438,23 +507,17 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         (None, None)
     };
 
-    Ok(ProfileView {
-        tokens_href,
-        firm_name,
-        role,
-        fields: Some(ProfileFields {
-            name: person.name,
-            email: person.email,
-            csrf_token,
-            avatar_is_public: firm_tier,
-            ssh_keys,
-            signature,
-            birth_details,
-            calendar_invites,
-        }),
-        logo,
-        account_settings_href: account_settings_href(),
-    })
+    Ok(profile(Some(ProfileFields {
+        name: person.name,
+        email: person.email,
+        csrf_token,
+        avatar_is_public: firm_tier,
+        ssh_keys,
+        signature,
+        birth_details,
+        calendar_invites,
+        workspace_credit,
+    })))
 }
 
 /// Load the profile page: every authenticated tier reaches this — there is no
@@ -789,6 +852,9 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
                     }
                     {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public)}
                     {contact_card(fields)}
+                    if let Some(card) = &fields.workspace_credit {
+                        {workspace_credit_card(card, &fields.csrf_token)}
+                    }
                     if let Some(card) = fields.calendar_invites.as_ref() {
                         {calendar_invites_card(card, &fields.csrf_token)}
                     }
@@ -828,6 +894,7 @@ mod tests {
             signature: None,
             birth_details: None,
             calendar_invites: None,
+            workspace_credit: None,
         }
     }
 

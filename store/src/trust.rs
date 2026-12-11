@@ -108,6 +108,10 @@ pub enum MovementKind {
     EarnedDraw,
     /// Unearned funds returned to the client (early close).
     Refund,
+    /// Unearned funds transferred to this Project from another trust ledger.
+    TransferIn,
+    /// Unearned funds transferred out to another Project's trust ledger.
+    TransferOut,
 }
 
 impl MovementKind {
@@ -118,6 +122,8 @@ impl MovementKind {
             MovementKind::Deposit => "deposit",
             MovementKind::EarnedDraw => "earned_draw",
             MovementKind::Refund => "refund",
+            MovementKind::TransferIn => "transfer_in",
+            MovementKind::TransferOut => "transfer_out",
         }
     }
 }
@@ -307,6 +313,24 @@ impl Movement {
     /// movement kind for the supplied project.
     pub fn validate_for_project(&self, project_id: Uuid) -> TrustLedgerResult<()> {
         validate_non_negative_values(self)?;
+        if matches!(
+            self.kind,
+            MovementKind::TransferIn | MovementKind::TransferOut
+        ) {
+            let (from, to) = transfer_projects(self)?;
+            let actual = if self.kind == MovementKind::TransferIn {
+                to
+            } else {
+                from
+            };
+            if actual == project_id {
+                return Ok(());
+            }
+            return Err(Box::new(TrustLedgerError::MixedProjects {
+                expected_project_id: project_id,
+                actual_project_id: actual,
+            }));
+        }
         let (expected_from, expected_to) = expected_legs(self.kind, project_id);
         if self.from_account == expected_from && self.to_account == expected_to {
             return Ok(());
@@ -343,6 +367,8 @@ fn expected_legs(kind: MovementKind, project_id: Uuid) -> (String, String) {
         MovementKind::Deposit => (client_account(project_id), trust_account(project_id)),
         MovementKind::EarnedDraw => (trust_account(project_id), OPERATING_ACCOUNT.to_string()),
         MovementKind::Refund => (trust_account(project_id), client_account(project_id)),
+        MovementKind::TransferIn => ("trust:<source>".into(), trust_account(project_id)),
+        MovementKind::TransferOut => (trust_account(project_id), "trust:<destination>".into()),
     }
 }
 
@@ -352,9 +378,18 @@ fn parse_account_project(account: &str, prefix: &str) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
+fn transfer_projects(movement: &Movement) -> TrustLedgerResult<(Uuid, Uuid)> {
+    let projects = parse_account_project(&movement.from_account, "trust:")
+        .zip(parse_account_project(&movement.to_account, "trust:"))
+        .filter(|(from, to)| from != to);
+    projects.ok_or_else(|| Box::new(invalid_self_contained_legs(movement)))
+}
+
 fn movement_project_id(movement: &Movement) -> TrustLedgerResult<Uuid> {
     validate_non_negative_values(movement)?;
     let project_id = match movement.kind {
+        MovementKind::TransferIn => transfer_projects(movement)?.1,
+        MovementKind::TransferOut => transfer_projects(movement)?.0,
         MovementKind::Deposit => {
             let Some(client_project) = parse_account_project(&movement.from_account, "client:")
             else {
@@ -409,6 +444,9 @@ fn invalid_self_contained_legs(movement: &Movement) -> TrustLedgerError {
         MovementKind::Deposit => ("client:<project>", "trust:<project>"),
         MovementKind::EarnedDraw => ("trust:<project>", OPERATING_ACCOUNT),
         MovementKind::Refund => ("trust:<project>", "client:<project>"),
+        MovementKind::TransferIn | MovementKind::TransferOut => {
+            ("trust:<source>", "trust:<destination>")
+        }
     };
     TrustLedgerError::InvalidLegs {
         kind: movement.kind,
@@ -486,6 +524,8 @@ pub struct Position {
     pub earned_cents: i64,
     /// Total refunded to the client.
     pub refunded_cents: i64,
+    /// Net funds received from other Project trust ledgers.
+    pub net_transfers_cents: i64,
 }
 
 impl Position {
@@ -494,7 +534,7 @@ impl Position {
     /// **unearned** amount.
     #[must_use]
     pub fn held_cents(&self) -> i64 {
-        self.deposited_cents - self.earned_cents - self.refunded_cents
+        self.deposited_cents - self.earned_cents - self.refunded_cents + self.net_transfers_cents
     }
 
     /// The unearned balance — funds paid in advance and not yet earned.
@@ -538,6 +578,8 @@ pub fn position(movements: &[Movement]) -> TrustLedgerResult<Position> {
             MovementKind::Deposit => pos.deposited_cents += movement.usd_value_cents,
             MovementKind::EarnedDraw => pos.earned_cents += movement.usd_value_cents,
             MovementKind::Refund => pos.refunded_cents += movement.usd_value_cents,
+            MovementKind::TransferIn => pos.net_transfers_cents += movement.usd_value_cents,
+            MovementKind::TransferOut => pos.net_transfers_cents -= movement.usd_value_cents,
         }
     }
     Ok(pos)
@@ -693,6 +735,9 @@ pub async fn movements_for_project(
     for notation in notations {
         movements.extend(movements_for(application_store, notation.id).await?);
     }
+    movements.extend(
+        crate::workspace_credit::project_trust_movements(application_store, project_id).await?,
+    );
     Ok(movements)
 }
 

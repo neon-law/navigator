@@ -184,6 +184,17 @@ data:
           - duration_seconds
           - count
           - audit
+          # Assistant Chat pricing and tool authorization use fixed names and numeric usage.
+          - assistant_chat.payer
+          - assistant_chat.model
+          - assistant_chat.location
+          - assistant_chat.latency_ms
+          - assistant_chat.input_tokens
+          - assistant_chat.output_tokens
+          - assistant_chat.cache_write_tokens
+          - assistant_chat.cache_read_tokens
+          - assistant_chat.cost_micros
+          - assistant_chat.tool_names
           # Forgejo Actions (ENG-1238): the repository is `<firm>/<project
           # code>`, opaque by construction; the run number and workflow file
           # are mechanism. No PR title, branch name or commit message is ever
