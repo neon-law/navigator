@@ -538,15 +538,7 @@ const CAPTION_LEADING_POINTS: f64 = 4.0;
 /// Convert the body after the caption so only ordinary California pleading prose is indented.
 #[must_use]
 pub fn body_source(paper: &word::paper::Paper) -> String {
-    if paper
-        .caption
-        .as_ref()
-        .is_some_and(|caption| caption.california)
-    {
-        crate::markdown::california_pleading_to_typst(&paper.body)
-    } else {
-        crate::markdown::to_typst(&paper.body)
-    }
+    crate::markdown::pleading_to_typst(paper)
 }
 
 /// The Typst chrome a pleading's paper adds to [`preamble`]: the footer on
@@ -572,13 +564,15 @@ pub fn chrome(variant: Variant, paper: &word::paper::Paper) -> String {
         .caption
         .as_ref()
         .map_or(&[][..], |caption| caption.office.as_slice());
+    let position = paper.page_number_position();
+    let roman = paper.roman_front_matter_end().is_some();
     let mut out = if office.is_empty() {
-        footer(paper.footer())
+        footer(paper.footer(), position, roman)
     } else {
-        office_footer(paper.footer(), office)
+        office_footer(paper.footer(), office, position, roman)
     };
     if let Some(caption) = &paper.caption {
-        out.push_str(&caption_typst(variant, caption));
+        out.push_str(&caption_typst(variant, caption, roman));
     } else {
         push_first_page_clearance(&mut out, variant);
     }
@@ -603,7 +597,39 @@ fn push_first_page_clearance(out: &mut String, variant: Variant) {
 /// in the 76pt bottom margin under the rule.
 const FOOTER_OFFICE_SIZE_POINTS: f64 = 9.0;
 
-fn office_footer(title: Option<&str>, office: &[String]) -> String {
+fn page_number(roman: bool, with_total: bool) -> String {
+    let arabic = if with_total {
+        r#"counter(page).display("1 of 1", both: true)"#
+    } else {
+        r#"counter(page).display("1")"#
+    };
+    if roman {
+        format!(
+            r#"#if here().page() < query(<navigator-pleading-body-start>).first().location().page() {{ counter(page).display("i") }} else {{ {arabic} }}"#
+        )
+    } else {
+        format!("#{arabic}")
+    }
+}
+
+fn office_footer(
+    title: Option<&str>,
+    office: &[String],
+    position: word::paper::PageNumberPosition,
+    roman: bool,
+) -> String {
+    let centered = position == word::paper::PageNumberPosition::BottomCenter;
+    let number = page_number(roman, !centered);
+    let centered_number = if centered {
+        format!("align(center, text(size: {FOOTER_NUMBER_SIZE_POINTS}pt)[{number}])\n")
+    } else {
+        String::new()
+    };
+    let left_number = if centered {
+        String::new()
+    } else {
+        format!("Page {number}")
+    };
     let title = title
         .map(word::paper::footer_title)
         .filter(|t| !t.is_empty())
@@ -615,8 +641,9 @@ fn office_footer(title: Option<&str>, office: &[String]) -> String {
          \x20 set block(spacing: 0pt)\n\
          \x20 line(length: 100%, stroke: 0.5pt)\n\
          \x20 v(3pt)\n\
+         {centered_number}\
          \x20 grid(columns: (1fr, auto), column-gutter: 12pt,\n\
-         \x20   text(size: {FOOTER_TITLE_SIZE_POINTS}pt)[{title}Page #counter(page).display(\"1 of 1\", both: true)],\n\
+         \x20   text(size: {FOOTER_TITLE_SIZE_POINTS}pt)[{title}{left_number}],\n\
          \x20   align(right, text(size: {FOOTER_OFFICE_SIZE_POINTS}pt)[{office}]),\n\
          \x20 )\n\
          }})\n",
@@ -624,7 +651,11 @@ fn office_footer(title: Option<&str>, office: &[String]) -> String {
     )
 }
 
-fn footer(title: Option<&str>) -> String {
+fn footer(title: Option<&str>, position: word::paper::PageNumberPosition, roman: bool) -> String {
+    let left = position == word::paper::PageNumberPosition::Left;
+    let align = if left { "left" } else { "center" };
+    let prefix = if left { "Page " } else { "" };
+    let number = page_number(roman, left);
     let title = title
         .map(word::paper::footer_title)
         .filter(|t| !t.is_empty())
@@ -640,8 +671,8 @@ fn footer(title: Option<&str>) -> String {
          \x20 set par(leading: 0pt, spacing: 0pt)\n\
          \x20 set block(spacing: 0pt)\n\
          \x20 set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n\
-         \x20 align(center)[\n\
-         \x20   #text(size: {FOOTER_NUMBER_SIZE_POINTS}pt)[#counter(page).display(\"1\")]\n\
+         \x20 align({align})[\n\
+         \x20   #text(size: {FOOTER_NUMBER_SIZE_POINTS}pt)[{prefix}{number}]\n\
          \x20   #v(3pt)\n\
          \x20   #line(length: 100%, stroke: 0.5pt)\n\
          \x20   #v(3pt)\n\
@@ -661,7 +692,7 @@ fn caption_lines(lines: &[String]) -> String {
 
 use std::fmt::Write as _;
 
-fn caption_typst(variant: Variant, caption: &word::paper::Caption) -> String {
+fn caption_typst(variant: Variant, caption: &word::paper::Caption, roman: bool) -> String {
     let cal = variant.calibration();
     let grid = cal.grid_unit;
     // On a rail, every block is followed by the leading's worth of space
@@ -682,9 +713,15 @@ fn caption_typst(variant: Variant, caption: &word::paper::Caption) -> String {
     let mut out = String::new();
     if caption.page_count {
         // In the top margin of page 1, clear of the rail and the text.
-        out.push_str(
+        let front_pages = if roman {
+            " + query(<navigator-pleading-body-start>).first().location().page() - 1"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
             "#place(top + left, dy: -0.5in)[#context [Total pages: \
-             #counter(page).final().first()]]\n",
+             #(counter(page).final().first(){front_pages})]]"
         );
     }
     push_first_page_clearance(&mut out, variant);

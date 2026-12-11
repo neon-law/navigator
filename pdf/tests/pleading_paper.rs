@@ -149,6 +149,24 @@ fn a_brief_keeps_footnotes_and_builds_its_tables_from_the_body() {
     assert!(pdf::locate(&bytes, "Unique footnote text", 2).is_err());
 }
 
+#[test]
+fn a_brief_can_number_front_matter_and_restart_the_body() {
+    let bytes = render(concat!(
+        "```caption\npage_number_position: left\nroman_front_matter: true\n```\n\n",
+        "# Motion\n\n<!-- table-of-contents -->\n\n<!-- table-of-authorities -->\n\n",
+        "<!-- pagebreak -->\n\n## Argument\n\nSubstantive example body.\n",
+    ));
+    let location = |text| pdf::locate(&bytes, text, 1).unwrap().rects[0];
+    let front = location("Page i");
+    let body = location("Page 1 of 1");
+    assert_eq!(front.page_index + 1, body.page_index);
+    assert_eq!(
+        location("Substantive example body").page_index,
+        body.page_index
+    );
+    assert!((body.rect.x * PAGE_W - 108.0).abs() < 1.0);
+}
+
 /// Top edge of a located quote, in points from the page top.
 fn top(bytes: &[u8], quote: &str, ordinal: usize) -> f64 {
     let located = pdf::locate(bytes, quote, ordinal).expect("locate");

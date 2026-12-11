@@ -96,6 +96,9 @@ pub struct Matter {
     /// page 1 (a county local rule).
     #[serde(default)]
     pub page_count: bool,
+    /// Local export preferences; the synchronized Matter Caption carries its caption facts.
+    #[serde(default, skip_serializing)]
+    pub court_paper_style: crate::paper::CourtPaperStyle,
 }
 
 /// How a court lays out the caption [`compose`] builds.
@@ -551,6 +554,7 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
         office,
         page_count: matter.page_count
             || (style == CaptionStyle::Washington && is_clark_county_washington(&matter.court)),
+        court_paper_style: matter.court_paper_style,
     }
 }
 
@@ -576,6 +580,7 @@ mod tests {
             signed_on: None,
             in_re: String::new(),
             page_count: false,
+            court_paper_style: crate::paper::CourtPaperStyle::default(),
             parties: vec![
                 party("A CORP", "Plaintiff"),
                 party("B CORP", "Defendant"),
@@ -601,6 +606,31 @@ mod tests {
             footer_title: "NOTICE".into(),
             ..Filing::default()
         }
+    }
+
+    #[test]
+    fn court_paper_preferences_round_trip_through_the_shared_caption() {
+        use crate::paper::{parse, PageNumberPosition};
+
+        let mut project = matter();
+        project.court_paper_style.page_number_position = Some(PageNumberPosition::BottomCenter);
+        project.court_paper_style.roman_front_matter = true;
+        let caption = compose(&project, &filing(), CaptionStyle::California);
+        let paper = parse(&format!("{}# Motion\n", caption.to_fence())).unwrap();
+        let parsed = paper.caption.unwrap();
+        assert_eq!(
+            parsed.court_paper_style.page_number_position,
+            Some(PageNumberPosition::BottomCenter)
+        );
+        assert!(parsed.court_paper_style.roman_front_matter);
+
+        project.court = vec!["SUPERIOR COURT OF WASHINGTON, COUNTY OF CLARK".into()];
+        let local = compose(&project, &filing(), CaptionStyle::Washington);
+        assert!(local.page_count);
+        assert_eq!(
+            local.court_paper_style.page_number_position,
+            Some(PageNumberPosition::BottomCenter)
+        );
     }
 
     #[test]

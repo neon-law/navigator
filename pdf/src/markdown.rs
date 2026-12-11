@@ -40,15 +40,29 @@ use word::paper::{BriefTable, AUTHORITY_LINK_TITLE};
 /// caller wraps it in an [`crate::OutputFormat`] chrome preamble.
 #[must_use]
 pub fn to_typst(body: &str) -> String {
-    convert_to_typst(body, true, false)
+    convert_to_typst(body, true, false, None)
 }
 
-pub(crate) fn california_pleading_to_typst(body: &str) -> String {
-    convert_to_typst(body, true, true)
+pub(crate) fn pleading_to_typst(paper: &word::paper::Paper) -> String {
+    let california = paper
+        .caption
+        .as_ref()
+        .is_some_and(|caption| caption.california);
+    convert_to_typst(
+        &paper.body,
+        true,
+        california,
+        paper.roman_front_matter_end(),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
-fn convert_to_typst(body: &str, with_footnotes: bool, california: bool) -> String {
+fn convert_to_typst(
+    body: &str,
+    with_footnotes: bool,
+    california: bool,
+    front_matter_end: Option<usize>,
+) -> String {
     let definitions = if with_footnotes {
         word::paper::footnote_definitions(body)
     } else {
@@ -82,7 +96,7 @@ fn convert_to_typst(body: &str, with_footnotes: bool, california: bool) -> Strin
     let mut keep_open = false;
     let mut keep_used = false;
 
-    for event in parser {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) => in_definition = true,
             Event::End(TagEnd::FootnoteDefinition) => {
@@ -121,7 +135,7 @@ fn convert_to_typst(body: &str, with_footnotes: bool, california: bool) -> Strin
                 } else if let Some(note) = definitions.get(label.as_ref()) {
                     let id = note_ids.len() + 1;
                     note_ids.insert(label.into_string(), id);
-                    let note = convert_to_typst(note, false, false);
+                    let note = convert_to_typst(note, false, false, None);
                     let _ = write!(out, "#[#footnote[{}] <navigator-note-{id}>]", note.trim());
                 } else {
                     out.push_str(&escape_text_marking_placeholders(&format!("[^{label}]")));
@@ -204,6 +218,9 @@ fn convert_to_typst(body: &str, with_footnotes: bool, california: bool) -> Strin
                         BriefTable::Contents => "#outline(title: none)\n\n",
                         BriefTable::Authorities => AUTHORITIES,
                     });
+                    if front_matter_end == Some(range.end) {
+                        out.push_str("#pagebreak(weak: true)\n#counter(page).update(1)\n#metadata(none)<navigator-pleading-body-start>\n");
+                    }
                 }
             }
             Event::Html(html) | Event::InlineHtml(html)
@@ -250,7 +267,12 @@ fn convert_to_typst(body: &str, with_footnotes: bool, california: bool) -> Strin
             Event::Html(html) | Event::InlineHtml(html)
                 if container_depth == 0 && is_pagebreak_comment(&html) =>
             {
-                out.push_str("\n#pagebreak()\n\n");
+                if !front_matter_end
+                    .and_then(|end| body.get(end..range.start))
+                    .is_some_and(|between| between.trim().is_empty())
+                {
+                    out.push_str("\n#pagebreak()\n\n");
+                }
             }
             // A `<!-- keep -->` … `<!-- /keep -->` pair keeps the blocks
             // between them on one page (a request with its response, a

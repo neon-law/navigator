@@ -585,6 +585,22 @@ same authority. PDF entries use the pages of the rendered brief. Word exports ed
 repaginates the document. Select the fields and choose **Update Field** before printing if Word does not update them
 when opening the document.
 
+Set optional court-paper preferences under `matter.court_paper_style` in the Project's `navigator.yaml`.
+
+```yaml
+matter:
+  court_paper_style:
+    page_number_position: bottom_center
+    roman_front_matter: true
+    bold_exhibit_references: true
+```
+
+Omit each setting to keep the court frame's defaults. A `left` footer shows “Page N of M.” With `roman_front_matter`,
+the front matter through the last generated table uses lowercase Roman page numbers and the body begins on a fresh page
+numbered 1. The exhibit setting uses the Court Paper Folder citation grammar, including `Ex. A at 2` and `Exhibit F`.
+Court requirements take precedence. California trial filings keep consecutive Arabic page numbers even when the Project
+requests Roman front matter. See [rule 2.109](https://courts.ca.gov/cms/rules/index/two/rule2_109).
+
 Headings in a pleading are the calibration's one type size, set apart by weight, with the same space around them as
 between paragraphs, so the body under them stays on the rail. The 28-line frame is 672pt of 24pt lines starting one inch
 down, which leaves a 48pt bottom margin: the page number, rule, and 10pt title sit in it, below the last numbered line.

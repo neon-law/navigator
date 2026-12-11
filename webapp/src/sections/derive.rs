@@ -860,6 +860,7 @@ mod tests {
             trial_on: None,
             in_re: String::new(),
             page_count: false,
+            court_paper_style: word::paper::CourtPaperStyle::default(),
             parties: vec![
                 word::matter::Party {
                     name: "GAMMA LLC".into(),

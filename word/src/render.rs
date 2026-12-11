@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 
-use crate::paper::{BriefTable, AUTHORITY_LINK_TITLE};
+use crate::paper::{BriefTable, PageNumberPosition, AUTHORITY_LINK_TITLE};
 use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
 use zip::write::SimpleFileOptions;
 
@@ -199,7 +199,11 @@ pub fn render_notation(
     }
     let stipulation =
         pleading.is_some() && body.trim_start().starts_with(crate::paper::STIPULATION);
-    let document = document_xml(&blocks, letterhead, pleading, &caption, stipulation);
+    let roman = paper
+        .as_ref()
+        .and_then(crate::paper::Paper::roman_front_matter_end)
+        .is_some();
+    let document = document_xml(&blocks, letterhead, pleading, &caption, stipulation, roman);
     let core = core_xml(options.source_revision);
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let file_options = SimpleFileOptions::default();
@@ -282,10 +286,7 @@ pub fn render_notation(
         file_options,
     )?;
     let footer = match (pleading, &paper) {
-        (Some(_), Some(paper)) => match paper.caption.as_ref().map(|c| c.office.as_slice()) {
-            Some(office) if !office.is_empty() => office_footer_xml(paper.footer(), office),
-            _ => pleading_footer_xml(paper.footer()),
-        },
+        (Some(_), Some(paper)) => court_footer_xml(paper, roman),
         _ => footer_xml(),
     };
     write_entry(
@@ -835,12 +836,22 @@ fn document_xml(
     pleading: Option<&PleadingFrame>,
     caption: &str,
     stipulation: bool,
+    roman: bool,
 ) -> String {
     let text_width = pleading.map_or(DEFAULT_TEXT_WIDTH_TWIPS, |frame| {
         PAGE_WIDTH_TWIPS - frame.left_margin_twips - frame.right_margin_twips
     });
     let mut body = String::from(caption);
     let has_letterhead = letterhead.is_some();
+    let break_after = roman
+        .then(|| {
+            blocks.iter().rposition(|block| {
+            matches!(block, Block::Paragraph(paragraph) if paragraph.brief_table.is_some())
+        })
+        })
+        .flatten();
+    let front_section =
+        break_after.map(|_| section_properties(pleading, has_letterhead, Some("lowerRoman")));
     let signature_rule_border = if letterhead.is_some_and(|head| head.wide_wordmark) {
         BRONZE_RULE
     } else {
@@ -864,9 +875,13 @@ fn document_xml(
                 BriefTable::Contents => r#"TOC \o "1-5" \h"#,
                 BriefTable::Authorities => r#"TOA \c "1""#,
             };
+            let properties = front_section
+                .as_deref()
+                .filter(|_| break_after == Some(index))
+                .map_or_else(String::new, |section| format!("<w:pPr>{section}</w:pPr>"));
             let _ = write!(
                 body,
-                r#"<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>{title}</w:t></w:r></w:p><w:p>{}</w:p>"#,
+                r#"<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>{title}</w:t></w:r></w:p><w:p>{properties}{}</w:p>"#,
                 updating_field(instruction)
             );
             continue;
@@ -910,6 +925,18 @@ fn document_xml(
         body.push_str(&paragraph_runs_xml(paragraph, false));
         body.push_str("</w:p>");
     }
+    let section = section_properties(pleading, has_letterhead, break_after.map(|_| "decimal"));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}{section}</w:body></w:document>"#
+    )
+}
+
+fn section_properties(
+    pleading: Option<&PleadingFrame>,
+    has_letterhead: bool,
+    numbering: Option<&str>,
+) -> String {
     let first_header = if has_letterhead {
         "<w:headerReference w:type=\"first\" r:id=\"rId3\"/>"
     } else {
@@ -918,9 +945,17 @@ fn document_xml(
     let title_page = if has_letterhead { "<w:titlePg/>" } else { "" };
     let page_margins =
         pleading.map_or_else(|| DEFAULT_PAGE_MARGINS.to_string(), pleading_page_margins);
+    let (section_break, number_type) = numbering.map_or_else(
+        || ("", String::new()),
+        |format| {
+            (
+                r#"<w:type w:val="nextPage"/>"#,
+                format!(r#"<w:pgNumType w:fmt="{format}" w:start="1"/>"#),
+            )
+        },
+    );
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="rId2"/>{first_header}<w:footerReference w:type="default" r:id="rId4"/><w:footerReference w:type="first" r:id="rId5"/><w:pgSz w:w="12240" w:h="15840"/>{page_margins}{title_page}</w:sectPr></w:body></w:document>"#
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="rId2"/>{first_header}<w:footerReference w:type="default" r:id="rId4"/><w:footerReference w:type="first" r:id="rId5"/>{section_break}<w:pgSz w:w="12240" w:h="15840"/>{page_margins}{number_type}{title_page}</w:sectPr>"#
     )
 }
 
@@ -1318,34 +1353,65 @@ fn footer_xml() -> String {
     )
 }
 
+fn court_footer_xml(paper: &crate::paper::Paper, roman: bool) -> String {
+    let office = paper
+        .caption
+        .as_ref()
+        .map_or(&[][..], |caption| caption.office.as_slice());
+    let position = paper.page_number_position();
+    if office.is_empty() {
+        pleading_footer_xml(paper.footer(), position, roman)
+    } else {
+        office_footer_xml(paper.footer(), office, position, roman)
+    }
+}
+
 /// A pleading's footer: the Arabic page number (CRC 2.109), then a printed
 /// rule, then the paper's title at 10pt (CRC 2.110), on one line.
 ///
 /// Both lines sit on exact pitches (14pt and 12pt) so the footer stays
 /// inside the 48pt bottom margin with the 0.25in footer distance and
 /// never pushes the text column up off the rail.
-fn pleading_footer_xml(title: Option<&str>) -> String {
+fn pleading_footer_xml(title: Option<&str>, position: PageNumberPosition, roman: bool) -> String {
+    let left = position == PageNumberPosition::Left;
+    let align = if left { "left" } else { "center" };
     let rule = r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#;
     let title = match title
         .map(crate::paper::footer_title)
         .filter(|title| !title.is_empty())
     {
         Some(title) => format!(
-            r#"<w:p><w:pPr>{rule}<w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="{FOOTER_TITLE_HALF_POINTS}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr>{rule}<w:jc w:val="{align}"/></w:pPr><w:r><w:rPr><w:sz w:val="{FOOTER_TITLE_HALF_POINTS}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
             xml(&title)
         ),
         None => format!("<w:p><w:pPr>{rule}</w:pPr></w:p>"),
     };
+    let number = sized_field("PAGE", FOOTER_NUMBER_HALF_POINTS);
+    let number = if left {
+        let total = sized_field(
+            if roman { "SECTIONPAGES" } else { "NUMPAGES" },
+            FOOTER_NUMBER_HALF_POINTS,
+        );
+        format!(
+            r#"<w:r><w:t xml:space="preserve">Page </w:t></w:r>{number}<w:r><w:t xml:space="preserve"> of </w:t></w:r>{total}"#
+        )
+    } else {
+        number
+    };
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>{}</w:p>{title}</w:ftr>"#,
-        sized_field("PAGE", FOOTER_NUMBER_HALF_POINTS)
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="exact"/><w:jc w:val="{align}"/></w:pPr>{number}</w:p>{title}</w:ftr>"#
     )
 }
 
 /// A Washington pleading's footer: a rule, then the paper's title and "Page
 /// N of M" on the left and counsel's office on the right, as the PDF lays
 /// it out, small enough to sit in the 76pt bottom margin.
-fn office_footer_xml(title: Option<&str>, office: &[String]) -> String {
+fn office_footer_xml(
+    title: Option<&str>,
+    office: &[String],
+    position: PageNumberPosition,
+    roman: bool,
+) -> String {
     let line = |text: String, half_points: u32, right: bool| {
         let jc = if right {
             r#"<w:jc w:val="right"/>"#
@@ -1374,18 +1440,30 @@ fn office_footer_xml(title: Option<&str>, office: &[String]) -> String {
             false,
         ));
     }
-    left.push_str(&line(
-        format!(
-            "{}{}{}{}",
-            run("Page ", FOOTER_TITLE_HALF_POINTS),
-            sized_field("PAGE", FOOTER_TITLE_HALF_POINTS),
-            run(" of ", FOOTER_TITLE_HALF_POINTS),
-            sized_field("NUMPAGES", FOOTER_TITLE_HALF_POINTS)
-        ),
-        FOOTER_TITLE_HALF_POINTS,
-        false,
-    ));
-    let right: String = office
+    let mut centered = String::new();
+    if position == PageNumberPosition::Left {
+        let total = if roman { "SECTIONPAGES" } else { "NUMPAGES" };
+        left.push_str(&line(
+            format!(
+                "{}{}{}{}",
+                run("Page ", FOOTER_TITLE_HALF_POINTS),
+                sized_field("PAGE", FOOTER_TITLE_HALF_POINTS),
+                run(" of ", FOOTER_TITLE_HALF_POINTS),
+                sized_field(total, FOOTER_TITLE_HALF_POINTS)
+            ),
+            FOOTER_TITLE_HALF_POINTS,
+            false,
+        ));
+    } else {
+        centered = format!(
+            r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{}</w:p>"#,
+            sized_field("PAGE", FOOTER_NUMBER_HALF_POINTS)
+        );
+    }
+    if left.is_empty() {
+        left.push_str("<w:p/>");
+    }
+    let mut right: String = office
         .iter()
         .map(|text| {
             line(
@@ -1395,10 +1473,13 @@ fn office_footer_xml(title: Option<&str>, office: &[String]) -> String {
             )
         })
         .collect();
+    if right.is_empty() {
+        right.push_str("<w:p/>");
+    }
     let border =
         r#"<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders>"#;
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr>{border}</w:tcPr>{left}</w:tc><w:tc><w:tcPr>{border}</w:tcPr>{right}</w:tc></w:tr></w:tbl><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p></w:ftr>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{centered}<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr>{border}</w:tcPr>{left}</w:tc><w:tc><w:tcPr>{border}</w:tcPr>{right}</w:tc></w:tr></w:tbl><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p></w:ftr>"#
     )
 }
 
@@ -1879,6 +1960,31 @@ mod tests {
         assert!(document.contains("NOTEREF NavigatorNote1"));
         assert!(notes.contains(r#"<w:footnote w:id="1">"#) && notes.contains("synthetic"));
         assert!(!document.contains("synthetic</w:t>"));
+    }
+
+    #[test]
+    fn word_brief_restarts_page_numbers_after_the_front_matter() {
+        let body = concat!(
+            "```caption\npage_number_position: left\nroman_front_matter: true\n```\n\n",
+            "# Motion\n\n<!-- table-of-contents -->\n\n<!-- table-of-authorities -->\n\n",
+            "Substantive example body.\n",
+        );
+        let bytes = render_notation(
+            body,
+            None,
+            &RenderOptions {
+                pleading: Some(RAILED),
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        let document = part(&bytes, "word/document.xml");
+        let front = document.find(r#"w:fmt="lowerRoman" w:start="1""#).unwrap();
+        let body = document.find("Substantive example body.").unwrap();
+        let final_section = document.find(r#"w:fmt="decimal" w:start="1""#).unwrap();
+        assert!(front < body && body < final_section);
+        let footer = part(&bytes, "word/footer1.xml");
+        assert!(footer.contains(" SECTIONPAGES "));
     }
 
     /// Rail numbers in a header, in order: the text of each framed paragraph.

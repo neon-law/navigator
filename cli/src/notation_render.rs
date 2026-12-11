@@ -907,10 +907,11 @@ fn pleading_body(
     if profile != PLEADING_PROFILE {
         return Ok(body);
     }
-    let caption = if preview {
-        projects::matter::caption_for_preview(file, contents)?
+    let caption = projects::matter::caption_for_export(file, contents, !preview)?;
+    let body = if caption.court_paper_style.bold_exhibit_references {
+        model::pleading::bold_exhibit_references(&body)
     } else {
-        projects::matter::caption_for_final(file, contents)?
+        body
     };
     let certificate = projects::service::certificate_for(file, contents, preview)?
         .map(|certificate| format!("\n\n{certificate}"))
@@ -924,7 +925,7 @@ fn pleading_body(
         word::paper::sign_counsel_signatures(&body, &projects::matter::counsel_name(file)?)
     };
     let body = model::pleading::compose_stipulation(contents, body)?;
-    Ok(format!("{caption}{body}{certificate}"))
+    Ok(format!("{}{body}{certificate}", caption.to_fence()))
 }
 
 /// The token a preview's date line carries while `matter.signed_on` is
