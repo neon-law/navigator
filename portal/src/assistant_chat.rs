@@ -22,6 +22,7 @@ use crate::agent_router::{
 use crate::{AppState, SessionData};
 
 mod billing;
+mod scripted;
 use billing::{MeteredRouter, Payer};
 
 const MAX_PROMPT: usize = 8_000;
@@ -37,7 +38,11 @@ struct ChatState {
 
 pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
     let router = state.assistant_chat_router.clone().unwrap_or_else(|| {
-        configured_router(|key| std::env::var(key).ok()).unwrap_or_else(|| Arc::new(NullRouter))
+        if scripted::captures_locally() {
+            Arc::new(scripted::Scripted)
+        } else {
+            configured_router(|key| std::env::var(key).ok()).unwrap_or_else(|| Arc::new(NullRouter))
+        }
     });
     crate::gated(
         state,
@@ -228,6 +233,20 @@ async fn prompt(
     } else {
         String::new()
     };
+    if chat_owner.role != Role::Client
+        && chat_owner.role != Role::Owner
+        && chat.project_id.is_none()
+        && store::firms::membership_for_person(db, person, firm)
+            .await?
+            .is_none()
+        && !store::access::visible_projects(db, Some(person), chat_owner.role)
+            .await
+            .map_err(|_| ChatError::ProjectAccess)?
+            .iter()
+            .any(|project| project.firm_id == Some(firm))
+    {
+        return Err(ChatError::NotFound);
+    }
     let mut principal = mcp::Principal::new(chat_owner.email);
     principal.person_id = Some(chat_owner.id);
     principal.firm_id = Some(firm);

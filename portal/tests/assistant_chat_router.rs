@@ -19,6 +19,73 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_private() {
+    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use store::projects::DriSide;
+
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let lawyer = person(&pg, Role::Lawyer).await;
+        let client = person(&pg, Role::Client).await;
+        let lawyer_session = session(lawyer, Role::Lawyer);
+        let client_session = session(client, Role::Client);
+        let (router, sessions) = router(Arc::new(NullRouter)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic preview").await;
+        for (person_id, side) in [(lawyer, DriSide::Lawyer), (client, DriSide::Client)] {
+            store::participation::add_participant(
+                &db,
+                &AddParticipantCommand {
+                    project_id: project.id,
+                    person_id,
+                    dri: DriRequest::Designate(side),
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let lawyers_chat = new_chat(&router, &sessions, &lawyer_session).await;
+        let clients_chat = new_chat(&router, &sessions, &client_session).await;
+        let law_page =
+            html(send(&router, &sessions, &lawyer_session, "/app/chat", None).await).await;
+        assert!(law_page.contains("Use Navigator in Claude"));
+        assert!(law_page.contains("Use Navigator in ChatGPT"));
+        assert!(law_page.contains("Start a chat"));
+        assert!(law_page.contains(&lawyers_chat));
+        assert!(!law_page.contains(&clients_chat));
+        let client_page = html(
+            send(
+                &router,
+                &sessions,
+                &client_session,
+                "/app/client/chat",
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert!(client_page.contains(&clients_chat));
+        assert!(client_page.contains("Workspace Credit"));
+        let preview = format!("/app/client/chat?as=client-dri&of={}", project.code);
+        let response = send(&router, &sessions, &lawyer_session, &preview, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = html(response).await;
+        assert!(page.contains("Viewing as the Client DRI"));
+        assert!(page.contains("so a preview does not show them."));
+        assert!(!page.contains("Start a chat"));
+        assert!(!page.contains(&clients_chat));
+        assert!(!page.contains(&lawyers_chat));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridge_skill() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
@@ -136,6 +203,31 @@ async fn a_lawyer_with_one_cent_remaining_cannot_invoke_the_router() {
             .await
             .unwrap()
             .unwrap();
+        let href = new_chat(&router, &sessions, &owner).await;
+        let request = format!("{href}/turns");
+        let refused = send(
+            &router,
+            &sessions,
+            &owner,
+            &request,
+            Some(prompt_form(&owner, "Synthetic+question")),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic allowance scope")
+                .await;
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: person,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
         let hold =
             store::daily_chat_allowance::reserve(&pg, person, firm, 19_990_000, chrono::Utc::now())
                 .await
@@ -144,7 +236,6 @@ async fn a_lawyer_with_one_cent_remaining_cannot_invoke_the_router() {
         store::daily_chat_allowance::settle(&pg, &hold, 19_990_000)
             .await
             .unwrap();
-        let href = new_chat(&router, &sessions, &owner).await;
         let response = send(
             &router,
             &sessions,

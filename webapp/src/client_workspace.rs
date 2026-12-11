@@ -278,13 +278,7 @@ pub struct ClientWorkspace {
     pub conversations: Vec<ConversationLine>,
     pub contacts: Vec<ContactLine>,
     pub documents: Vec<DocumentLine>,
-    /// The client's own Assistant Chats as `(id, title)`; never loaded for a
-    /// preview, since a Person's chats are theirs alone.
-    pub chats: Vec<(String, String)>,
-    /// This installation's MCP endpoint, for the Claude install steps.
-    pub mcp_url: String,
-    /// The OAuth client Claude signs in through here; empty when unset.
-    pub claude_client_id: String,
+    pub(crate) chat: crate::assistant_chat::ChatPanelData,
 }
 
 /// The `of` value of a raw query string: the previewed matter's code.
@@ -435,19 +429,12 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
     } else {
         crate::app_chrome::app_logo_from_context().await.or(logo)
     };
-    let host = FullstackContext::extract::<axum::http::HeaderMap, _>()
-        .await
-        .ok()
-        .and_then(|headers| {
-            headers
-                .get(axum::http::header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "www.neonlaw.com".into());
     let mut view = ClientWorkspace {
-        mcp_url: format!("https://{host}/app/mcp"),
-        claude_client_id: std::env::var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID").unwrap_or_default(),
+        chat: if page == ClientPage::Chat {
+            crate::assistant_chat::connector_settings().await
+        } else {
+            crate::assistant_chat::ChatPanelData::default()
+        },
         page,
         preview: scope.preview,
         of: scope.of.clone(),
@@ -479,21 +466,16 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
     fill_dated_and_inbox(&mut view, &pg, &projects, person).await?;
     fill_people_and_files(&mut view, &db, &projects).await?;
 
-    if view.preview.is_none() {
+    if page == ClientPage::Chat && view.preview.is_none() {
         let firm = store::firms::firm_id_for_brand_key(&db, &scope.brand)
             .await
             .map_err(server_error)?;
-        view.chats = store::assistant_chat::list_for(&pg, person, firm)
+        let chats = store::assistant_chat::list_for(&pg, person, firm)
             .await
-            .map_err(server_error)?
-            .into_iter()
-            .map(|chat| {
-                (
-                    chat.id.to_string(),
-                    chat.title.unwrap_or_else(|| "Untitled chat".into()),
-                )
-            })
-            .collect();
+            .map_err(server_error)?;
+        view.chat
+            .load(&pg, person, firm, store::persons::Role::Client, &chats)
+            .await?;
     }
     Ok(view)
 }
@@ -869,49 +851,7 @@ pub const CHATGPT_GUIDE_HREF: &str =
     "https://github.com/neon-law/navigator/blob/main/docs/connect-navigator-to-chatgpt.md";
 
 fn chat(view: &ClientWorkspace) -> Element {
-    rsx! {
-        section { class: "card",
-            h2 { "Your chats" }
-            if view.preview.is_some() {
-                p { class: "empty", "A client's chats are private to them, so a preview does not show them." }
-            } else {
-                p { a { class: "btn", href: crate::assistant_chat::PATH, "Start a chat" } }
-                if view.chats.is_empty() {
-                    p { class: "empty", "You have no chats yet." }
-                } else {
-                    ul { class: "client-rows",
-                        for (id, title) in &view.chats {
-                            li { a { href: "{crate::assistant_chat::PATH}/{id}", "{title}" } }
-                        }
-                    }
-                }
-            }
-        }
-        section { class: "card", id: "connect-claude",
-            h2 { "Use Navigator in Claude" }
-            p { "Your firm turns on Navigator access for you first. Then:" }
-            ol {
-                li { "In Claude, open " b { "Settings" } ", then " b { "Connectors" } ", and click " b { "Add custom connector" } "." }
-                li { "Name it " b { "Navigator" } " and enter " code { "{view.mcp_url}" } " as the remote MCP server URL." }
-                li {
-                    "Open " b { "Advanced settings" } " and enter "
-                    if view.claude_client_id.is_empty() {
-                        "the OAuth Client ID your lawyer sends you"
-                    } else {
-                        code { "{view.claude_client_id}" }
-                    }
-                    " as the " b { "OAuth Client ID" } ". Leave the secret blank and click " b { "Add" } "."
-                }
-                li { "Click " b { "Connect" } ", sign in to Navigator, and review the access before you allow it." }
-                li { "In a new chat, open the tools menu, turn on " b { "Navigator" } ", and ask “Use Navigator to list public templates.”" }
-            }
-            p {
-                a { href: CLAUDE_GUIDE_HREF, target: "_blank", rel: "noopener", "Full Claude guide, with screenshots" }
-                " · "
-                a { href: CHATGPT_GUIDE_HREF, target: "_blank", rel: "noopener", "Use Navigator in ChatGPT" }
-            }
-        }
-    }
+    crate::assistant_chat::chat_panel(&view.chat, view.preview.is_some(), None)
 }
 
 fn inbox(view: &ClientWorkspace) -> Element {
@@ -1008,9 +948,18 @@ mod tests {
                 state: "Due soon".into(),
                 ..DatedLine::default()
             }],
-            chats: vec![("c1".into(), "My questions".into())],
-            mcp_url: "https://example.test/app/mcp".into(),
-            claude_client_id: "navigator-claude".into(),
+            chat: {
+                let mut chat = crate::assistant_chat::ChatPanelData::default();
+                chat.chats.push(crate::assistant_chat::ChatLabel {
+                    href: "/app/chat/c1".into(),
+                    title: "My questions".into(),
+                    expires_at: String::new(),
+                    deletion_label: String::new(),
+                });
+                chat.mcp_url = "https://example.test/app/mcp".into();
+                chat.claude_client_id = "navigator-claude".into();
+                chat
+            },
             bookings: vec![Booking {
                 matter: "Sample Matter".into(),
                 lawyer: "Sample Lawyer".into(),
@@ -1173,8 +1122,8 @@ mod tests {
         assert!(html.contains(CLAUDE_GUIDE_HREF), "{html}");
         assert!(html.contains("<code>navigator-claude</code>"), "{html}");
         let mut unset = sample(ClientPage::Chat, None);
-        unset.claude_client_id.clear();
-        assert!(render(&unset).contains("the OAuth Client ID your lawyer sends you"));
+        unset.chat.claude_client_id.clear();
+        assert!(render(&unset).contains("the OAuth Client ID from your Firm"));
     }
 
     /// The lawyer DRI's booking page is one click away on Home, Calendar,
