@@ -10,6 +10,15 @@ description: >
   Washington superior-court paper is being drafted or is ready to file, a deadline depends on that court's docket, or
   the lawyer asks "where do I file this" for a Washington matter in Vancouver. Clark County, Nevada is a different court
   and skill (`clark-county-nv-efiling`).
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Clark
+  court: Clark County Superior Court
+  efiling-system: serv-u
+  vendor: solarwinds
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File into a Clark County, Washington superior-court case
@@ -41,7 +50,8 @@ a screen or rule differs, follow the court and update this skill.
 These go on paper, by mail or in person, to the Clerk's Office:
 
 - **Judge-signed orders.** An e-filed order is filed only as a *proposed* order. Originals go to the Clerk.
-- **Ex parte orders and filings.** Present in person or mail. The ex parte fee is $30.
+- **Ex parte orders and filings.** Present in person or mail. The ex parte fee is $30. For an emergency order, see
+  below.
 - Out-of-state child custody matters, habeas petitions, foreign judgments.
 - Original wills and codicils (including a new probate with an original will), letters testamentary, of guardianship,
   or of administration, small estates, probate and guardianship bonds.
@@ -49,6 +59,19 @@ These go on paper, by mail or in person, to the Clerk's Office:
 - Anything handed up at a hearing or trial, and bench copies.
 - Documents under a foreign government's seal, in camera submissions, interpleader or surplus-funds petitions,
   garnishment or execution affidavits, Clerk-issued writs, and aggravated-murder case documents.
+
+### An emergency order in a case that opens online
+
+The case can open through Serv-U while the order itself still has to reach a judicial officer. Before drafting the
+presentation plan, have the lawyer confirm with the Clerk's e-file line:
+
+1. Whether the supporting motion and declarations may be e-filed, or must go on paper with the order.
+2. Which department hears the matter.
+3. How that department takes presentation. LCR 7(b)(2)(B) allows in-person or electronic presentation "as directed by
+   the judicial officer".
+
+Plan for someone local to present the paper order with the $30 ex parte fee unless the department directs electronic
+presentation. Record the answers in the matter before relying on them.
 
 ## 3. Court paper rules
 
@@ -185,22 +208,34 @@ Not found in a primary source on 2026-12-10. Do not state these as rules; confir
 - **A fee-bearing filing** (jury demand, notice of appeal, modification petition, counterclaim, third-party complaint,
   arbitration; see the [fee schedule](https://clark.wa.gov/clerk/fee-schedule)): call the Clerk's e-file line, listed on
   the e-filing page, **before** uploading. Payment is by E-Check online only; a filing without payment may be rejected.
-- **A new case** is not opened by upload: email the Case Information Cover Sheet, the petition, and (family law, DV, or
-  firearms) the Confidential Information Form to the Clerk's new-case e-file address on the e-filing page. The Clerk's
-  office collects the fee and returns a case number; every initial pleading is then e-filed.
+- **A new case**: before drafting anything, ask the lawyer which route the Clerk gave. The Clerk's office directs some
+  filers to email the Case Information Cover Sheet and the petition (and, for family law, DV, or firearms, the
+  Confidential Information Form) to the new-case address on the e-filing page, and directs registered e-filers to upload
+  the same papers through Serv-U. Draft no email when the route is upload. Either way the Clerk collects the fee by
+  E-Check and returns the case number, and the first papers carry a blank case number.
 
 ## 5. Drive the browser, attorney in the loop
 
 Use the lawyer's Chrome through Claude in Chrome, in a new tab.
 
-1. Open `https://efile-sc.clark.wa.gov/`. On the sign-in page, hand the tab to the lawyer and wait. Never type a
-   username, password, or payment detail.
-2. The file `Your Firm is ____.txt` shows the firm the account is registered under. It must read the Firm's name; if it
-   does not, stop and tell the lawyer (the registration address updates it).
-3. Copy the PDF into the session scratchpad, check its sha256 against the Navigator copy, and screenshot the file list.
-4. **Stop and show the lawyer** the file name, page count, and case number. The upload *is* the filing: once dropped,
-   it is filed when the Clerk's system receives it. The lawyer clicks **Upload** or drags the file in personally.
-5. A file can be renamed or deleted only until the Clerk's system pulls it into OnBase. Fix a wrong name immediately
+**The upload is the filing.** Serv-U has no envelope, form, filing code, or submit button. A file dropped on the Home
+folder, or added with **Upload**, is filed when the Clerk's system receives it. Several files may go in one drop. The
+lawyer does the drop; the agent never does.
+
+1. Open `https://efile-sc.clark.wa.gov/`. The login page, `/WebClientNew/Login`, repeats the filing hours and the
+   proposed-order and ex parte limits. Hand the tab to the lawyer and wait. Never type a username, password, or payment
+   detail. When the browser has autofilled the login, the lawyer still clicks **Login**; the agent never does.
+2. The signed-in page reads **Serv-U Client**, folder **Home**, with **Upload**, **New folder**, **Refresh**, and
+   **More** above a file list. A new account's list holds only `Your Firm is ____.txt`, which names the firm the account
+   is registered under; the Clerk may enter that name without punctuation. If it names another firm, stop and tell the
+   lawyer (the registration address updates it).
+3. Stage each PDF: copy it into the session scratchpad, check its sha256 against the Navigator copy, and note its name,
+   page count, and size in bytes.
+4. **Stop and show the lawyer** each file's name, page count, and the case number (blank for a new case). The lawyer
+   drops or uploads the files.
+5. **Read back.** After the lawyer uploads, click **Refresh**. For each file, compare the listed name, upload time, and
+   size with the staged file, and report every file with its name, time, and size, naming any mismatch.
+6. A file can be renamed or deleted only until the Clerk's system pulls it into OnBase. Fix a wrong name immediately
    (checkbox, then **Rename** or **Delete**); after that, call the Clerk's e-file line.
 
 ## 6. Service is separate
@@ -221,7 +256,10 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
   --slug "YYYY.MM.DD_<name>.pdf" --file <stamped.pdf>
 ```
 
-- Complete or move the Deadline the filing satisfied with `navigator project deadline complete`.
+- Complete the Task the upload satisfied with `navigator project task complete`, noting the upload time and the date
+  the paper is treated as filed (the next business day when uploaded after 4:30 p.m.). Complete or move the Deadline the
+  filing satisfied with `navigator project deadline complete`.
+- Log the upload to the Project's private Slack channel: the papers, the upload time, and the filed date.
 - Archive the receipt thread (remove `INBOX`) only after the stamped copy is filed.
 
 ## 8. Timing
