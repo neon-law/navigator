@@ -10,7 +10,7 @@
 //! (`POST …/handoffs/{handoff_id}/acknowledge`). Anyone else gets 404.
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -60,6 +60,32 @@ fn unavailable() -> Response {
         Json(serde_json::json!({ "error": "handoff_store_unavailable" })),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PreviewHandoff {
+    recipient_person_id: Uuid,
+}
+
+/// `GET /app/api/projects/{id}/handoffs?recipient_person_id=…`
+pub(crate) async fn preview(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(project_id): Path<Uuid>,
+    Query(input): Query<PreviewHandoff>,
+) -> Result<Response, ApiError> {
+    let person = lawyer.0.person_id.ok_or(ApiError::NotFound)?;
+    match handoffs::preview(
+        &state.application_store,
+        project_id,
+        (person, lawyer.0.role),
+        input.recipient_person_id,
+    )
+    .await
+    {
+        Ok(preview) => Ok(Json(preview).into_response()),
+        Err(error) => refused(&error),
+    }
 }
 
 /// `POST /app/api/projects/{id}/handoffs`

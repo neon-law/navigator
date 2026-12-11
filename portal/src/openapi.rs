@@ -3682,6 +3682,15 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/projects/{id}/handoffs": {
+          "get": {
+            "summary": "Preview the legal files in a handoff",
+            "description": "Reports the bundle path, revision, checksum, matter folder, visibility, and Work Product flag for each file the recipient's current Project access admits. This reads inventory metadata and creates no handoff. Authorization: lawyer tier and Project participation.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "recipient_person_id", "in": "query", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": { "200": { "description": "The selected files and recipient lens", "content": { "application/json": { "schema": { "type": "object" } } } }, "404": { "description": "No such Project or the caller does not participate" }, "422": { "description": "The recipient does not participate in the Project" } }
+          },
           "post": {
             "summary": "Prepare a legal-files-only handoff",
             "description": "Records an immutable manifest of the current revision of every live legal document the recipient's own matter lens admits, after reading and verifying every byte from Navigator storage (the active copy, or the verified archived copy). Source and history, Notation internals, deleted chains, and recovery metadata never ship. A missing or damaged file fails the handoff. `required` marks a handoff whose acknowledgment closing the Project waits for. Authorization: lawyer tier and Project participation; otherwise 404.",

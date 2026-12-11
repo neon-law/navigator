@@ -358,7 +358,7 @@ async fn postgres_status_requires_participation_and_verified_execution() {
 }
 
 #[tokio::test]
-async fn firm_document_inventory_preserves_the_client_lens_and_requires_firm_participation() {
+async fn firm_document_inventory_requires_firm_participation() {
     let Some(fx) = Fixture::new(None).await else {
         return;
     };
@@ -367,7 +367,7 @@ async fn firm_document_inventory_preserves_the_client_lens_and_requires_firm_par
         "INSERT INTO person_project_role(person_id,project_id,participation)
          VALUES ($1,$2,'client')",
     )
-    .bind(fx.client)
+    .bind(fx.owner)
     .bind(fx.project)
     .execute(fx.pg.pool())
     .await
@@ -394,15 +394,103 @@ async fn firm_document_inventory_preserves_the_client_lens_and_requires_firm_par
         "internal.pdf"
     );
 
-    let response = fx.get(&ordinary, Some(Role::Client), Some(fx.client)).await;
+    let response = fx.get(&ordinary, Some(Role::Owner), Some(fx.owner)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await, serde_json::json!([]));
-    for (role, person) in [(Role::Client, fx.client), (Role::Owner, fx.owner)] {
-        assert_eq!(
-            fx.get(&firm_only, Some(role), Some(person)).await.status(),
-            StatusCode::NOT_FOUND
-        );
-    }
+    assert_eq!(
+        fx.get(&firm_only, Some(Role::Owner), Some(fx.owner))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn handoff_preview_matches_recipient_access_and_flags_selected_work_product() {
+    let Some(fx) = Fixture::new(None).await else {
+        return;
+    };
+    fx.participate().await;
+    let firm = Uuid::now_v7();
+    sqlx::query("INSERT INTO firm(id,name,status,slug) VALUES ($1,'Synthetic Firm','active','synthetic-firm')")
+        .bind(firm).execute(fx.pg.pool()).await.unwrap();
+    fx.assign_project_firm(firm).await;
+    sqlx::query(
+        "INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri)
+         VALUES ($1,$2,'client',true)",
+    )
+    .bind(fx.client)
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    let mut internal = serde_json::json!({
+        "filename": "memo.pdf",
+        "kind": "memo",
+        "folder": "Work Product/Research (Work Product)",
+        "content_base64": "JVBERi0xLjA=",
+        "content_type": "application/pdf",
+    });
+    let response = fx.upload(internal.clone()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let old = json(response).await;
+    internal["content_base64"] = serde_json::json!("JVBERi0xLjE=");
+    let response = fx.upload(internal).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let newest = json(response).await;
+    let response = fx
+        .upload(serde_json::json!({
+            "filename": "order.pdf",
+            "kind": "order",
+            "folder": "Docket Filings",
+            "visibility": "client",
+            "content_base64": "JVBERi0xLjI=",
+            "content_type": "application/pdf",
+        }))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let shared = json(response).await;
+
+    let base = format!("/app/api/projects/{}/handoffs", fx.project);
+    let firm_preview = format!("{base}?recipient_person_id={}", fx.lawyer);
+    let response = fx
+        .get(&firm_preview, Some(Role::Lawyer), Some(fx.lawyer))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let report = json(response).await;
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files
+        .iter()
+        .all(|file| file["asset_id"] != old["current_version"]["asset_id"]));
+    let memo = files
+        .iter()
+        .find(|file| file["path"] == "memo.pdf")
+        .unwrap();
+    assert_eq!(memo["asset_id"], newest["current_version"]["asset_id"]);
+    assert_eq!(memo["work_product"], true);
+
+    let client_preview = format!("{base}?recipient_person_id={}", fx.client);
+    let response = fx
+        .get(&client_preview, Some(Role::Lawyer), Some(fx.lawyer))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let report = json(response).await;
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["asset_id"], shared["current_version"]["asset_id"]);
+    assert_eq!(files[0]["work_product"], false);
+    assert_eq!(
+        fx.get(&firm_preview, Some(Role::Owner), Some(fx.owner))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(store::project_handoffs::for_project(&fx.pg, fx.project)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

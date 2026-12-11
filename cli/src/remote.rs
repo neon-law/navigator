@@ -1807,6 +1807,19 @@ impl DocumentClient {
         Ok(inventory.documents)
     }
 
+    pub(crate) async fn handoff_preview(&self, recipient: Uuid) -> Result<serde_json::Value> {
+        let path = format!("handoffs?recipient_person_id={recipient}");
+        let body = self
+            .door(
+                reqwest::Method::GET,
+                &path,
+                None,
+                "preview document handoff",
+            )
+            .await?;
+        serde_json::from_str(&body).context("read handoff preview")
+    }
+
     /// `GET /app/api/projects/{id}/service` — every Service on the Project.
     pub async fn list_service(&self) -> Result<Vec<model::project_service::ProjectService>> {
         let text = self

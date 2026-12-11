@@ -35,6 +35,14 @@ test_project_references_allow_only_lawyer_tier if {
     not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
 }
 
+test_handoff_preview_requires_a_lawyer_session_with_matter_content_access if {
+    path := ["app", "api", "projects", "p", "handoffs"]
+    ci := object.union(admin_session, {"source": "ci", "scope": {"project_id": "p"}})
+    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": ci}
+}
+
 # ---------- Owner/Admin bypass ----------
 
 # The bypass rule grants admin every path no other rule allows — pin it

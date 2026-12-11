@@ -219,27 +219,12 @@ fn entry_name(asset: &Asset, used: &mut BTreeSet<String>) -> String {
     name
 }
 
-/// Prepare a handoff for one participant of the Project.
-///
-/// The actor must reach the Project at lawyer tier; the recipient's own matter
-/// lens decides what ships. Every byte is read and verified before the
-/// manifest is recorded.
-///
-/// # Errors
-/// [`HandoffError`] for an out-of-scope Project, a non-participant recipient,
-/// a missing or damaged file, an oversize handoff, or a store failure.
-#[allow(clippy::too_many_arguments)]
-pub async fn prepare(
+async fn handoff_inventory(
     application_store: &ApplicationStore,
-    pg: &PostgresDb,
-    documents: &Arc<dyn StorageService>,
-    archive: Option<&Arc<dyn StorageService>>,
     project_id: Uuid,
     actor: (Uuid, Role),
     recipient_person_id: Uuid,
-    required: bool,
-    now: DateTime<Utc>,
-) -> Result<Handoff, HandoffError> {
+) -> Result<(Uuid, ProjectLens, Vec<Asset>), HandoffError> {
     let (actor_id, actor_role) = actor;
     if !crate::access::can_see_project_as_lawyer(
         application_store,
@@ -270,15 +255,21 @@ pub async fn prepare(
     .await
     .map_err(store_error)?
     .ok_or(HandoffError::RecipientNotParticipant)?;
-    let rows = inventory(application_store, project_id, lens).await?;
+    Ok((
+        firm_id,
+        lens,
+        inventory(application_store, project_id, lens).await?,
+    ))
+}
+
+fn manifest_files(rows: &[Asset]) -> Result<(Vec<HandoffFile>, u64), HandoffError> {
     if rows.len() > MAX_FILES {
         return Err(HandoffError::TooLarge);
     }
     let mut total: u64 = 0;
     let mut used = BTreeSet::new();
     let mut files = Vec::with_capacity(rows.len());
-    for row in &rows {
-        read_verified(documents, archive, firm_id, row).await?;
+    for row in rows {
         total = total.saturating_add(u64::try_from(row.byte_size).unwrap_or(u64::MAX));
         if total > MAX_BYTES {
             return Err(HandoffError::TooLarge);
@@ -292,6 +283,94 @@ pub async fn prepare(
             size_bytes: row.byte_size,
         });
     }
+    Ok((files, total))
+}
+
+#[derive(Serialize)]
+pub struct HandoffPreview {
+    recipient_person_id: Uuid,
+    lens: &'static str,
+    files: Vec<HandoffPreviewFile>,
+}
+
+#[derive(Serialize)]
+struct HandoffPreviewFile {
+    #[serde(flatten)]
+    file: HandoffFile,
+    folder: crate::document_pointers::MatterFolder,
+    visibility: String,
+    work_product: bool,
+}
+
+/// Plan the same legal files as preparation, without reading bytes or recording a handoff.
+///
+/// # Errors
+/// A refused actor or recipient, invalid Project, oversize selection, or store failure.
+pub async fn preview(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    actor: (Uuid, Role),
+    recipient_person_id: Uuid,
+) -> Result<HandoffPreview, HandoffError> {
+    use crate::document_pointers::MatterFolder;
+
+    let (_, lens, rows) =
+        handoff_inventory(application_store, project_id, actor, recipient_person_id).await?;
+    let (files, _) = manifest_files(&rows)?;
+    let files = files
+        .into_iter()
+        .zip(rows)
+        .map(|(file, row)| {
+            let folder = row
+                .folder
+                .as_deref()
+                .and_then(MatterFolder::parse)
+                .unwrap_or_else(|| MatterFolder::for_kind(row.kind.as_deref().unwrap_or_default()));
+            HandoffPreviewFile {
+                file,
+                folder,
+                visibility: row.visibility,
+                work_product: folder
+                    .as_str()
+                    .starts_with(MatterFolder::WorkProduct.as_str()),
+            }
+        })
+        .collect();
+    Ok(HandoffPreview {
+        recipient_person_id,
+        lens: lens_name(lens),
+        files,
+    })
+}
+
+/// Prepare a handoff for one participant of the Project.
+///
+/// The actor must reach the Project at lawyer tier; the recipient's own matter
+/// lens decides what ships. Every byte is read and verified before the
+/// manifest is recorded.
+///
+/// # Errors
+/// [`HandoffError`] for an out-of-scope Project, a non-participant recipient,
+/// a missing or damaged file, an oversize handoff, or a store failure.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare(
+    application_store: &ApplicationStore,
+    pg: &PostgresDb,
+    documents: &Arc<dyn StorageService>,
+    archive: Option<&Arc<dyn StorageService>>,
+    project_id: Uuid,
+    actor: (Uuid, Role),
+    recipient_person_id: Uuid,
+    required: bool,
+    now: DateTime<Utc>,
+) -> Result<Handoff, HandoffError> {
+    let (firm_id, lens, rows) =
+        handoff_inventory(application_store, project_id, actor, recipient_person_id).await?;
+    let (files, total) = manifest_files(&rows)?;
+    for row in &rows {
+        read_verified(documents, archive, firm_id, row).await?;
+    }
+    let (actor_id, _) = actor;
     let id = Uuid::now_v7();
     let manifest = HandoffManifest {
         format: FORMAT,

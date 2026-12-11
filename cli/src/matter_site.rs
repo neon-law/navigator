@@ -220,9 +220,9 @@ pub enum DocumentAction {
         host: HostOpt,
         #[arg(long)]
         project: String,
-        /// Exact revision UUID, repeatable in the desired order.
-        #[arg(long, required = true)]
-        revision: Vec<uuid::Uuid>,
+        /// Person UUID of the participating handoff recipient.
+        #[arg(long)]
+        recipient: uuid::Uuid,
     },
     /// Rewrite a PDF locally as rendered pages for review before service.
     Sanitize {
@@ -989,9 +989,9 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
         DocumentAction::ExportPreview {
             host,
             project,
-            revision,
+            recipient,
         } => {
-            crate::document_packets::export_preview(host.host.as_deref(), &project, &revision).await
+            crate::document_packets::export_preview(host.host.as_deref(), &project, recipient).await
         }
         DocumentAction::Sanitize {
             project,

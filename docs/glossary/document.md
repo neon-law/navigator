@@ -9,11 +9,6 @@ first-page header against the approved reference and the Project Brand, checks f
 rendered pages. The report lists source structures omitted from the new PDF. Resolve redaction annotations and optional
 layers in a PDF editor before running it. Add `--record` to file the checked copy as a separate internal Document.
 
-Before handing off selected Document revisions, run `navigator site document export-preview --project <code> --revision
-<asset-id> --revision <asset-id>`. The preview reports the exact revision, filename, digest, visibility, and Matter
-Folder for each selection. Review the Work Product flags before approving delivery. The command reads metadata through
-the Firm's Project access and writes no export.
-
 A matter document — a project-scoped [Asset](asset.md) carrying the metadata callers see (`filename`, `kind`, `source`,
 `received_at`) alongside the byte pointer. `kind` is a closed asset-lane classification from
 [`rules::kind::Kind`](../../rules/src/kind.rs) (`valid_for(Lane::Asset)`). `POST /app/api/projects/{id}/documents` and
