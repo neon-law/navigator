@@ -259,6 +259,11 @@ thread ID.
 b@example.test --cc c@example.test`. Omit recipient flags to compose before you know the destination. With `--draft-id
 <id> --to <address>`, add a recipient to that draft. Other recipient headers are retained.
 
+## Client callback number
+
+In a body file for `navigator mail draft`, use `{{lawyer_mobile}}` to insert the signed-in lawyer's mobile Person Phone.
+The command names a missing mobile number before saving the draft. The counsel block uses the Firm's office number.
+
 ## Attachments
 
 `navigator mail draft --attach <path>` adds a file to the draft; repeat the flag for more files. It works with `--to`,

@@ -2149,7 +2149,7 @@ pub async fn run(action: MailAction) -> ExitCode {
     finish(run_selected(action).await)
 }
 
-async fn run_selected(action: MailAction) -> Result<()> {
+async fn run_selected(mut action: MailAction) -> Result<()> {
     if let MailAction::Route { .. } = action {
         return run_inner(action, &|| client().boxed()).await;
     }
@@ -2187,6 +2187,18 @@ async fn run_selected(action: MailAction) -> Result<()> {
     let has_project = project.is_some() || local.as_ref().is_some_and(|m| m.project.is_some());
     let (settings, project_host) = if has_project {
         let target = FilingProject::resolve((project, host)).await?;
+        if matches!(&action, MailAction::Draft { .. }) {
+            if let Some(declared) = local
+                .as_ref()
+                .filter(|manifest| manifest.project.is_some())
+                .and_then(|manifest| manifest.host.as_deref())
+            {
+                anyhow::ensure!(
+                    crate::credentials::base_url(declared) == target.base,
+                    "the selected host differs from the Project checkout"
+                );
+            }
+        }
         let setting = provider_settings::for_project(&target).await?;
         (Some(setting), Some(target.base))
     } else {
@@ -2206,6 +2218,9 @@ async fn run_selected(action: MailAction) -> Result<()> {
     if let Some(binding) = outlook_auth::Binding::from_site(settings.as_ref())? {
         let host = project_host.or_else(|| provider_settings::selected_host(host));
         return outlook::run(action, binding, host.as_deref()).await;
+    }
+    if let (Some(host), MailAction::Draft { signature, .. }) = (project_host, &mut action) {
+        signature.host = Some(host);
     }
     let expected_mailbox = settings.and_then(|setting| setting.mailbox);
     run_inner(action, &move || {
@@ -2452,7 +2467,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 let body_file = body_file
                     .as_deref()
                     .context("pass --body-file or --html-body-file")?;
-                let (text, html) = draft_body(body_file, html)?;
+                let (text, html) = draft_body(body_file, html, signature.host.as_deref()).await?;
                 let attachments = load_attachments(&attach, html.as_deref().unwrap_or(&text))?;
                 let subject = subject.ok_or_else(|| anyhow!("pass --subject"))?;
                 let raw = draft_raw(
@@ -2481,7 +2496,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 return Ok(());
             }
             let replacing_attachments = !attach.is_empty();
-            let signature = if body_file.is_some() {
+            let resolved_signature = if body_file.is_some() {
                 announced_signature(&signature).await?
             } else {
                 ResolvedSignature::Omit
@@ -2496,7 +2511,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 thread,
                 draft_id,
                 attach,
-                signature,
+                host: signature.host,
+                signature: resolved_signature,
             };
             let saved = save_draft_command(request, connect).await?;
             if project.is_some() || replacing_attachments {
@@ -2569,6 +2585,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                     thread: None,
                     draft_id: None,
                     attach: job.pdfs.clone(),
+                    host: signature.host.clone(),
                     signature: announced_signature(&signature).await?,
                 },
                 connect,
@@ -2717,6 +2734,7 @@ struct DraftRequest {
     thread: Option<String>,
     draft_id: Option<String>,
     attach: Vec<PathBuf>,
+    host: Option<String>,
     signature: ResolvedSignature,
 }
 
@@ -2921,12 +2939,48 @@ fn env_fallback(env_signature: Option<&str>, reason: &str) -> ResolvedSignature 
     }
 }
 
+const LAWYER_MOBILE: &str = "{{lawyer_mobile}}";
+
+async fn signed_in_lawyer_mobile(host: Option<&str>) -> Result<String> {
+    let host = provider_settings::selected_host(host);
+    let session = crate::remote::resolve(host.as_deref())?;
+    let counsel = crate::counsel::identity(&session.0, &session.1).await?;
+    let person =
+        crate::person::request_person(&session, "/app/api/people/resolve", &counsel.email).await?;
+    anyhow::ensure!(
+        person["id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            == Some(counsel.person_id),
+        "Person Phone lookup did not confirm the signed-in lawyer"
+    );
+    let number = person["phones"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|phone| phone["label"] == model::person_phones::PhoneLabel::Mobile.as_str())
+        .and_then(|phone| phone["e164"].as_str())
+        .context("the signed-in lawyer has no mobile Person Phone")?;
+    model::person_phones::normalize_e164(number)
+        .map_err(|_| anyhow!("the signed-in lawyer's mobile Person Phone is invalid"))
+}
+
 /// The draft's plain text and, for an HTML body file, the HTML it derives from.
-fn draft_body(body_file: &Path, html: bool) -> Result<(String, Option<String>)> {
-    let source = std::fs::read_to_string(body_file)
+async fn draft_body(
+    body_file: &Path,
+    html: bool,
+    host: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    let mut source = std::fs::read_to_string(body_file)
         .with_context(|| format!("read draft body {}", body_file.display()))?;
     if source.trim().is_empty() {
         return Err(anyhow!("draft body is empty"));
+    }
+    if source.contains(LAWYER_MOBILE) {
+        let mobile = signed_in_lawyer_mobile(host)
+            .await
+            .context("cannot add the lawyer's mobile number to the draft")?;
+        source = source.replace(LAWYER_MOBILE, &mobile);
     }
     Ok(if html {
         (
@@ -2943,11 +2997,10 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<GmailClient>>,
 {
-    let supplied = request
-        .body_file
-        .as_deref()
-        .map(|file| draft_body(file, request.html))
-        .transpose()?;
+    let supplied = match request.body_file.as_deref() {
+        Some(file) => Some(draft_body(file, request.html, request.host.as_deref()).await?),
+        None => None,
+    };
     anyhow::ensure!(
         supplied.is_some() || request.draft_id.is_some(),
         "pass --body-file or --html-body-file"
@@ -5844,6 +5897,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             let connected = std::cell::Cell::new(false);
             let error = save_draft_command(
                 DraftRequest {
+                    host: None,
                     signature: configured_signature(),
                     to: vec!["client@example.test".into()],
                     cc: Vec::new(),
@@ -6886,6 +6940,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
 
         let missing = save_draft_command(
             DraftRequest {
+                host: None,
                 signature: configured_signature(),
                 to: vec!["a@x.test".into()],
                 cc: vec![],
@@ -6909,6 +6964,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         std::fs::write(&body_file, "   \n").unwrap();
         let empty = save_draft_command(
             DraftRequest {
+                host: None,
                 signature: configured_signature(),
                 to: vec!["a@x.test".into()],
                 cc: vec![],
@@ -7507,6 +7563,7 @@ Can I sign electronically?\r\n\
         thread: Option<&str>,
     ) -> DraftRequest {
         DraftRequest {
+            host: None,
             signature: configured_signature(),
             to: to.iter().map(|value| (*value).to_string()).collect(),
             cc: vec![],
@@ -8932,6 +8989,86 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             desk.run(&[&upload[..], &[PROJECT]].concat()).await.unwrap();
             assert_eq!(desk.bodies(&documents).await.len(), 3);
             assert_eq!(desk.bodies(&desk.door("mail/eml")).await.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn client_draft_uses_the_signed_in_mobile_and_never_the_office_number() {
+            let mobile = concat!("+1202", "5550101");
+            let office = concat!("+1202", "5550102");
+            for available in [true, false] {
+                let desk = Desk::open().await;
+                let person = Uuid::now_v7();
+                let identity = json!({
+                    "person_id": person, "name": "Synthetic Counsel", "email": LAWYER,
+                    "firm": "Sample Firm", "brand": "Sample Brand"
+                });
+                desk.answer("GET", "/app/api/counsel", identity.clone())
+                    .await;
+                desk.answer(
+                    "GET",
+                    "/app/api/counsel/WA",
+                    json!({
+                        "identity": identity, "jurisdiction": "WA",
+                        "office": {"state": "WA", "address": [], "phone": office, "fallback": false}
+                    }),
+                )
+                .await;
+                let mut phones = vec![json!({"label": "work", "e164": office, "is_primary": true})];
+                if available {
+                    phones.push(json!({"label": "mobile", "e164": mobile, "is_primary": false}));
+                }
+                desk.answer(
+                    "POST",
+                    "/app/api/people/resolve",
+                    json!({
+                        "id": person, "phones": phones,
+                    }),
+                )
+                .await;
+                let body = write_file(
+                    desk.dir.path(),
+                    "callback.txt",
+                    b"Please call me at {{lawyer_mobile}}.",
+                );
+                let output = desk.dir.path().join("draft.eml");
+                let host = desk.server.uri();
+                let result = desk
+                    .run(&[
+                        "draft",
+                        "--subject",
+                        "Callback",
+                        "--to",
+                        "client@example.test",
+                        "--body-file",
+                        body.to_str().unwrap(),
+                        "--eml",
+                        output.to_str().unwrap(),
+                        "--host",
+                        &host,
+                    ])
+                    .await;
+                if available {
+                    result.unwrap();
+                    let bytes = std::fs::read_to_string(output).unwrap();
+                    assert!(!bytes.contains(LAWYER_MOBILE));
+                    let message = mail_parser::MessageParser::default()
+                        .parse(bytes.as_bytes())
+                        .unwrap();
+                    let body = message.body_text(0).unwrap();
+                    assert!(body.contains(mobile), "{body}");
+                    assert!(!body.contains(office));
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(format!("{error:#}").contains("no mobile Person Phone"));
+                    assert!(!output.exists());
+                }
+                let block = crate::counsel::fetch_block(&host, "site-token", "WA")
+                    .await
+                    .unwrap();
+                assert_eq!(block.office.unwrap().phone, office);
+                let resolved = desk.bodies("/app/api/people/resolve").await;
+                assert_eq!(resolved, [json!({"email": LAWYER})]);
+            }
         }
 
         #[tokio::test]
