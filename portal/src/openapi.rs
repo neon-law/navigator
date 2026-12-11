@@ -1545,6 +1545,29 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/members/demote": {
+          "post": {
+            "operationId": "demoteFirmAdmin",
+            "summary": "Demote an Admin to Lawyer membership in this Firm",
+            "description": "Only the Firm's Admin DRI may demote another Admin. Repeating the command returns that Person's Lawyer membership.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["person_id"], "properties": {
+                "person_id": { "type": "string", "format": "uuid" } } } } } },
+            "responses": {
+              "200": { "description": "The Person's saved Lawyer membership", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["person_id", "firm_id", "membership", "is_dri"], "properties": {
+                  "person_id": { "type": "string", "format": "uuid" },
+                  "firm_id": { "type": "string", "format": "uuid" },
+                  "membership": { "const": "lawyer" }, "is_dri": { "const": false } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
+              "404": { "description": "Firm, Person or membership unavailable to this caller" },
+              "409": { "description": "The Person is the Firm's current Admin DRI" }
+            }
+          }
+        },
         "/app/api/firms/{id}/brands/{key}": {
           "delete": {
             "operationId": "detachFirmBrand",

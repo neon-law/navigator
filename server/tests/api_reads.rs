@@ -807,6 +807,95 @@ async fn firm_admin_dri_transfer_is_owner_only_and_reads_back_the_sole_designati
 }
 
 #[tokio::test]
+async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let pg = PostgresDb::application().await.unwrap();
+        let firm: Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+            .bind(fx.project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let (_, sibling) = seed_sibling_brand(&fx).await;
+        let other_firm = sibling.firm_id.unwrap();
+        let find_person = |email: &'static str| {
+            let pg = &pg;
+            async move {
+                sqlx::query_scalar::<_, Uuid>("SELECT id FROM person WHERE email=$1")
+                    .bind(email)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            }
+        };
+        let dri = find_person("seated-admin@example.com").await;
+        let target = find_person("admin@example.com").await;
+        sqlx::query(
+            "INSERT INTO person_firm_role(firm_id, person_id, membership) VALUES ($1, $2, 'admin')",
+        )
+        .bind(other_firm)
+        .bind(target)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let actor = bearer(dri, Role::Admin);
+        let path = format!("/app/api/firms/{firm}/members/demote");
+        let demote = |auth: &str, person: Uuid| {
+            fx.app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&path)
+                    .header("authorization", auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"person_id": person}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            demote(&fx.unassigned_owner, target).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            demote(&actor, dri).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        for _ in 0..2 {
+            let response = demote(&actor, target).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["firm_id"], serde_json::json!(firm));
+            assert_eq!(value["person_id"], serde_json::json!(target));
+            assert_eq!(value["membership"], "lawyer");
+        }
+        assert_eq!(
+            demote(&fx.unassigned_owner, target).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let other_membership =
+            store::firms::membership_for_person(&fx.application_store, target, other_firm)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            other_membership.membership,
+            store::firms::FirmMembership::Admin
+        );
+        assert_eq!(
+            store::persons::find_by_id(&fx.application_store, target)
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            Role::Admin
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn project_member_rate_is_bound_to_the_verified_benefit() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;

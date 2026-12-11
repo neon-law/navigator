@@ -232,3 +232,50 @@ async fn firm_admin_dri_confirms_the_designation_after_transfer() {
     assert_eq!(mismatch.code, Some(1));
     assert!(mismatch.stderr.contains("did not confirm"));
 }
+
+#[tokio::test]
+async fn firm_demote_admin_reports_the_saved_membership_and_refusal() {
+    let site = directory().await;
+    let endpoint = format!("/app/api/firms/{DUPLICATE}/members/demote");
+    site.answer(
+        "POST",
+        &endpoint,
+        200,
+        json!({
+            "firm_id": DUPLICATE, "person_id": SURVIVOR, "membership": "lawyer", "is_dri": false
+        }),
+    )
+    .await;
+    let command = [
+        "site",
+        "firm",
+        "demote-admin",
+        "example-duplicate",
+        "--person-id",
+        SURVIVOR,
+    ];
+    let result = site.navigator(&command).await;
+    assert_eq!(
+        result.succeeded().trim(),
+        format!("example-duplicate: {SURVIVOR} has Lawyer membership")
+    );
+    assert_eq!(
+        site.last_request().await,
+        (
+            "POST".into(),
+            endpoint,
+            Some(json!({"person_id": SURVIVOR}))
+        )
+    );
+
+    let refused = directory().await;
+    refused
+        .answer(
+            "POST",
+            &format!("/app/api/firms/{DUPLICATE}/members/demote"),
+            404,
+            json!({"error": "not_found"}),
+        )
+        .await;
+    assert_eq!(refused.navigator(&command).await.code, Some(1));
+}

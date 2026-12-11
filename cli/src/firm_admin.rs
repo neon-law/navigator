@@ -73,6 +73,10 @@ pub enum Action<'a> {
         slug: &'a str,
         person_id: Option<uuid::Uuid>,
     },
+    DemoteAdmin {
+        slug: &'a str,
+        person_id: uuid::Uuid,
+    },
     AddMember {
         slug: &'a str,
         email: &'a str,
@@ -161,6 +165,27 @@ impl Site {
             Some(id) => format!("{}: Admin DRI {id}", firm.slug),
             None => format!("{}: no Admin DRI", firm.slug),
         })
+    }
+
+    async fn demote_admin(&self, slug: &str, person_id: uuid::Uuid) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        let response = self
+            .send(
+                reqwest::Method::POST,
+                &format!("/app/api/firms/{}/members/demote", firm.id),
+                &serde_json::json!({"person_id": person_id}),
+                "demote Firm Admin",
+            )
+            .await?;
+        let value: serde_json::Value = serde_json::from_str(&response)?;
+        anyhow::ensure!(
+            value["firm_id"] == serde_json::json!(firm.id)
+                && value["person_id"] == serde_json::json!(person_id)
+                && value["membership"] == "lawyer"
+                && value["is_dri"] == false,
+            "the site did not confirm the Person's Lawyer membership in this Firm"
+        );
+        Ok(format!("{}: {person_id} has Lawyer membership", firm.slug))
     }
 
     async fn add_member(&self, slug: &str, email: &str) -> Result<String> {
@@ -499,6 +524,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
             dry_run,
         } => site.retire(slug, &mode, dry_run).await,
         Action::AdminDri { slug, person_id } => site.admin_dri(slug, person_id).await,
+        Action::DemoteAdmin { slug, person_id } => site.demote_admin(slug, person_id).await,
         Action::AddMember { slug, email } => site.add_member(slug, email).await,
         Action::RemoveMember { slug, email } => site.remove_member(slug, email).await,
         Action::MoveBrand { key, to } => {
@@ -1331,6 +1357,16 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Demote another Admin to Lawyer membership as the Firm's Admin DRI.
+    DemoteAdmin {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// The Person UUID, as `navigator site person show` prints it.
+        #[arg(long)]
+        person_id: uuid::Uuid,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Give an existing Person a membership at this Firm: the membership
     /// their role names. Owner, or an Admin of the Firm for a Person already
     /// in its directory; only the Owner grants an Admin membership.
@@ -1560,6 +1596,20 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             run(
                 host.host.as_deref(),
                 Action::AdminDri {
+                    slug: &slug,
+                    person_id,
+                },
+            )
+            .await
+        }
+        SiteFirmCmd::DemoteAdmin {
+            slug,
+            person_id,
+            host,
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::DemoteAdmin {
                     slug: &slug,
                     person_id,
                 },

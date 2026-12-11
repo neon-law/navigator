@@ -461,6 +461,10 @@ async fn change_membership(
         .bind(person_id).bind(firm_id).fetch_optional(&mut *tx).await?
         .ok_or(firms::FirmError::NotAMember(person_id, firm_id))?;
     let current = membership_row(&row).map_err(firms::FirmError::Postgres)?;
+    if requested.is_none() && current.membership == firms::FirmMembership::Lawyer {
+        require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+        return Ok(current);
+    }
     let membership = match requested {
         Some(membership) => membership,
         None if current.membership == firms::FirmMembership::Admin => firms::FirmMembership::Lawyer,

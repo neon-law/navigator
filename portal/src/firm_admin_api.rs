@@ -438,7 +438,7 @@ pub(crate) async fn admin_dri(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct TransferAdminDri {
+pub(crate) struct PersonTarget {
     person_id: Uuid,
 }
 
@@ -446,7 +446,7 @@ pub(crate) async fn transfer_admin_dri(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(firm_id): Path<Uuid>,
-    Json(body): Json<TransferAdminDri>,
+    Json(body): Json<PersonTarget>,
 ) -> Response {
     if session.scope.is_some() || session.role != store::persons::Role::Owner {
         return ApiError::Forbidden.into_response();
@@ -461,6 +461,27 @@ pub(crate) async fn transfer_admin_dri(
     .await
     {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+pub(crate) async fn demote_admin(
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+    Json(body): Json<PersonTarget>,
+) -> Response {
+    if session.scope.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::demote_admin(session.role, session.person_id, body.person_id, firm_id).await
+    {
+        Ok(membership) => Json(serde_json::json!({
+            "person_id": membership.person_id,
+            "firm_id": membership.firm_id,
+            "membership": membership.membership.as_str(),
+            "is_dri": membership.is_dri,
+        }))
+        .into_response(),
         Err(error) => firm_refusal(&error),
     }
 }

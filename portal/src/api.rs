@@ -215,6 +215,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("DELETE", "/app/api/firms/{id}/members", delete(crate::firm_admin_api::remove_member)),
         ("GET", "/app/api/firms/{id}/admin-dri", get(crate::firm_admin_api::admin_dri)),
         ("PUT", "/app/api/firms/{id}/admin-dri", put(crate::firm_admin_api::transfer_admin_dri)),
+        ("POST", "/app/api/firms/{id}/members/demote", post(crate::firm_admin_api::demote_admin)),
         ("POST", "/app/api/people/merge", post(merge_people)),
         ("GET", "/app/api/people/{id}", get(get_person)),
         ("PATCH", "/app/api/people/{id}", patch(update_person)),
