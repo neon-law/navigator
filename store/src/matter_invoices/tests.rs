@@ -1447,7 +1447,6 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
-    let today = Utc::now().date_naive();
     crate::postgres::accounting::with_test_db(pg.clone(), async move {
         let _store = crate::application_store::ApplicationStore::uninitialized();
         let invoice = record(
@@ -1457,22 +1456,9 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
         )
         .await
         .unwrap();
-        record_payment(
-            project,
-            invoice.id,
-            None,
-            &NewPayment {
-                amount_cents: 8_000,
-                received_on: today,
-                source: Source::Stripe,
-                external_id: Some("pi_paid".into()),
-                payer: None,
-                memo: None,
-                client_visible: false,
-            },
-        )
-        .await
-        .unwrap();
+        record_payment(project, invoice.id, None, &stripe_payment(8_000, "pi_paid"))
+            .await
+            .unwrap();
         let paid = find(project, invoice.id).await.unwrap().unwrap();
         assert_eq!(paid.status, Status::Paid);
 
@@ -1480,16 +1466,12 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
             project,
             invoice.id,
             None,
-            &NewRefund {
-                amount_cents: 3_000,
-                received_on: today,
-                source: Source::Stripe,
-                external_id: "re_sample".into(),
-                payer: None,
-                memo: Some("requested_by_customer".into()),
-                client_visible: false,
-                fee_cents: 0,
-            },
+            &stripe_refund(
+                3_000,
+                Source::Stripe,
+                "re_sample",
+                Some("requested_by_customer"),
+            ),
         )
         .await
         .unwrap();
@@ -1507,16 +1489,7 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
             project,
             invoice.id,
             None,
-            &NewRefund {
-                amount_cents: 3_000,
-                received_on: today,
-                source: Source::Stripe,
-                external_id: "re_sample".into(),
-                payer: None,
-                memo: None,
-                client_visible: false,
-                fee_cents: 0,
-            },
+            &stripe_refund(3_000, Source::Stripe, "re_sample", None),
         )
         .await
         .unwrap();
@@ -1529,16 +1502,7 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
                 project,
                 invoice.id,
                 None,
-                &NewRefund {
-                    amount_cents: 5_001,
-                    received_on: today,
-                    source: Source::Stripe,
-                    external_id: "re_over".into(),
-                    payer: None,
-                    memo: None,
-                    client_visible: false,
-                    fee_cents: 0,
-                },
+                &stripe_refund(5_001, Source::Stripe, "re_over", None)
             )
             .await,
             Err(MatterInvoiceError::Conflict("refund"))
@@ -1558,16 +1522,7 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
                 project,
                 pending.id,
                 None,
-                &NewRefund {
-                    amount_cents: 100,
-                    received_on: today,
-                    source: Source::Check,
-                    external_id: "re_pending".into(),
-                    payer: None,
-                    memo: None,
-                    client_visible: false,
-                    fee_cents: 0,
-                },
+                &stripe_refund(100, Source::Check, "re_pending", None)
             )
             .await,
             Err(MatterInvoiceError::Invalid(_))
@@ -1577,16 +1532,7 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
                 project,
                 invoice.id,
                 None,
-                &NewRefund {
-                    amount_cents: 0,
-                    received_on: today,
-                    source: Source::Stripe,
-                    external_id: "re_zero".into(),
-                    payer: None,
-                    memo: None,
-                    client_visible: false,
-                    fee_cents: 0,
-                },
+                &stripe_refund(0, Source::Stripe, "re_zero", None)
             )
             .await,
             Err(MatterInvoiceError::Invalid(_))
@@ -1604,51 +1550,69 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
                 .unwrap(),
             Some((project, invoice.id))
         );
-        // The same external id on two invoices cannot be disambiguated, so
-        // the lookup declines to guess.
-        let second = record(
-            project,
-            None,
-            &manual(Source::Stripe, "in_second", Status::Sent, 2_000),
-        )
-        .await
-        .unwrap();
-        record_payment(
-            project,
-            second.id,
-            None,
-            &NewPayment {
-                amount_cents: 2_000,
-                received_on: today,
-                source: Source::Stripe,
-                external_id: Some("pi_shared".into()),
-                payer: None,
-                memo: None,
-                client_visible: false,
-            },
-        )
-        .await
-        .unwrap();
-        let _ = record_payment(
-            project,
-            invoice.id,
-            None,
-            &NewPayment {
-                amount_cents: 100,
-                received_on: today,
-                source: Source::Stripe,
-                external_id: Some("pi_shared".into()),
-                payer: None,
-                memo: None,
-                client_visible: false,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            for_payment_external(&["pi_shared".into()]).await.unwrap(),
-            None
-        );
+        shared_payment_external_is_ambiguous(project, invoice.id).await;
     })
     .await;
+}
+
+fn stripe_payment(amount_cents: i64, external_id: &str) -> NewPayment {
+    NewPayment {
+        amount_cents,
+        received_on: Utc::now().date_naive(),
+        source: Source::Stripe,
+        external_id: Some(external_id.into()),
+        payer: None,
+        memo: None,
+        client_visible: false,
+    }
+}
+
+fn stripe_refund(
+    amount_cents: i64,
+    source: Source,
+    external_id: &str,
+    memo: Option<&str>,
+) -> NewRefund {
+    NewRefund {
+        amount_cents,
+        received_on: Utc::now().date_naive(),
+        source,
+        external_id: external_id.into(),
+        payer: None,
+        memo: memo.map(str::to_owned),
+        client_visible: false,
+        fee_cents: 0,
+    }
+}
+
+/// The same payment external id on two invoices cannot be disambiguated, so
+/// the lookup declines to guess.
+async fn shared_payment_external_is_ambiguous(project: uuid::Uuid, first_invoice: uuid::Uuid) {
+    let second = record(
+        project,
+        None,
+        &manual(Source::Stripe, "in_second", Status::Sent, 2_000),
+    )
+    .await
+    .unwrap();
+    record_payment(
+        project,
+        second.id,
+        None,
+        &stripe_payment(2_000, "pi_shared"),
+    )
+    .await
+    .unwrap();
+    let _ = record_payment(
+        project,
+        first_invoice,
+        None,
+        &stripe_payment(100, "pi_shared"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        for_payment_external(&["pi_shared".into()]).await.unwrap(),
+        None
+    );
 }
