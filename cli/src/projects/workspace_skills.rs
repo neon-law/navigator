@@ -861,17 +861,7 @@ pub(super) async fn sync_selected(
 ) -> Result<Report> {
     let mut report = Report::default();
     let all = checkouts(root);
-    let mut hosts: BTreeMap<String, Vec<&Checkout>> = BTreeMap::new();
-    for checkout in &all {
-        if selected.is_some_and(|codes| !codes.contains(&checkout.code)) {
-            continue;
-        }
-        let host = checkout
-            .host
-            .clone()
-            .unwrap_or_else(|| crate::credentials::base_url(default_host));
-        hosts.entry(host).or_default().push(checkout);
-    }
+    let hosts = selected_checkouts_by_host(&all, default_host, selected);
 
     let mut project_firms = BTreeMap::new();
     let mut observed: BTreeMap<String, BTreeMap<String, FirmLibrary>> = BTreeMap::new();
@@ -969,6 +959,25 @@ pub(super) async fn sync_selected(
     report.moves.append(&mut materialized.moves);
     report.missing.append(&mut materialized.missing);
     Ok(report)
+}
+
+fn selected_checkouts_by_host<'a>(
+    checkouts: &'a [Checkout],
+    default_host: &str,
+    selected: Option<&BTreeSet<String>>,
+) -> BTreeMap<String, Vec<&'a Checkout>> {
+    let mut hosts: BTreeMap<String, Vec<&Checkout>> = BTreeMap::new();
+    for checkout in checkouts {
+        if selected.is_some_and(|codes| !codes.contains(&checkout.code)) {
+            continue;
+        }
+        let host = checkout
+            .host
+            .clone()
+            .unwrap_or_else(|| crate::credentials::base_url(default_host));
+        hosts.entry(host).or_default().push(checkout);
+    }
+    hosts
 }
 
 async fn sync_libraries<'a>(
