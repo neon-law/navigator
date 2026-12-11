@@ -1002,6 +1002,7 @@ async fn advance_review(
 /// because the production preflight shells out to this executable, which
 /// the Rust test harness cannot do.
 #[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
+#[allow(clippy::too_many_arguments)] // The ordered advance checks each need their own input.
 async fn planned_advance<F, Fut>(
     dir: &Path,
     targets: &Targets,
@@ -2768,7 +2769,7 @@ mod tests {
     fn synthetic_preflight(
         paths: &[&str],
     ) -> impl Fn(&Path, &str) -> std::future::Ready<Result<Value>> {
-        let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+        let paths: Vec<String> = paths.iter().copied().map(String::from).collect();
         move |_: &Path, _: &str| {
             let report = json!({
                 "passed": true,
@@ -2788,6 +2789,7 @@ mod tests {
     /// force-push, and preserving the prior review on the moved checkpoint;
     /// a checkpointed advance resumes without re-deriving the delta, and a
     /// tracked-file change or a client-visible pointer is refused.
+    #[allow(clippy::too_many_lines)] // The regression walks the whole ordered advance sequence.
     #[tokio::test]
     async fn an_approved_pointer_advance_moves_the_same_review_without_force() -> Result<()> {
         let temp = tempfile::tempdir()?;

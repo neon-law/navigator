@@ -1780,7 +1780,8 @@ mod tests {
         let contexts = |names: &[&str]| {
             names
                 .iter()
-                .map(|name| name.to_string())
+                .copied()
+                .map(String::from)
                 .collect::<Vec<String>>()
         };
         let (temp, sha) = workflow_checkout(Some(direct))?;
