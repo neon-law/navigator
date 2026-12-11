@@ -204,9 +204,24 @@ async fn admin_people_honors_jsonapi_sort_descending_by_name() {
 async fn admin_people_searches_names_and_emails_before_paginating() {
     store::test_support::with_required_postgres(async {
         let application_store = store::application_store::ApplicationStore::uninitialized();
-        insert_person(&application_store, "Aaa Quartz", "first@test.invalid").await;
-        insert_person(&application_store, "Zzz Match", "quartz@test.invalid").await;
-        insert_person(&application_store, "Unrelated Person", "other@test.invalid").await;
+        insert_person(
+            &application_store,
+            "directory-quartz-fixture-01",
+            "first@test.invalid",
+        )
+        .await;
+        insert_person(
+            &application_store,
+            "directory-sample-fixture-02",
+            "quartz@test.invalid",
+        )
+        .await;
+        insert_person(
+            &application_store,
+            "directory-unmatched-fixture-03",
+            "other@test.invalid",
+        )
+        .await;
 
         let (status, first) = render_people_as(
             &application_store,
@@ -217,9 +232,9 @@ async fn admin_people_searches_names_and_emails_before_paginating() {
         assert_eq!(status, StatusCode::OK);
         assert!(first.contains(r#"name="filter[search]""#));
         assert!(first.contains(r#"value="QUARTZ""#));
-        assert!(first.contains("Aaa Quartz"));
-        assert!(!first.contains("Zzz Match"));
-        assert!(!first.contains("Unrelated Person"));
+        assert!(first.contains("directory-quartz-fixture-01"));
+        assert!(!first.contains("directory-sample-fixture-02"));
+        assert!(!first.contains("directory-unmatched-fixture-03"));
         let document = scraper::Html::parse_document(&first);
         let sort = scraper::Selector::parse("a.sort-name").unwrap();
         let href = document.select(&sort).next().unwrap().attr("href").unwrap();
@@ -241,9 +256,9 @@ async fn admin_people_searches_names_and_emails_before_paginating() {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(second.contains("Zzz Match"));
-        assert!(!second.contains("Aaa Quartz"));
-        assert!(!second.contains("Unrelated Person"));
+        assert!(second.contains("directory-sample-fixture-02"));
+        assert!(!second.contains("directory-quartz-fixture-01"));
+        assert!(!second.contains("directory-unmatched-fixture-03"));
     })
     .await;
 }
