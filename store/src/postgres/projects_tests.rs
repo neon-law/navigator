@@ -669,7 +669,7 @@ pub(super) async fn insert_person(pg: &PostgresDb, role: &str) -> Uuid {
 }
 
 #[tokio::test]
-async fn approved_staff_domain_gates_firm_and_project_grants() {
+async fn approved_email_domain_gates_firm_and_project_grants() {
     use super::participation::{add_on, ParticipationError};
     use crate::firms::{FirmEdit, FirmError, FirmMembership, NewPersonFirmRole};
     use crate::persons::Role;
@@ -686,7 +686,7 @@ async fn approved_staff_domain_gates_firm_and_project_grants() {
     .await
     .unwrap();
     let domain = FirmEdit {
-        approved_staff_email_domain: Some("EXAMPLE.TEST".into()),
+        approved_email_domain: Some("EXAMPLE.TEST".into()),
         ..Default::default()
     };
     let firm = super::tenancy::with_test_db(
@@ -695,16 +695,13 @@ async fn approved_staff_domain_gates_firm_and_project_grants() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        firm.approved_staff_email_domain.as_deref(),
-        Some("example.test")
-    );
+    assert_eq!(firm.approved_email_domain.as_deref(), Some("example.test"));
 
     for role in ["clerk", "lawyer", "admin", "owner"] {
         let outside = insert_person(&pg, role).await;
         assert!(matches!(
             add_on(&pg, project.id, outside).await,
-            Err(ParticipationError::UnapprovedStaffEmailDomain)
+            Err(ParticipationError::UnapprovedEmailDomain)
         ));
     }
     let membership = NewPersonFirmRole {
@@ -715,7 +712,7 @@ async fn approved_staff_domain_gates_firm_and_project_grants() {
     };
     assert!(matches!(
         super::tenancy::add_membership_on(&pg, &membership).await,
-        Err(FirmError::UnapprovedStaffEmailDomain)
+        Err(FirmError::UnapprovedEmailDomain)
     ));
     super::tenancy::add_membership_on(
         &pg,

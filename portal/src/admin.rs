@@ -4725,7 +4725,7 @@ async fn project_participation_create(
                 E::Duplicate => "That person is already assigned to this matter.",
                 E::PersonNotFound => "That person was not found.",
                 E::ProjectNotFound => "That matter was not found.",
-                denial @ E::UnapprovedStaffEmailDomain => {
+                denial @ E::UnapprovedEmailDomain => {
                     return refuse_participation(&project_code, None, &input, &denial.to_string());
                 }
                 E::Dri(error) => return refuse_dri(&project_code, None, &input, &error),
@@ -4805,7 +4805,7 @@ async fn project_participation_update(
                 E::PersonNotFound => "That person was not found.",
                 E::Duplicate => "That person is already assigned to this matter.",
                 E::DriLockout => PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR,
-                denial @ E::UnapprovedStaffEmailDomain => {
+                denial @ E::UnapprovedEmailDomain => {
                     return refuse_participation(
                         &project_code,
                         Some(role_id),

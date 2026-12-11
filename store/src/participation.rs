@@ -109,8 +109,8 @@ pub enum AddParticipantError {
     PersonNotFound,
     #[error("that person is already assigned to this matter")]
     Duplicate,
-    #[error("Staff grants require a primary email on the Firm’s approved domain.")]
-    UnapprovedStaffEmailDomain,
+    #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
+    UnapprovedEmailDomain,
     #[error(transparent)]
     Dri(DriError),
     #[error("database: {0}")]
@@ -414,8 +414,8 @@ fn db_add(error: projects::ProjectStoreError) -> AddParticipantError {
         projects::ProjectStoreError::NoSuchProject(_) => AddParticipantError::ProjectNotFound,
         projects::ProjectStoreError::NoSuchPerson(_) => AddParticipantError::PersonNotFound,
         projects::ProjectStoreError::DuplicateParticipation => AddParticipantError::Duplicate,
-        projects::ProjectStoreError::UnapprovedStaffEmailDomain => {
-            AddParticipantError::UnapprovedStaffEmailDomain
+        projects::ProjectStoreError::UnapprovedEmailDomain => {
+            AddParticipantError::UnapprovedEmailDomain
         }
         other => AddParticipantError::Db(other.to_string()),
     }
@@ -440,8 +440,8 @@ pub enum UpdateParticipantError {
     PersonNotFound,
     #[error("that person is already assigned to this matter")]
     Duplicate,
-    #[error("Staff grants require a primary email on the Firm’s approved domain.")]
-    UnapprovedStaffEmailDomain,
+    #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
+    UnapprovedEmailDomain,
     #[error("that row is the matter's lawyer DRI and cannot be moved off the firm side")]
     DriLockout,
     #[error(transparent)]
@@ -518,8 +518,8 @@ fn db_update(error: projects::ProjectStoreError) -> UpdateParticipantError {
     match error {
         projects::ProjectStoreError::NoSuchPerson(_) => UpdateParticipantError::PersonNotFound,
         projects::ProjectStoreError::DuplicateParticipation => UpdateParticipantError::Duplicate,
-        projects::ProjectStoreError::UnapprovedStaffEmailDomain => {
-            UpdateParticipantError::UnapprovedStaffEmailDomain
+        projects::ProjectStoreError::UnapprovedEmailDomain => {
+            UpdateParticipantError::UnapprovedEmailDomain
         }
         other => UpdateParticipantError::Db(other.to_string()),
     }

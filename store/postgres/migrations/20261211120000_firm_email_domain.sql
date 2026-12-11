@@ -1,9 +1,9 @@
--- An optional Firm policy for new staff grants. The primary Person email is
+-- An optional Firm policy for new firm-side assignments. The primary Person email is
 -- authoritative, including when an operator looked up a Person by an alias.
-ALTER TABLE firm ADD COLUMN approved_staff_email_domain TEXT;
-ALTER TABLE firm ADD CONSTRAINT firm_approved_staff_email_domain_format CHECK (approved_staff_email_domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND length(approved_staff_email_domain) <= 253);
+ALTER TABLE firm ADD COLUMN approved_email_domain TEXT;
+ALTER TABLE firm ADD CONSTRAINT firm_approved_email_domain_format CHECK (approved_email_domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND length(approved_email_domain) <= 253);
 
-CREATE FUNCTION enforce_firm_staff_email_domain() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION enforce_firm_email_domain() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     owning_firm UUID;
     approved_domain TEXT;
@@ -16,34 +16,34 @@ BEGIN
     END IF;
 
     SELECT email INTO primary_email FROM person WHERE id = NEW.person_id FOR SHARE;
-    SELECT approved_staff_email_domain INTO approved_domain FROM firm WHERE id = owning_firm FOR SHARE;
+    SELECT approved_email_domain INTO approved_domain FROM firm WHERE id = owning_firm FOR SHARE;
 
     IF approved_domain IS NOT NULL AND (
         primary_email IS NULL OR primary_email !~ '^[^@[:space:]]+@[^@[:space:]]+$'
         OR lower(split_part(primary_email, '@', 2)) <> approved_domain
     ) THEN
         RAISE check_violation USING
-            CONSTRAINT = 'firm_approved_staff_email_domain',
-            MESSAGE = 'Staff grants require a primary email on the Firm''s approved domain';
+            CONSTRAINT = 'firm_approved_email_domain',
+            MESSAGE = 'Firm-side assignments require a primary email on the Firm''s approved domain';
     END IF;
     RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER firm_staff_email_domain_insert BEFORE INSERT ON person_firm_role
-    FOR EACH ROW EXECUTE FUNCTION enforce_firm_staff_email_domain();
+CREATE TRIGGER firm_email_domain_insert BEFORE INSERT ON person_firm_role
+    FOR EACH ROW EXECUTE FUNCTION enforce_firm_email_domain();
 
-CREATE TRIGGER firm_staff_email_domain_update BEFORE UPDATE ON person_firm_role
+CREATE TRIGGER firm_email_domain_update BEFORE UPDATE ON person_firm_role
     FOR EACH ROW WHEN (
         (OLD.person_id, OLD.firm_id, OLD.membership) IS DISTINCT FROM (NEW.person_id, NEW.firm_id, NEW.membership)
         OR (NOT OLD.is_dri AND NEW.is_dri)
-    ) EXECUTE FUNCTION enforce_firm_staff_email_domain();
+    ) EXECUTE FUNCTION enforce_firm_email_domain();
 
-CREATE TRIGGER project_staff_email_domain_insert BEFORE INSERT ON person_project_role
+CREATE TRIGGER project_email_domain_insert BEFORE INSERT ON person_project_role
     FOR EACH ROW WHEN (NEW.participation IN ('clerk', 'lawyer', 'admin', 'owner'))
-    EXECUTE FUNCTION enforce_firm_staff_email_domain();
+    EXECUTE FUNCTION enforce_firm_email_domain();
 
-CREATE TRIGGER project_staff_email_domain_update BEFORE UPDATE ON person_project_role
+CREATE TRIGGER project_email_domain_update BEFORE UPDATE ON person_project_role
     FOR EACH ROW WHEN (
         NEW.participation IN ('clerk', 'lawyer', 'admin', 'owner')
         AND (
@@ -51,4 +51,4 @@ CREATE TRIGGER project_staff_email_domain_update BEFORE UPDATE ON person_project
                 (NEW.person_id, NEW.project_id, NEW.participation)
             OR (NOT OLD.is_lawyer_dri AND NEW.is_lawyer_dri)
         )
-    ) EXECUTE FUNCTION enforce_firm_staff_email_domain();
+    ) EXECUTE FUNCTION enforce_firm_email_domain();
