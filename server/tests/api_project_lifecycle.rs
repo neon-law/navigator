@@ -405,11 +405,8 @@ async fn firm_document_inventory_requires_firm_participation() {
     );
 }
 
-#[tokio::test]
-async fn handoff_preview_matches_recipient_access_and_flags_selected_work_product() {
-    let Some(fx) = Fixture::new(None).await else {
-        return;
-    };
+async fn handoff_fixture() -> Option<Fixture> {
+    let fx = Fixture::new(None).await?;
     fx.participate().await;
     let firm = Uuid::now_v7();
     sqlx::query("INSERT INTO firm(id,name,status,slug) VALUES ($1,'Synthetic Firm','active','synthetic-firm')")
@@ -424,6 +421,14 @@ async fn handoff_preview_matches_recipient_access_and_flags_selected_work_produc
     .execute(fx.pg.pool())
     .await
     .unwrap();
+    Some(fx)
+}
+
+#[tokio::test]
+async fn handoff_preview_matches_recipient_access_and_flags_selected_work_product() {
+    let Some(fx) = handoff_fixture().await else {
+        return;
+    };
 
     let mut internal = serde_json::json!({
         "filename": "memo.pdf",
