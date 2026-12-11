@@ -42,7 +42,7 @@ pub mod ics;
 pub mod invite;
 pub mod invoice;
 pub mod jj;
-pub mod jj_billing;
+mod jj_changes;
 pub mod jj_commands;
 pub mod jj_log;
 pub mod labels;
@@ -88,6 +88,7 @@ pub mod watch;
 mod workspace;
 pub mod workspace_root;
 mod workspace_sessions;
+pub(crate) mod workspace_skill_commands;
 pub mod workspace_skills;
 
 /// Resolve the explicit matter scope or the enclosing Project checkout.

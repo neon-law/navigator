@@ -55,26 +55,7 @@ impl From<&str> for Credential {
         Self::Supplied(value.to_owned())
     }
 }
-pub(super) fn validate_origin(origin: &str) -> Result<url::Url> {
-    let url = url::Url::parse(origin).context("parse Forgejo origin")?;
-    let loopback = match url.host() {
-        Some(url::Host::Domain("localhost")) => true,
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    };
-    ensure!(
-        url.has_host()
-            && (url.scheme() == "https" || (url.scheme() == "http" && loopback))
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "Forgejo requires an HTTPS origin (HTTP only on loopback)"
-    );
-    Ok(url)
-}
+use project_scaffold::forgejo_release::validate_origin;
 
 /// The password git's credential helpers hold for a forge origin. The helper
 /// is asked with prompting off, so a missing credential fails fast instead of
@@ -91,18 +72,28 @@ pub(crate) fn git_credential_expiry(root: &str) -> Result<i64> {
 /// Inspect only the platform keychain. An OAuth helper can refresh, persist,
 /// or prompt even during a credential fill.
 pub(crate) fn cached_git_credential(root: &str) -> Result<(String, i64)> {
-    read_git_credential(root, &[], true)
+    let (token, expiration, _) = read_git_credential(root, &[], true)?;
+    Ok((token, expiration))
+}
+
+pub(crate) fn cached_git_http_auth(root: &str) -> Result<(String, String)> {
+    let (token, _, user) = read_git_credential(root, &[], true)?;
+    Ok((
+        user.context("cached Forgejo credential has no Git username")?,
+        token,
+    ))
 }
 
 fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
-    read_git_credential(root, env, false)
+    let (token, expiration, _) = read_git_credential(root, env, false)?;
+    Ok((token, expiration))
 }
 
 fn read_git_credential(
     root: &str,
     env: &[(&str, &str)],
     cached_only: bool,
-) -> Result<(String, i64)> {
+) -> Result<(String, i64, Option<String>)> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -168,7 +159,13 @@ fn read_git_credential(
     ensure!((1..=3600).contains(&ttl), "{}", missing());
     field("password")
         .filter(|password| !password.is_empty())
-        .map(|password| (password.to_owned(), expires))
+        .map(|password| {
+            (
+                password.to_owned(),
+                expires,
+                field("username").map(str::to_owned),
+            )
+        })
         .with_context(missing)
 }
 

@@ -222,7 +222,11 @@ fn top_up(view: &WorkspaceView) -> Element {
 #[cfg(feature = "server")]
 #[must_use]
 pub fn page_html(view: &WorkspaceView) -> String {
-    dioxus_ssr::render_element(workspace_body(view))
+    crate::error_pages::signed_in_document(
+        PAGE_TITLE,
+        views::brand::FIRM_BRAND.site_name,
+        &dioxus_ssr::render_element(workspace_body(view)),
+    )
 }
 
 /// The loaded page.

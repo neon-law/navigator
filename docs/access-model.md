@@ -47,6 +47,13 @@ thereafter (Owner-only, one transaction, from `/app/admin/firms/{id}/edit`), and
 not overload `person.role`. Owner remains the one system-wide super-owner tier; clients do not get a firm-membership
 row. `/app/owner` is Owner only. An Admin's people directory lists only rows in firms they belong to.
 
+## Approved email domain
+
+An Owner sets the approved domain with `navigator site firm approved-email-domain <firm-slug> example.com`. New Firm
+memberships and Clerk, Lawyer, Admin, and Owner participation grants on that Firm’s Projects require a Person’s primary
+email to match the approved domain exactly, case-insensitively. The setting applies across the Firm’s Brands. Existing
+grants and client participation are unaffected.
+
 ## Conflict screening
 
 Intake screens each known Firm independently. Its conflict report uses that Firm’s current matters, attributed
@@ -324,6 +331,7 @@ refuses the start. Keep the bootstrap Owner address in its secret configuration;
 - **Nick** (`nick@neonlaw.com`, lowercase) — the primary administrator and lawyer. Role `admin`; sees every project. The
   lowercase spelling is exact: `store::seed::require_firm_domain` rejects mixed-case owner/admin/clerk seeds at load
   time.
+- **Waleed** (`waleed@neonlaw.com`) holds the `admin` role and is the initial Admin DRI of Guieb & Shook P.C.
 - **Lawyers** — role `lawyer`. An outside lawyer may use their own email domain and receives only the Projects where
   they have firm-side participation; Lawyer does not confer source-forge access.
 - **Clerks** — supervised non-lawyer firm workers, role `clerk`, also using lowercase `*@neonlaw.com` emails in

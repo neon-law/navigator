@@ -1048,8 +1048,7 @@ pub fn BillingTab(
             section { class: "lawyer-detail__subsection matter-billing-review",
                 h3 { "Time awaiting review" }
                 if annotations.is_empty() {
-                    p { class: "nav-muted", "No Jujutsu time awaits review. Stage an annotated change with "
-                        code { "navigator project jj stage-time" } "." }
+                    p { class: "nav-muted", "No recorded Jujutsu time awaits review." }
                 }
                 for ((_, attorney, date), rows) in groups.iter().filter(|(_, rows)| (2..=50).contains(&rows.len())) {
                     form { class: "nav-form", method: "post", action: "/app/projects/{code}/billing-annotations/group/review",

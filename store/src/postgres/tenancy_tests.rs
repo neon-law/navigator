@@ -940,7 +940,7 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
                     name: Some("Wrapper Practice Renamed".into()),
                     status: None,
                     entity_id: None,
-                    portal_theme_brand_key: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -966,7 +966,7 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
                     name: Some("Nope".into()),
                     status: None,
                     entity_id: None,
-                    portal_theme_brand_key: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -980,7 +980,7 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
                     name: Some("Ghost".into()),
                     status: None,
                     entity_id: None,
-                    portal_theme_brand_key: None,
+                    ..Default::default()
                 },
             )
             .await

@@ -1223,6 +1223,70 @@ pub struct PaymentReference {
     pub charge: Option<String>,
 }
 
+/// A charge on a Navigator invoice, with any dispute Stripe holds on it.
+#[derive(Debug, Deserialize)]
+pub struct InvoiceCharge {
+    pub id: String,
+    /// The sum Stripe has refunded against the charge so far.
+    #[serde(default)]
+    pub amount_refunded: i64,
+    invoice: String,
+    livemode: bool,
+    /// Present only when expanded; [`StripeInvoiceClient::invoice_charges`]
+    /// always expands it.
+    #[serde(default)]
+    pub dispute: Option<ChargeDispute>,
+}
+
+/// A chargeback Stripe is holding or has resolved against a charge.
+#[derive(Debug, Deserialize)]
+pub struct ChargeDispute {
+    pub id: String,
+    /// `needs_response`, `under_review`, `warning_under_review`, `won`,
+    /// `lost`, `warning_closed`, per Stripe's dispute lifecycle.
+    pub status: String,
+}
+
+impl ChargeDispute {
+    /// Whether money on the charge is contested right now: a dispute being
+    /// held or adjudicated, as opposed to one already won or lost.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "needs_response" | "under_review" | "warning_under_review"
+        )
+    }
+}
+
+/// A refund Stripe returned against a charge, its balance transaction
+/// expanded so the fee it carries is read at cost.
+#[derive(Debug, Deserialize)]
+pub struct ChargeRefund {
+    pub id: String,
+    /// The amount returned to the payer, positive.
+    pub amount: i64,
+    pub created: i64,
+    /// `succeeded` once the money has actually moved.
+    pub status: String,
+    charge: String,
+    livemode: bool,
+    #[serde(default)]
+    pub balance_transaction: Option<ChargeRefundFee>,
+    /// Why the refund was issued (`requested_by_customer`, `duplicate`,
+    /// `fraudulent`, …), when Stripe reports one.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The fee side of a refund's balance transaction. Stripe does not return
+/// a payment's processing fee on refund, so this is usually zero; a
+/// dispute-withdrawal transaction carries the dispute fee.
+#[derive(Debug, Deserialize)]
+pub struct ChargeRefundFee {
+    pub fee: i64,
+}
+
 impl SentInvoice {
     /// The provider's invoice document and invoice number.
     #[must_use]
@@ -1563,6 +1627,93 @@ impl StripeInvoiceClient<'_> {
             .call(Method::GET, &format!("invoices/{id}"), None, &[])
             .await?;
         self.check_sent(id, amount_cents, invoice)
+    }
+
+    /// The invoice's charges, disputes expanded, so refunds and chargebacks
+    /// read back under the same snapshot discipline the invoice status does
+    /// (ENG-1441).
+    pub async fn invoice_charges(&self, id: &str) -> Result<Vec<InvoiceCharge>, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<InvoiceCharge>,
+            has_more: bool,
+        }
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let mut out = Vec::new();
+        let mut cursor = None::<String>;
+        loop {
+            let mut query = vec![
+                ("invoice", id),
+                ("limit", "100"),
+                ("expand[]", "data.dispute"),
+            ];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("starting_after", cursor));
+            }
+            let page: Page = self.call(Method::GET, "charges", None, &query).await?;
+            if page.data.iter().any(|charge| {
+                charge.invoice != id
+                    || charge.livemode != self.live_mode()
+                    || !stripe_identifier(&charge.id, "ch_")
+            }) {
+                return Err(provider_error("Stripe charge does not match its invoice"));
+            }
+            if !page.has_more {
+                out.extend(page.data);
+                return Ok(out);
+            }
+            let next = page.data.last().map(|charge| charge.id.clone());
+            if next.is_none() || next == cursor {
+                return Err(provider_error("Stripe charge pagination did not advance"));
+            }
+            cursor = next;
+            out.extend(page.data);
+        }
+    }
+
+    /// The refunds Stripe holds on one charge, its fee-bearing balance
+    /// transaction expanded (the [`top_up`] fee-readback precedent).
+    pub async fn charge_refunds(&self, charge: &str) -> Result<Vec<ChargeRefund>, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<ChargeRefund>,
+            has_more: bool,
+        }
+        if !stripe_identifier(charge, "ch_") {
+            return Err(provider_error("invalid charge identity"));
+        }
+        let mut out = Vec::new();
+        let mut cursor = None::<String>;
+        loop {
+            let mut query = vec![
+                ("charge", charge),
+                ("limit", "100"),
+                ("expand[]", "data.balance_transaction"),
+            ];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("starting_after", cursor));
+            }
+            let page: Page = self.call(Method::GET, "refunds", None, &query).await?;
+            if page.data.iter().any(|refund| {
+                refund.charge != charge
+                    || refund.livemode != self.live_mode()
+                    || !stripe_identifier(&refund.id, "re_")
+            }) {
+                return Err(provider_error("Stripe refund does not match its charge"));
+            }
+            if !page.has_more {
+                out.extend(page.data);
+                return Ok(out);
+            }
+            let next = page.data.last().map(|refund| refund.id.clone());
+            if next.is_none() || next == cursor {
+                return Err(provider_error("Stripe refund pagination did not advance"));
+            }
+            cursor = next;
+            out.extend(page.data);
+        }
     }
 
     fn check_sent(

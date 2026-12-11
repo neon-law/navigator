@@ -12,7 +12,7 @@
 //! Every call is bounded by a request timeout, and the token never appears in
 //! a `Debug` rendering or an error.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use serde::Deserialize;
 
@@ -106,8 +106,13 @@ pub enum OrganizationError {
     )]
     NameUnavailable { name: String },
     /// The organization has no team with owner permission to add to.
+    #[error("team {id} is not a selected-repository read team of organization {organization}")]
+    ProjectTeam { id: i64, organization: String },
     #[error("organization {name} has no owners team")]
     NoOwnersTeam { name: String },
+    /// The organization has no `provisioning` team to add repositories to.
+    #[error("organization {name} has no provisioning team")]
+    NoProvisioningTeam { name: String },
     /// The forge answered for an organization of another name.
     #[error("Forgejo answered for organization {found}, not {expected}")]
     Mismatch { expected: String, found: String },
@@ -160,7 +165,36 @@ impl<'de> Deserialize<'de> for OrganizationBody {
 struct TeamBody {
     id: i64,
     permission: Option<String>,
+    /// Forgejo 9+ reports each team's repository units as a map; older
+    /// installations report only the coarse `permission`.
+    #[serde(default)]
+    units_map: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
+
+#[derive(Deserialize)]
+struct ProjectTeam {
+    id: i64,
+    name: String,
+    permission: String,
+    includes_all_repositories: bool,
+}
+
+#[derive(Deserialize)]
+struct TeamRepository {
+    name: String,
+    private: bool,
+    archived: bool,
+}
+
+/// The repository grants that differ from the Firm's Project records.
+pub struct ProjectTeamChanges {
+    pub team: String,
+    pub missing: BTreeSet<String>,
+    pub stale: BTreeSet<String>,
+}
+
+/// Deployment map from immutable Firm ID to the dedicated Forgejo team ID.
+pub const FORGEJO_PROJECT_TEAM_IDS: &str = "NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS";
 
 #[derive(Deserialize)]
 struct UserBody {
@@ -396,6 +430,96 @@ impl ForgejoOrganizations {
         Ok(())
     }
 
+    async fn project_team_rows<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+    ) -> Result<Vec<T>, ForgeError> {
+        let mut rows = Vec::new();
+        for page in 1..=1000 {
+            let action = "reading live Forgejo team membership";
+            let response = request(&self.credential.read().await?, self.http.get(url))
+                .query(&[("page", page), ("limit", 50)])
+                .send()
+                .await;
+            let chunk: Vec<T> = json(checked(response, action)?, action).await?;
+            if chunk.is_empty() {
+                return Ok(rows);
+            }
+            rows.extend(chunk);
+        }
+        Err(ForgeError::InvalidConfig("Forgejo team pagination"))
+    }
+
+    /// Converge a dedicated read team on the private, unarchived repositories
+    /// in the owning organization that correspond to active Project records.
+    pub async fn reconcile_project_team(
+        &self,
+        organization: &str,
+        team_id: i64,
+        active: &BTreeSet<String>,
+        apply: bool,
+    ) -> Result<ProjectTeamChanges, OrganizationError> {
+        let org_url = Self::org_url(organization, &self.api_base)?;
+        let team = self
+            .project_team_rows::<ProjectTeam>(&format!("{org_url}/teams"))
+            .await?
+            .into_iter()
+            .find(|team| {
+                team.id == team_id && team.permission == "read" && !team.includes_all_repositories
+            })
+            .ok_or_else(|| OrganizationError::ProjectTeam {
+                id: team_id,
+                organization: organization.to_owned(),
+            })?;
+        let team_url = format!("{}/teams/{team_id}/repos", self.api_base);
+        let repositories_url = format!("{org_url}/repos");
+        let (repositories, members) = tokio::try_join!(
+            self.project_team_rows::<TeamRepository>(&repositories_url),
+            self.project_team_rows::<TeamRepository>(&team_url),
+        )?;
+        let desired: BTreeSet<_> = repositories
+            .into_iter()
+            .filter(|repo| repo.private && !repo.archived && active.contains(&repo.name))
+            .map(|repo| repo.name)
+            .collect();
+        let current: BTreeSet<_> = members.into_iter().map(|repo| repo.name).collect();
+        if desired.iter().chain(&current).any(|name| {
+            matches!(name.as_str(), "" | "." | "..")
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        }) {
+            return Err(ForgeError::InvalidConfig("Forgejo Project team repository name").into());
+        }
+        let changes = ProjectTeamChanges {
+            team: team.name,
+            missing: desired.difference(&current).cloned().collect(),
+            stale: current.difference(&desired).cloned().collect(),
+        };
+        if apply {
+            for (verb, repositories) in [
+                (reqwest::Method::PUT, &changes.missing),
+                (reqwest::Method::DELETE, &changes.stale),
+            ] {
+                for repository in repositories {
+                    let url = format!("{team_url}/{organization}/{repository}");
+                    let response = request(
+                        &self.credential.read().await?,
+                        self.http.request(verb.clone(), url),
+                    )
+                    .header(reqwest::header::CONTENT_LENGTH, "0")
+                    .send()
+                    .await;
+                    checked(
+                        response,
+                        "reconciling the Forgejo Project team repository grant",
+                    )?;
+                }
+            }
+        }
+        Ok(changes)
+    }
+
     /// Make sure `login` belongs to the owners team of organization `name`.
     /// Returns whether this call added it.
     ///
@@ -445,6 +569,77 @@ impl ForgejoOrganizations {
             "adding the owners team member",
         )?;
         tracing::info!("Forgejo organization owner added");
+        Ok(true)
+    }
+
+    /// Make sure `login` belongs to the `provisioning` team of organization
+    /// `name` — the team whose repository units include `Code: Read` and
+    /// `Code: Write`, the membership a repository-provisioning account uses
+    /// to create and repair the Firm's Project repositories (ENG-1498).
+    /// Returns whether this call added it.
+    ///
+    /// # Errors
+    /// [`OrganizationError::NoProvisioningTeam`] when the organization has no
+    /// team that can read and write repository code; [`OrganizationError::Forge`]
+    /// for a malformed login or a forge failure.
+    pub async fn ensure_repository_provisioner(
+        &self,
+        name: &str,
+        login: &str,
+    ) -> Result<bool, OrganizationError> {
+        if !is_valid_login(login) {
+            return Err(ForgeError::InvalidConfig("Forgejo account login").into());
+        }
+        let action = "listing the organization's teams";
+        let url = format!("{}/teams", Self::org_url(name, &self.api_base)?);
+        let response = checked(
+            request(&self.credential.read().await?, self.http.get(url))
+                .send()
+                .await,
+            action,
+        )?;
+        let teams: Vec<TeamBody> = json(response, action).await?;
+        let provisions = teams.into_iter().find(|team| {
+            let units = team.units_map.as_ref();
+            let code_units = units.is_none_or(|map| {
+                map.keys().any(|unit| {
+                    // Forgejo unit keys are dotted (`repo.code`); the last
+                    // segment names the unit.
+                    unit.rsplit('.')
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("code"))
+                })
+            });
+            team.permission.as_deref() == Some("admin")
+                || (team.permission.as_deref() == Some("write") && code_units)
+        });
+        let Some(team) = provisions else {
+            return Err(OrganizationError::NoProvisioningTeam {
+                name: name.to_string(),
+            });
+        };
+        let member = format!("{}/teams/{}/members/{login}", self.api_base, team.id);
+        let action = "reading the provisioning team membership";
+        let response = request(&self.credential.read().await?, self.http.get(&member))
+            .send()
+            .await;
+        match response {
+            Ok(response) if response.status().as_u16() == 404 => {}
+            other => {
+                checked(other, action)?;
+                return Ok(false);
+            }
+        }
+        checked(
+            // ENG-1226, as `ensure_owner`: a bodiless PUT without an explicit
+            // `Content-Length` is refused 411 in front of the forge.
+            request(&self.credential.read().await?, self.http.put(&member))
+                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .send()
+                .await,
+            "adding the provisioning team member",
+        )?;
+        tracing::info!("Forgejo organization provisioning member added");
         Ok(true)
     }
 }
@@ -695,6 +890,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_team_preview_and_apply_keep_only_active_project_repositories() {
+        let server = MockServer::start().await;
+        for (endpoint, body) in [
+            (
+                "/api/v1/orgs/synthetic-firm/teams",
+                serde_json::json!([
+                    {"id": 3, "name": "Project readers", "permission": "read", "includes_all_repositories": false}
+                ]),
+            ),
+            (
+                "/api/v1/orgs/synthetic-firm/repos",
+                serde_json::json!([
+                    {"name": "example-current", "private": true, "archived": false},
+                    {"name": "example-reopened", "private": true, "archived": false},
+                    {"name": "example-closed", "private": true, "archived": true},
+                    {"name": "example-other", "private": true, "archived": false}
+                ]),
+            ),
+            (
+                "/api/v1/teams/3/repos",
+                serde_json::json!([
+                    {"name": "example-current", "private": true, "archived": false},
+                    {"name": "example-closed", "private": true, "archived": true},
+                    {"name": "example-other", "private": true, "archived": false}
+                ]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::query_param("page", "1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(2)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::query_param("page", "2"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        for (verb, repo) in [
+            ("PUT", "example-reopened"),
+            ("DELETE", "example-closed"),
+            ("DELETE", "example-other"),
+        ] {
+            Mock::given(method(verb))
+                .and(path(format!("/api/v1/teams/3/repos/synthetic-firm/{repo}")))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = ForgejoOrganizations::new(&server.uri(), "fixture").unwrap();
+        let active = ["example-current".into(), "example-reopened".into()]
+            .into_iter()
+            .collect();
+        let preview = client
+            .reconcile_project_team("synthetic-firm", 3, &active, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            preview.missing.into_iter().collect::<Vec<_>>(),
+            ["example-reopened"]
+        );
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == "GET"));
+        client
+            .reconcile_project_team("synthetic-firm", 3, &active, true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn the_owner_is_added_once_to_the_owners_team() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -767,5 +1041,71 @@ mod tests {
             token_login(&server.uri(), " ").await,
             Err(ForgeError::MissingConfig(_))
         ));
+    }
+
+    /// ENG-1498: the Firm account joins a team that can read and write
+    /// repository code — added once through a bodiless PUT (ENG-1226), then
+    /// already a member; an organization with no such team is refused
+    /// before any membership write.
+    #[tokio::test]
+    async fn a_provisioning_team_receives_the_firm_account_once() {
+        let server = MockServer::start().await;
+        let api = "/api/v1/orgs/example-law-pc";
+        // Forgejo serves team membership under /teams/{id}, outside the org.
+        let member = "/api/v1/teams/7/members/firm-account";
+        Mock::given(method("GET"))
+            .and(path(format!("{api}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 7, "name": "provisioning", "permission": "write",
+                 "units_map": {"repo.code": "read/write"}}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(member))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(member))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(member))
+            .and(header("content-length", "0"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let organizations = client(&server);
+        assert!(organizations
+            .ensure_repository_provisioner(ORG, "firm-account")
+            .await
+            .unwrap());
+        assert!(!organizations
+            .ensure_repository_provisioner(ORG, "firm-account")
+            .await
+            .unwrap());
+        server.verify().await;
+
+        // A team without write access to repository code does not qualify,
+        // and the refusal happens before any membership write.
+        let refusing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{api}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 3, "name": "readers", "permission": "read"}
+            ])))
+            .mount(&refusing)
+            .await;
+        assert!(matches!(
+            client(&refusing)
+                .ensure_repository_provisioner(ORG, "firm-account")
+                .await,
+            Err(OrganizationError::NoProvisioningTeam { .. })
+        ));
+        assert_eq!(refusing.received_requests().await.unwrap().len(), 1);
     }
 }

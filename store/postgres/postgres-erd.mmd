@@ -835,6 +835,7 @@ erDiagram
         datetime updated_at
     }
     firm {
+        string approved_email_domain
         uuid entity_id
         string esign_provider
         uuid id
@@ -1379,6 +1380,7 @@ erDiagram
         int amount_cents
         boolean client_visible
         string external_id
+        int fee_cents
         uuid id
         datetime inserted_at
         uuid invoice_id
@@ -2325,6 +2327,7 @@ erDiagram
         uuid assignee_id
         string body
         datetime deleted_at
+        datetime due_at
         datetime due_on
         json handoff
         uuid id

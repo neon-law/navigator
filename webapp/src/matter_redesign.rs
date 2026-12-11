@@ -157,6 +157,9 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                         a { class: "mi", href: "/app/projects/{code}/edit", "Edit matter" }
                         if view.role.is_lawyer_tier() { a { class: "mi", href: "/app/projects/{code}/graph", "Relationship graph" } }
                         a { class: "mi", href: "/app/projects/{code}/inbox", "Conversation" }
+                        if view.role.is_lawyer_tier() {
+                            a { class: "mi", href: "/app/lawyer/billing?matter={code}&history=true", "Git history and time entries" }
+                        }
                         {crate::project_resources::resource_actions(&view.resources, view.repository_url.as_deref())}
                         {pin_menu(&code, &csrf, current_page, &extras)}
                     }
@@ -1466,6 +1469,7 @@ mod tests {
                     title: format!("Task {n}"),
                     state: if n == 0 { "done".into() } else { "todo".into() },
                     assignee: Some("Nora Lead".into()),
+                    cutoff: None,
                     due_on: Some(format!("2027-02-{:02}", n + 1)),
                     ..Default::default()
                 })

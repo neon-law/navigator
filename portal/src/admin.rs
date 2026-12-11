@@ -3129,6 +3129,7 @@ async fn firms_update(
             .portal_theme_brand_key
             .as_deref()
             .map(|key| Some(key.trim().to_string()).filter(|key| !key.is_empty())),
+        ..Default::default()
     };
     let result = match store::firms::update(
         &state.application_store,
@@ -4724,6 +4725,9 @@ async fn project_participation_create(
                 E::Duplicate => "That person is already assigned to this matter.",
                 E::PersonNotFound => "That person was not found.",
                 E::ProjectNotFound => "That matter was not found.",
+                denial @ E::UnapprovedEmailDomain => {
+                    return refuse_participation(&project_code, None, &input, &denial.to_string());
+                }
                 E::Dri(error) => return refuse_dri(&project_code, None, &input, &error),
                 E::Db(err) => {
                     tracing::error!(error = %err, project_id = %id, "project participation: add failed");
@@ -4801,6 +4805,14 @@ async fn project_participation_update(
                 E::PersonNotFound => "That person was not found.",
                 E::Duplicate => "That person is already assigned to this matter.",
                 E::DriLockout => PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR,
+                denial @ E::UnapprovedEmailDomain => {
+                    return refuse_participation(
+                        &project_code,
+                        Some(role_id),
+                        &input,
+                        &denial.to_string(),
+                    );
+                }
                 E::Dri(error) => return refuse_dri(&project_code, Some(role_id), &input, &error),
                 E::Db(err) => {
                     tracing::error!(error = %err, project_id = %id, role_id = %role_id, "project participation: update failed");

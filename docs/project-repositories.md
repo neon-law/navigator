@@ -1442,6 +1442,21 @@ The same sync maintains the root around the checkouts in two layers:
 Workspace skills cover shared review and drafting procedures. A Project carries skills tied to its own repository,
 including the Project setup, Deadline and delivery procedures. Run `navigator sync` at the workspace root to update
 workspace skills. A Project skill with the same name takes precedence in that checkout, and sync reports the shadow.
+
+Run `navigator skill list --dir <workspace>` for the release, Firm, workspace-local, and user-level Agent Skills. The
+list shows overlapping names, identical skill folders, older user-level copies, and Firm skills shadowed by the release.
+Use `--json` for structured output.
+
+Run `navigator skill move <name> --to firm --dry-run` to check a workspace-local skill and preview a move. A live move
+validates a staged copy, opens a signed review from Firm main with cached Forgejo credentials, and records it in the
+workspace. Use `--firm <slug>` to select among multiple Firm Rules Repositories. Use `--to release` for a Navigator pull
+request. Release moves use an existing Navigator site session and a loopback Presidio analyzer
+(`NAVIGATOR_PII_ANALYZER_URL`, default `http://127.0.0.1:3000`) to check for private identifiers. The release catalog
+packages `SKILL.md`. The command lists any supporting files that need a different destination.
+
+After the destination installs the reviewed skill, `navigator sync` finishes the move. It retains workspace edits made
+after submission and reports any user-level copy for the lawyer to review.
+
 `navigator project repository sync-skills` removes matching copies of skills now supplied by the workspace.
 
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms

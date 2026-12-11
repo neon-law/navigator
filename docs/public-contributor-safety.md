@@ -40,6 +40,48 @@ For the Project-repository contract, including Navigator-managed reads and write
 [`agent-workflows.md`](agent-workflows.md#no-client-data-in-the-repo). The gate is proof for its scanned paths, not
 permission to place sensitive material somewhere it does not scan.
 
+## Check before sharing
+
+Use an authenticated Navigator session for the Firm whose identifiers must be protected. Use `--host` when needed to
+select that deployment. The Pre-Filing PII Check resolves the Projects the session can see and keeps the draft local.
+Cover each relevant Firm and add known terms outside the visible Projects with `--term`. A finding or incomplete read
+stops publication. Fix the material or restore coverage and rerun the check.
+
+- **Linear and PR text.** Check the exact title, body, and any comment or review reply before creating or editing it.
+  Keep drafts outside the worktree and run `navigator project feedback-check --all-projects --file "$draft_file"`. Use
+  the same draft text in the destination. Review linked material and attachments before sharing.
+- **Before a commit.** Review staged file names and the staged diff, including tests, fixtures, generated files, and
+  documentation. Review author and co-author identities, including attribution trailers. Run `navigator validate` and
+  use the staged check below with the commit subject and body before adding verified attribution trailers.
+- **Before every push or PR update.** Check the branch name in a draft file and run the command below on every outgoing
+  commit and the exact PR title and body. The Git range uses resolved private terms for commit messages, paths, and
+  added text. Keep the snapshot, PII, and credential checks for generic patterns. After amending or rebasing, rescan.
+  For a PR title or body edit without a push, check the edited text before saving it.
+- **Non-text material.** Open each screenshot, recording, PDF, archive, or other binary before sharing. Inspect visible
+  content, metadata, and the files inside archives. Create captures with synthetic fixtures. Also review branch names,
+  public links, and commit identities, which the Git range does not inspect.
+
+```bash
+navigator project feedback-check --all-projects --staged --git-private-terms-only --file "$message_file"
+```
+
+```bash
+navigator project feedback-check --all-projects --range origin/main..HEAD \
+  --git-private-terms-only --pr-title "$pr_title" --pr-body-file "$pr_body_file"
+```
+
+After the deterministic checks, use a local LLM to look for matter narratives and combinations of clues that can
+identify a client. Run the review on issue and PR drafts, comments, commit messages, paths, and the outgoing patch. For
+a long draft or patch, use coherent sections and review all of them. Review binary material by hand.
+
+With `llama-completion` available and `NAVIGATOR_CONFIDENTIALITY_MODEL` set to a local instruction-tuned GGUF model, run
+`scripts/review-confidentiality.sh "$draft_file"` from the repository root. The script runs offline and reports only a
+verdict. Resolve a flagged or incomplete review before publishing. Confirm the result by reviewing the exact material
+yourself. Resolve deterministic findings independently of the model.
+
+The required GitHub CI check runs after publication to GitHub and before merging. The local review covers disclosure
+before the first push, draft PR creation, comment, and attachment upload.
+
 ## Seed layers and public firm facts
 
 Every file under `store/seeds/` ships in the binary, so each row is either a public firm fact, nonidentifying reference
@@ -74,6 +116,9 @@ privately.
 - Reno box `5150 Mae Anne Ave Ste 405-9002`, 89523 (`neon/Address.yaml`): the firm website footer.
 - `nick@neonlaw.com` with the admin role (`Person.yaml`, `User.yaml`): the firm-domain login that keys the
   administrator role; it carries no client data.
+- Waleed Amer, a founding partner ([firm profile](https://www.guiebshook.com/attorneys/waleed-amer)), uses
+  `waleed@neonlaw.com` as his approved Navigator Admin login (`Person.yaml` and `User.yaml`). He is the initial Admin
+  DRI of the seeded Firm.
 - `jev-e2e-bot@neonlaw.com` with the lawyer role (`Person.yaml`, `User.yaml`): a nonidentifying machine identity the CI
   token-minting door binds short-lived staging-test sessions to. It never signs in through the IdP, admits no human, and
   carries no client data.

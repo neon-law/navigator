@@ -256,59 +256,6 @@ pub(crate) async fn list_entries(
     }
 }
 
-/// Staged Jujutsu time as the CLI sends it: the attestation, and the change's own wording when it has one.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StageInput {
-    id: Uuid,
-    change_id: String,
-    commit_id: String,
-    tenths: i32,
-    performed_on: chrono::NaiveDate,
-    #[serde(default)]
-    narrative: Option<String>,
-}
-
-/// Stage the authenticated timekeeper's attestation. With the change's wording it is entered at once as their Time
-/// Entry, editable until invoiced; without wording, or without a rate, it waits for review.
-pub(crate) async fn stage_annotation(
-    State(state): State<ApiState>,
-    LawyerSession(session): LawyerSession,
-    Path(project_id): Path<Uuid>,
-    Json(staged): Json<StageInput>,
-) -> Result<Response, ApiError> {
-    let input = store::billing_annotations::Annotation {
-        id: staged.id,
-        change_id: staged.change_id,
-        commit_id: staged.commit_id,
-        tenths: staged.tenths,
-        performed_on: staged.performed_on,
-    };
-    let actor = session.person_id.ok_or(ApiError::Forbidden)?;
-    ensure_firm_side(&state, Some(actor), session.role, project_id).await?;
-    let pg = match prepared_store(&state.application_store, "stage_annotation", project_id).await {
-        Ok(pg) => pg,
-        Err(response) => return Ok(response),
-    };
-    Ok(
-        match store::billing_annotations::stage(&pg, project_id, actor, &input).await {
-            Ok(()) => match store::billing_annotations::enter(
-                &pg,
-                project_id,
-                actor,
-                input.id,
-                staged.narrative.as_deref(),
-            )
-            .await
-            {
-                Ok(entered) => Json(serde_json::json!({ "entered": entered })).into_response(),
-                Err(e) => entry_error(&e, "stage_annotation", project_id, None),
-            },
-            Err(e) => entry_error(&e, "stage_annotation", project_id, None),
-        },
-    )
-}
-
 /// `POST /app/api/projects/{id}/time-entries` — log time by hand. The rate is
 /// never taken from the wire: it is resolved from the attorney's fee
 /// structure for the performed date and frozen onto the row.

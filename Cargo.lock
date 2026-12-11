@@ -8264,10 +8264,15 @@ dependencies = [
 name = "project-scaffold"
 version = "26.12.11-rc.1"
 dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
  "rules",
  "serde_json",
  "serde_yaml",
  "sha2 0.11.3",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -13143,6 +13148,7 @@ dependencies = [
  "billing",
  "billing-workflows",
  "chrono",
+ "chrono-tz",
  "cloud",
  "dbos",
  "dotenvy",

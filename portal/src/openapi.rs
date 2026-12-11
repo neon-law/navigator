@@ -1013,7 +1013,8 @@ fn canonical_document(base: &str) -> Value {
             "x-mcp-tool": "show_person",
             "description":
               "JSON:API filtering, sorting, and pagination. `filter[name]` and \
-               `filter[email]` match a case-insensitive substring. `sort` takes `name` and \
+               `filter[email]` match a case-insensitive substring. `filter[search]` matches a \
+               case-insensitive substring in either field. `sort` takes `name` and \
                `email`, comma separated, `-` for descending; the default is `name`. \
                `page[size]` is 1 to 100 (default 50). Follow `links.next` / `links.prev`. \
                A cursor walk uses opaque `page[after]` / `page[before]` values valid only \
@@ -1023,6 +1024,7 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [
               { "name": "filter[name]", "in": "query", "schema": { "type": "string" } },
               { "name": "filter[email]", "in": "query", "schema": { "type": "string" } },
+              { "name": "filter[search]", "in": "query", "schema": { "type": "string" } },
               { "name": "sort", "in": "query", "schema": { "type": "string", "example": "-name,email" } },
               { "name": "page[size]", "in": "query",
                 "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
@@ -1422,7 +1424,8 @@ fn canonical_document(base: &str) -> Value {
             "tags": ["Firms"],
             "responses": {
               "200": { "description": "The caller's Firms and their library clone URLs", "content": { "application/json": {
-                "schema": { "type": "array", "items": { "type": "object", "required": ["slug", "repository_url"], "properties": {
+                "schema": { "type": "array", "items": { "type": "object", "required": ["name", "slug", "repository_url"], "properties": {
+                  "name": { "type": "string", "description": "The Firm's display name." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug." },
                   "repository_url": { "type": ["string", "null"], "description": "`<forgejo root>/<organization>/library.git`." }
                 } } }
@@ -1717,6 +1720,14 @@ fn canonical_document(base: &str) -> Value {
               "403": { "description": "Caller is not an interactive administrator" },
               "404": { "description": "Firm unavailable to this caller" }
             }
+          }
+        },
+        "/app/api/forgejo/releases/mirror": {
+          "post": {
+            "summary": "Mirror an exact Navigator release to this site's Forgejo",
+            "description": "Requires an unscoped Navigator Owner session and a matching deployment Forgejo origin. Downloads the published archive and SHA-256, verifies the bytes, and publishes them with the dedicated release-publisher projection.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["forge", "version"], "properties": { "forge": { "type": "string", "format": "uri" }, "version": { "type": "string" } } } } } },
+            "responses": { "200": { "description": "The release is available", "content": { "application/json": { "schema": { "type": "object", "required": ["uploaded"], "properties": { "uploaded": { "type": "boolean" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner role required" }, "422": { "description": "Invalid tag or Forgejo origin" }, "502": { "description": "The source or registry refused publication" }, "503": { "description": "The deployment Forgejo or publisher projection is unavailable" } }
           }
         },
         "/app/api/firms/{id}/forgejo-organization": {
@@ -3309,6 +3320,20 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/project-forgejo-team/{id}": {
+          "get": {
+            "summary": "Check membership of the Project repository in the Firm's Forgejo team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. Reports membership for an explicitly configured selected-repository team.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+          },
+          "post": {
+            "summary": "Reconcile the Firm's Forgejo provisioning team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. The dedicated team grants access to private, unarchived repositories corresponding to the Firm's open or pitch Projects.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+          }
+        },
         "/app/api/project-forgejo-mirrors/{id}": {
           "get": {
             "operationId": "previewProjectForgejoMirrorRepair",
@@ -3659,6 +3684,15 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/projects/{id}/handoffs": {
+          "get": {
+            "summary": "Preview the legal files in a handoff",
+            "description": "Reports the bundle path, revision, checksum, matter folder, visibility, and Work Product flag for each file the recipient's current Project access admits. This reads inventory metadata and creates no handoff. Authorization: lawyer tier and Project participation.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "recipient_person_id", "in": "query", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": { "200": { "description": "The selected files and recipient lens", "content": { "application/json": { "schema": { "type": "object" } } } }, "404": { "description": "No such Project or the caller does not participate" }, "422": { "description": "The recipient does not participate in the Project" } }
+          },
           "post": {
             "summary": "Prepare a legal-files-only handoff",
             "description": "Records an immutable manifest of the current revision of every live legal document the recipient's own matter lens admits, after reading and verifying every byte from Navigator storage (the active copy, or the verified archived copy). Source and history, Notation internals, deleted chains, and recovery metadata never ship. A missing or damaged file fails the handoff. `required` marks a handoff whose acknowledgment closing the Project waits for. Authorization: lawyer tier and Project participation; otherwise 404.",
@@ -3951,22 +3985,6 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["state"], "properties": { "state": { "type": "string", "enum": ["todo", "in_progress", "done"] } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such task on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The updated task; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "The transition is not valid from the current state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
-          }
-        },
-        "/app/api/projects/{id}/billing-annotations": {
-          "post": {
-            "summary": "Stage the authenticated timekeeper's Jujutsu billing annotation",
-            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
-            "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["id","change_id","commit_id","tenths","performed_on"],"properties":{"id":{"type":"string","format":"uuid"},"change_id":{"type":"string","pattern":"^[k-z]{32}$"},"commit_id":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},"tenths":{"type":"integer","minimum":1,"maximum":240},"performed_on":{"type":"string","format":"date"}}}}}},
-            "responses":{
-              "204":{"description":"Staged or already recorded"},
-              "401":{"description":"Authentication required"},
-              "403":{"description":"Lawyer tier required"},
-              "404":{"description":"No such Project or no firm-side participation"},
-              "409":{"description":"Conflicting source or time"},
-              "422":{"description":"Invalid annotation"},
-              "503":{"description":"Billing storage temporarily unavailable"}
-            }
           }
         },
         "/app/api/projects/{id}/time-entry-proposals": {
@@ -6545,13 +6563,20 @@ fn canonical_document(base: &str) -> Value {
                document is left out unless a lawyer-lens caller sends `include_deleted=true`, which \
                adds `deleted_at`, `purge_after`, `deleted_by_person_id`, and `deleted_commit_sha` to \
                those rows; a client never sees one. Authorization: any \
-               authenticated session; out-of-scope matter → 404.",
+               authenticated session; out-of-scope matter → 404. With `firm_inventory=true`, the caller \
+               must have the Firm lens and the response wraps the complete active inventory in `documents`.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
-              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens." }
+              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens or Firm inventory." },
+              { "name": "firm_inventory", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Require Firm access and return only active document revisions." }
             ],
             "responses": {
-              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } },
+              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "oneOf": [
+                { "type": "array", "items": { "type": "object" } },
+                { "type": "object", "required": ["documents"], "properties": {
+                  "documents": { "type": "array", "items": { "type": "object" } }
+                } }
+              ] } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }

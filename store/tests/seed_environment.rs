@@ -72,6 +72,52 @@ async fn persistent_boot_registers_vesta_idempotently() {
 }
 
 #[tokio::test]
+async fn waleed_is_the_only_seeded_admin_dri_after_repeat_boots() {
+    store::test_support::with_postgres(async {
+        let app_store = store::application_store::ApplicationStore::uninitialized();
+        let storage = storage().await;
+        for _ in 0..2 {
+            store::seed::seed_environment_with(
+                &app_store,
+                &storage,
+                DeploymentEnvironment::Production,
+                store::seed::BrandSeed::Neon,
+            )
+            .await
+            .unwrap();
+
+            let partner = persons::find_by_email_ci(&app_store, "waleed@neonlaw.com")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(partner.role, Role::Admin);
+            let practice = store::firms::all(&app_store)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
+                .unwrap();
+            let memberships = store::firms::memberships_for_firm(&app_store, practice.id)
+                .await
+                .unwrap();
+            let membership = memberships
+                .iter()
+                .find(|member| member.person_id == partner.id)
+                .unwrap();
+            assert_eq!(membership.membership, store::firms::FirmMembership::Admin);
+            assert!(membership.is_dri);
+            let dri_ids: Vec<_> = memberships
+                .iter()
+                .filter(|member| member.is_dri)
+                .map(|member| member.person_id)
+                .collect();
+            assert_eq!(dri_ids, vec![partner.id]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sample_estate_reseeding_uses_vesta_and_preserves_the_project_id() {
     store::test_support::with_postgres(async {
         let application_store = store::application_store::ApplicationStore::uninitialized();

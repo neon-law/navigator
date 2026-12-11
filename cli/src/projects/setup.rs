@@ -67,6 +67,7 @@ fn surface_outcome(
     match status {
         model::project_surfaces::SurfaceStatus::Created => resource("created"),
         model::project_surfaces::SurfaceStatus::Adopted => resource("adopted"),
+        model::project_surfaces::SurfaceStatus::Reopened => resource("reopened"),
         // The detail says how a recorded resource was found: for Drive, that
         // the folder already set on the Project was adopted, not created.
         model::project_surfaces::SurfaceStatus::Present => match detail {
@@ -190,6 +191,21 @@ async fn setup_one(
         .and_then(|surface| surface.repository_url.as_ref())
         .is_some();
     resources.extend(surface_results(reconciled));
+    match surfaces::project_team(base, token, project.id, true).await {
+        Ok(Some(team)) => {
+            resources.insert(
+                "forgejo_project_team".into(),
+                resource_with_detail("verified", team.team),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            resources.insert(
+                "forgejo_project_team".into(),
+                resource_with_detail("request_failed", format!("{error:#}")),
+            );
+        }
+    }
     // Contacts runs after the calendar so a matter's people reach each
     // member's phone once the matter is set up.
     for (name, door) in [

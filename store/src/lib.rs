@@ -181,6 +181,7 @@ pub mod practice_economics;
 pub mod private_terms;
 pub mod project_archives;
 pub mod project_calendar;
+pub mod project_changes;
 pub mod project_closeout;
 pub mod project_collaboration;
 pub mod project_costs;

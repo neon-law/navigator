@@ -151,6 +151,11 @@ enum Command {
         #[arg(long, hide = true)]
         ci: bool,
     },
+    /// Inventory and move Agent Skills between workspace layers.
+    Skill {
+        #[command(subcommand)]
+        action: projects::workspace_skill_commands::SkillCommand,
+    },
     /// Synchronize your participating open and pitch Project checkouts, the
     /// workspace `AGENTS.md`, the generic skills, and each of your Firms'
     /// supplemental Firm skills.
@@ -179,7 +184,7 @@ enum Command {
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report readiness through read-only checks without opening sign-in.
+        /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.
@@ -362,6 +367,9 @@ enum ForgejoReleaseCmd {
         url: String,
         #[arg(long)]
         version: String,
+        /// Navigator site to ask for publication under its Owner session.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -445,11 +453,11 @@ fn run_github(action: GithubCmd) -> ExitCode {
     }
 }
 
-fn run_forgejo(action: ForgejoCmd) -> ExitCode {
+async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
     match action {
         ForgejoCmd::Release {
-            action: ForgejoReleaseCmd::Mirror { url, version },
-        } => match crate::forgejo_release::run(&url, &version) {
+            action: ForgejoReleaseCmd::Mirror { url, version, host },
+        } => match crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("navigator: forgejo release mirror: {error:#}");
@@ -788,6 +796,9 @@ fn dispatch(cli: Cli) -> ExitCode {
             errors_only,
             ci: _,
         } => run_validate(&dir, fix, errors_only),
+        Command::Skill { action } => {
+            runtime().block_on(projects::workspace_skill_commands::run(action))
+        }
         Command::Sync {
             host,
             bump,
@@ -823,7 +834,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::Site { action } => run_site(action),
         Command::Release { action } => runtime().block_on(run_release(action)),
         Command::Github { action } => run_github(action),
-        Command::Forgejo { action } => run_forgejo(action),
+        Command::Forgejo { action } => runtime().block_on(run_forgejo(action)),
         Command::Calendar(args) => runtime().block_on(args.run()),
         Command::Billing { host, json } => {
             runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
@@ -1172,9 +1183,16 @@ pub enum ProjectsCmd {
         #[arg(long)]
         file: Option<PathBuf>,
         /// Also check a Git range (for example `origin/main..HEAD`): each
-        /// commit message and every line the range adds.
+        /// commit message and the paths and text each commit adds.
         #[arg(long)]
         range: Option<String>,
+        /// Also check staged paths and added text.
+        #[arg(long)]
+        staged: bool,
+        /// Use only resolved or explicit private terms for Git content. Draft
+        /// fields still get the generic identifier check.
+        #[arg(long)]
+        git_private_terms_only: bool,
         /// Also check this pull request title.
         #[arg(long)]
         pr_title: Option<String>,
@@ -3498,6 +3516,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::FeedbackCheck {
             file,
             range,
+            staged,
+            git_private_terms_only,
             pr_title,
             pr_body_file,
             terms,
@@ -3509,6 +3529,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::feedback_check::Sources {
                     file,
                     range,
+                    staged,
+                    git_private_terms_only,
                     pr_title,
                     pr_body_file,
                 },

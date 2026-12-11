@@ -21,6 +21,9 @@ Rules:
 
 - Use an isolated task worktree. For work that needs local services, use `hudson dev worktree-env up --branch <topic>`.
   For work that only needs source checks, name the branch in the task worktree with Git.
+- Run [the confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) before committing,
+  before every push, and before publishing or editing PR text, comments, or attachments. Stop on findings or incomplete
+  coverage.
 - Run the content gate, then open the PR. Do not re-run the workspace tests, the `features` harness, or coverage here;
   CI runs them. Use the CLI crate when `navigator` is not on `PATH`:
 

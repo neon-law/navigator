@@ -20,6 +20,7 @@ pub mod credentials;
 pub mod document_deletion;
 pub mod document_layout;
 pub mod document_ocr;
+mod document_packets;
 pub mod document_read;
 pub mod document_reconcile;
 mod document_sanitize;

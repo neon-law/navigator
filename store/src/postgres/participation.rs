@@ -19,12 +19,17 @@ pub enum ParticipationError {
     Duplicate,
     #[error("Project participation person has an invalid role")]
     InvalidRole,
+    #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
+    UnapprovedEmailDomain,
     #[error("PostgreSQL participation operation failed")]
     Query(#[from] sqlx::Error),
 }
 
 fn query_error(error: sqlx::Error) -> ParticipationError {
     if let sqlx::Error::Database(ref database) = error {
+        if database.constraint() == Some("firm_approved_email_domain") {
+            return ParticipationError::UnapprovedEmailDomain;
+        }
         if database.is_unique_violation() {
             return ParticipationError::Duplicate;
         }

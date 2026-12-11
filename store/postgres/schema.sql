@@ -8252,3 +8252,93 @@ ALTER TABLE onboarding_signature_evidence ADD COLUMN client_signed_on date;
 ALTER TABLE notation ADD COLUMN rendered_brand_key TEXT;
 ALTER TABLE notation ADD COLUMN rendered_letterhead_revision TEXT;
 ALTER TABLE notation ADD COLUMN rendered_at TIMESTAMPTZ;
+
+-- Migration: 20261210140000_matter_invoice_refunds.sql
+-- Refunds and disputes on the Matter Invoice ledger (ENG-1441).
+--
+-- A refund is evidence like a payment: its own row, negative, retained
+-- forever. The amount check widens from strictly positive to non-zero, and
+-- Stripe's processing fee (read off the refund's balance transaction, as
+-- the IOLTA top-up lane does) is recorded beside it. A charge under a
+-- Stripe dispute holds the invoice's status.
+ALTER TABLE matter_invoice_payment DROP CONSTRAINT matter_invoice_payment_amount_cents_check;
+ALTER TABLE matter_invoice_payment ADD CONSTRAINT matter_invoice_payment_amount_check CHECK (amount_cents <> 0);
+ALTER TABLE matter_invoice_payment ADD COLUMN fee_cents BIGINT NOT NULL DEFAULT 0 CHECK (fee_cents >= 0);
+ALTER TABLE matter_invoice DROP CONSTRAINT matter_invoice_status_check;
+ALTER TABLE matter_invoice ADD CONSTRAINT matter_invoice_status_check CHECK (status IN ('pending', 'draft', 'sent', 'paid', 'void', 'uncollectible', 'disputed'));
+
+-- Migration: 20261210180000_push_time_tasks.sql
+-- Preserve the exact cutoff for timed Project Tasks and the source of automated creation.
+ALTER TABLE project_task ADD COLUMN due_at TIMESTAMPTZ;
+ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_source_check;
+ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_source_check CHECK (source IN ('google', 'forgejo'));
+
+CREATE OR REPLACE FUNCTION record_project_task_creation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE actor_id UUID;
+BEGIN
+    actor_id := nullif(current_setting('navigator.project_task_actor', true), '')::UUID;
+    IF actor_id IS NULL OR current_setting('navigator.project_task_event_kind', true) IS DISTINCT FROM 'created' THEN
+        RAISE EXCEPTION 'Project task creation requires an actor and audit event';
+    END IF;
+    INSERT INTO project_task_events(id,project_task_id,actor_person_id,event_kind,before_state,after_state,occurred_at,source)
+    VALUES(gen_random_uuid(),NEW.id,actor_id,'created',NULL,to_jsonb(NEW),now(),
+           nullif(current_setting('navigator.project_task_source', true), ''));
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261211120000_firm_email_domain.sql
+-- An optional Firm policy for new firm-side assignments. The primary Person email is
+-- authoritative, including when an operator looked up a Person by an alias.
+ALTER TABLE firm ADD COLUMN approved_email_domain TEXT;
+ALTER TABLE firm ADD CONSTRAINT firm_approved_email_domain_format CHECK (approved_email_domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND length(approved_email_domain) <= 253);
+
+CREATE FUNCTION enforce_firm_email_domain() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    owning_firm UUID;
+    approved_domain TEXT;
+    primary_email TEXT;
+BEGIN
+    IF TG_TABLE_NAME = 'person_project_role' THEN
+        SELECT firm_id INTO owning_firm FROM project WHERE id = NEW.project_id;
+    ELSE
+        owning_firm := NEW.firm_id;
+    END IF;
+
+    SELECT email INTO primary_email FROM person WHERE id = NEW.person_id FOR SHARE;
+    SELECT approved_email_domain INTO approved_domain FROM firm WHERE id = owning_firm FOR SHARE;
+
+    IF approved_domain IS NOT NULL AND (
+        primary_email IS NULL OR primary_email !~ '^[^@[:space:]]+@[^@[:space:]]+$'
+        OR lower(split_part(primary_email, '@', 2)) <> approved_domain
+    ) THEN
+        RAISE check_violation USING
+            CONSTRAINT = 'firm_approved_email_domain',
+            MESSAGE = 'Firm-side assignments require a primary email on the Firm''s approved domain';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER firm_email_domain_insert BEFORE INSERT ON person_firm_role
+    FOR EACH ROW EXECUTE FUNCTION enforce_firm_email_domain();
+
+CREATE TRIGGER firm_email_domain_update BEFORE UPDATE ON person_firm_role
+    FOR EACH ROW WHEN (
+        (OLD.person_id, OLD.firm_id, OLD.membership) IS DISTINCT FROM (NEW.person_id, NEW.firm_id, NEW.membership)
+        OR (NOT OLD.is_dri AND NEW.is_dri)
+    ) EXECUTE FUNCTION enforce_firm_email_domain();
+
+CREATE TRIGGER project_email_domain_insert BEFORE INSERT ON person_project_role
+    FOR EACH ROW WHEN (NEW.participation IN ('clerk', 'lawyer', 'admin', 'owner'))
+    EXECUTE FUNCTION enforce_firm_email_domain();
+
+CREATE TRIGGER project_email_domain_update BEFORE UPDATE ON person_project_role
+    FOR EACH ROW WHEN (
+        NEW.participation IN ('clerk', 'lawyer', 'admin', 'owner')
+        AND (
+            (OLD.person_id, OLD.project_id, OLD.participation) IS DISTINCT FROM
+                (NEW.person_id, NEW.project_id, NEW.participation)
+            OR (NOT OLD.is_lawyer_dri AND NEW.is_lawyer_dri)
+        )
+    ) EXECUTE FUNCTION enforce_firm_email_domain();

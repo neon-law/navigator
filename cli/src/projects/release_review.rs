@@ -9,7 +9,7 @@ use super::{
     lifecycle::{git, git_text, github_origin, github_token},
     manifest, mirror, push, workspace, workspace_root, workspace_sessions, workspace_skills,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
@@ -81,6 +81,11 @@ pub(super) trait ReleaseForge: Forge {
     async fn mark_ready(&self, review: &ReviewRef) -> Result<()>;
 
     async fn verify_protection(&self, base: &str) -> Result<()>;
+
+    /// ENG-1492: the status-check contexts the base branch's protection
+    /// requires, so the preview can compare them with the gate workflow
+    /// main actually defines.
+    async fn required_check_contexts(&self, base: &str) -> Result<Vec<String>>;
     async fn main_revision(&self) -> Result<String>;
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
     async fn deployment_run(
@@ -91,6 +96,13 @@ pub(super) trait ReleaseForge: Forge {
 
     async fn pending_hold(&self, _review: &ReviewRef, _tag: &str) -> Option<Value> {
         None
+    }
+
+    /// ENG-1492: standing-runner readiness, read from the queue the standing
+    /// controller polls. The default is for forges that host no standing
+    /// runner — GitHub Actions has none to verify.
+    async fn standing_runner_queue(&self) -> Result<Value> {
+        bail!("this forge reports no standing runner queue")
     }
 }
 
@@ -777,11 +789,12 @@ async fn checks(
     base: &str,
     tag: &str,
 ) -> Result<Option<Value>> {
-    let mut hold_after = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+    let hold_interval = Duration::from_secs(60);
+    let mut hold_after = tokio::time::Instant::now() + hold_interval;
     let result = tokio::time::timeout(push::CHECK_TIMEOUT, async {
         while !read_with_backoff(|| forge.checks(review, base)).await? {
-            if hold_after.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-                hold_after = None;
+            if tokio::time::Instant::now() >= hold_after {
+                hold_after = tokio::time::Instant::now() + hold_interval;
                 let hold = forge.pending_hold(review, tag).await;
                 if hold.is_some() {
                     return Ok(hold);
@@ -809,6 +822,29 @@ async fn landed(
     base: &str,
     progress: &mut Progress,
 ) -> Result<Value> {
+    landed_for(
+        dir,
+        targets,
+        forge,
+        review,
+        base,
+        progress,
+        push::CHECK_TIMEOUT,
+    )
+    .await
+}
+
+/// The landing, with the cd wait budget as a seam so a test can exercise a
+/// pending deployment without waiting the full check timeout.
+async fn landed_for(
+    dir: &Path,
+    targets: &Targets,
+    forge: &dyn ReleaseForge,
+    review: &ReviewRef,
+    base: &str,
+    progress: &mut Progress,
+    deployment_budget: Duration,
+) -> Result<Value> {
     let observed_merge = read_with_backoff(|| forge.merge_commit(review)).await?;
     let merge = if let Some(saved) = &progress.receipt.merge {
         ensure!(
@@ -833,12 +869,15 @@ async fn landed(
     );
     progress.receipt.merge = Some(merge.clone());
     progress.save()?;
-    let deployment = deployment(forge, &merge, progress).await?;
-    ensure!(
-        deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
-        "deployment {} for {merge} did not succeed",
-        deployment.url
-    );
+    let (deployment, deployment_pending) =
+        deployment_for(forge, &merge, progress, deployment_budget).await?;
+    if !deployment_pending {
+        ensure!(
+            deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
+            "deployment {} for {merge} did not succeed",
+            deployment.url
+        );
+    }
     let main = format!("refs/heads/{base}");
     // The merge landed on the primary. Each other destination follows it by a
     // fast-forward that is read back; one that is ahead or diverged is
@@ -902,10 +941,10 @@ async fn landed(
             "main parity unconfirmed for {merge}"
         );
     }
-    progress.receipt.verified = true;
+    progress.receipt.verified = !deployment_pending;
     progress.save()?;
     Ok(
-        json!({"merge":merge,"deployment":deployment,"main":merge,"mirror":progress.receipt.mirrors,"warnings":warnings}),
+        json!({"merge":merge,"deployment":deployment,"deployment_pending":deployment_pending,"main":merge,"mirror":progress.receipt.mirrors,"warnings":warnings}),
     )
 }
 
@@ -925,18 +964,30 @@ fn warn_mirror(
     Ok(())
 }
 
-async fn deployment(
+/// The URL a re-poll should reuse: a run that is still pending keeps its
+/// record, a success keeps its verified URL, and a failure is left behind
+/// so an explicitly rerun deployment is found instead.
+fn saved_deployment_url(progress: &Progress) -> Option<String> {
+    progress.receipt.deployments.last().and_then(|run| {
+        matches!(run.conclusion.as_deref(), None | Some("success")).then(|| run.url.clone())
+    })
+}
+
+/// ENG-1497: a cd run still executing when the poll budget runs out is
+/// pending, not failed — the release is merged either way. The final read
+/// returns the in-progress run so the row can report pending delivery.
+async fn deployment_for(
     forge: &dyn ReleaseForge,
     merge: &str,
     progress: &mut Progress,
-) -> Result<DeploymentRun> {
-    tokio::time::timeout(push::CHECK_TIMEOUT, async {
+    budget: Duration,
+) -> Result<(DeploymentRun, bool)> {
+    let observed = tokio::time::timeout(budget, async {
         loop {
-            let saved_url = progress.receipt.deployments.last().and_then(|run| {
-                matches!(run.conclusion.as_deref(), None | Some("success"))
-                    .then_some(run.url.as_str())
-            });
-            if let Some(run) = read_with_backoff(|| forge.deployment_run(merge, saved_url)).await? {
+            let saved_url = saved_deployment_url(progress);
+            if let Some(run) =
+                read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref())).await?
+            {
                 ensure!(
                     run.commit == merge,
                     "deployment run belongs to another commit"
@@ -949,8 +1000,17 @@ async fn deployment(
             tokio::time::sleep(push::CHECK_POLL).await;
         }
     })
-    .await
-    .context("exact-commit deployment remains unverified")?
+    .await;
+    if let Ok(run) = observed {
+        Ok((run?, false))
+    } else {
+        let saved_url = saved_deployment_url(progress);
+        let run = read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref()))
+            .await?
+            .filter(|run| run.commit == merge && run.conclusion.is_none())
+            .context("exact-commit deployment remains unverified")?;
+        Ok((run, true))
+    }
 }
 
 #[allow(clippy::too_many_lines)] // The signed topic, protected review, and delivery checkpoints share one receipt.
@@ -965,6 +1025,46 @@ async fn advance_review(
     head: &str,
     progress: &mut Progress,
 ) -> Result<()> {
+    planned_advance(
+        dir,
+        targets,
+        forge,
+        topic,
+        saved,
+        head,
+        progress,
+        |dir, head| {
+            let dir = dir.to_owned();
+            let head = head.to_owned();
+            async move { bump::preflight_report(&dir, &head).await }
+        },
+    )
+    .await
+}
+
+/// ENG-1490: an approved pointer advance, in the shape the synthetic
+/// filing-during-CI test drives. Everything checkable from the checkout and
+/// the forges lives here — signature, sole parent, the exact internal
+/// `blobs/` pointer delta, the release gate report, fast-forward-only
+/// publication, and the checkpoint move — with the preflight injected,
+/// because the production preflight shells out to this executable, which
+/// the Rust test harness cannot do.
+#[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
+#[allow(clippy::too_many_arguments)] // The ordered advance checks each need their own input.
+async fn planned_advance<F, Fut>(
+    dir: &Path,
+    targets: &Targets,
+    forge: &dyn ReleaseForge,
+    topic: &str,
+    saved: &ReviewRef,
+    head: &str,
+    progress: &mut Progress,
+    preflight: F,
+) -> Result<()>
+where
+    F: Fn(&Path, &str) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
     ensure!(
         progress.receipt.merge.is_none(),
         "the saved review already merged"
@@ -981,20 +1081,10 @@ async fn advance_review(
             git_text(dir, &["rev-list", "--parents", "-n1", head])? == format!("{head} {old}"),
             "the approved pointer commit must have the saved review head as its sole parent"
         );
-        let before = bump::preflight_report(dir, old).await?;
+        let before = preflight(dir, old).await?;
         let missing = before["live_documents"]["repairs"]
             .as_array()
             .context("the saved review's live pointer delta is unavailable")?;
-        ensure!(
-            before["live_documents"]["errors"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-                && before["local_repairs"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-                && !missing.is_empty(),
-            "the saved review has changes beyond missing live pointers"
-        );
         let expected: std::collections::BTreeSet<_> = missing
             .iter()
             .map(|change| {
@@ -1008,6 +1098,16 @@ async fn advance_review(
                     .context("the repair is outside the pointer directory")
             })
             .collect::<Result<_>>()?;
+        ensure!(
+            before["live_documents"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+                && before["local_repairs"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && !missing.is_empty(),
+            "the saved review has changes beyond missing live pointers"
+        );
         let diff = git_text(dir, &["diff", "--no-renames", "--name-status", old, head])?;
         let actual: std::collections::BTreeSet<_> = diff
             .lines()
@@ -1020,7 +1120,7 @@ async fn advance_review(
             actual == expected,
             "approved pointer paths differ from the exact live delta"
         );
-        for path in actual {
+        for path in &actual {
             let blob = git_text(dir, &["show", &format!("{head}:{path}")])?;
             let pointer: model::document_pointers::DocumentPointer = serde_yaml::from_str(&blob)?;
             ensure!(
@@ -1028,11 +1128,19 @@ async fn advance_review(
                 "the repair includes a client-visible pointer"
             );
         }
-        bump::verify_prepared(dir, head).await?;
+        let report = preflight(dir, head).await?;
+        ensure!(
+            report["passed"] == true,
+            "release gate needs attention: {report}"
+        );
         progress.receipt.approved_advance = Some(head.to_owned());
         progress.save()?;
     } else {
-        bump::verify_prepared(dir, head).await?;
+        let report = preflight(dir, head).await?;
+        ensure!(
+            report["passed"] == true,
+            "release gate needs attention: {report}"
+        );
     }
     for url in &targets.destinations {
         let existing = remote_ref(dir, url, topic).await?;
@@ -1187,6 +1295,11 @@ async fn review(
     } else {
         None
     };
+    // ENG-1497: a review the forge reports as already squash-merged is the
+    // authority on delivery — re-polling its topic head's checks can only
+    // produce a stale hold, so the flow proceeds straight to the landing's
+    // mirror fast-forward.
+    let already_merged = merged.is_some();
     let (review, draft) = if let Some(saved) = progress.receipt.review.clone() {
         let draft = read_with_backoff(|| forge.is_draft(&saved)).await?;
         (saved, draft)
@@ -1252,7 +1365,12 @@ async fn review(
     } else {
         draft
     };
-    match checks(forge, &review, &source.default_branch, tag).await {
+    let check = if already_merged {
+        Ok(None)
+    } else {
+        checks(forge, &review, &source.default_branch, tag).await
+    };
+    match check {
         Err(err) => {
             row["error"] = json!(format!("required checks for {head}: {err:#}"));
             if mode.prepares() {
@@ -1264,7 +1382,7 @@ async fn review(
         }
         Ok(Some(hold)) => {
             row["status"] = json!("held");
-            row["error"] = json!("required Forgejo check is waiting for a runner");
+            row["error"] = hold["reason"].clone();
             row["hold"] = hold;
             return Ok(row);
         }
@@ -1291,6 +1409,11 @@ async fn review(
                     row["delivery"] = delivery;
                     if was_verified {
                         row["status"] = json!("already_current");
+                    }
+                    // ENG-1497: the merge is delivered but its cd run is
+                    // still executing — pending, not failed.
+                    if row["delivery"]["deployment_pending"] == json!(true) {
+                        row["status"] = json!("pending");
                     }
                 }
                 Err(err) => row["error"] = json!(format!("{err:#}")),
@@ -1538,6 +1661,44 @@ mod tests {
         std::fs::write(dir.join("unrelated"), "keep staged")?;
         git_text(dir, &["add", "unrelated"])?;
         Ok(head)
+    }
+
+    /// ENG-1497 fixture: what a squash merge leaves behind — the release
+    /// topic pushed to the origin and a fresh commit on `main` carrying the
+    /// topic's tree. Returns the merge commit.
+    fn squash_merged_main(dir: &Path, origin: &str) -> Result<String> {
+        git_text(
+            dir,
+            &[
+                "push",
+                "--quiet",
+                origin,
+                "release/2.0.0:refs/heads/release/2.0.0",
+            ],
+        )?;
+        let tree = git_text(dir, &["rev-parse", "release/2.0.0^{tree}"])?;
+        let main = git_text(dir, &["rev-parse", "origin/main"])?;
+        let merge = git_text(
+            dir,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &main,
+                "-m",
+                "Update Navigator to 2.0.0",
+            ],
+        )?;
+        git_text(
+            dir,
+            &[
+                "push",
+                "--quiet",
+                origin,
+                &format!("{merge}:refs/heads/main"),
+            ],
+        )?;
+        Ok(merge)
     }
 
     async fn get_json(server: &MockServer, route: &str, body: Value) {
@@ -1791,6 +1952,222 @@ mod tests {
         Ok(())
     }
 
+    /// ENG-1497: an already squash-merged review is the authority on
+    /// delivery — the flow proceeds straight to the mirror fast-forward
+    /// instead of re-polling the topic's checks and exiting held.
+    #[tokio::test]
+    // The merged-review narrative reads best linearly: signed topic, merge
+    // off-band, one resume, mirror fast-forward — no step repeats.
+    #[allow(clippy::too_many_lines)]
+    async fn an_already_merged_review_lands_the_mirrors_instead_of_exiting_held() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let base = git_text(&dir, &["rev-parse", "origin/main"])?;
+        // The mirror tracks main at the base so the landing fast-forwards
+        // it to the merge; a mirror with no branch at all is a warning.
+        git_text(
+            &dir,
+            &[
+                "push",
+                "--quiet",
+                mirror.to_str().unwrap(),
+                &format!("{base}:refs/heads/main"),
+            ],
+        )?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: origin.to_str().unwrap().into(),
+            destinations: vec![
+                origin.to_str().unwrap().into(),
+                mirror.to_str().unwrap().into(),
+            ],
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let repo = "/api/v1/repos/example/sample";
+        let pull = json!({
+            "number":1,"html_url":"https://forge.example.test/pull/1",
+            "head":{"sha":head,"ref":"release/2.0.0","repo":{"full_name":"example/sample"}},
+            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+            "merge_commit_sha":merge,"mergeable":false
+        });
+        get_json(
+            &server,
+            repo,
+            json!({
+                "archived":false,"default_branch":"main","full_name":"example/sample",
+                "private":true,"permissions":{"push":true},
+                "allow_squash_merge":true,"allow_merge_commits":false,"allow_rebase":false,
+                "allow_rebase_explicit":false,"allow_fast_forward_only_merge":false
+            }),
+        )
+        .await;
+        get_json(&server, &format!("{repo}/pulls"), json!([pull.clone()])).await;
+        get_json(&server, &format!("{repo}/pulls/1"), pull).await;
+        get_json(
+            &server,
+            &format!("{repo}/branch_protections/main"),
+            json!({
+                "enable_status_check":true,"status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT],
+                "require_signed_commits":true,"apply_to_admins":true,"enable_push":false,"enable_push_whitelist":false
+            }),
+        )
+        .await;
+        // A merged review's checks are never re-polled: the topic head's
+        // required check reads stale. expect(0) fails verification if the
+        // flow asks for it anyway.
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/commits/{head}/status")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sha":head,
+                "statuses":[{"id":1,"context":model::forgejo_governance::REQUIRED_CHECK_CONTEXT,"status":"failure"}]
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/runs"),
+            json!({"workflow_runs":[{"id":1,"index_in_repo":1,
+            "commit_sha":merge,"workflow_id":"cd.yml","event":"push","html_url":"https://example.test/runs/1","status":"success"}]}),
+        )
+        .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let source = serde_json::from_value(json!({
+            "archived":false,"default_branch":"main","full_name":"example/sample",
+            "private":true,"permissions":{"push":true}
+        }))?;
+        let mut progress = Progress::default();
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Bump { draft: false },
+            &mut progress,
+        )
+        .await?;
+        assert_ne!(row["status"], json!("held"), "{row}");
+        assert!(row.get("error").is_none(), "{row}");
+        assert_eq!(row["delivery"]["main"], merge);
+        assert_eq!(row["delivery"]["deployment"]["commit"], merge);
+        assert_eq!(
+            remote_ref(&dir, mirror.to_str().unwrap(), "refs/heads/main").await?,
+            Some(merge.clone())
+        );
+        server.verify().await;
+        Ok(())
+    }
+
+    /// ENG-1497: a cd run still executing when the poll budget runs out is
+    /// pending, not failed — the merged release's mirrors still follow, the
+    /// receipt stays unverified, and a later resume verifies the concluded
+    /// run without re-fast-forwarding anything.
+    #[tokio::test]
+    async fn an_in_progress_deployment_run_is_pending_not_failed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: origin.to_str().unwrap().into(),
+            destinations: vec![
+                origin.to_str().unwrap().into(),
+                mirror.to_str().unwrap().into(),
+            ],
+        };
+        let review = ReviewRef {
+            number: 1,
+            head_sha: head.clone(),
+            url: "https://example.test/pull/1".into(),
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let repo = "/api/v1/repos/example/sample";
+        let pull = json!({
+            "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+            "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+            "merge_commit_sha":merge,"mergeable":false
+        });
+        let run = |status: &str| {
+            json!({"workflow_runs":[{"id":1,"index_in_repo":1,
+            "commit_sha":merge,"workflow_id":"cd.yml","event":"push","html_url":"https://example.test/runs/1","status":status}]})
+        };
+        get_json(&server, &format!("{repo}/pulls/1"), pull).await;
+        get_json(&server, &format!("{repo}/actions/runs"), run("running")).await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let mut progress = Progress::default();
+        let delivery = landed_for(
+            &dir,
+            &targets,
+            &forge,
+            &review,
+            "main",
+            &mut progress,
+            Duration::from_millis(300),
+        )
+        .await?;
+        assert_eq!(delivery["main"], merge);
+        assert_eq!(delivery["deployment_pending"], json!(true));
+        assert!(!progress.receipt.verified);
+        assert_eq!(
+            progress.receipt.deployments.last().unwrap().conclusion,
+            None
+        );
+        // The cd run concludes; the same receipt resumes to a verified
+        // delivery, and the already fast-forwarded mirror is not moved again.
+        server.reset().await;
+        get_json(
+            &server,
+            &format!("{repo}/pulls/1"),
+            json!({
+                "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+                "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+                "merge_commit_sha":merge,"mergeable":false
+            }),
+        )
+        .await;
+        get_json(&server, &format!("{repo}/actions/runs"), run("success")).await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
+        assert_eq!(delivery["deployment_pending"], json!(false));
+        assert!(progress.receipt.verified);
+        assert_eq!(
+            progress
+                .receipt
+                .deployments
+                .last()
+                .unwrap()
+                .conclusion
+                .as_deref(),
+            Some("success")
+        );
+        Ok(())
+    }
+
     /// ENG-1418: a mirror that cannot be reached or that refuses the
     /// fast-forward leaves the delivered release verified with a visible
     /// warning; it never fails the landing.
@@ -1968,6 +2345,9 @@ mod tests {
     /// open one and one that declares `no_live_row` proceed. Unavailable
     /// live status holds the next review.
     #[tokio::test]
+    // The merged-review narrative reads best linearly: signed topic, merge
+    // off-band, one resume, mirror fast-forward — no step repeats.
+    #[allow(clippy::too_many_lines)]
     async fn a_closed_project_is_skipped_with_its_reason() {
         use crate::projects::test_login::site;
         let (server, _login) = site(json!([
@@ -2693,6 +3073,234 @@ mod tests {
             error.to_string().contains("differs from the recorded"),
             "{error:#}"
         );
+        Ok(())
+    }
+
+    /// An internal `blobs/` pointer, the shape a filed document carries.
+    const INTERNAL_POINTER: &str = "kind: agreement\nvisibility: internal\
+         \ncurrent_version:\n  version: 1\
+         \n  asset_id: 0198c0de-0000-7000-8000-000000000001\
+         \n  created_at: \"2026-12-10T12:00:00Z\"\
+         \n  sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\
+         \n  size_bytes: 1024\n";
+
+    /// The synthetic preflight: the gate passes and the filing that landed
+    /// during CI moved exactly `paths`.
+    fn synthetic_preflight(
+        paths: &[&str],
+    ) -> impl Fn(&Path, &str) -> std::future::Ready<Result<Value>> {
+        let paths: Vec<String> = paths.iter().copied().map(String::from).collect();
+        move |_: &Path, _: &str| {
+            let report = json!({
+                "passed": true,
+                "local_repairs": [],
+                "live_documents": {"errors": [], "repairs": paths.iter().map(|path| json!({
+                    "action": crate::projects::document_check::WRITE_POINTER,
+                    "path": path
+                })).collect::<Vec<_>>()}
+            });
+            std::future::ready(Ok(report))
+        }
+    }
+
+    /// ENG-1490: a filing that lands during CI — a live-pointer delta — is
+    /// approved onto the same signed review by adding exactly the internal
+    /// `blobs/` pointers, fast-forwarding every recorded forge without a
+    /// force-push, and preserving the prior review on the moved checkpoint;
+    /// a checkpointed advance resumes without re-deriving the delta, and a
+    /// tracked-file change or a client-visible pointer is refused.
+    #[allow(clippy::too_many_lines)] // The regression walks the whole ordered advance sequence.
+    #[tokio::test]
+    async fn an_approved_pointer_advance_moves_the_same_review_without_force() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: mirror.to_str().unwrap().into(),
+            destinations: vec![
+                mirror.to_str().unwrap().into(),
+                origin.to_str().unwrap().into(),
+            ],
+        };
+        let topic = "refs/heads/release/2.0.0";
+        git_text(&dir, &["push", origin.to_str().unwrap(), topic])?;
+        git_text(&dir, &["push", mirror.to_str().unwrap(), topic])?;
+        let saved = ReviewRef {
+            number: 1,
+            head_sha: head.clone(),
+            url: String::new(),
+        };
+
+        // The filing during CI: the approved commit adds exactly the internal
+        // pointer the preflight reports as the live delta.
+        git_text(&dir, &["switch", "release/2.0.0"])?;
+        git_text(&dir, &["restore", "--staged", "unrelated"])?;
+        std::fs::create_dir(dir.join("blobs"))?;
+        std::fs::write(dir.join("blobs/receipt-9.yaml"), INTERNAL_POINTER)?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "Approved pointer advance"])?;
+        let advanced = git_text(&dir, &["rev-parse", "HEAD"])?;
+
+        let server = MockServer::start().await;
+        // `merge_commit` reads the pull with the saved head; `is_draft` then
+        // re-reads it with the advanced head — once for the advance and once
+        // for the resumed checkpoint. The refusal cases stop at preflight.
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": head, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": advanced, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        // The refusal cases re-read the saved head before their preflight
+        // refusal, after both advanced-head reads are spent.
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": head, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
+
+        let mut progress = Progress::default();
+        planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &advanced,
+            &mut progress,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await?;
+
+        // Every recorded forge fast-forwarded, never forced.
+        for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
+            assert_eq!(
+                git_text(&dir, &["ls-remote", "--refs", "--", url, topic])?
+                    .split('\t')
+                    .next()
+                    .unwrap(),
+                advanced
+            );
+        }
+        // The checkpoint moved onto the advanced head, preserving the prior
+        // review, with no merge recorded and no pending intent left over.
+        assert_eq!(progress.receipt.review.as_ref().unwrap().head_sha, advanced);
+        assert_eq!(
+            progress.receipt.prior_reviews.last().unwrap().head_sha,
+            head
+        );
+        assert_eq!(progress.receipt.approved_advance, None);
+        assert_eq!(progress.receipt.merge, None);
+
+        // Resuming the checkpointed advance re-verifies the gate and
+        // republishes the same head without re-deriving the live delta.
+        let mut resumed = Progress::default();
+        resumed.receipt.approved_advance = Some(advanced.clone());
+        resumed.receipt.review = Some(saved.clone());
+        resumed.receipt.head = Some(head.clone());
+        planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &advanced,
+            &mut resumed,
+            synthetic_preflight(&[]),
+        )
+        .await?;
+        assert_eq!(resumed.receipt.review.as_ref().unwrap().head_sha, advanced);
+        assert_eq!(resumed.receipt.approved_advance, None);
+
+        // A tracked-file change is not a pointer advance: the refusal rides
+        // on the saved head, where the diff check sees the tracked row.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            "version: '2.0.1'\nproject: sample\n",
+        )?;
+        git_text(&dir, &["commit", "-aqm", "Tracked change"])?;
+        let tracked = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let mut refused = Progress::default();
+        let error = planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &tracked,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("changes a tracked file"),
+            "{error:#}"
+        );
+
+        // A client-visible pointer is refused, exact delta or not: the same
+        // internal pointer rebuilt with client visibility, on the saved head.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::create_dir_all(dir.join("blobs"))?;
+        std::fs::write(
+            dir.join("blobs/receipt-9.yaml"),
+            INTERNAL_POINTER.replace("internal", "client"),
+        )?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "Client-visible pointer"])?;
+        let visible = git_text(&dir, &["rev-parse", "HEAD"])?;
+        assert!(planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &visible,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("client-visible"));
+        git_text(&dir, &["switch", "-q", "release/2.0.0"])?;
+        for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
+            assert_eq!(
+                git_text(&dir, &["ls-remote", "--refs", "--", url, topic])?
+                    .split('\t')
+                    .next()
+                    .unwrap(),
+                advanced,
+                "refused advances never pushed"
+            );
+        }
         Ok(())
     }
 }

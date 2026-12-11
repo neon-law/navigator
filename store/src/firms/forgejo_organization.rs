@@ -46,6 +46,10 @@ pub struct ForgejoOrganization {
 
 /// What one [`reconcile`] did on the forge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// Each bool is one reconciliation side effect, mirroring the cloud
+// organizations API's own create/adopt results; a state machine would
+// obscure that the effects are independent.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Reconciled {
     pub firm_id: Uuid,
     pub organization: String,
@@ -57,6 +61,8 @@ pub struct Reconciled {
     pub owner_login: String,
     /// Whether this run added [`Self::owner_login`] to the owners team.
     pub owner_added: bool,
+    /// Whether this run added [`Self::owner_login`] to the provisioning team.
+    pub provisioner_added: bool,
 }
 
 /// Why a Firm's organization could not be provisioned.
@@ -150,6 +156,12 @@ pub async fn reconcile(
     let owner_added = organizations
         .ensure_owner(&organization.name, &owner_login)
         .await?;
+    // ENG-1498: the Firm's account also joins the provisioning team, so it
+    // can create and repair the Firm's Project repositories without site
+    // administration. Idempotent like the owners-team membership above.
+    let provisioner_added = organizations
+        .ensure_repository_provisioner(&organization.name, &owner_login)
+        .await?;
     Ok(Reconciled {
         firm_id: firm.id,
         organization: organization.name,
@@ -158,6 +170,7 @@ pub async fn reconcile(
         made_private: organization.made_private,
         owner_login,
         owner_added,
+        provisioner_added,
     })
 }
 
@@ -234,6 +247,7 @@ mod tests {
             made_private: false,
             owner_login: "firm-account".into(),
             owner_added: true,
+            provisioner_added: false,
         }
     }
 

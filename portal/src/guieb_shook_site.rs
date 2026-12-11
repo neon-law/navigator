@@ -1,10 +1,9 @@
 //! The Guieb & Shook website, served from the firm's approved static export.
 //!
 //! The firm prepares its website outside Navigator and approves it file by file, so on the Guieb & Shook host this
-//! layer serves every page, stylesheet, script, font and image byte for byte from the folder named by
-//! [`SITE_DIR_ENV`]. Navigator adds nothing to those pages and makes one substitution: a signed-in visitor's
-//! "Sign in" link reads "Projects", the same switch [`crate::dioxus_app::public_utility_links`] makes on every
-//! Navigator-rendered page.
+//! layer serves pages and assets from the folder named by [`SITE_DIR_ENV`]. A signed-in visitor's "Sign in" link
+//! reads "Projects", the same switch [`crate::dioxus_app::public_utility_links`] makes on Navigator-rendered
+//! pages. The staging host displays a banner above the site navigation.
 //!
 //! A page's address has no `.html`: `/attorneys/waleed-amer` answers with `attorneys/waleed-amer.html`, and a
 //! request that names the file redirects to that address.
@@ -43,6 +42,7 @@ pub const VIDEO_BUCKET_PREFIX: &str = "/assets/img/guieb-shook/site/video/";
 
 const SIGN_IN: &str = r#"<a href="/auth/login">Sign in</a>"#;
 const PROJECTS: &str = r#"<a href="/app/projects">Projects</a>"#;
+const STAGING_BANNER: &str = r#"<div class="draft-bar">Staging site</div>"#;
 
 /// The export's location and the session store that tells a signed-in visitor apart.
 #[derive(Clone)]
@@ -141,15 +141,18 @@ impl GuiebShookSite {
         })
     }
 
-    async fn page(&self, file: &Path, signed_in: bool) -> Response {
-        let Ok(html) = tokio::fs::read_to_string(file).await else {
+    async fn page(&self, file: &Path, signed_in: bool, staging: bool) -> Response {
+        let Ok(mut html) = tokio::fs::read_to_string(file).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let html = if signed_in {
-            html.replace(SIGN_IN, PROJECTS)
-        } else {
-            html
-        };
+        if signed_in {
+            html = html.replace(SIGN_IN, PROJECTS);
+        }
+        if let Some(body_start) = staging.then(|| html.find("<body")).flatten() {
+            if let Some(tag_end) = html[body_start..].find('>') {
+                html.insert_str(body_start + tag_end + 1, STAGING_BANNER);
+            }
+        }
         let csp = HeaderValue::from_str(&page_policy(&html))
             .expect("the policy is built from ASCII hashes");
         (
@@ -199,7 +202,17 @@ pub async fn serve(
         if is_page(&file) {
             // Decided before the read: a borrowed request is not `Send` across the await.
             let signed_in = site.signed_in(&req);
-            return site.page(&file, signed_in).await;
+            let staging = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<axum::http::uri::Authority>().ok())
+                .is_some_and(|authority| {
+                    authority
+                        .host()
+                        .eq_ignore_ascii_case(BrandKey::GuiebShook.staging_host())
+                });
+            return site.page(&file, signed_in, staging).await;
         }
         let mut response = match ServeFile::new(file).oneshot(req).await {
             Ok(response) => response.map(Body::new),
@@ -350,7 +363,11 @@ mod tests {
         path: &str,
         cookie: Option<&str>,
     ) -> (StatusCode, axum::http::HeaderMap, String) {
+        let host = path.parse::<Uri>().unwrap();
         let mut builder = Request::get(path);
+        if let Some(authority) = host.authority() {
+            builder = builder.header(header::HOST, authority.as_str());
+        }
         if let Some(cookie) = cookie {
             builder = builder.header(header::COOKIE, cookie);
         }
@@ -385,6 +402,23 @@ mod tests {
         let (status, headers, body) = get_text(&app, "/assets/styles.css", None).await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "body{}"));
         assert_eq!(headers[header::CACHE_CONTROL], crate::STATIC_CACHE_CONTROL);
+    }
+
+    #[tokio::test]
+    async fn the_yellow_banner_is_only_on_the_staging_site() {
+        let dir = site_dir();
+        let app = app(dir.path(), BrandKey::GuiebShook);
+        let staging = BrandKey::GuiebShook.staging_host();
+        let public = BrandKey::GuiebShook.canonical_host();
+        for path in ["/", "/practice/real-estate"] {
+            let (_, _, body) = get_text(&app, &format!("https://{staging}{path}"), None).await;
+            assert_eq!(
+                body,
+                HOME.replace("<body>", &format!("<body>{STAGING_BANNER}"))
+            );
+            let (_, _, body) = get_text(&app, &format!("https://{public}{path}"), None).await;
+            assert_eq!(body, HOME);
+        }
     }
 
     #[tokio::test]

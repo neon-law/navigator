@@ -273,6 +273,7 @@ pub async fn all_on(pg: &PostgresDb) -> Result<Vec<Project>, ProjectError> {
 pub struct FirmProjectSource {
     pub id: Uuid,
     pub code: String,
+    pub status: String,
     pub repository_url: Option<String>,
 }
 
@@ -283,8 +284,8 @@ pub async fn firm_project_sources_on(
     after: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<FirmProjectSource>, ProjectError> {
-    let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, code, repository_url FROM project
+    let rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, code, status, repository_url FROM project
          WHERE firm_id = $1 AND ($2::uuid IS NULL OR id > $2)
          ORDER BY id LIMIT $3",
     )
@@ -295,9 +296,10 @@ pub async fn firm_project_sources_on(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, code, repository_url)| FirmProjectSource {
+        .map(|(id, code, status, repository_url)| FirmProjectSource {
             id,
             code,
+            status,
             repository_url,
         })
         .collect())

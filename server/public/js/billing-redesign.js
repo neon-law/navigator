@@ -281,6 +281,18 @@
     if (!t) return;
     if (t.dataset.newExpense) { ev.preventDefault(); openExpense(); }
     else if (t.dataset.newEntry) { ev.preventDefault(); openDrawer(preferred()); }
+    else if (t.dataset.commitMatter && single) {
+      openDrawer("single");
+      $("#f-matter", single).value = t.dataset.commitMatter;
+      $("#f-date", single).value = t.dataset.commitDay;
+      $("#f-desc", single).value = t.dataset.commitSubject;
+      $("#f-hours", single).value = "";
+      $("#f-activity", single).value = "";
+      const rate = $("#f-entry-rate", single);
+      if (rate) rate.value = "";
+      singleHint();
+      setTimeout(() => $("#f-hours", single).focus(), 30);
+    }
     else if (t.dataset.entryMode) openDrawer(t.dataset.entryMode);
     else if (t.dataset.closeDrawer) closeDrawers();
     else if (t.dataset.bulkRows) showRows(+t.dataset.bulkRows);

@@ -24,14 +24,12 @@ jj setup` when needed. Fetch current main and rebase the intended change if main
 final signature, and run `navigator project gate`. Review every client-visible Matter Page and document Pointer before
 delivery. Keep document bytes, private notes, and credentials outside the change.
 
-When the author supplies hours and a work date, run `navigator jj stage-time --hours <hours> --date <YYYY-MM-DD>`. It
-writes the Billing Annotation, retains its UUID on retry, and stages it for lawyer review. For administrative and
-flat-fee filing changes with no supplied hours, proceed directly to push.
+Record hours supplied by the author as a manual entry in Navigator. Use the Project’s Git history to draft the entry
+description, and use the author’s supplied time and work date.
 
 Run `navigator jj push` from the checkout root. To select a particular change, use `--revision <change-id>`. The command
-stages the signed-in author's explicit Billing Annotations for lawyer review and opens or resumes the review request on
-the configured forge. Navigator follows the required checks, the merge, and the deployment run for the exact merge
-commit. A configured secondary mirror must also synchronize.
+opens or resumes the review request on the configured forge. Navigator follows the required checks, merge, and
+deployment for the exact merge commit. A configured secondary mirror must also synchronize.
 
 If the CLI reports a stale branch, rebase the same change, resolve conflicts, verify its signature, and rerun the gate.
 If a check fails, read its logs, fix the cause, and rerun the focused check and gate. Resume `navigator jj push` on the

@@ -1904,6 +1904,7 @@ mod tests {
             tasks: vec![TaskRow {
                 title: "Review the exhibit index".into(),
                 state: "in_progress".into(),
+                cutoff: None,
                 due_on: Some("2026-11-15".into()),
                 ..TaskRow::default()
             }],

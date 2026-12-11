@@ -290,6 +290,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::firm_forgejo_api::provision),
         ),
         (
+            "POST",
+            project_scaffold::forgejo_release::MIRROR_PATH,
+            post(crate::forgejo_release_api::mirror),
+        ),
+        (
             "GET",
             "/app/api/firm-libraries",
             get(crate::firm_forgejo_api::libraries),
@@ -706,6 +711,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/project-forgejo-team/{id}",
+            get(project_forgejo_team_door),
+        ),
+        (
+            "POST",
+            "/app/api/project-forgejo-team/{id}",
+            post(project_forgejo_team_door),
+        ),
+        (
+            "GET",
             "/app/api/project-forgejo-mirrors/{id}",
             get(repair_project_forgejo_mirror_door),
         ),
@@ -795,6 +810,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "GET",
             "/app/api/projects/{id}/deadlines",
             get(crate::deadlines_api::list_deadlines),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/handoffs",
+            get(crate::handoffs_api::preview),
         ),
         (
             "POST",
@@ -993,7 +1013,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/projects/{id}/tasks/{task_id}/transition",
             post(crate::project_tasks_api::transition),
         ),
-        ("POST", "/app/api/projects/{id}/billing-annotations", post(crate::time_tracking_api::stage_annotation)),
         (
             "GET",
             "/app/api/projects/{id}/time-entry-proposals",
@@ -2704,6 +2723,93 @@ async fn reconcile_project_surfaces_door(
     Ok((StatusCode::OK, Json(surfaces)).into_response())
 }
 
+async fn project_forgejo_team_door(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    method: Method,
+) -> Result<Response, ApiError> {
+    use cloud::forgejo_organization::{
+        ForgejoOrganizations, FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS,
+    };
+    use serde_json::json;
+
+    if session.scope.is_some() {
+        return Err(ApiError::NotFound);
+    }
+    let project = administrative_project(&session, id).await?;
+    let Some(firm_id) = project.firm_id else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    require_firm_administration(&state.application_store, &session, firm_id).await?;
+    let Ok(raw) = std::env::var(FORGEJO_PROJECT_TEAM_IDS) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let teams: std::collections::BTreeMap<Uuid, i64> = serde_json::from_str(&raw)
+        .map_err(|_| ApiError::ForgejoUnavailable(FORGEJO_PROJECT_TEAM_IDS.into()))?;
+    let Some(team_id) = teams.get(&firm_id).copied() else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let root = crate::forgejo_push_pipeline::forgejo_root_url_from_env()
+        .ok_or_else(MirrorIssue::root_configuration)?;
+    let directory = std::env::var_os(FORGEJO_IDENTITY_DIR)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| ApiError::ForgejoUnavailable(FORGEJO_IDENTITY_DIR.into()))?;
+    let firm = store::firms::find_by_id(&state.application_store, firm_id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let mut active = std::collections::BTreeSet::new();
+    let mut after = None;
+    loop {
+        let projects = store::postgres::projects::firm_project_sources_on(&pg, firm_id, after, 100)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        let Some(last) = projects.last() else { break };
+        after = Some(last.id);
+        active.extend(projects.into_iter().filter_map(|project| {
+            let url = project.repository_url.as_deref()?;
+            (matches!(project.status.as_str(), "open" | "pitch")
+                && (github_project_origin(url) || {
+                    let expected = format!(
+                        "{}/{}/{}",
+                        root.trim_end_matches('/'),
+                        firm.slug,
+                        project.code
+                    );
+                    let url = url.trim_end_matches('/');
+                    url.strip_suffix(".git").unwrap_or(url) == expected
+                }))
+            .then_some(project.code)
+        }));
+    }
+    let client = ForgejoOrganizations::projected(&root, directory.join("provisioner"))
+        .map_err(MirrorIssue::from_forge)?;
+    let apply = method == Method::POST;
+    let result = match client
+        .reconcile_project_team(&firm.slug, team_id, &active, apply)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(event = "forgejo_project_team_reconcile_failed", %error);
+            return Ok((StatusCode::FAILED_DEPENDENCY, Json(json!({
+                "error": "forgejo_project_team_unavailable",
+                "reason": "Verify the configured selected-repository read team and the Forgejo provisioner grant for team repository access."
+            }))).into_response());
+        }
+    };
+    Ok(Json(json!({
+        "team": result.team,
+        "missing_member": !apply && result.missing.contains(&project.code)
+    }))
+    .into_response())
+}
+
 /// `POST /app/api/project-forgejo-mirrors/{id}` — create or adopt the
 /// Forgejo mirror for a GitHub-backed Project and return Forgejo's verified
 /// repository URL. The Project's GitHub `repository_url` is never changed.
@@ -3379,6 +3485,17 @@ impl MirrorIssue {
             ForgeError::NotPrivate { .. } => Self::identity(
                 "repository_not_private",
                 "Forgejo did not confirm private visibility for this mirror.",
+            ),
+            // ENG-1434: a mirror the forge answers does not exist for is a
+            // different failure from one it refused or could not describe —
+            // the safe reconciliation is to re-provision the mirror, never
+            // to touch the origin.
+            ForgeError::ProjectRepositoryMissing { .. } => Self::new(
+                StatusCode::NOT_FOUND,
+                "missing",
+                "repository_not_found",
+                "The Project repository does not exist on this forge.",
+                "Confirm the repository was not renamed or closed by hand, then run navigator project surfaces reconcile to provision it again. Never restore the mirror from the origin while existence is uncertain.",
             ),
             ForgeError::ForeignRepository { .. } => Self::identity(
                 "repository_identity_mismatch",
@@ -4829,6 +4946,9 @@ struct ListDocumentsQuery {
     /// A lawyer asks for soft-deleted documents too. A client lens ignores it.
     #[serde(default)]
     include_deleted: bool,
+    /// Require the complete Firm-side view used by packet and export review.
+    #[serde(default)]
+    firm_inventory: bool,
 }
 
 /// `GET /app/api/projects/{id}/documents` — the matter's filed documents. The
@@ -4853,7 +4973,10 @@ async fn list_documents_door(
     .map_err(ApiError::Db)?
     .ok_or(ApiError::NotFound)?;
     let client_lens = matches!(lens, store::access::ProjectLens::Client);
-    let mut docs = if query.include_deleted && !client_lens {
+    if query.firm_inventory && client_lens {
+        return Err(ApiError::NotFound);
+    }
+    let mut docs = if query.include_deleted && !query.firm_inventory && !client_lens {
         store::assets::for_project_including_deleted(&state.application_store, id).await
     } else {
         store::assets::for_project(&state.application_store, id).await
@@ -4866,6 +4989,9 @@ async fn list_documents_door(
             doc.deleted_by_person_id = None;
             doc.deleted_commit_sha = None;
         }
+    }
+    if query.firm_inventory {
+        return Ok(Json(serde_json::json!({ "documents": docs })).into_response());
     }
     Ok((StatusCode::OK, Json(docs)).into_response())
 }
@@ -13197,6 +13323,14 @@ impl IntoResponse for ApiError {
                 })),
             )
                 .into_response(),
+            Self::AddParticipant(store::participation::AddParticipantError::UnapprovedEmailDomain)
+            | Self::UpdateParticipant(store::participation::UpdateParticipantError::UnapprovedEmailDomain) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "unapproved_email_domain",
+                    "message": "Firm-side assignments require a primary email on the Firm’s approved domain.",
+                })),
+            ).into_response(),
             Self::AddParticipant(store::participation::AddParticipantError::Duplicate)
             | Self::UpdateParticipant(store::participation::UpdateParticipantError::Duplicate) => (
                 StatusCode::CONFLICT,
@@ -14034,6 +14168,32 @@ mod tests {
         assert!(invalid.remedy.contains("binding"));
     }
 
+    /// ENG-1434: a mirror the forge answers does not exist for is reported
+    /// as missing — distinct from denied (403) and from not-visible (the
+    /// anonymous `Ok(None)` path) — with a remedy that points at
+    /// re-provisioning, never at restoring from the origin.
+    #[test]
+    fn a_missing_mirror_is_reported_as_missing_not_denied_or_diverged() {
+        let missing =
+            super::MirrorIssue::from_forge(cloud::forge::ForgeError::ProjectRepositoryMissing {
+                name: "sample-matter".into(),
+            });
+        assert_eq!(missing.code, "repository_not_found");
+        assert_eq!(missing.status, "missing");
+        assert_eq!(missing.http_status, StatusCode::NOT_FOUND);
+        assert!(missing.remedy.contains("reconcile"));
+        assert!(missing.remedy.to_lowercase().contains("never"));
+
+        let denied = super::MirrorIssue::from_forge(cloud::forge::ForgeError::Api {
+            action: "finding repository",
+            status: 403,
+        });
+        assert_eq!(denied.code, "access_denied");
+        assert_eq!(denied.status, "unavailable");
+        assert_eq!(missing.code, "repository_not_found");
+        assert_ne!(missing.status, denied.status);
+    }
+
     #[tokio::test]
     async fn project_mirror_reads_only_the_owning_firms_projected_identity() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -14202,6 +14362,8 @@ mod tests {
         let project = store::postgres::projects::FirmProjectSource {
             id: Uuid::from_u128(1),
             code: "sample-matter".into(),
+            status: "open".into(),
+
             repository_url: Some(source),
         };
         let report = super::read_forge_parity(&project, &forge, None, None).await;

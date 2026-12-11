@@ -667,3 +667,72 @@ pub(super) async fn insert_person(pg: &PostgresDb, role: &str) -> Uuid {
         .unwrap();
     id
 }
+
+#[tokio::test]
+async fn approved_email_domain_gates_firm_and_project_grants() {
+    use super::participation::{add_on, ParticipationError};
+    use crate::firms::{FirmEdit, FirmError, FirmMembership, NewPersonFirmRole};
+    use crate::persons::Role;
+
+    let Some(Fixture { pg, input }) = fixture().await else {
+        return;
+    };
+    let firm_id = input.firm_id.unwrap();
+    let project = super::projects::create_on(&pg, &input).await.unwrap();
+    let approved: Uuid = sqlx::query_scalar(
+        "INSERT INTO person (name,email,role) VALUES ('Synthetic Lawyer','lawyer@ExAmPlE.test','lawyer') RETURNING id",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    let domain = FirmEdit {
+        approved_email_domain: Some("EXAMPLE.TEST".into()),
+        ..Default::default()
+    };
+    let firm = super::tenancy::with_test_db(
+        pg.clone(),
+        super::tenancy::update_firm(Role::Owner, None, firm_id, &domain),
+    )
+    .await
+    .unwrap();
+    assert_eq!(firm.approved_email_domain.as_deref(), Some("example.test"));
+
+    for role in ["clerk", "lawyer", "admin", "owner"] {
+        let outside = insert_person(&pg, role).await;
+        assert!(matches!(
+            add_on(&pg, project.id, outside).await,
+            Err(ParticipationError::UnapprovedEmailDomain)
+        ));
+    }
+    let membership = NewPersonFirmRole {
+        person_id: insert_person(&pg, "lawyer").await,
+        firm_id,
+        membership: FirmMembership::Lawyer,
+        is_dri: false,
+    };
+    assert!(matches!(
+        super::tenancy::add_membership_on(&pg, &membership).await,
+        Err(FirmError::UnapprovedEmailDomain)
+    ));
+    super::tenancy::add_membership_on(
+        &pg,
+        &NewPersonFirmRole {
+            person_id: approved,
+            ..membership
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        add_on(&pg, project.id, approved)
+            .await
+            .unwrap()
+            .participation,
+        "lawyer"
+    );
+    let client = insert_person(&pg, "client").await;
+    assert_eq!(
+        add_on(&pg, project.id, client).await.unwrap().participation,
+        "client"
+    );
+}

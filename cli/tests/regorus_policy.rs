@@ -567,9 +567,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Owners and Admins through the bypass; clerks and clients stay out (three new decision tests).
     // The client workspace's GET pages admit every authenticated tier, and nothing deeper or posted (five new
     // decision tests).
+    // The handoff preview requires an interactive Lawyer-tier session with matter content access.
     assert_eq!(
         test_names.len(),
-        770,
+        771,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

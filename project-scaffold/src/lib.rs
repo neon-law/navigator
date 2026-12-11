@@ -20,6 +20,7 @@
 //! an invalid code through `store::projects::is_valid_code`, and the crate
 //! stays a leaf below `store`.
 
+pub mod forgejo_release;
 pub mod workspace_skills;
 pub use workspace_skills::WORKSPACE_SKILLS;
 

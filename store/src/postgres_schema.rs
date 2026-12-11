@@ -1614,6 +1614,9 @@ mod tests {
             ("20261208190000_archive_receipt.sql", include_str!("../postgres/migrations/20261208190000_archive_receipt.sql")),
             ("20261209120000_lawyer_attested_onboarding.sql", include_str!("../postgres/migrations/20261209120000_lawyer_attested_onboarding.sql")),
             ("20261210120000_notation_render_provenance.sql", include_str!("../postgres/migrations/20261210120000_notation_render_provenance.sql")),
+            ("20261210140000_matter_invoice_refunds.sql", include_str!("../postgres/migrations/20261210140000_matter_invoice_refunds.sql")),
+            ("20261210180000_push_time_tasks.sql", include_str!("../postgres/migrations/20261210180000_push_time_tasks.sql")),
+            ("20261211120000_firm_email_domain.sql", include_str!("../postgres/migrations/20261211120000_firm_email_domain.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
