@@ -19,6 +19,83 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridge_skill() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let lawyer = person(&pg, Role::Lawyer).await;
+        let owner = session(lawyer, Role::Lawyer);
+        let outsider = session(person(&pg, Role::Lawyer).await, Role::Lawyer);
+        let (router, sessions) = router(Arc::new(DaybridgeSkill)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic divorce").await;
+        sqlx::query("UPDATE project SET brand='daybridge' WHERE id=$1")
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        store::projects::add_participation(&db, project.id, lawyer, "lawyer")
+            .await
+            .unwrap();
+        let path = format!("/app/projects/{}/workspace", project.code);
+        let denied = send(&router, &sessions, &outsider, &path, None).await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        let response = send(&router, &sessions, &owner, &path, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let href = location(&response).to_owned();
+        let opened = store::assistant_chat::get_for(&pg, lawyer, chat_id(&href))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.project_id, Some(project.id));
+        let replay = send(&router, &sessions, &owner, &path, None).await;
+        assert_eq!(location(&replay), href);
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
+        assert!(page.contains("Applied the Daybridge skill."));
+    })
+    .await;
+}
+
+struct DaybridgeSkill;
+
+#[async_trait::async_trait]
+impl AgentRouter for DaybridgeSkill {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        panic!("the narrowed chat omitted its system context")
+    }
+
+    async fn measured_chat_step(
+        &self,
+        _: &[Turn],
+        _: &[Value],
+        system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        assert!(system.contains("divorce-client-questions"));
+        Ok((
+            Step::Done("Applied the Daybridge skill.".into()),
+            TokenUsage {
+                input: Some(23),
+                output: Some(7),
+                ..TokenUsage::default()
+            },
+        ))
+    }
+}
+
+#[tokio::test]
 async fn an_empty_personal_balance_keeps_the_prompt_without_invoking_the_router() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
@@ -524,7 +601,7 @@ struct Priced(Arc<dyn AgentRouter>);
 
 #[async_trait::async_trait]
 impl AgentRouter for Priced {
-    fn chat_pricing(&self, _: &[Turn], _: &[Value]) -> Option<ChatPricing<'_>> {
+    fn chat_pricing(&self, _: &[Turn], _: &[Value], _: &str) -> Option<ChatPricing<'_>> {
         Some(ChatPricing {
             model: gateway::rates::SONNET_5_5,
             location: "global",
@@ -537,12 +614,13 @@ impl AgentRouter for Priced {
         self.0.next_step(history, tools).await
     }
 
-    async fn measured_step(
+    async fn measured_chat_step(
         &self,
         history: &[Turn],
         tools: &[Value],
+        system: &str,
     ) -> Result<(Step, TokenUsage), RouterError> {
-        let (step, mut usage) = self.0.measured_step(history, tools).await?;
+        let (step, mut usage) = self.0.measured_chat_step(history, tools, system).await?;
         usage.input.get_or_insert(23);
         usage.output.get_or_insert(7);
         Ok((step, usage))

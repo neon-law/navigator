@@ -58,12 +58,20 @@ impl ClaudeVertexRouter {
         }
     }
 
-    fn request(&self, history: &[Turn], skills: &[Value]) -> ClaudeChatRequest {
+    fn request(&self, history: &[Turn], skills: &[Value], system: &str) -> ClaudeChatRequest {
         ClaudeChatRequest {
             project_id: self.project_id.clone(),
             model: self.model.clone(),
             location: self.location.clone(),
-            system: SYSTEM_PROMPT.to_string(),
+            system: if system.is_empty() {
+                SYSTEM_PROMPT.to_owned()
+            } else {
+                format!(
+                    "{SYSTEM_PROMPT}
+
+{system}"
+                )
+            },
             messages: messages_for(history),
             tools: skills.iter().map(claude_tool).collect(),
             max_tokens: MAX_TOKENS,
@@ -74,8 +82,13 @@ impl ClaudeVertexRouter {
 
 #[async_trait]
 impl AgentRouter for ClaudeVertexRouter {
-    fn chat_pricing(&self, history: &[Turn], tools: &[Value]) -> Option<ChatPricing<'_>> {
-        let request = self.request(history, tools);
+    fn chat_pricing(
+        &self,
+        history: &[Turn],
+        tools: &[Value],
+        system: &str,
+    ) -> Option<ChatPricing<'_>> {
+        let request = self.request(history, tools, system);
         Some(ChatPricing {
             model: &self.model,
             location: &self.location,
@@ -95,6 +108,15 @@ impl AgentRouter for ClaudeVertexRouter {
         history: &[Turn],
         skills: &[Value],
     ) -> Result<(Step, TokenUsage), RouterError> {
+        self.measured_chat_step(history, skills, "").await
+    }
+
+    async fn measured_chat_step(
+        &self,
+        history: &[Turn],
+        skills: &[Value],
+        system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
         if skills.iter().any(|tool| tool["name"] == "list_templates") {
             if let Some(Turn::User(intent)) = history.last() {
                 if let Some(question) = mcp::tools::list_templates::clarify_intent(intent) {
@@ -102,7 +124,7 @@ impl AgentRouter for ClaudeVertexRouter {
                 }
             }
         }
-        let request = self.request(history, skills);
+        let request = self.request(history, skills, system);
         let reply = self.adapter.send(&request).await.map_err(router_error)?;
         let usage = TokenUsage {
             input: reply.input_tokens,

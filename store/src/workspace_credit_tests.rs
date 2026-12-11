@@ -287,3 +287,54 @@ async fn the_month_book_reports_a_one_cent_difference_between_credit_and_trust()
     })
     .await;
 }
+
+#[tokio::test]
+async fn transfer_to_personal_project_posts_equal_trust_legs_once() {
+    use crate::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use crate::projects::DriSide;
+
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, source) = matter(&db).await;
+        let brand = project_brand_for_firm(&db, firm).await;
+        let owner = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic balance owner",
+                "balance-owner@example.test",
+                crate::persons::Role::Client,
+            ),
+        ).await.unwrap();
+        crate::participation::add_participant(&db, &AddParticipantCommand {
+            project_id: source,
+            person_id: owner.id,
+            dri: DriRequest::Designate(DriSide::Client),
+            actor: DriActor::System,
+        }).await.unwrap();
+        crate::entity_types::find_or_create(&db, "Human").await.unwrap();
+        for (name, code, kind) in [("United States", "US", "country"), ("Nevada", "NV", "state")] {
+            crate::jurisdictions::create(
+                &db,
+                &crate::jurisdictions::NewJurisdiction::new(name, code, kind),
+            ).await.unwrap();
+        }
+        sqlx::query("UPDATE project SET jurisdiction_id=(SELECT id FROM jurisdiction WHERE code='NV') WHERE id=$1")
+            .bind(source).execute(pg.pool()).await.unwrap();
+        top_up(&db, &pg, firm, source, 10 * DOLLAR, "fixture-transfer-funds").await.unwrap();
+        let destination = crate::personal_projects::ensure_credit_project(&pg, owner.id, firm, &brand)
+            .await.unwrap();
+
+        assert_eq!(transfer_to_personal_project(&pg, firm, source, destination).await.unwrap(), 10 * DOLLAR);
+        assert_eq!(transfer_to_personal_project(&pg, firm, source, destination).await.unwrap(), 0);
+        assert_eq!(balance(&pg, firm, source).await.unwrap().settled_micros, 0);
+        assert_eq!(balance(&pg, firm, destination).await.unwrap().settled_micros, 10 * DOLLAR);
+        let outgoing = trust::movements_for_project(&db, source).await.unwrap().pop().unwrap();
+        let incoming = trust::movements_for_project(&db, destination).await.unwrap().pop().unwrap();
+        assert_eq!(outgoing.usd_value_cents, 1_000);
+        assert_eq!(incoming.usd_value_cents, 1_000);
+        assert_eq!(outgoing.from_account, incoming.from_account);
+        assert_eq!(outgoing.to_account, incoming.to_account);
+        assert_eq!(outgoing.external_ref, incoming.external_ref);
+        assert_eq!(trust_position(&db, source).await.unwrap().held_cents(), 0);
+        assert_eq!(trust_position(&db, destination).await.unwrap().held_cents(), 1_000);
+    }).await;
+}

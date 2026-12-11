@@ -155,8 +155,23 @@ pub trait AgentRouter: Send + Sync {
     async fn next_step(&self, history: &[Turn], skills: &[Value]) -> Result<Step, RouterError>;
 
     /// Declare the provider and bound its next request before any call.
-    fn chat_pricing(&self, _history: &[Turn], _tools: &[Value]) -> Option<ChatPricing<'_>> {
+    fn chat_pricing(
+        &self,
+        _history: &[Turn],
+        _tools: &[Value],
+        _system: &str,
+    ) -> Option<ChatPricing<'_>> {
         None
+    }
+
+    /// Run one Assistant Chat hop, with the system text for its Project scope.
+    async fn measured_chat_step(
+        &self,
+        history: &[Turn],
+        tools: &[Value],
+        _system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        self.measured_step(history, tools).await
     }
 
     /// Run one hop and return any token counts this provider reported.

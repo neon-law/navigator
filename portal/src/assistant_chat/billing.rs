@@ -58,7 +58,8 @@ pub(super) struct MeteredRouter<'a> {
     pub(super) db: &'a ApplicationStore,
     pub(super) pg: &'a PostgresDb,
     pub(super) payer: Payer,
-    pub(super) firm: Uuid,
+    firm: Uuid,
+    system: &'a str,
     totals: Mutex<Totals>,
 }
 
@@ -69,6 +70,7 @@ impl<'a> MeteredRouter<'a> {
         pg: &'a PostgresDb,
         payer: Payer,
         firm: Uuid,
+        system: &'a str,
     ) -> Self {
         Self {
             router,
@@ -76,6 +78,7 @@ impl<'a> MeteredRouter<'a> {
             pg,
             payer,
             firm,
+            system,
             totals: Mutex::default(),
         }
     }
@@ -211,7 +214,7 @@ impl AgentRouter for MeteredRouter<'_> {
         }
         let pricing = self
             .router
-            .chat_pricing(history, tools)
+            .chat_pricing(history, tools, self.system)
             .ok_or(RouterError::NotConfigured)?;
         let rate = gateway::rates::resolve(pricing.model, pricing.location, Utc::now())
             .map_err(|_| billing_error())?;
@@ -226,7 +229,11 @@ impl AgentRouter for MeteredRouter<'_> {
         let Some(hold) = self.reserve(ceiling).await? else {
             return Ok(self.payer.refusal());
         };
-        let (step, usage) = match self.router.measured_step(history, tools).await {
+        let (step, usage) = match self
+            .router
+            .measured_chat_step(history, tools, self.system)
+            .await
+        {
             Ok(reply) => reply,
             Err(RouterError::NotConfigured) => {
                 self.complete(&hold, None).await?;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -43,6 +43,7 @@ pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
         state,
         Router::new()
             .route(PATH, post(create))
+            .route("/app/projects/{code}/workspace", get(matter_workspace))
             .route("/app/chat/{id}/turns", post(prompt))
             .route_layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
@@ -85,6 +86,8 @@ enum ChatError {
     Person(#[from] store::persons::PersonError),
     #[error("Could not check Project participation")]
     ProjectAccess,
+    #[error("Assistant Chat skill could not be loaded")]
+    Skill,
     #[error("Assistant Chat billing could not be read")]
     Billing,
 }
@@ -146,24 +149,44 @@ async fn create(
     Ok(Redirect::to(&chat_url(chat.id)))
 }
 
+async fn matter_workspace(
+    State(state): State<ChatState>,
+    Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
+    Path(code): Path<String>,
+) -> Result<Redirect, ChatError> {
+    let person = owner(&session)?;
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let project = store::projects::find_by_code(db, &code)
+        .await
+        .map_err(|_| ChatError::ProjectAccess)?
+        .filter(|project| project.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)?;
+    check_project(db, person, session.role, firm, project.id).await?;
+    let pg = db.postgres().await?;
+    let chat = assistant_chat::open_narrowed(&pg, person, firm, project.id)
+        .await
+        .map_err(AssistantTurnError::from)?;
+    Ok(Redirect::to(&chat_url(chat.id)))
+}
+
 async fn check_project(
     db: &store::application_store::ApplicationStore,
     owner: Uuid,
     role: Role,
     firm: Uuid,
     project: Uuid,
-) -> Result<(), ChatError> {
+) -> Result<store::projects::Project, ChatError> {
     let visible = store::access::visible_projects(db, Some(owner), role)
         .await
         .map_err(|_| ChatError::ProjectAccess)?;
-    if visible
-        .iter()
-        .any(|row| row.id == project && row.firm_id == Some(firm))
-    {
-        Ok(())
-    } else {
-        Err(ChatError::NotFound)
-    }
+    visible
+        .into_iter()
+        .find(|row| row.id == project && row.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)
 }
 
 #[derive(Deserialize)]
@@ -199,9 +222,12 @@ async fn prompt(
         .map_err(AssistantTurnError::from)?
         .filter(|chat| chat.firm_id == Some(firm))
         .ok_or(ChatError::NotFound)?;
-    if let Some(project) = chat.project_id {
-        check_project(db, person, chat_owner.role, firm, project).await?;
-    }
+    let system = if let Some(project) = chat.project_id {
+        let project = check_project(db, person, chat_owner.role, firm, project).await?;
+        project_system(&project)?
+    } else {
+        String::new()
+    };
     let mut principal = mcp::Principal::new(chat_owner.email);
     principal.person_id = Some(chat_owner.id);
     principal.firm_id = Some(firm);
@@ -246,12 +272,27 @@ async fn prompt(
     } else {
         Payer::Firm(person)
     };
-    let meter = MeteredRouter::new(state.router.as_ref(), db, &pg, payer, firm);
+    let meter = MeteredRouter::new(state.router.as_ref(), db, &pg, payer, firm, &system);
     let answer = answer(&state, &principal, person, chat_owner.role, history, &meter).await;
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
     Ok(Redirect::to(&chat_url(id)).into_response())
+}
+
+fn project_system(project: &store::projects::Project) -> Result<String, ChatError> {
+    let ids: Vec<_> = store::matter_workspace::WORKSPACE_SKILLS
+        .iter()
+        .filter(|(brand, _)| *brand == project.brand)
+        .flat_map(|(_, skills)| skills.iter().map(|id| gateway::SkillId::new(*id)))
+        .collect();
+    gateway::resolve_workspace(&ids).map_err(|_| ChatError::Skill)?;
+    let skills = gateway::render_system_context(&ids);
+    Ok(format!(
+        "This chat is narrowed to one Project. Ground answers in the Project records you can read.          Cite the record you used. Ask the Person to confirm legal decisions and Deadlines with their lawyer.          Never advise contacting a person protected by a court order.
+
+{skills}"
+    ))
 }
 
 async fn answer(
