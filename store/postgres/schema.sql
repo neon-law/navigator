@@ -8283,11 +8283,8 @@ $$;
 -- Migration: 20261211120000_firm_staff_email_domain.sql
 -- An optional Firm policy for new staff grants. The primary Person email is
 -- authoritative, including when an operator looked up a Person by an alias.
-ALTER TABLE firm ADD COLUMN approved_staff_email_domain TEXT
-    CONSTRAINT firm_approved_staff_email_domain_format CHECK (
-        approved_staff_email_domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-        AND length(approved_staff_email_domain) <= 253
-    );
+ALTER TABLE firm ADD COLUMN approved_staff_email_domain TEXT;
+ALTER TABLE firm ADD CONSTRAINT firm_approved_staff_email_domain_format CHECK (approved_staff_email_domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND length(approved_staff_email_domain) <= 253);
 
 CREATE FUNCTION enforce_firm_staff_email_domain() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
