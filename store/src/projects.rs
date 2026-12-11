@@ -240,6 +240,8 @@ pub enum ProjectStoreError {
     /// (`person_project_role_pair`).
     #[error("that person already participates in the matter")]
     DuplicateParticipation,
+    #[error("Staff grants require a primary email on the Firm’s approved domain.")]
+    UnapprovedStaffEmailDomain,
     #[error("no entity {0}")]
     NoSuchEntity(Uuid),
     #[error(transparent)]
@@ -286,6 +288,7 @@ fn pg_participation_error(
         Pg::NoSuchPerson => ProjectStoreError::NoSuchPerson(person_id),
         Pg::NoSuchProject => ProjectStoreError::NoSuchProject(project_id),
         Pg::Duplicate => ProjectStoreError::DuplicateParticipation,
+        Pg::UnapprovedStaffEmailDomain => ProjectStoreError::UnapprovedStaffEmailDomain,
         other => ProjectStoreError::Postgres(other.to_string()),
     }
 }

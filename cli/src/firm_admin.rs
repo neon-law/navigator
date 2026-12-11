@@ -56,6 +56,10 @@ pub enum Action<'a> {
         slug: &'a str,
         key: Option<&'a str>,
     },
+    StaffEmailDomain {
+        slug: &'a str,
+        domain: &'a str,
+    },
     Delete {
         slug: &'a str,
     },
@@ -426,6 +430,31 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 Some(key) => format!("{}: portal theme is now {key}", firm.slug),
                 None => format!("{}: portal theme cleared", firm.slug),
             })
+        }
+        Action::StaffEmailDomain { slug, domain } => {
+            let firm = site.firm(slug).await?;
+            let body = serde_json::json!({ "approved_staff_email_domain": domain });
+            let path = format!("/app/api/firms/{}", firm.id);
+            let response = site
+                .send(
+                    Method::PATCH,
+                    &path,
+                    &body,
+                    "set approved staff email domain",
+                )
+                .await?;
+            let response: serde_json::Value = serde_json::from_str(&response)?;
+            let saved = response
+                .get("approved_staff_email_domain")
+                .and_then(serde_json::Value::as_str);
+            anyhow::ensure!(
+                saved == Some(domain),
+                "the site did not confirm the approved staff email domain"
+            );
+            Ok(format!(
+                "{}: approved staff email domain is {domain}",
+                firm.slug
+            ))
         }
         Action::Delete { slug } => {
             let firm = site.firm(slug).await?;
@@ -1252,6 +1281,15 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Set the primary email domain required for new staff grants at this Firm (Owner).
+    StaffEmailDomain {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// An email domain such as example.com.
+        domain: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Give an existing Person a membership at this Firm: the membership
     /// their role names. Owner, or an Admin of the Firm for a Person already
     /// in its directory; only the Owner grants an Admin membership.
@@ -1458,6 +1496,17 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
                 Action::Theme {
                     slug: &slug,
                     key: key.as_deref(),
+                },
+            )
+            .await
+        }
+        SiteFirmCmd::StaffEmailDomain { slug, domain, host } => {
+            let domain = domain.trim().to_ascii_lowercase();
+            run(
+                host.host.as_deref(),
+                Action::StaffEmailDomain {
+                    slug: &slug,
+                    domain: &domain,
                 },
             )
             .await

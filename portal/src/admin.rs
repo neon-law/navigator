@@ -3129,6 +3129,7 @@ async fn firms_update(
             .portal_theme_brand_key
             .as_deref()
             .map(|key| Some(key.trim().to_string()).filter(|key| !key.is_empty())),
+        ..Default::default()
     };
     let result = match store::firms::update(
         &state.application_store,

@@ -37,13 +37,16 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::BrandHasNoFirm(_)
         | FirmError::NoSuchPerson(_)
         | FirmError::NotAMember(_, _) => ApiError::NotFound.into_response(),
-        FirmError::InvalidCalendarOwner | FirmError::GmailCalendarOwner => {
+        FirmError::InvalidCalendarOwner
+        | FirmError::GmailCalendarOwner
+        | FirmError::InvalidStaffEmailDomain => {
             ApiError::MalformedBody(error.user_message()).into_response()
         }
         FirmError::BrandHasProjects
         | FirmError::FirmOwnsProjects(_)
         | FirmError::FirmOwnsBrands(_)
         | FirmError::ThemeBrandNotOwned(_, _)
+        | FirmError::UnapprovedStaffEmailDomain
         | FirmError::DuplicateMembership
         | FirmError::ClientCannotJoinFirm(_)
         | FirmError::WouldLeaveFirmWithoutAdminDri(_) => conflict(&error.user_message()),
@@ -242,11 +245,11 @@ pub(crate) struct EditFirm {
     #[expect(clippy::option_option, reason = "absent and null mean different edits")]
     #[serde(default, deserialize_with = "crate::api::present_string")]
     portal_theme_brand_key: Option<Option<String>>,
+    approved_staff_email_domain: Option<String>,
 }
 
 /// `PATCH /app/api/firms/{id}` — rename a Firm, or set or clear its Portal
-/// Theme Brand. A rename leaves its slug, and so its Forgejo organization,
-/// unchanged.
+/// Theme Brand. Only an Owner can set its approved staff email domain.
 pub(crate) async fn update(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
@@ -260,13 +263,19 @@ pub(crate) async fn update(
     if name.is_some_and(str::is_empty) {
         return ApiError::MalformedBody("name must not be empty".into()).into_response();
     }
-    if name.is_none() && input.portal_theme_brand_key.is_none() {
-        return ApiError::MalformedBody("name or portal_theme_brand_key is required".into())
-            .into_response();
+    if name.is_none()
+        && input.portal_theme_brand_key.is_none()
+        && input.approved_staff_email_domain.is_none()
+    {
+        return ApiError::MalformedBody(
+            "Supply a name, portal_theme_brand_key, or approved_staff_email_domain.".into(),
+        )
+        .into_response();
     }
     let edit = store::firms::FirmEdit {
         name: name.map(str::to_string),
         portal_theme_brand_key: input.portal_theme_brand_key,
+        approved_staff_email_domain: input.approved_staff_email_domain,
         ..store::firms::FirmEdit::default()
     };
     match store::firms::update(
@@ -283,6 +292,7 @@ pub(crate) async fn update(
             "name": firm.name,
             "slug": firm.slug,
             "portal_theme_brand_key": firm.portal_theme_brand_key,
+            "approved_staff_email_domain": firm.approved_staff_email_domain,
         }))
         .into_response(),
         Err(error) => firm_refusal(&error),
