@@ -7061,6 +7061,44 @@ SYNTHETIC-DOCX-BYTES\r\n\
     }
 
     #[tokio::test]
+    async fn an_old_project_pin_refuses_mail_filing_before_upload() {
+        let server = wiremock::MockServer::start().await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), Uuid::now_v7());
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::write(
+            checkout.path().join(crate::projects::manifest::FILE),
+            "project: sample-mail\nversion: 26.12.3\n",
+        )
+        .unwrap();
+        let source = source::SourceFile {
+            path: Path::new("message.eml"),
+            saved: false,
+            checkout: Some(checkout.path()),
+            visibility: "internal",
+            thread_id: None,
+        };
+        let parsed = parse_eml_for_filing(SIGNING_QUESTION).unwrap();
+        let error = upload_and_file_eml(
+            &client,
+            &source,
+            &parsed,
+            SIGNING_QUESTION,
+            EmlFiling {
+                land: false,
+                kind: "letter",
+                mailbox: None,
+                gmail_message_id: None,
+                sent: false,
+                body_receipt: receipt_body::Request::Skip,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("26.12.3"), "{error:#}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_reference_filing_uploads_documents_and_files_only_references() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -7091,6 +7129,11 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .await;
 
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(crate::projects::manifest::FILE),
+            "project: sample-mail\nversion: 26.12.5\n",
+        )
+        .unwrap();
         let path = root.path().join("2025.10.09_Signing question.eml");
         let receipt = source::thread_receipt(&path, &model::documents::sha256_hex(raw));
         write_saved_mail(&receipt, b"abc123").unwrap();
