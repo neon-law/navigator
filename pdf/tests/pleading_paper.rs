@@ -76,6 +76,34 @@ fn render(body: &str) -> Vec<u8> {
 }
 
 #[test]
+fn california_pleading_only_indents_the_first_line_of_body_paragraphs() {
+    for title in ["MOTION", "DECLARATION", "COMPLAINT"] {
+        let mut source = caption(&SEVEN_COUNSEL);
+        let closing_fence = source.rfind("```").unwrap();
+        source.insert_str(closing_fence, "california: true\n");
+        writeln!(source, "# {title}\n\n## Allegations\n").unwrap();
+        writeln!(
+            source,
+            "Opening words {} Wrap tail.\n",
+            "sentence ".repeat(12)
+        )
+        .unwrap();
+        source.push_str("Second paragraph.\n\n1. List item.\n\n> Quoted line.\n");
+        let bytes = render(&source);
+        let start = left(&bytes, "Opening words", 1);
+        assert!((start - 144.0).abs() < 1.0, "{title}: {start}");
+        let first_line = top(&bytes, "Opening words", 1);
+        assert!((1..=12).any(|occurrence| {
+            top(&bytes, "sentence", occurrence) > first_line + 12.0
+                && (left(&bytes, "sentence", occurrence) - 108.0).abs() < 1.0
+        }));
+        assert!((left(&bytes, "Second paragraph", 1) - start).abs() < 1.0);
+        assert!((left(&bytes, "Allegations", 1) - 108.0).abs() < 1.0);
+        assert!(left(&bytes, "List item", 1) < start);
+    }
+}
+
+#[test]
 fn a_california_caption_continues_on_the_next_numbered_page() {
     let mut source = caption(&SEVEN_COUNSEL);
     let closing_fence = source.rfind("```").unwrap();

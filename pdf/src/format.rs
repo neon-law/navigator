@@ -866,13 +866,16 @@ pub fn render_document_with_options(
     // A pleading's caption and title are read out of the body once, here,
     // so the footer and caption chrome and the converted body agree; every
     // other format converts the body as written.
-    let (chrome, markdown) = match &format {
+    let (chrome, body_source) = match &format {
         OutputFormat::Pleading(variant) => {
             let paper = word::paper::parse(body)
                 .map_err(|error| crate::PdfError::Compile(error.to_string()))?;
-            (crate::pleading::chrome(*variant, &paper), paper.body)
+            (
+                crate::pleading::chrome(*variant, &paper),
+                crate::pleading::body_source(&paper),
+            )
         }
-        _ => (String::new(), body.to_string()),
+        _ => (String::new(), format.document_source(body)),
     };
     // The stamps are page set rules, so they come first. A page set rule
     // that follows content opens a new page, and the letter frame's
@@ -887,7 +890,7 @@ pub fn render_document_with_options(
         },
         format.preamble(letterhead),
         chrome,
-        format.document_source(&markdown),
+        body_source,
         format.postamble(),
     );
     // A letterhead carrying its Brand's own mark registers those bytes

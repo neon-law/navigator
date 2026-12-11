@@ -110,6 +110,7 @@ pub enum RenderError {
 #[derive(Default)]
 struct Paragraph {
     style: Option<&'static str>,
+    body_prose: bool,
     text: String,
     /// Byte ranges styled as Markdown emphasis; the import baseline stays plain text.
     italics: Vec<std::ops::Range<usize>>,
@@ -163,6 +164,19 @@ pub fn render_notation(
         .transpose()?;
     let body = paper.as_ref().map_or(markdown, |paper| paper.body.as_str());
     let mut blocks = blocks(body);
+    let california = paper
+        .as_ref()
+        .and_then(|paper| paper.caption.as_ref())
+        .is_some_and(|caption| caption.california);
+    if california {
+        for block in &mut blocks {
+            if let Block::Paragraph(paragraph) = block {
+                if paragraph.body_prose && !paragraph.signature_rule {
+                    paragraph.style = Some("PleadingBody");
+                }
+            }
+        }
+    }
     let notes = crate::paper::referenced_footnotes(body);
     let has_tables = blocks.iter().any(
         |block| matches!(block, Block::Paragraph(paragraph) if paragraph.brief_table.is_some()),
@@ -232,7 +246,10 @@ pub fn render_notation(
         &mut archive,
         "word/styles.xml",
         pleading
-            .map_or_else(|| STYLES_XML.to_string(), pleading_styles_xml)
+            .map_or_else(
+                || STYLES_XML.to_string(),
+                |frame| pleading_styles_xml(frame, california),
+            )
             .as_bytes(),
         file_options,
     )?;
@@ -527,7 +544,10 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                 current_start.get_or_insert(range.start);
                 if current.is_none() {
                     current_kind = SourceBlockKind::Paragraph;
-                    current = Some(Paragraph::default());
+                    current = Some(Paragraph {
+                        body_prose: quote_depth == 0 && lists.is_empty(),
+                        ..Paragraph::default()
+                    });
                 }
             }
             Event::Start(Tag::Item) => {
@@ -858,7 +878,9 @@ fn document_xml(
                 Some(Block::Paragraph(next)) if next.group == paragraph.group
             );
         let keep_lines = paragraph.group.is_some();
-        let justify = stipulation && paragraph.style.is_none() && !paragraph.signature_rule;
+        let justify = stipulation
+            && matches!(paragraph.style, None | Some("PleadingBody"))
+            && !paragraph.signature_rule;
         if paragraph.style.is_some() || keep_lines || paragraph.signature_rule || justify {
             body.push_str("<w:pPr>");
             if let Some(style) = paragraph.style {
@@ -878,7 +900,10 @@ fn document_xml(
                 );
             }
             if justify {
-                body.push_str(r#"<w:ind w:firstLine="720"/><w:jc w:val="both"/>"#);
+                if paragraph.style.is_none() {
+                    body.push_str(r#"<w:ind w:firstLine="720"/>"#);
+                }
+                body.push_str(r#"<w:jc w:val="both"/>"#);
             }
             body.push_str("</w:pPr>");
         }
@@ -1248,7 +1273,7 @@ fn rail_xml(frame: &PleadingFrame) -> String {
 /// headings set apart by weight alone, and every paragraph on the frame's
 /// line pitch — exact when a rail registers against it, double-spaced
 /// otherwise.
-fn pleading_styles_xml(frame: &PleadingFrame) -> String {
+fn pleading_styles_xml(frame: &PleadingFrame, california: bool) -> String {
     let face = xml(frame.face);
     let size = frame.type_size_half_points;
     let spacing = if frame.rail_lines.is_some() {
@@ -1272,6 +1297,13 @@ fn pleading_styles_xml(frame: &PleadingFrame) -> String {
         let _ = write!(
             styles,
             r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:b/></w:rPr></w:style>"#
+        );
+    }
+    if california {
+        let first_line = crate::paper::CALIFORNIA_FIRST_LINE_TWIPS;
+        let _ = write!(
+            styles,
+            r#"<w:style w:type="paragraph" w:styleId="PleadingBody"><w:name w:val="Pleading Body"/><w:basedOn w:val="Normal"/><w:next w:val="PleadingBody"/><w:pPr><w:ind w:firstLine="{first_line}"/></w:pPr></w:style>"#,
         );
     }
     styles.push_str("</w:styles>");
@@ -1797,6 +1829,34 @@ mod tests {
             .read_to_string(&mut xml)
             .unwrap();
         xml
+    }
+
+    #[test]
+    fn california_ordinary_paragraphs_inherit_a_first_line_indent_in_word() {
+        let source = "```caption\ncalifornia: true\n```\n\n# Complaint\n\n\
+                      ## Allegations\n\nOrdinary body text.\n\n\
+                      1. Numbered evidence.\n\n> Quoted text.\n";
+        let bytes = render_notation(
+            source,
+            None,
+            &RenderOptions {
+                pleading: Some(RAILED),
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        let styles = part(&bytes, "word/styles.xml");
+        let body_style = styles.split(r#"w:styleId="PleadingBody""#).nth(1).unwrap();
+        let body_style = body_style.split("</w:style>").next().unwrap();
+        assert!(body_style.contains(r#"w:firstLine="720""#));
+        assert!(body_style.contains(r#"w:next w:val="PleadingBody""#));
+        let document = part(&bytes, "word/document.xml");
+        let styled = document
+            .split("</w:p>")
+            .filter(|paragraph| paragraph.contains(r#"w:pStyle w:val="PleadingBody""#))
+            .collect::<Vec<_>>();
+        assert_eq!(styled.len(), 1);
+        assert!(styled[0].contains("Ordinary body text."));
     }
 
     #[test]

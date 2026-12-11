@@ -535,6 +535,20 @@ const COUNSEL_LINES: u32 = 7;
 /// caption are single-spaced, independent of the body's grid leading.
 const CAPTION_LEADING_POINTS: f64 = 4.0;
 
+/// Convert the body after the caption so only ordinary California pleading prose is indented.
+#[must_use]
+pub fn body_source(paper: &word::paper::Paper) -> String {
+    if paper
+        .caption
+        .as_ref()
+        .is_some_and(|caption| caption.california)
+    {
+        crate::markdown::california_pleading_to_typst(&paper.body)
+    } else {
+        crate::markdown::to_typst(&paper.body)
+    }
+}
+
 /// The Typst chrome a pleading's paper adds to [`preamble`]: the footer on
 /// every page and, when the body carries a caption, the first-page counsel
 /// block, court title, and two-column caption.

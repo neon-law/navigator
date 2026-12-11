@@ -54,6 +54,9 @@ use std::fmt::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+/// A half-inch first-line indent for California pleading prose.
+pub const CALIFORNIA_FIRST_LINE_TWIPS: u32 = 720;
+
 /// Parse the document Markdown dialect used by the PDF and HTML renderers.
 #[must_use]
 pub fn document_events(markdown: &str) -> Parser<'_> {

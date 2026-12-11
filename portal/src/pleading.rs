@@ -108,7 +108,7 @@ fn court_paper(
         "{}{}{}",
         format.preamble(&pdf::Letterhead::default()),
         pdf::pleading::chrome(variant, &paper),
-        format.document_source(&paper.body)
+        pdf::pleading::body_source(&paper)
     ))
 }
 
