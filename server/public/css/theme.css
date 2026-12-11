@@ -7465,6 +7465,13 @@ html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp__entrie
   justify-content: center;
 }
 
+/* A practice statement keeps each paragraph to a reading measure. On
+   Daybridge the statement is one box across the footer column, so the
+   paragraphs fill that box. */
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-page--practice .fm-statement__body p {
+  max-width: none;
+}
+
 /* A row of two cards otherwise keeps the three-column track and leaves the
    last column empty. Fewer than three cards share the full column. */
 @media (min-width: 52rem) {
