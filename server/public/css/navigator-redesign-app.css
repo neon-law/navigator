@@ -135,6 +135,7 @@ html:has(#shell), html:has(#shell) body {
 .tl-view:has(#tl-f-docket:not(:checked)) .k-docket,
 .tl-view:has(#tl-f-deadline:not(:checked)) .k-deadline,
 .tl-view:has(#tl-f-hearing:not(:checked)) .k-hearing,
+.tl-view:has(#tl-f-event:not(:checked)) .k-event,
 .tl-view:has(#tl-f-activity:not(:checked)) .k-activity { display: none; }
 .tl-row .tl-dk { width: 10px; height: 10px; border-radius: 50%; justify-self: center; }
 

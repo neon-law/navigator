@@ -125,6 +125,7 @@ pub(crate) mod matter_record_links;
 pub mod matter_workspace;
 pub mod person_birth_details;
 pub use model::correspondence;
+pub use model::ics;
 pub use model::mail_attachments;
 pub use model::nef;
 pub mod archive_receipts;
