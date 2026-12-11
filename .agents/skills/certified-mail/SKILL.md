@@ -3,8 +3,8 @@ name: certified-mail
 description: >
   Send a letter, notice, or packet by USPS Certified Mail through the Firm's mail vendor, then file the receipts.
   Trigger whenever a document must go "by certified mail", "by mail", or "with return receipt", or when the lawyer asks
-  to print and mail something or to file a certified-mail receipt or green card. The Firm's vendor, its address, and how
-  it bills are Firm facts in the Firm's own companion skill.
+  to mail something, file mailing evidence, or obtain a mailer's signature on a proof of service. The Firm's vendor,
+  address, and billing belong in its companion skill.
 ---
 
 # Certified mail through the Firm's mail vendor
@@ -15,12 +15,11 @@ single-sided, no staples.
 
 ## Steps
 
-1. **Final, signed PDF only.** Every signature block is signed (DocuSign or a wet-signed scan) and the pages are
-   read. Merge everything going in one envelope into a single PDF, in mailing order, named `YYYY.MM.DD_<name>.pdf`.
-   Never mail an unsigned copy.
-2. **Dry-run the job sheet**, read it, then run again without `--dry-run` to save it as an unsent Gmail draft.
-   `navigator mail packet` writes the request in the standard form, attaches the PDFs, and refuses an unsigned or draft
-   packet:
+1. **Final mailing PDF.** Every required signature is present (DocuSign or a wet-signed scan) and the pages are
+   read. Merge everything going in one envelope into a single PDF, in mailing order, named `YYYY.MM.DD_<name>.pdf`. If
+   court instructions require an unsigned copy of the proof in the mailing, include it as directed and retain the
+   original proof for the mailer to sign after deposit.
+2. **Prepare the job sheet.** Use this local preview to check the signed packet and draft instructions.
 
    ```bash
    navigator mail packet --vendor <vendor-address> \
@@ -28,22 +27,58 @@ single-sided, no staples.
      --return-receipt --mail-by YYYY-MM-DD --dry-run <signed.pdf>
    ```
 
-   Repeat `--recipient` once per address line. The draft is filed on the matter once the lawyer sends it. One envelope
-   per recipient: run it once for each. Check `navigator mail packet --help` first. If the CLI is unavailable, write the
-   draft with the Gmail connector's `create_draft`, following the job sheet's form: the attached PDF(s) with page
-   counts, each recipient's address block, "Print single-sided, no staples", "Send each USPS Certified Mail with Return
-   Receipt", and "Scan the certified receipts back to me, and the green cards when they come back."
-3. **The lawyer sends the draft.** Agents never send email.
-4. **If the document is also going by email**, send it the same day as the mailing.
-5. **File the proof.** The vendor replies that the job is done, and a separate USPS or receipt email carries the
-   tracking numbers. Later, the green card or electronic return receipt arrives. For each one:
-   - upload the receipt PDF into the matter's Costs folder with `navigator site document upload --kind receipt`,
-     named `YYYY.MM.DD_certified-mail-receipt-<recipient>.pdf` (date mailed) and
-     `YYYY.MM.DD_return-receipt-<recipient>.pdf` (date delivered);
-   - save and file the email with `navigator mail save <gmail-url>` and `navigator mail parse`, so it lands in the
-     matter's Communication log;
-   - note the 20-digit article number and delivery date in the matter's handoff note, and track it at usps.com until
-     it is delivered or returned unclaimed. An unclaimed return is proof too: file it.
+   Repeat `--recipient` for each address line. Prepare one unsent job draft per recipient in the Gmail MCP connector
+   with the packet name, page count, and printing and mailing instructions. Ask for the certified receipt, tracking
+   number, and return receipt. Use the [email draft skill](../email-draft/SKILL.md) for attachments. The lawyer reviews
+   and sends the draft. Coordinate any same-day email service with the lawyer.
+3. **File the mailing evidence.** Use the Gmail MCP connector for search, reads, attachments, labels, archive, and
+   unsent drafts. Agents never send email. Follow the [triage email skill](../triage-email/SKILL.md) to save the raw
+   message privately and file the local copy with Navigator. Upload the deposit receipt and any return receipt with
+   `navigator site document upload --kind receipt`. Link the evidence of deposit, mailing receipt, and any delivery or
+   unclaimed return to the same mailing in the private Project record. Record the article number and track delivery or
+   return. Record the date the carrier reports for either outcome.
+
+## Request the actual mailer's signature
+
+Use DocuSign for every request to sign a declaration of mailing, certificate of service by mail, or corrected proof.
+This applies to first-class and certified mail.
+
+1. Verify the actual mailer, papers mailed, each recipient and address, and the USPS deposit date and place against
+   the mailing record. If facts are missing or conflict, hold any affected envelope and use an unsent Gmail draft to ask
+   for the missing fact or receipt. Keep the PDF out of the clarification draft and make no request to sign or return a
+   scan.
+2. Check the applicable court signature requirements. If the court requires another signature method, escalate to
+   counsel before contacting the signer.
+3. Prepare the reviewed proof PDF with the actual declarant's verified Person email as the signer.
+
+   ```bash
+   navigator project envelope prepare-pdf <project> <proof.pdf> \
+     --sign <person-email>=<page>,<x>,<y> --field-spec <fields.yaml> --open
+   ```
+
+   For one coordinate signer, use `signer-1` in the field spec. Adjust these sample coordinates to the proof and add any
+   required signer-completed fields.
+
+   ```yaml
+   fields:
+     - role: signer-1
+       kind: date_signed
+       label: date_signed
+       position: {page: 1, x: 290, y: 600}
+   ```
+
+   Use `--dry-run` to preview placements. Keep the envelope unsent while counsel reviews the PDF, recipient, signature,
+   Date Signed, and any other fields. Counsel approves them before dispatch. Keep the verified deposit date in the proof
+   and the actual signing date in the Date Signed field.
+4. Follow [file, serve, and record](../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail) to verify
+   completion, track acceptance, and record any authorized postage expense.
+
+### Synthetic checks
+
+- The mailing log and USPS receipt agree, and the court permits the signature method. Prepare an unsent envelope
+  with the verified mailer, signature, and Date Signed fields.
+- The mailer reports a deposit date different from the receipt. Draft a request to confirm the date and supply the
+  deposit receipt. Leave the disputed envelope on hold and the clarification draft free of signature requests.
 
 ## Notes
 

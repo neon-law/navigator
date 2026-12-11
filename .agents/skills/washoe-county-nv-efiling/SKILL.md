@@ -75,6 +75,7 @@ this skill.
 ## 3. Check the document before the submission
 
 - Final, no placeholders, **dated the day it will be submitted**, certificate of service included.
+  For service by mail, use the [certified mail skill](../certified-mail/SKILL.md) for the signature request.
 - **WDCR 10 format:** 8.5 x 11, numbered lines, double spaced, 12-point, pages numbered at the bottom, portrait, a PDF,
   right side up. **Top left from line 1: the document code** from the Code List, then party, bar number, and the
   attorney's mailing address, email, and phone (WDCR 10(11)(a)). Codes include `2520` Notice of Appearance, `2540`

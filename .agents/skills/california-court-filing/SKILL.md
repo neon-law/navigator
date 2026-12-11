@@ -53,11 +53,13 @@ of a limited-scope family appearance, check [rule 5.425][crc5425] for the FL-955
    Project code, and `--envelope-id <id>`.
 3. Follow the Judicial Council's [service and filing instructions][mc050-help]. An eligible nonparty adult who lives
    or works in the county of mailing mails a copy to every other party, through their counsel when represented. Include
-   the unsigned proof of service. After mailing, the server signs the original proof on page two. Attach it to the
-   signed first page. Use `certified-mail` if the lawyer elects that method.
-4. Use the county card's filing route for both pages. After acceptance, file the stamped copy with the upload
-   command above and verify counsel on the court docket. Update the applicable counsel in the Project's `navigator.yaml`
-   and review every affected Deadline with the `deadline` skill.
+   the unsigned proof of service. After mailing, follow the [certified mail skill](../certified-mail/SKILL.md) to verify
+   the mailing and request the actual server's signature on page two. Attach the signed proof to the signed first page.
+   Use certified mail if the lawyer elects that method.
+4. Use the county card's filing route for both pages and follow the
+   [signed proof workflow](../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail) through acceptance.
+   Verify counsel on the court docket, update counsel in the Project's `navigator.yaml`, and review every affected
+   Deadline with the `deadline` skill.
 
 [mc050]: <https://www.selfhelp.courts.ca.gov/jcc-form/MC-050>
 [crc31362]: <https://courts.ca.gov/cms/rules/index/three/rule3_1362>

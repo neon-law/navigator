@@ -117,7 +117,8 @@ Douglas County District Attorney, Criminal Division ([contact](https://dcnvda.or
 - The county's departments page lists 1594 Esmeralda Ave., Minden instead; the DA's own page wins. **Unconfirmed**
   which is current: call the Carson Valley office.
 - Whether the office accepts service by email or fax, and who handles a given court's misdemeanors, is **unconfirmed**.
-  Until it agrees in writing, serve by hand or mail and attach a certificate of service.
+  Until it agrees in writing, serve by hand or mail and attach a certificate of service. For service by mail, use the
+  [certified mail skill](../certified-mail/SKILL.md) for the signature request.
 - A notice of appeal must be filed with the justice court **and served on the District Attorney** (NRS 189.020).
 
 ## 6. After filing

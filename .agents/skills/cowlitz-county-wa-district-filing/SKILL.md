@@ -50,7 +50,8 @@ Save the submission receipt, then check for clerk acceptance or rejection. Submi
 statuses. Follow the clerk's directions on a rejection and bring any affected deadline to the lawyer. Verify the
 file-stamped PDF matches the approved pages and the correct case. Upload it to the private Navigator Project with
 `navigator site document upload --kind filing`. Use `case-timeline` to link the Docket Entry. Save separate delivery or
-portal-service evidence and any filed proof of service. Complete the Deadline when the applicable step is evidenced.
+portal-service evidence and any filed proof of service. Complete the Deadline when the applicable step is evidenced. For
+service by mail, use the [certified mail skill](../certified-mail/SKILL.md) to request the mailer's signature.
 
 [court]: <https://www.co.cowlitz.wa.us/186/District-Court>
 [portal]: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>

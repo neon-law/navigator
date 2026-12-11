@@ -18,11 +18,11 @@ repository; this file names no matter. A matter's own skill supplies its court, 
    connector for the case number). A rejection with no comment still has a reason: call the clerk before the second
    attempt and ask. Record the call as a note.
 2. **Render the paper to the court's format** (below). Measure the PDF; do not eyeball it.
-3. **Date the paper the day it is filed and served.** The signature date and the certificate of service must match the
-   real filing and service dates. Re-render if the day changes.
+3. **Verify dates.** Use the actual signing, service, and filing dates in their respective fields. Update the
+   draft if a planned date changes. For service by mail, verify the USPS deposit date before requesting a signature.
 4. **File in the portal, stop before Submit.** The lawyer clicks Submit.
-5. **Draft the service email, unsent.** Send only after the filing is in.
-6. **Evidence back into the matter**, after the portal confirms. Never before.
+5. **Draft the service email, unsent.** The lawyer sends it after filing.
+6. **Record filing evidence** as it arrives. Keep the filing Task open until acceptance is verified.
 7. **One Navigator Deadline per action item**, in the same turn.
 
 ## Washington GR 14 format (measure these)
@@ -51,29 +51,52 @@ repository; this file names no matter. A matter's own skill supplies its court, 
 
 ## Service email (draft only, Gmail)
 
-- Write the body as HTML, one paragraph per `<div>` or `<p>`. No hard line wraps: plain text through the CLI is wrapped
-  at about 72 columns, and the recipient sees ragged lines.
-- `navigator mail draft` always appends the Gmail account's **default** signature, flattened to text with no links
-  or fonts, and it has no `--host` flag, so with several hosts logged in it cannot fetch the stored signature.
-  `NAVIGATOR_GMAIL_SIGNATURE` is treated as plain text and shows raw tags. Do not use either for the final draft.
-- Working route: create the draft with the CLI for the attachments, then rebuild the body through the Gmail connector's
-  `update_draft` with the lawyer's real signature HTML, copied from one of their sent messages (the `gmail_signature`
-  block). The connector drops attachments unless it is given base64 content, so re-attach the PDFs in Gmail by hand, or
-  reveal them in Finder for the lawyer. Check the result with `get_draft` and look for a duplicate signature.
-- Delete stale drafts for the same service, so the old version cannot go out.
+- Use the Gmail MCP connector for every Gmail search, read, attachment, label, archive, and unsent draft. Agents
+  never send email. Follow the [email draft skill](../email-draft/SKILL.md) for threading and attachments. Confirm the
+  draft is on the correct thread and that the lawyer has the final papers for any attachment handoff.
 - Service by email alone is valid only where the rule and the other side allow it. Confirm before relying on it, and
   keep first-class mail as the backstop when a deadline depends on it.
 
 ## Evidence back into the matter
 
-- The portal's confirmation emails come to Gmail: submitted, then accepted (with the stamped copy) or returned.
-- Save each with `navigator mail save <gmail-web-url>`, file it with `navigator mail parse`, upload the `.eml` as an
-  internal exhibit, and add the pointer through a pull request. `mail/` stays git-ignored.
-- Upload the stamped copy as a pleading with `navigator site document upload`, `visibility: internal`. Supersede the
-  rejected pointers. Land it with the push-changes skill; the job is done at a green `cd`.
+- The portal can report submission, acceptance, or rejection. For a Gmail notice, save the original privately through
+  the [triage email skill](../triage-email/SKILL.md) and file the local copy with Navigator.
+- Upload any stamped copy with `navigator site document upload --kind filing` as an internal Document. Use the
+  [case timeline skill](../case-timeline/SKILL.md) to record the court's docket entry and link the conformed copy.
+
+## File a signed proof of service by mail
+
+1. Find or create one open Navigator Task with a due date to track the proof through acceptance. Reuse it on retries
+   and move it to in progress with `navigator project task start <id>` when work begins. Record the Document references,
+   envelope ID, and filing progress in its details with `navigator project task update <id> --body <details>`.
+2. Read the recorded envelope with `navigator project envelope status <project> --envelope-id <id>`. Verify that the
+   envelope is completed and the actual declarant signed. Confirm that the signed proof and DocuSign Certificate of
+   Completion are filed privately on the same Project. If either is missing, recover it from the verified envelope and
+   file it with the Navigator CLI. Link both to the mailing receipt and evidence of USPS deposit in the Task.
+3. Compare the signed proof's deposit date, place, papers, and recipients with the mailing record and verify the
+   declarant and signing date. For a discrepancy, hold the affected proof and follow the [certified mail
+   skill](../certified-mail/SKILL.md#request-the-actual-mailers-signature) for clarification and any corrected proof.
+   Keep the Certificate of Completion in the Project and include it in the packet only if the court requires it. Use the
+   court's filing route and its instructions for a separate or attached proof.
+4. Record the filing reference and receipt on the Task. If the filing is pending, rejected, or missing the proof, keep
+   the Task open. Record the reason or missing item and follow up through the same Task until the court accepts the
+   proof. On verified acceptance, file the acceptance receipt and conformed proof, or the accepted packet containing it,
+   with Navigator. Record or link the court's entry when available and read the record back before running `navigator
+   project task complete <id>`.
+5. Retain postage invoices and receipts as expense evidence. For an authorized Project Cost, verify the charge and
+   check `navigator project cost list` for an existing entry using the verified transaction reference when available.
+   Set `category: certified_mail_and_postage` in the receipt metadata and review the charge with `navigator project cost
+   create --receipt <document-uuid> --occurred-on YYYY-MM-DD` before confirming. Keep the invoice and payment receipt
+   linked to the same charge and reuse its cost. If the evidence cannot distinguish a new charge from a duplicate, hold
+   the posting for review.
+
+### Synthetic checks
+
+- A completed envelope has both Documents filed and the mailing evidence linked. The filing Task stays open.
+- The court accepts the proof. The filing receipt and conformed proof are recorded and the Task is completed.
+- The court rejects the proof. The Task stays open with the rejection reason and the next action.
+- An invoice and payment receipt match one postage transaction. Both remain on file and there is one Project Cost.
 
 ## Open gaps (report each to Navigator by mechanism, no PII)
 
-- `navigator mail draft` has no `--host`, flattens the default signature, and cannot take an HTML signature.
-- Navigator's WA pleading frame may not meet GR 14; measure it as above.
-- Live Navigator reads time out; deadline rows cannot be created or checked. Note it in the handoff and retry.
+- Navigator's WA pleading frame may fall short of GR 14. Measure it as above.
