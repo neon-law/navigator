@@ -7,7 +7,7 @@ description: >
 metadata:
   kind: court-filing
   jurisdiction: NY
-  county: St Lawrence
+  county: St. Lawrence
   court: "Supreme Court, St. Lawrence County, New York"
   efiling-system: nyscef
   vendor: nys-ucs
