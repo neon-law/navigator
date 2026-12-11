@@ -10,7 +10,8 @@ description: >
 1. For trial records, use the [Nevada Judiciary map][map] to identify the district, justice, or municipal court.
    Use that court's case-search or records page. It may cover only selected case types or dates. A county can have
    several courts, so check each relevant court before reporting the scope of a name search. Filing a paper is
-   `nevada-court-filing`.
+   `nevada-court-filing`. For the Eighth Judicial District Court (Clark County), use `clark-county-nv-efiling` §8 for
+   the public Odyssey Portal docket.
 2. For state appeals, use the Judiciary's [Find a Case page][appeals] and follow it to the Appellate Courts public
    portal. Search by docket number or party/caption. Verify the court, case number, parties, and disposition before
    attributing a result. Keep the appellate and trial numbers separate.
