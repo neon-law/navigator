@@ -7151,11 +7151,14 @@ Content-Disposition: attachment; filename=\"sample notebook.docx\"\r\n\
 SYNTHETIC-DOCX-BYTES\r\n\
 --BOUND--\r\n";
 
-    async fn mock_signing_documents(server: &wiremock::MockServer, documents_door: &str) -> Uuid {
+    async fn mock_signing_documents(
+        server: &wiremock::MockServer,
+        documents_door: &str,
+        raw: &[u8],
+    ) -> Uuid {
         use wiremock::matchers::{body_partial_json, method, path, query_param};
         use wiremock::{Mock, ResponseTemplate};
 
-        let raw = SIGNING_QUESTION;
         let attachment_slug = "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx";
         let attachment_id = Uuid::now_v7();
         let parsed = parse_eml_for_filing(raw).expect("the synthetic message parses");
@@ -7271,7 +7274,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         let parsed = parse_eml_for_filing(raw).expect("the message parses");
         assert_eq!(parsed.attachments.len(), 1);
         let attachment_slug = "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx";
-        let attachment_id = mock_signing_documents(&server, &documents_door).await;
+        let attachment_id = mock_signing_documents(&server, &documents_door, raw).await;
         let attachment_bytes = &parsed.attachments[0].bytes;
         Mock::given(method("POST"))
             .and(path(&eml_door))
@@ -8994,7 +8997,8 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         async fn a_gmail_url_and_its_saved_copy_use_the_same_dated_definitions() {
             let desk = Desk::open().await;
             let documents = desk.door("documents");
-            let attachment = mock_signing_documents(&desk.server, &documents).await;
+            let attachment =
+                mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
             let message = text_message("message-02", &["SENT"]);
             desk.message("message-02", "full", message.clone()).await;
             desk.message(
@@ -9102,7 +9106,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             let error = desk.run(&unseen).await.unwrap_err();
             assert_eq!(error.to_string(), "document upload failed");
             let documents = desk.door("documents");
-            mock_signing_documents(&desk.server, &documents).await;
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
             let filed = json!({ "source_ref": "eml:signing-1@example.test", "deduped": false });
             desk.answer("POST", &desk.door("mail/eml"), filed).await;
             let saved = write_file(
@@ -9240,6 +9244,77 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("pass --name"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn save_from_a_project_filing_replays_an_attachment_only_message() {
+            let desk = Desk::open().await;
+            let checkout = desk.dir.path();
+            assert!(std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(checkout)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(checkout.join(".gitignore"), "/mail/\n").unwrap();
+            std::fs::write(
+                checkout.join(crate::projects::manifest::FILE),
+                format!(
+                    "project: {PROJECT}\nhost: {}\nversion: 26.12.5\n",
+                    desk.server.uri()
+                ),
+            )
+            .unwrap();
+            let raw = std::str::from_utf8(SIGNING_QUESTION)
+                .unwrap()
+                .replace("Can I sign electronically?", "");
+            let raw = raw.as_bytes();
+            desk.message(
+                "message-01",
+                "raw",
+                json!({
+                    "raw": encoded(raw), "threadId": "thread-01", "labelIds": ["SENT"]
+                }),
+            )
+            .await;
+            let documents = desk.door("documents");
+            let attachment = mock_signing_documents(&desk.server, &documents, raw).await;
+            let mail_door = desk.door("mail/eml");
+            let communication = Uuid::now_v7();
+            desk.answer(
+                "POST",
+                &mail_door,
+                json!({
+                    "communication_id": communication, "direction": "outbound", "deduped": true,
+                }),
+            )
+            .await;
+
+            let base = Url::parse(&desk.server.uri()).unwrap();
+            let connect = || {
+                let gmail = GmailClient::with_base_url("gmail-token".into(), base.clone());
+                async move { Ok(gmail) }.boxed()
+            };
+            for _ in 0..2 {
+                save_message_command(checkout, "message-01", None, None, &connect)
+                    .await
+                    .unwrap();
+            }
+
+            let name = conventional_mail_name("2025.10.09", "Signing question");
+            assert_eq!(
+                std::fs::read(checkout.join("mail").join(name)).unwrap(),
+                raw
+            );
+            let requests = desk.bodies(&mail_door).await;
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0], requests[1]);
+            assert_eq!(requests[0]["text_body"], "");
+            assert_eq!(requests[0]["source_ref"], "eml:signing-1@example.test");
+            assert_eq!(requests[0]["gmail_sent"], true);
+            assert_eq!(requests[0]["attachment_documents"], json!([attachment]));
+            let pointers = checkout.join("blobs/Emails/signing-1-example.test");
+            assert_eq!(std::fs::read_dir(pointers).unwrap().count(), 2);
         }
 
         #[tokio::test]
