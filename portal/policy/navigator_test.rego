@@ -564,6 +564,14 @@ test_lawyer_reads_counsel_block if {
 	authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": lawyer_session}
 }
 
+test_lawyer_sets_their_booking_link if {
+	authz.allow with input as {"path": ["app", "api", "counsel", "booking-link"], "method": "PUT", "session": lawyer_session}
+}
+
+test_client_cannot_set_booking_link if {
+	not authz.allow with input as {"path": ["app", "api", "counsel", "booking-link"], "method": "PUT", "session": client_session}
+}
+
 test_client_cannot_read_counsel_block if {
 	not authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": client_session}
 }

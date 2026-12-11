@@ -22,6 +22,32 @@ pub(crate) async fn identity(
     Ok(Json(resolve_identity(&store, &session).await?))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BookingLinkEdit {
+    url: String,
+}
+
+pub(crate) async fn set_booking_link(
+    State(store): State<ApplicationStore>,
+    LawyerSession(session): LawyerSession,
+    Json(input): Json<BookingLinkEdit>,
+) -> Result<StatusCode, ApiError> {
+    let identity = resolve_identity(&store, &session).await?;
+    let url = input.url.trim();
+    if !url.is_empty() && !model::projects::is_valid_resource_url(url) {
+        return Err(ApiError::MalformedBody(
+            model::projects::RESOURCE_URL_INVALID.into(),
+        ));
+    }
+    if !store::persons::set_booking_url(identity.person_id, (!url.is_empty()).then_some(url))
+        .await?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(crate) async fn block(
     State(store): State<ApplicationStore>,
     LawyerSession(session): LawyerSession,
@@ -151,6 +177,7 @@ async fn resolve_identity(
         name: person.name,
         email: person.email,
         firm: name,
+        booking_url: store::persons::booking_url(person_id).await?,
         brand: views::brand::brand_key().as_str().to_owned(),
     })
 }
@@ -187,6 +214,83 @@ mod tests {
         let mut session = SessionData::fresh("synthetic-counsel", role);
         session.person_id = Some(id);
         LawyerSession(session)
+    }
+
+    #[tokio::test]
+    async fn booking_links_belong_to_the_signed_in_lawyer() {
+        with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, _) = seed_firm_with_new_brand(&db, "neon").await;
+            let mut lawyers = Vec::new();
+            for email in ["lawyer-a@example.test", "lawyer-b@example.test"] {
+                let person = ensure_person(
+                    &db,
+                    &NewPerson::with_role("Example Counsel", email, Role::Lawyer),
+                )
+                .await;
+                store::firms::add_membership(
+                    &db,
+                    &NewPersonFirmRole {
+                        person_id: person.id,
+                        firm_id,
+                        membership: FirmMembership::Lawyer,
+                        is_dri: false,
+                    },
+                )
+                .await
+                .unwrap();
+                lawyers.push(person.id);
+            }
+            let read = |person| identity(State(db.clone()), lawyer_session(person, Role::Lawyer));
+            assert!(read(lawyers[0]).await.unwrap().0.booking_url.is_none());
+            for (person, url) in lawyers.iter().zip([
+                "https://one.example.test/book",
+                "https://two.example.test/book",
+            ]) {
+                assert_eq!(
+                    set_booking_link(
+                        State(db.clone()),
+                        lawyer_session(*person, Role::Lawyer),
+                        Json(BookingLinkEdit { url: url.into() })
+                    )
+                    .await
+                    .unwrap(),
+                    StatusCode::NO_CONTENT
+                );
+                assert_eq!(
+                    read(*person).await.unwrap().0.booking_url.as_deref(),
+                    Some(url)
+                );
+            }
+            assert!(matches!(
+                set_booking_link(
+                    State(db.clone()),
+                    lawyer_session(lawyers[0], Role::Lawyer),
+                    Json(BookingLinkEdit {
+                        url: "javascript:alert(1)".into()
+                    })
+                )
+                .await,
+                Err(ApiError::MalformedBody(_))
+            ));
+            assert_eq!(
+                read(lawyers[0]).await.unwrap().0.booking_url.as_deref(),
+                Some("https://one.example.test/book")
+            );
+            set_booking_link(
+                State(db.clone()),
+                lawyer_session(lawyers[0], Role::Lawyer),
+                Json(BookingLinkEdit { url: String::new() }),
+            )
+            .await
+            .unwrap();
+            assert!(read(lawyers[0]).await.unwrap().0.booking_url.is_none());
+            assert_eq!(
+                read(lawyers[1]).await.unwrap().0.booking_url.as_deref(),
+                Some("https://two.example.test/book")
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

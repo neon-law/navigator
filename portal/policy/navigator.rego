@@ -1691,6 +1691,13 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# An interactive lawyer can update their own Booking Link.
+route_allow if {
+    input.path == ["app", "api", "counsel", "booking-link"]
+    input.method == "PUT"
+    is_lawyer(input.session)
+}
+
 # Reference data: the jurisdictions list and the entity-type vocabulary. Both
 # are firm-side authoring inputs — they populate the lawyer matter and entity
 # forms — and neither is reachable from a client surface, so they take the same

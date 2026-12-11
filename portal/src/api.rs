@@ -187,6 +187,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
     use axum::routing::{delete, get, patch, post, put};
     vec![
         ("GET", "/app/api/counsel", get(crate::counsel_api::identity)),
+        ("PUT", "/app/api/counsel/booking-link", put(crate::counsel_api::set_booking_link)),
         ("GET", "/app/api/counsel/{state}", get(crate::counsel_api::block)),
         ("PATCH", "/app/api/people/{id}/credentials/{state}", patch(crate::counsel_api::edit)),
         ("GET", "/app/api/people", get(list_people)),

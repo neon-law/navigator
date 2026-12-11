@@ -823,6 +823,28 @@ pub async fn set_profile_image_url(
     .is_some())
 }
 
+/// Read a Person's own Booking Link after the caller has resolved their identity.
+pub async fn booking_url(id: Uuid) -> Result<Option<String>, PersonError> {
+    let pg = postgres_authority().await?;
+    sqlx::query_scalar("SELECT booking_url FROM person WHERE id=$1")
+        .bind(id)
+        .fetch_one(pg.pool())
+        .await
+        .map_err(|error| PersonError::Postgres(error.to_string()))
+}
+
+/// Save the signed-in Counsel's Booking Link.
+pub async fn set_booking_url(id: Uuid, url: Option<&str>) -> Result<bool, PersonError> {
+    let pg = postgres_authority().await?;
+    let updated = sqlx::query(
+        "UPDATE person SET booking_url=$2, updated_at=now()
+         WHERE id=$1 AND is_admitted AND deactivated_at IS NULL AND role IN ('lawyer', 'admin', 'owner')"
+    )
+        .bind(id).bind(url).execute(pg.pool()).await
+        .map_err(|error| PersonError::Postgres(error.to_string()))?;
+    Ok(updated.rows_affected() == 1)
+}
+
 /// Read the explicit admission decision for a person.
 ///
 /// A session requires an existing, admitted Person.

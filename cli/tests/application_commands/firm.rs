@@ -279,3 +279,32 @@ async fn firm_demote_admin_reports_the_saved_membership_and_refusal() {
         .await;
     assert_eq!(refused.navigator(&command).await.code, Some(1));
 }
+
+#[tokio::test]
+async fn counsel_booking_link_writes_and_reads_back_for_the_signed_in_person() {
+    let site = Site::start().await;
+    let url = "https://booking.example.test/consultation";
+    site.answer("PUT", "/app/api/counsel/booking-link", 204, json!(null))
+        .await;
+    site.answer(
+        "GET",
+        "/app/api/counsel",
+        200,
+        json!({
+            "person_id": SURVIVOR, "name": "Example Lawyer", "email": "lawyer@example.test",
+            "firm": "Example Firm", "brand": "example", "booking_url": url
+        }),
+    )
+    .await;
+    let set = site.navigator(&["counsel", "set-booking", url]).await;
+    assert_eq!(set.succeeded().trim(), url);
+    let requests = site.server.received_requests().await.unwrap();
+    let write = requests.iter().find(|req| req.method == "PUT").unwrap();
+    assert_eq!(write.url.path(), "/app/api/counsel/booking-link");
+    assert_eq!(
+        write.body_json::<serde_json::Value>().unwrap(),
+        json!({"url": url})
+    );
+    let whoami = site.navigator(&["site", "whoami"]).await;
+    assert!(whoami.succeeded().contains(&format!("Booking Link: {url}")));
+}

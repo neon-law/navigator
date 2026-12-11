@@ -156,6 +156,17 @@ fn add_counsel_operations(document: &mut Value) {
             "responses":{"200":{"description":"Counsel identity"},"401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
         }
     });
+    document["paths"]["/app/api/counsel/booking-link"] = json!({
+        "put":{
+            "operationId":"setCounselBookingLink",
+            "summary":"Set or clear the signed-in Counsel's Booking Link",
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                "type":"object","required":["url"],"properties":{"url":{"type":"string"}}
+            }}}},
+            "responses":{"204":{"description":"Booking Link saved"},"400":{"description":"Invalid link"},
+                "401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
+        }
+    });
     document["paths"]["/app/api/counsel/{state}"] = json!({
         "get": {
             "operationId":"getCounselBlock",

@@ -361,6 +361,7 @@ mod tests {
     ) -> CounselBlock {
         CounselBlock {
             identity: CounselIdentity {
+                booking_url: None,
                 person_id: Uuid::nil(),
                 name: name.into(),
                 email: "pat@example.test".into(),

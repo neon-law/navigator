@@ -13,3 +13,7 @@ steps are in the `project-setup` skill.
 The link is shared: the matter page shows it to the client as "Book a time", as a [Resource](resource.md). It is
 validated like every other resource link because it is rendered as an `href`. Closing the [Project](project.md) clears
 it; `--booking-url ""` clears it by hand.
+
+A Person can record a separate Booking Link for their own appointments. Use `navigator counsel set-booking <address>
+--host <host>` to save it and `navigator site whoami --host <host>` to read it. A lawyer can include that address in a
+client-update draft. A Project keeps its own shared Booking Link.

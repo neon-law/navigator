@@ -10,6 +10,7 @@ pub struct CounselIdentity {
     pub email: String,
     pub firm: String,
     pub brand: String,
+    pub booking_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
