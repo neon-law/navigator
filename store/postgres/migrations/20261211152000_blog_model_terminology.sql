@@ -1,5 +1,7 @@
 -- Refresh the two seeded Neon posts in place so unrelated editorial changes survive.
 -- Clear the import digest because it describes the previous wording.
+DO $$
+BEGIN
 UPDATE post
 SET body_markdown = replace(
         body_markdown,
@@ -35,3 +37,4 @@ WHERE brand_key = 'neon'
       OR strpos(body_markdown, $old$That's how I think about AI preparing a
 matter: assemble the requests, stated dates, missing information, and sources so the lawyer can choose the next step.$old$) > 0
   );
+END $$;
