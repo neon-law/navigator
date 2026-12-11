@@ -153,8 +153,9 @@ only after the stamped copy is filed; never archive a rejection until it is resu
   summary, choose **Click here to access document images for this case**. The [login][images] opens in a new tab. Hand
   the tab to the lawyer. The lawyer can sign in or continue as a guest, select the docket entries, pay, and download
   each PDF.
-- **Purchases**. The court keeps purchased documents available for 30 days from the receipt date. Guests need a
-  receipt number to retrieve purchases under [Guest Information][guest]. Download each PDF when the purchase completes.
+- **Purchases**. Purchased documents remain available for 30 days after the receipt date; after 30 days they must be
+  re-purchased ([Guest Information][guest]). A guest retrieves past purchases with the receipt number and the last four
+  digits of the credit card used. Download each PDF when the purchase completes.
 - **File the record**. Save the PDFs under the Project's private `documents/` directory. From the checkout, run
   `navigator project sync`.
 - **Hearing dates**: motions are not scheduled by e-filing. Reserve a date in the **Court Reservation System**,

@@ -36,7 +36,9 @@ An `unknown` value is a task: confirm it from the court's own page, then update 
 
 The signing lawyer opens and holds every account. The agent never registers, signs in, types a password, or pays. It
 drafts the registration form or email for the lawyer and records the open account in the Firm's companion skill, never
-here. Open the account when a matter lands, not on the filing day: several take weeks.
+here. Once a court confirms the account, the lawyer records the account identifier — never its password — in the Firm's
+own records, so the next matter does not register again. Open the account when a matter lands, not on the filing day:
+several take weeks.
 
 Each entry reads: system (vendor), how the lawyer opens the account, whether the system serves, and the skill to read.
 

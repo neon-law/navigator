@@ -202,7 +202,16 @@ signature, and the PROPOSED labels below. Read each open finding before uploadin
 
 - Final: no brackets, placeholders, or draft marks. Meets every rule in §3.
 - **Total page count written or typed in the upper-left corner** of each pleading.
-- Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned.
+- Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned. A client's or
+  witness's declaration may be signed electronically, including through DocuSign: GR 30(d)(2)(A) (amended effective
+  2026-09-01) lets attorneys and nonattorneys "use an electronic signature to sign electronic documents, signed under
+  penalty of perjury", and GR 30(a)(4) counts an "electronic sound, symbol, or process" adopted with intent to sign; GR
+  13(a) allows a declaration signed "in accordance with GR 30". The signature block carries the declarant's printed name
+  and, if available, a mailing address, email, and phone (GR 30(d)(2)(A)). The declaration carries the GR 13 statement —
+  penalty of perjury under the laws of the State of Washington, with the date and place of signing — so the envelope
+  gives the signer a date field as well as a signature field. Clark County's 2026 local rules add no
+  electronic-signature rule; LCR 7(b)(3)(B) requires the paper dated and the name typed under the signature. File the
+  completed PDF; the Certificate of Completion stays in the matter and is filed only if the signature is challenged.
 - **PDF or TIFF only**, black and white, **300 DPI**. Color or the wrong resolution is rejected by the e-file clerk.
 - One document per file. The Clerk's instructions set no naming pattern; a working convention is
   `<case-number> <Document Title>.pdf` so the clerk can docket it from the name alone. Rename the Navigator
@@ -233,8 +242,8 @@ lawyer does the drop; the agent never does.
    **More** above a file list. A new account's list holds only `Your Firm is ____.txt`, which names the firm the account
    is registered under; the Clerk may enter that name without punctuation. If it names another firm, stop and tell the
    lawyer (the registration address updates it).
-3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD`, which prints its sha256
-   and page count with the preflight findings, and note its name and size in bytes.
+3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD` for the preflight findings,
+   then `navigator project efiling files <pdf>…` for each file's name, page count, SHA-256, and size in bytes.
 4. **Stop and show the lawyer** each file's name, page count, and the case number (blank for a new case). The lawyer
    drops or uploads the files.
 5. **Read back.** After the lawyer uploads, click **Refresh**. For each file, compare the listed name, upload time, and
