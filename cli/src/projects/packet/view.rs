@@ -56,7 +56,7 @@ pub fn render(folder: &Path) -> Result<String> {
 <style>
 :root {{ color-scheme: light dark; --rule: #8884; --muted: #888; --open: #c0392b; --ok: #1e8449; }}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; height: 100vh; display: flex; flex-direction: column; }}
+body {{ margin: 0; font: 14px/1.4 system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; }}
 header {{ padding: 10px 16px; border-bottom: 1px solid var(--rule); display: flex; gap: 16px; align-items: baseline; }}
 header h1 {{ font-size: 16px; margin: 0; }}
 header .meta {{ color: var(--muted); }}
