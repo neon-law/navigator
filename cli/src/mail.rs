@@ -386,11 +386,11 @@ pub enum MailAction {
         #[arg(long)]
         land: bool,
     },
-    /// Save a message's original .eml copy under the git-ignored mail/ folder.
+    /// Save a message's original .eml and file it from the Project checkout.
     Save {
         /// Provider web link or message ID.
         reference: String,
-        /// Directory to save into. Defaults to mail/.
+        /// Save only to this directory. Defaults to the Project's ignored mail/ folder.
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Output filename. The default adds a provider reference on a filename collision.
@@ -1687,7 +1687,7 @@ fn check_mail_save_name(name: &str) -> Result<()> {
     let eml = std::path::Path::new(name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"));
-    if dated && eml {
+    if dated && eml && Path::new(name).file_name().is_some_and(|leaf| leaf == name) {
         return Ok(());
     }
     Err(anyhow!(
@@ -1705,6 +1705,14 @@ enum SavedMail {
 #[derive(Debug, thiserror::Error)]
 #[error("{} already exists with different contents; remove it or pass --name", .0.display())]
 struct SavedMailCollision(PathBuf);
+
+fn ensure_project_mail_path(checkout: &Path, path: &Path) -> Result<()> {
+    let folder = checkout.join(MAIL_DIRECTORY);
+    crate::document_sync::ensure_document_path_is_safe(checkout, &folder, true, false)?;
+    crate::document_sync::raw_document_is_git_ignored(checkout, path)?;
+    std::fs::create_dir_all(folder).context("create the private mail folder")?;
+    crate::document_sync::ensure_document_path_is_safe(checkout, path, true, true)
+}
 
 /// Write the .eml copy without clobbering: an identical file is already
 /// saved (a re-run is idempotent); a different one is refused.
@@ -2517,6 +2525,9 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 signature: resolved_signature,
             };
             let saved = save_draft_command(request, connect).await?;
+            if let Some(path) = &saved.local_copy {
+                println!("Unsent copy saved to {}", path.display());
+            }
             if project.is_some() || replacing_attachments {
                 let mut receipt = drafts::receipt(&saved.account, &saved.id)?;
                 if project.is_some() {
@@ -2699,7 +2710,16 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             reference,
             dir,
             name,
-        } => save_message_command(&reference, dir.as_deref(), name.as_deref(), connect).await,
+        } => {
+            save_message_command(
+                Path::new("."),
+                &reference,
+                dir.as_deref(),
+                name.as_deref(),
+                connect,
+            )
+            .await
+        }
         MailAction::ImportInbox {
             reference,
             thread,
@@ -2745,6 +2765,7 @@ struct SavedDraft {
     account: String,
     attachments: usize,
     signature_source: String,
+    local_copy: Option<PathBuf>,
 }
 
 /// The signature a draft wears, with the provenance naming its source: the
@@ -3122,11 +3143,13 @@ async fn create_draft(
         raw,
     };
     let result = Provider::save_draft(gmail, &draft).await?;
+    let local_copy = drafts::project_copy(&result.id, draft.raw.as_bytes())?;
     Ok(SavedDraft {
         id: result.id,
         account,
         attachments: attachments.len(),
         signature_source: signature.provenance().to_owned(),
+        local_copy,
     })
 }
 
@@ -4123,6 +4146,13 @@ struct ParsedEmlAttachment {
 fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
     use sha2::Digest as _;
     let message = mail_parser::MessageParser::default().parse(raw)?;
+    if message
+        .headers()
+        .iter()
+        .any(|header| header.raw_name().eq_ignore_ascii_case("X-Unsent"))
+    {
+        return None;
+    }
     message.from()?;
     let date = message.date()?;
     let dated_at = chrono::NaiveDate::from_ymd_opt(
@@ -4366,6 +4396,7 @@ struct EmlFiled {
 /// path and write it under the Project checkout's git-ignored mail/ folder
 /// with the conventional YYYY.MM.DD_<subject>.eml name. Saving never sends.
 async fn save_message_command(
+    checkout: &Path,
     reference: &str,
     dir: Option<&Path>,
     name: Option<&str>,
@@ -4375,6 +4406,11 @@ async fn save_message_command(
     if let Some(name) = name {
         check_mail_save_name(name)?;
     }
+    let project = dir
+        .is_none()
+        .then(|| crate::projects::manifest::read(checkout))
+        .flatten()
+        .and_then(|manifest| manifest.project.zip(manifest.host));
     let gmail = connect().await?;
     let (message_id, raw_field) = resolve_gmail_message(
         &gmail,
@@ -4383,6 +4419,10 @@ async fn save_message_command(
         async |id| gmail.raw_message(id).await,
     )
     .await?;
+    anyhow::ensure!(
+        project.is_none() || !raw_field.label_ids.iter().any(|label| label == "DRAFT"),
+        "drafts are not filed; wait until the lawyer sends the message"
+    );
     let raw = decode_gmail_raw(
         raw_field
             .raw
@@ -4402,8 +4442,15 @@ async fn save_message_command(
             .ok_or_else(|| anyhow!("the message has no Date header; pass --name"))?;
         conventional_mail_name(&sent_on, message.subject().unwrap_or(""))
     };
-    let path = dir.unwrap_or_else(|| Path::new(MAIL_DIRECTORY)).join(&name);
-    let (path, saved) = match write_saved_mail(&path, &raw) {
+    let directory = dir.map_or_else(|| checkout.join(MAIL_DIRECTORY), Path::to_path_buf);
+    let save = |path: &Path, bytes: &[u8]| {
+        if project.is_some() {
+            ensure_project_mail_path(checkout, path)?;
+        }
+        write_saved_mail(path, bytes)
+    };
+    let path = directory.join(&name);
+    let (path, saved) = match save(&path, &raw) {
         Err(error) if !explicit_name && error.is::<SavedMailCollision>() => {
             anyhow::ensure!(
                 is_gmail_id(&message_id),
@@ -4411,21 +4458,38 @@ async fn save_message_command(
             );
             let stem = name.trim_end_matches(".eml");
             let distinct = path.with_file_name(format!("{stem}_{message_id}.eml"));
-            let saved = write_saved_mail(&distinct, &raw)?;
+            let saved = save(&distinct, &raw)?;
             (distinct, saved)
         }
         result => (path, result?),
     };
     let digest = model::documents::sha256_hex(&raw);
     if let Some(id) = raw_field.thread_id {
-        write_saved_mail(&source::thread_receipt(&path, &digest), id.as_bytes())?;
+        save(&source::thread_receipt(&path, &digest), id.as_bytes())?;
     }
     if raw_field.label_ids.iter().any(|label| label == "SENT") {
-        write_saved_mail(&source::sent_receipt(&path, &digest), b"sent")?;
+        save(&source::sent_receipt(&path, &digest), b"sent")?;
     }
     match saved {
         SavedMail::Written => println!("Saved {}", path.display()),
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
+    }
+    if let Some((project, host)) = project {
+        parse_eml_file(
+            &path,
+            &project,
+            Some(&host),
+            ParseOptions {
+                land: false,
+                kind: None,
+                visibility: None,
+                thread_id: None,
+                mailbox: None,
+                body_receipt: receipt_body::Request::Skip,
+            },
+        )
+        .await
+        .context("saved the original locally, but could not file it on the Project")?;
     }
     Ok(())
 }
@@ -7035,9 +7099,15 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             "{error}"
         );
 
-        let error = save_message_command("definitely-absent-reference.txt", None, None, &no_gmail)
-            .await
-            .unwrap_err();
+        let error = save_message_command(
+            Path::new("."),
+            "definitely-absent-reference.txt",
+            None,
+            None,
+            &no_gmail,
+        )
+        .await
+        .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -8019,9 +8089,15 @@ Can I sign electronically?\r\n\
         .unwrap_err();
         assert!(error.to_string().contains("pass --project"), "{error}");
 
-        let error = save_message_command("18fa3bc2d4e5f6a7", None, Some("Question.eml"), &no_gmail)
-            .await
-            .unwrap_err();
+        let error = save_message_command(
+            Path::new("."),
+            "18fa3bc2d4e5f6a7",
+            None,
+            Some("Question.eml"),
+            &no_gmail,
+        )
+        .await
+        .unwrap_err();
         assert!(
             error.to_string().contains("YYYY.MM.DD_<name>.eml"),
             "{error}"
