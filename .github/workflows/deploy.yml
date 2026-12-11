@@ -594,25 +594,8 @@ jobs:
     # sizing are selected for the Rust and image-build workload; the small
     # `ubuntu-latest` disk ran out before rustup finished.
     runs-on: ${{ matrix.runner }}
-    # Cold workspace compile; cap so a stuck build can't hang the run.
-    #
-    # 90 and not 45: `neon-server` is the long pole, measured at 24m
-    # (warm, main) and 32m (warm, tag) on a hosted runner, and a cold
-    # `kind-ci/**` branch build ran straight through the old 45-minute cap
-    # (run 30393950030, killed at 45m32s). That kill cost the entire run:
-    # `fail-fast` skipped `integration`, so the job the branch existed to
-    # exercise never started, and dying mid-step also lost both cache
-    # exports — `Post cache cargo` skipped and buildx never reached its
-    # `cache-to` — so a retry would have begun just as cold and hit the
-    # same wall.
-    #
-    # The cap is a wedge detector, not a duration budget. A genuinely
-    # stuck build hangs forever and is caught just as surely at 90 as at
-    # 45, only later; a merely slow cold build now finishes instead of
-    # being thrown away. Over-provisioning costs wall-clock solely on runs
-    # that were already failing, so the asymmetry favors the larger number.
-    # 150 since deploy run 44385191458: the neon-server image finished at
-    # 1h29m and died saving it, one minute short of a 90-minute cap.
+    # Leave time outside the Docker compile for setup, image loading,
+    # and artifact uploads while bounding the total runner time.
     timeout-minutes: 150
     strategy:
       # One red build means the e2e can't run — stop the sibling too.
@@ -732,8 +715,10 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "build and load (ephemeral CI tag)"
+      # The serialized native release compile can take about 85 minutes
+      # before the web bundle starts. Budget for both in the Docker step.
       - name: build and load (ephemeral CI tag)
-        timeout-minutes: 90
+        timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -1361,7 +1346,7 @@ jobs:
       # This builder keeps every layer, so `build and push` below replays
       # them from its local cache and only pushes.
       - name: build
-        timeout-minutes: 90
+        timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
