@@ -185,11 +185,6 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
     if params.cursor.is_none() {
         params.offset = Some(params.offset.unwrap_or(0));
     }
-    let sort = params.sort_param();
-    let filter_name = params.filter("name").to_string();
-    let filter_email = params.filter("email").to_string();
-    let search = params.filter("search").to_string();
-
     // Defense in depth: the admin console is admin-only. `require_admin` reads
     // the injected tier and commits a real 403 for a non-admin (the status the
     // `admin_gate` returned), before the query runs.
@@ -210,6 +205,19 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         .map(|axum::Extension(email)| email)
         .unwrap_or_default();
 
+    let mut view = PeopleView {
+        tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
+        firm_name: crate::app_chrome::firm_name_from_context().await,
+        sort: params.sort_param(),
+        filter_name: params.filter("name").to_string(),
+        filter_email: params.filter("email").to_string(),
+        search: params.filter("search").to_string(),
+        former: params.filter("status") == "former",
+        role,
+        error,
+        csrf_token,
+        ..PeopleView::default()
+    };
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let mut scope = store::firms::DirectoryScope::Everyone;
     if role == ViewerRole::Admin {
@@ -225,22 +233,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
             .as_deref()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
         else {
-            return Ok(PeopleView {
-                tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
-                firm_name: crate::app_chrome::firm_name_from_context().await,
-                rows: Vec::new(),
-                sort,
-                filter_name,
-                filter_email,
-                search,
-                former: params.filter("status") == "former",
-                role,
-                error,
-                csrf_token,
-                offset: 0,
-                total_rows: 0,
-                page_size: 0,
-            });
+            return Ok(view);
         };
         scope = store::firms::DirectoryScope::VisibleTo {
             role: store::persons::Role::Admin,
@@ -253,35 +246,20 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
     let page = store::firms::people_directory(&application_store, &params, scope)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
-    let total_rows = page.total.unwrap_or(0);
-    let (offset, _, _) = crate::components::pagination::position(
+    view.total_rows = page.total.unwrap_or(0);
+    (view.offset, _, _) = crate::components::pagination::position(
         params.offset.unwrap_or(0),
         u64::from(params.size),
-        total_rows,
+        view.total_rows,
     );
-
-    let rows = page
+    view.page_size = params.size;
+    view.rows = page
         .items
         .into_iter()
         .map(|entry| person_row(entry, bootstrap_owner_email.as_deref()))
         .collect();
 
-    Ok(PeopleView {
-        tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
-        firm_name: crate::app_chrome::firm_name_from_context().await,
-        rows,
-        sort,
-        filter_name,
-        filter_email,
-        search,
-        former: params.filter("status") == "former",
-        role,
-        error,
-        csrf_token,
-        offset,
-        total_rows,
-        page_size: params.size,
-    })
+    Ok(view)
 }
 
 /// One directory entry as a table row, with its delete eligibility: the
@@ -396,13 +374,9 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
         Some(view) => {
             let name_href = view.sort_href("name");
             let email_href = view.sort_href("email");
-            let filters = view.filters();
-            let is_filtered = filters.iter().any(|(name, _)| *name != "filter[status]");
-            let clear_href = if view.former {
-                "/app/admin/people?filter%5Bstatus%5D=former"
-            } else {
-                LIST_PATH
-            };
+            let is_filtered = !view.search.is_empty()
+                || !view.filter_name.is_empty()
+                || !view.filter_email.is_empty();
             let error = view.error.clone();
             let title = format!("{} | Admin | People", view.firm_name);
             rsx! {
@@ -426,18 +400,7 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                         if let Some(error) = error.as_ref() {
                             p { class: "nav-form-error", role: "alert", "{error}" }
                         }
-                        form { class: "filters", method: "get", action: LIST_PATH, role: "search", "aria-label": "People",
-                            input { r#type: "hidden", name: "sort", value: "{view.sort}" }
-                            for (name, value) in filters.iter().filter(|(name, _)| *name != "filter[search]") {
-                                input { r#type: "hidden", name: "{name}", value: "{value}" }
-                            }
-                            input { class: "field search-in", r#type: "search", name: "filter[search]", value: "{view.search}",
-                                placeholder: "Name or email", "aria-label": "Search people" }
-                            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Search" }
-                            if is_filtered {
-                                a { class: "nav-link", href: "{clear_href}", "Clear search" }
-                            }
-                        }
+                        {people_search_form(&view, is_filtered)}
                         div { class: "nav-table-wrap",
                             table { class: "nav-table",
                                 thead {
@@ -489,6 +452,28 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
         None => rsx! {
             main { id: "admin-people", p { "Loading…" } }
         },
+    }
+}
+
+fn people_search_form(view: &PeopleView, is_filtered: bool) -> Element {
+    let clear_href = if view.former {
+        "/app/admin/people?filter%5Bstatus%5D=former"
+    } else {
+        LIST_PATH
+    };
+    rsx! {
+        form { class: "filters", method: "get", action: LIST_PATH, role: "search", "aria-label": "People",
+            input { r#type: "hidden", name: "sort", value: "{view.sort}" }
+            for (name, value) in view.filters().into_iter().filter(|(name, _)| *name != "filter[search]") {
+                input { r#type: "hidden", name: "{name}", value: "{value}" }
+            }
+            input { class: "field search-in", r#type: "search", name: "filter[search]", value: "{view.search}",
+                placeholder: "Name or email", "aria-label": "Search people" }
+            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Search" }
+            if is_filtered {
+                a { class: "nav-link", href: "{clear_href}", "Clear search" }
+            }
+        }
     }
 }
 
