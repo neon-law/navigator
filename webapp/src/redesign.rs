@@ -385,7 +385,7 @@ pub fn Shell(
                         span { class: "avatar c1", "?" }
                         div { b { "Account" } }
                     }
-                    span { class: "chev", "⌄" }
+                    span { class: "chev", "⌃" }
                 }
                 // Real links, hidden until the menu opens, so Sign out and Profile are on the page without the script.
                 div { id: "me-menu", class: "pop-source", hidden: true,
