@@ -1564,6 +1564,7 @@ mod tests {
                 [
                     "/app/projects/m",
                     "/app/projects/m/timeline",
+                    "/app/projects/m/matter-timeline",
                     "/app/projects/m/documents",
                     "/app/projects/m/billing",
                     "/app/projects/m/testimonial"
@@ -1574,6 +1575,7 @@ mod tests {
                 [
                     "/app/projects/m",
                     "/app/projects/m/timeline",
+                    "/app/projects/m/matter-timeline",
                     "/app/projects/m/documents",
                     "/app/projects/m/billing"
                 ]
