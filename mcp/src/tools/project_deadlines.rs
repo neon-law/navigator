@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use store::persons::Role;
 use store::project_deadlines::{
-    AuthorityKind, CalendarRole, Category, DeadlineIdentity, DueOnInput, Hearing,
+    AuthorityKind, CalendarRole, Category, DeadlineIdentity, DueOnInput, FilingRecord, Hearing,
 };
 use store::project_deadlines::{Deadline, DeadlineError};
 use uuid::Uuid;
@@ -208,6 +208,7 @@ pub fn create_descriptor() -> Value {
                 "due_at": { "type": "string", "format": "date-time" },
                 "due_on": due_on_schema(),
                 "hearing": {"type":"object","additionalProperties":false,"properties":{"duration_minutes":{"type":"integer","minimum":1,"maximum":u32::MAX},"location":{"type":"string"}}},
+                "filing": filing_schema(),
                 "authority_kind": { "type": "string", "enum": store::project_deadlines::AUTHORITY_KINDS },
                 "authority": { "type": "string" },
                 "source": { "type": "string" },
@@ -226,6 +227,19 @@ pub fn create_descriptor() -> Value {
     })
 }
 
+/// The filing record of the paper a Deadline tracks; the allowed systems are listed in the `efiling-systems` skill.
+#[must_use]
+pub fn filing_schema() -> Value {
+    let systems: Vec<_> = rules::court_filing::EFILING_SYSTEMS
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    json!({"type":"object","additionalProperties":false,"required":["efiling_system"],"properties":{
+        "efiling_system":{"enum":systems},
+        "filing_code":{"type":"string","maxLength":100,"description":"The court's code for the paper, such as a motion code."},
+        "court_skill":{"type":"string","maxLength":100,"pattern":"^[a-z0-9-]+$","description":"The court-filing Agent Skill directory name."}}})
+}
+
 #[must_use]
 pub fn update_descriptor() -> Value {
     json!({
@@ -241,6 +255,7 @@ pub fn update_descriptor() -> Value {
                 "due_at": { "type": "string", "format": "date-time" },
                 "due_on": due_on_schema(),
                 "hearing": {"type":"object","additionalProperties":false,"properties":{"duration_minutes":{"type":"integer","minimum":1,"maximum":u32::MAX},"location":{"type":"string"}}},
+                "filing": filing_schema(),
                 "authority_kind": { "type": "string", "enum": store::project_deadlines::AUTHORITY_KINDS },
                 "authority": { "type": "string" },
                 "source": { "type": "string" },
@@ -249,7 +264,8 @@ pub fn update_descriptor() -> Value {
                 "calendar_role": { "type": "string", "enum": store::project_deadlines::CALENDAR_ROLES },
                 "category": { "type": ["string", "null"], "description": "court, hearing, discovery, internal, or tickler. An empty string clears it." },
                 "internal_lead_days": { "type": ["integer", "null"] },
-                "client_lead_days": { "type": ["integer", "null"] }
+                "client_lead_days": { "type": ["integer", "null"] },
+                "clear_filing": { "type": "boolean", "description": "Remove the filing record." }
             },
             "required": ["project_id", "deadline_id"],
             "not": {"required": ["due_at", "due_on"]},
@@ -311,6 +327,7 @@ struct CreateArgs {
     due_at: Option<String>,
     due_on: Option<DueOnInput>,
     hearing: Option<Hearing>,
+    filing: Option<FilingRecord>,
     authority_kind: AuthorityKind,
     #[serde(default)]
     authority: String,
@@ -339,6 +356,9 @@ struct UpdateArgs {
     due_at: Option<String>,
     due_on: Option<DueOnInput>,
     hearing: Option<Hearing>,
+    filing: Option<FilingRecord>,
+    #[serde(default)]
+    clear_filing: bool,
     authority_kind: Option<String>,
     authority: Option<String>,
     source: Option<String>,
@@ -449,6 +469,7 @@ pub async fn create_call(
             due_on,
             hearing: args.hearing,
             effort_minutes: None,
+            filing: args.filing,
             due_at,
             authority_kind: args.authority_kind.to_string(),
             authority: args.authority,
@@ -511,6 +532,11 @@ pub async fn update_call(
             due_on,
             hearing: args.hearing,
             effort_minutes: None,
+            filing: if args.clear_filing {
+                Some(None)
+            } else {
+                args.filing.map(Some)
+            },
             authority_kind: args.authority_kind,
             authority: args.authority,
             source: args.source,

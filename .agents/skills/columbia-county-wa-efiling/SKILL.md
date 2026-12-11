@@ -4,6 +4,15 @@ description: >
   File in Columbia County Superior Court, Washington: the county clerk, the filing route (unconfirmed), and whether a
   remote appearance is allowed. Use when a Columbia County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Columbia County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Columbia
+  court: Columbia County Superior Court
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Columbia County Superior Court

@@ -4,6 +4,15 @@ description: >
   File into an existing Cowlitz County District Court case through eFileWA. Use for a notice of appearance, discovery
   request, declaration, or proof of service, when preparing the PDF, routing service, or saving the accepted copy in
   Navigator.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Cowlitz
+  court: Cowlitz County District Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: washington_limited
 ---
 
 # File in Cowlitz County District Court

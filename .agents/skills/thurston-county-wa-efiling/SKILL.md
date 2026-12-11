@@ -4,6 +4,15 @@ description: >
   File in Thurston County Superior Court, Washington: the county clerk, the filing route (clerk's own portal), and
   whether a remote appearance is allowed. Use when a Thurston County superior-court paper is ready, a deadline depends
   on that court, or the lawyer asks where to file a Thurston County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Thurston
+  court: Thurston County Superior Court
+  efiling-system: court-portal
+  vendor: court
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Thurston County Superior Court

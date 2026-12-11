@@ -8,6 +8,15 @@ description: >
   Navigator, and pulling down a file-stamped copy of something already on the docket. Use whenever a Clark County
   district-court document is ready to file, the lawyer asks "where do I file this", "file it with the court", or "e-file
   this", or asks "do we have the stamped copy", "pull down the docket", or "get the filed version".
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Clark
+  court: "Eighth Judicial District Court, Clark County"
+  efiling-system: efilenv
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File into an existing Clark County district-court case

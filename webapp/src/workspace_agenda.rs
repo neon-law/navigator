@@ -1845,6 +1845,7 @@ pub(super) mod tests {
                 internal_lead_days: Some(3),
                 client_lead_days: None,
                 replay_key: None,
+                filing: None,
             };
             store::project_deadlines::create(
                 &db,
@@ -1873,6 +1874,7 @@ pub(super) mod tests {
                     body: None,
                     assignee_id: Some(lawyer),
                     due_on: NaiveDate::from_ymd_opt(2099, 1, 2),
+                    filing: None,
                 },
             )
             .await

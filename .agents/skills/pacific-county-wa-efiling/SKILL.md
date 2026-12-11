@@ -4,6 +4,15 @@ description: >
   File in Pacific County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when a Pacific County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a Pacific County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Pacific
+  court: Pacific County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Pacific County Superior Court

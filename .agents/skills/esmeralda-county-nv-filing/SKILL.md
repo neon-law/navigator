@@ -4,6 +4,15 @@ description: >
   File in the Fifth Judicial District Court for Esmeralda County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when an Esmeralda County district-court paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Esmeralda
+  court: "Fifth Judicial District Court, Esmeralda County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Fifth Judicial District Court, Esmeralda County

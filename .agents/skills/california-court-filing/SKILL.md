@@ -3,6 +3,8 @@ name: california-court-filing
 description: >
   California superior-court filing agent for all 58 counties: the clerk, whether the court offers electronic filing, and
   the civil remote-appearance rule. Use when the lawyer asks where to file in a California county.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a California superior court

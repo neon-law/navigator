@@ -4,6 +4,15 @@ description: >
   File in Jefferson County Superior Court, Washington: the county clerk, the filing route (LiquidFiles upload), and
   whether a remote appearance is allowed. Use when a Jefferson County superior-court paper is ready, a deadline depends
   on that court, or the lawyer asks where to file a Jefferson County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Jefferson
+  court: Jefferson County Superior Court
+  efiling-system: court-portal
+  vendor: other
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Jefferson County Superior Court

@@ -624,6 +624,7 @@ mod tests {
                         body: None,
                         assignee_id: None,
                         due_on: NaiveDate::from_ymd_opt(2026, 12, 14),
+                        filing: None,
                     },
                 )
                 .await
@@ -643,6 +644,7 @@ mod tests {
                         due_at: "2026-12-16T09:30:00-08:00".into(),
                         due_on: None,
                         hearing: None,
+                        filing: None,
                         effort_minutes: None,
                         authority_kind: "court_order".into(),
                         authority: "Scheduling order".into(),

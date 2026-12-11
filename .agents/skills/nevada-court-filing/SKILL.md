@@ -3,6 +3,8 @@ name: nevada-court-filing
 description: >
   Nevada district-court filing agent for Carson City and every county: the judicial district, the clerk, the filing
   route, and whether a remote appearance is allowed. Use when the lawyer asks where to file in a Nevada district court.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a Nevada district court

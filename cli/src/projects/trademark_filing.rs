@@ -114,6 +114,7 @@ impl Desk {
                         due_on,
                         body: Some(body.to_string()),
                         assignee: None,
+                        filing: super::deadline::FilingOpts::default(),
                     },
                 )
                 .await?;

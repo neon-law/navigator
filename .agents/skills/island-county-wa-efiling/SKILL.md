@@ -4,6 +4,15 @@ description: >
   File in Island County Superior Court, Washington: the county clerk, the filing route (email a PDF), and whether a
   remote appearance is allowed. Use when an Island County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file an Island County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Island
+  court: Island County Superior Court
+  efiling-system: email
+  vendor: none
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Island County Superior Court

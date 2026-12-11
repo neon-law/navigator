@@ -4,6 +4,15 @@ description: >
   File in the Eleventh Judicial District Court for Mineral County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when a Mineral County district-court paper is ready or the lawyer asks where to file
   it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Mineral
+  court: "Eleventh Judicial District Court, Mineral County"
+  efiling-system: eflex
+  vendor: tybera
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Eleventh Judicial District Court, Mineral County

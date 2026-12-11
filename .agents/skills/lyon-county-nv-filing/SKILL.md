@@ -3,6 +3,15 @@ name: lyon-county-nv-filing
 description: >
   File in the Third Judicial District Court for Lyon County, Nevada: the clerk, the filing route, and whether a remote
   appearance is allowed. Use when a Lyon County district-court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Lyon
+  court: "Third Judicial District Court, Lyon County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Third Judicial District Court, Lyon County

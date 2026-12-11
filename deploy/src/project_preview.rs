@@ -184,6 +184,8 @@ struct LiveDeadline {
     hearing: Option<store::project_deadlines::Hearing>,
     #[serde(default)]
     effort_minutes: i32,
+    #[serde(default)]
+    filing: Option<store::project_deadlines::FilingRecord>,
     due_at: String,
     #[serde(default)]
     authority_kind: String,
@@ -225,6 +227,7 @@ impl From<LiveDeadline> for store::project_deadlines::Deadline {
             due_on: row.due_on,
             hearing: row.hearing,
             effort_minutes: row.effort_minutes,
+            filing: row.filing,
             due_at: row.due_at,
             authority_kind: row.authority_kind,
             authority: row.authority,

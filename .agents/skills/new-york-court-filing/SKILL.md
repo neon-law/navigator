@@ -3,6 +3,8 @@ name: new-york-court-filing
 description: >
   New York filing agent for Supreme Court in all 62 counties: the County Clerk, NYSCEF or paper filing, and whether a
   remote appearance is allowed. Use when the lawyer asks where to file in a New York county.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a New York court

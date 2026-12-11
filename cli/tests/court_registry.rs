@@ -301,3 +301,51 @@ fn vendored_formmeta_agrees_with_the_registry() {
         );
     }
 }
+
+/// A court-filing Agent Skill's `pleading-paper` names the frame the
+/// renderer picks for its jurisdiction and court, so a lawyer reading the
+/// card and a Notation rendered for that court see the same paper; and
+/// every frame `rules::court_filing` allows is one `pdf::pleading` renders.
+#[test]
+fn court_skill_pleading_paper_matches_the_renderer() {
+    for name in rules::court_filing::PLEADING_PAPERS {
+        assert!(pdf::pleading::Variant::parse(name).is_some(), "{name}");
+    }
+    for variant in pdf::pleading::Variant::ALL {
+        assert!(
+            rules::court_filing::PLEADING_PAPERS.contains(&variant.as_str()),
+            "{}",
+            variant.as_str()
+        );
+    }
+    let skills = repo_root().join(".agents/skills");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&skills).expect("read .agents/skills") {
+        let dir = entry.expect("skill entry").path();
+        let Ok(contents) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+            continue;
+        };
+        let Some(pairs) =
+            rules::frontmatter::extract(&contents).and_then(rules::court_filing::metadata)
+        else {
+            continue;
+        };
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        if get("kind") != rules::court_filing::KIND_COURT {
+            continue;
+        }
+        let expected = pdf::pleading::variant_for(&get("jurisdiction"), &[get("court")]).as_str();
+        assert_eq!(get("pleading-paper"), expected, "{}", dir.display());
+        checked += 1;
+    }
+    assert!(
+        checked > 150,
+        "only {checked} court-filing skills declare metadata"
+    );
+}

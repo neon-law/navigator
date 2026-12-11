@@ -3,6 +3,15 @@ name: oneida-county-ny-filing
 description: >
   File in Supreme Court, Oneida County, New York: the County Clerk, the NYSCEF or paper route, and whether a remote
   appearance is allowed. Use when an Oneida County Supreme Court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NY
+  county: Oneida
+  court: "Supreme Court, Oneida County, New York"
+  efiling-system: nyscef
+  vendor: nys-ucs
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File in Supreme Court, Oneida County

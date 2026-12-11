@@ -479,6 +479,7 @@ async fn case_rows(
                 internal_lead_days: Some(ahead.client_lead_days + 7),
                 client_lead_days: Some(ahead.client_lead_days),
                 replay_key: Some(replay_key),
+                filing: None,
             },
         )
         .await?;

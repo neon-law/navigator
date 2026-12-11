@@ -122,6 +122,7 @@ pub(crate) async fn create(
         body: (!body.is_empty()).then_some(body),
         assignee_id,
         due_on,
+        filing: None,
     };
     let result = match handoff_from_form(input) {
         Ok(Some(_)) if task.body.is_none() => {

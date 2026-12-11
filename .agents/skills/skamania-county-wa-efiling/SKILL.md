@@ -4,6 +4,15 @@ description: >
   File in Skamania County Superior Court, Washington: the county clerk, the filing route (TrueFiling (unconfirmed)), and
   whether a remote appearance is allowed. Use when a Skamania County superior-court paper is ready, a deadline depends
   on that court, or the lawyer asks where to file a Skamania County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Skamania
+  court: Skamania County Superior Court
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Skamania County Superior Court

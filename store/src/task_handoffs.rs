@@ -230,6 +230,7 @@ mod tests {
             body: Some("Confirm the Calendar ID belongs to this Project.".into()),
             assignee_id: None,
             due_on: None,
+            filing: None,
         }
     }
 

@@ -3,6 +3,15 @@ name: marin-county-ca-efiling
 description: >
   File in the Superior Court of California, County of Marin: the clerk, the electronic-filing route, and whether a civil
   remote appearance is allowed. Use when a Marin County, California paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Marin
+  court: "Superior Court of California, County of Marin"
+  efiling-system: california-efsp
+  vendor: journal-technologies
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Superior Court of California, County of Marin
