@@ -481,3 +481,54 @@ async fn every_live_site_verb_refuses_without_a_stored_session() {
     }
     assert!(site.server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn changing_a_person_role_requires_an_exact_saved_role() {
+    let site = Site::start().await;
+    let host = site.server.uri();
+    let person = Uuid::now_v7().to_string();
+    let path = format!("/app/api/people/{person}");
+
+    for (status, reply, expected) in [
+        (200, json!({"id": person, "role": "clerk"}), "saved"),
+        (
+            403,
+            json!({"message": "Role change denied."}),
+            "Role change denied",
+        ),
+        (
+            200,
+            json!({"id": person, "role": "client"}),
+            "did not confirm",
+        ),
+    ] {
+        site.server.reset().await;
+        wiremock::Mock::given(wiremock::matchers::method("PATCH"))
+            .and(wiremock::matchers::path(path.as_str()))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer navigator-session",
+            ))
+            .and(wiremock::matchers::body_json(json!({"role": "clerk"})))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(reply))
+            .expect(1)
+            .mount(&site.server)
+            .await;
+        let result = site
+            .navigator(&[
+                "site", "person", "set-role", &person, "--role", "clerk", "--host", &host,
+            ])
+            .await;
+        if expected == "saved" {
+            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap(),
+                json!({"host": host, "id": person, "role": "clerk"})
+            );
+        } else {
+            assert_eq!(result.code, Some(1), "{}", result.stderr);
+            assert!(result.stderr.contains(expected), "{}", result.stderr);
+            assert!(result.stdout.is_empty());
+        }
+    }
+}

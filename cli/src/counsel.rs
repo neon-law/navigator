@@ -21,6 +21,12 @@ pub(crate) enum CounselCmd {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Set your Booking Link. Pass an empty URL to clear it.
+    SetBooking {
+        url: String,
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Save your bar admission, or select a Person you administer.
     Credential {
         #[arg(long)]
@@ -77,6 +83,26 @@ async fn execute(action: CounselCmd) -> Result<String> {
                 lawyer.email,
             ))
         }
+        CounselCmd::SetBooking { url, host } => {
+            let url = url.trim();
+            let (base, token) = remote::resolve(host.as_deref())?;
+            request(
+                &base,
+                &token,
+                Method::PUT,
+                "counsel/booking-link",
+                Some(serde_json::json!({ "url": url })),
+            )
+            .await?;
+            let identity = identity(&base, &token).await?;
+            anyhow::ensure!(
+                identity.booking_url.as_deref() == (!url.is_empty()).then_some(url),
+                "the site did not confirm the saved Booking Link"
+            );
+            Ok(identity
+                .booking_url
+                .unwrap_or_else(|| "No Booking Link".into()))
+        }
         CounselCmd::Credential {
             state,
             number,
@@ -101,7 +127,7 @@ async fn execute(action: CounselCmd) -> Result<String> {
                 &token,
                 Method::PATCH,
                 &format!("people/{person}/credentials/{state}"),
-                Some(&input),
+                Some(serde_json::to_value(&input)?),
             )
             .await?;
             Ok("Saved the bar admission.".into())
@@ -156,7 +182,7 @@ async fn request(
     token: &str,
     method: Method,
     path: &str,
-    input: Option<&CredentialEdit>,
+    input: Option<serde_json::Value>,
 ) -> Result<String> {
     let client = remote::authenticated_client_builder(base)?
         .timeout(Duration::from_secs(5))
@@ -165,7 +191,7 @@ async fn request(
         .request(method, format!("{base}/app/api/{path}"))
         .bearer_auth(token);
     if let Some(input) = input {
-        request = request.json(input);
+        request = request.json(&input);
     }
     let response = request.send().await.context("contact the Navigator site")?;
     let status = response.status();

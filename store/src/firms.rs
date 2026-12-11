@@ -885,6 +885,24 @@ pub async fn demote_admin(
     .await
 }
 
+/// Demote an Admin or confirm an existing Lawyer membership as the Firm's current Admin DRI.
+///
+/// Both outcomes require the same Firm lock and DRI check.
+pub async fn demote_admin_or_confirm(
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    person_id: Uuid,
+    firm_id: Uuid,
+) -> Result<PersonFirmRole, FirmError> {
+    Box::pin(crate::postgres::tenancy::demote_admin_or_confirm(
+        actor_role,
+        actor_person_id,
+        person_id,
+        firm_id,
+    ))
+    .await
+}
+
 /// Give an existing Person a membership at a Firm: the membership their role
 /// names, never the Admin DRI. Owner, or that Firm's own Admin membership,
 /// only; an Admin membership is the Owner's to grant. Refused with

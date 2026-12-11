@@ -550,7 +550,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Deadline mirroring checks Firm-side sessions.
     // Contact profiles and their avatars require the directory tier.
     // Project meeting imports and Task item methods require the lawyer tier.
-    // Counsel block reads admit lawyers and deny clients.
+    // Counsel block reads and Booking Link writes admit lawyers and deny clients.
     // Posting a month's Matter Workspace usage requires the lawyer tier.
     // Retiring a draft Notation requires the lawyer tier.
     // Assistant Chat admits interactive sessions and denies CI sessions.
@@ -572,7 +572,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // its handler checks Project participation before rendering a lens.
     assert_eq!(
         test_names.len(),
-        773,
+        775,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

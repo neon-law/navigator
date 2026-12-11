@@ -49,6 +49,9 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::UnapprovedEmailDomain
         | FirmError::DuplicateMembership
         | FirmError::ClientCannotJoinFirm(_)
+        | FirmError::IneligibleAdminDriTier(_)
+        | FirmError::WrongAdminDriMembership(_, _)
+        | FirmError::AdminDriCrossFirm(_, _)
         | FirmError::WouldLeaveFirmWithoutAdminDri(_) => conflict(&error.user_message()),
         _ => {
             tracing::error!(%error, "api: firm administration failed");
@@ -397,6 +400,94 @@ pub(crate) async fn remove_member(
     .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+pub(crate) async fn admin_dri(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+) -> Response {
+    if session.scope.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firm_capability::FirmCapability::ManageMembership
+        .resolve(
+            &state.application_store,
+            session.role,
+            session.person_id,
+            firm_id,
+        )
+        .await
+    {
+        Ok(decision) if decision.is_allowed() => {}
+        Ok(_) => return ApiError::NotFound.into_response(),
+        Err(error) => return firm_refusal(&error),
+    }
+    match store::firms::memberships_for_firm(&state.application_store, firm_id).await {
+        Ok(memberships) => {
+            let person_id = memberships
+                .into_iter()
+                .find(|member| member.is_dri)
+                .map(|member| member.person_id);
+            Json(serde_json::json!({"person_id": person_id})).into_response()
+        }
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PersonTarget {
+    person_id: Uuid,
+}
+
+pub(crate) async fn transfer_admin_dri(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+    Json(body): Json<PersonTarget>,
+) -> Response {
+    if session.scope.is_some() || session.role != store::persons::Role::Owner {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::appoint_admin_dri(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        firm_id,
+        body.person_id,
+    )
+    .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+pub(crate) async fn demote_admin(
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+    Json(body): Json<PersonTarget>,
+) -> Response {
+    if session.scope.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::demote_admin_or_confirm(
+        session.role,
+        session.person_id,
+        body.person_id,
+        firm_id,
+    )
+    .await
+    {
+        Ok(membership) => Json(serde_json::json!({
+            "person_id": membership.person_id,
+            "firm_id": membership.firm_id,
+            "membership": membership.membership.as_str(),
+            "is_dri": membership.is_dri,
+        }))
+        .into_response(),
         Err(error) => firm_refusal(&error),
     }
 }

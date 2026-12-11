@@ -185,7 +185,14 @@ pub fn run_whoami(host: Option<&str>) -> ExitCode {
     );
     if matches!(role, "lawyer" | "admin" | "owner") {
         match crate::counsel::run_lookup(crate::counsel::identity(&base, &cred.token)) {
-            Ok(identity) => println!("{} · {} · {}", identity.name, identity.firm, identity.brand),
+            Ok(identity) => {
+                println!("{} · {} · {}", identity.name, identity.firm, identity.brand);
+                println!(
+                    "Booking Link: {}",
+                    identity.booking_url.as_deref().unwrap_or("(none)")
+                );
+            }
+
             Err(error) => {
                 eprintln!("navigator site whoami: Counsel identity unavailable: {error:#}");
             }

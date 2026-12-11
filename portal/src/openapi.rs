@@ -156,6 +156,17 @@ fn add_counsel_operations(document: &mut Value) {
             "responses":{"200":{"description":"Counsel identity"},"401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
         }
     });
+    document["paths"]["/app/api/counsel/booking-link"] = json!({
+        "put":{
+            "operationId":"setCounselBookingLink",
+            "summary":"Set or clear the signed-in Counsel's Booking Link",
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                "type":"object","required":["url"],"properties":{"url":{"type":"string"}}
+            }}}},
+            "responses":{"204":{"description":"Booking Link saved"},"400":{"description":"Invalid link"},
+                "401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
+        }
+    });
     document["paths"]["/app/api/counsel/{state}"] = json!({
         "get": {
             "operationId":"getCounselBlock",
@@ -1510,6 +1521,61 @@ fn canonical_document(base: &str) -> Value {
               "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
               "404": { "description": "Firm, Person, or membership unavailable to this caller, or an Admin the caller may not remove" },
               "409": { "description": "The Person is the Firm's Admin DRI" }
+            }
+          }
+        },
+        "/app/api/firms/{id}/admin-dri": {
+          "get": {
+            "operationId": "getFirmAdminDri",
+            "summary": "Read the Firm's current Admin DRI",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": {
+              "200": { "description": "The current designation", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["person_id"], "properties": {
+                  "person_id": { "type": ["string", "null"], "format": "uuid" } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
+              "404": { "description": "Firm unavailable to this caller" }
+            }
+          },
+          "put": {
+            "operationId": "transferFirmAdminDri",
+            "summary": "Transfer the Firm's sole Admin DRI designation",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["person_id"], "properties": {
+                "person_id": { "type": "string", "format": "uuid" } } } } } },
+            "responses": {
+              "204": { "description": "The designation is saved" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or holds a scoped session" },
+              "404": { "description": "Firm or Person unavailable" },
+              "409": { "description": "Person is ineligible for this Firm's designation" }
+            }
+          }
+        },
+        "/app/api/firms/{id}/members/demote": {
+          "post": {
+            "operationId": "demoteFirmAdmin",
+            "summary": "Demote an Admin to Lawyer membership in this Firm",
+            "description": "Only the Firm's Admin DRI may demote another Admin. Repeating the command returns that Person's Lawyer membership.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["person_id"], "properties": {
+                "person_id": { "type": "string", "format": "uuid" } } } } } },
+            "responses": {
+              "200": { "description": "The Person's saved Lawyer membership", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["person_id", "firm_id", "membership", "is_dri"], "properties": {
+                  "person_id": { "type": "string", "format": "uuid" },
+                  "firm_id": { "type": "string", "format": "uuid" },
+                  "membership": { "const": "lawyer" }, "is_dri": { "const": false } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
+              "404": { "description": "Firm, Person or membership unavailable to this caller" },
+              "409": { "description": "The Person is the Firm's current Admin DRI" }
             }
           }
         },

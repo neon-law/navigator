@@ -8374,3 +8374,7 @@ CREATE INDEX daily_chat_allowance_person_day ON daily_chat_allowance (person_id,
 -- court-filing Agent Skill. Rust validates the vocabulary, so registering a system needs no migration.
 ALTER TABLE project_deadlines ADD COLUMN filing JSONB CHECK (filing IS NULL OR jsonb_typeof(filing) = 'object');
 ALTER TABLE project_task ADD COLUMN filing JSONB CHECK (filing IS NULL OR jsonb_typeof(filing) = 'object');
+
+-- Migration: 20261211151000_person_booking_link.sql
+-- A Person can record a Booking Link for their own appointments.
+ALTER TABLE person ADD COLUMN booking_url TEXT;

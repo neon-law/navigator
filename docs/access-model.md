@@ -123,6 +123,10 @@ context must be visible to the caller. A Firm Admin can create a Client, Clerk, 
 Firm-role grants require that Firm context. An Owner can also assign Admin or Owner roles. Client creation grants no
 Firm membership, and creating any Person grants no Project participation.
 
+Use `navigator site person set-role <person-id> --role <role> --host <host>` to change a Person's system-wide role. The
+deployment applies the same role controls as the People editor and confirms the saved role in the command output. Firm
+membership is managed through `navigator site firm`.
+
 ## Evidence invitations
 
 An [Evidence Share](glossary/evidence-share.md) grants an invited address access to one filed revision through a

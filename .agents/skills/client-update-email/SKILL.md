@@ -18,9 +18,10 @@ Next, {one short paragraph on who acts next, what decision or document is needed
 
 Please contact us if you have any questions. You can also book a time with me here: {booking_calendar}.
 
-Resolve the booking link from the lawyer's or Firm's configured booking instructions. If the link is unavailable, flag
-it for the lawyer. Keep substantive terms and specific questions when revising an existing draft. Preserve the
-recipients, thread, signature, attachments and quoted history. Read the draft back before reporting it ready for review.
+Read the signed-in lawyer’s Booking Link from `navigator site whoami --host <host>`. If it is empty, omit the booking
+invitation and flag the missing link for the lawyer. Keep substantive terms and specific questions when revising an
+existing draft. Preserve the recipients, thread, signature, attachments and quoted history. Read the draft back before
+reporting it ready for review.
 
 When asking the client to call or text the lawyer directly, use the signed-in lawyer's mobile Person Phone. Follow the
 [email-draft skill](../email-draft/SKILL.md#invite-a-client-to-call-or-text). Flag a missing mobile number.

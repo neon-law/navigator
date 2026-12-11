@@ -42,6 +42,14 @@ pub enum PersonCmd {
         #[command(flatten)]
         host: crate::HostOpt,
     },
+    /// Set a Person's system-wide role and verify the saved role.
+    SetRole {
+        person_id: uuid::Uuid,
+        #[arg(long, value_parser = ["client", "clerk", "lawyer", "admin", "owner"])]
+        role: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
     /// Add a secondary email address.
     AddEmail {
         person_id: uuid::Uuid,
@@ -137,6 +145,11 @@ pub async fn run(action: PersonCmd) -> ExitCode {
             email,
             host,
         } => set_email(host.host.as_deref(), person_id, &email).await,
+        PersonCmd::SetRole {
+            person_id,
+            role,
+            host,
+        } => print_result(set_role(host.host.as_deref(), person_id, &role).await),
         PersonCmd::AddEmail {
             person_id,
             email,
@@ -157,21 +170,10 @@ pub async fn run(action: PersonCmd) -> ExitCode {
 
 async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> ExitCode {
     let result: Result<()> = async {
-        let (base, token) = crate::remote::resolve(host)?;
-        let response = reqwest::Client::new()
-            .patch(format!("{base}/app/api/people/{person_id}"))
-            .timeout(std::time::Duration::from_secs(30))
-            .bearer_auth(token)
-            .json(&serde_json::json!({"email": email}))
-            .send()
+        let session = crate::remote::resolve(host)?;
+        let person = patch_person(&session, person_id, serde_json::json!({"email": email}))
             .await
             .context("update primary email")?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("{}", crate::remote::server_error(status, &body));
-        }
-        let person: serde_json::Value = response.json().await.context("read saved Person")?;
         anyhow::ensure!(
             person["id"] == person_id.to_string()
                 && person["email"]
@@ -193,6 +195,46 @@ async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> Ex
             ExitCode::FAILURE
         }
     }
+}
+
+async fn set_role(
+    host: Option<&str>,
+    person_id: uuid::Uuid,
+    role: &str,
+) -> Result<serde_json::Value> {
+    let session = crate::remote::resolve(host)?;
+    let person = patch_person(&session, person_id, serde_json::json!({"role": role}))
+        .await
+        .context("update Person role")?;
+    anyhow::ensure!(
+        person["id"] == person_id.to_string() && person["role"] == role,
+        "the server did not confirm the requested Person role"
+    );
+    Ok(serde_json::json!({
+        "host": session.0,
+        "id": person["id"],
+        "role": person["role"],
+    }))
+}
+
+async fn patch_person(
+    (base, token): &(String, String),
+    person_id: uuid::Uuid,
+    patch: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let response = reqwest::Client::new()
+        .patch(format!("{base}/app/api/people/{person_id}"))
+        .timeout(std::time::Duration::from_secs(30))
+        .bearer_auth(token)
+        .json(&patch)
+        .send()
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        anyhow::bail!("{}", crate::remote::server_error(status, &body));
+    }
+    response.json().await.context("read saved Person")
 }
 
 async fn create_contact(
