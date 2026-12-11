@@ -37,12 +37,17 @@ pub struct TaskRow {
     pub assignee_id: Option<String>,
     /// ISO `yyyy-mm-dd`, a scheduling aid — never a docket obligation.
     pub due_on: Option<String>,
+    #[serde(default)]
+    pub cutoff: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 impl TaskRow {
     pub(crate) fn is_overdue(&self, today: &str) -> bool {
-        // ISO dates sort chronologically. A task due today stays current.
-        self.state != "done" && self.due_on.as_deref().is_some_and(|due| due < today)
+        self.state != "done"
+            && self.cutoff.as_ref().map_or_else(
+                || self.due_on.as_deref().is_some_and(|due| due < today),
+                |cutoff| *cutoff < chrono::Utc::now(),
+            )
     }
 }
 
@@ -183,6 +188,9 @@ pub(crate) fn task_rows(
     tasks: &[store::tasks::ProjectTask],
     names: &std::collections::HashMap<uuid::Uuid, String>,
 ) -> Vec<TaskRow> {
+    let eastern = "America/New_York"
+        .parse::<store::projects::CalendarZone>()
+        .ok();
     tasks
         .iter()
         .map(|row| TaskRow {
@@ -193,6 +201,12 @@ pub(crate) fn task_rows(
             assignee: row.assignee_id.and_then(|id| names.get(&id).cloned()),
             assignee_id: row.assignee_id.map(|id| id.to_string()),
             due_on: row.due_on.map(|date| date.to_string()),
+            cutoff: row.due_at.map(|at| {
+                eastern.map_or_else(
+                    || at.fixed_offset(),
+                    |zone| at.with_timezone(&zone).fixed_offset(),
+                )
+            }),
         })
         .collect()
 }
@@ -426,9 +440,13 @@ fn open_row(
                 b { "{row.title}" }
                 span {
                     if row.state == "in_progress" { span { class: "tag amber", "{state_label(&row.state)}" } }
-                    match due {
-                        Some(date) => rsx! { "{date.format(\"%b %-d\")}" },
-                        None => rsx! { "No due date" },
+                    if let Some(cutoff) = &row.cutoff {
+                        time { datetime: "{cutoff.to_rfc3339()}", {format!("{} Eastern", cutoff.format("%b %-d at %-I:%M %p"))} }
+                    } else {
+                        match due {
+                            Some(date) => rsx! { "{date.format(\"%b %-d\")}" },
+                            None => rsx! { "No due date" },
+                        }
                     }
                 }
                 if let Some(body) = row.body.as_ref() { p { "{body}" } }
@@ -483,11 +501,13 @@ mod tests {
             state,
             assignee_id,
             deadline_id: None,
+            due_at: None,
             due_on: Some(
                 chrono::NaiveDate::from_ymd_opt(2026, 11, 9).expect("invariant: fixed date"),
             ),
             inserted_at: DateTime::default(),
             updated_at: DateTime::default(),
+            filing: None,
         }
     }
 
@@ -569,6 +589,7 @@ mod tests {
             assignee: assignee_id.map(str::to_string),
             assignee_id: assignee_id.map(str::to_string),
             due_on: Some("2026-11-09".to_string()),
+            cutoff: None,
         }
     }
 

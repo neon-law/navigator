@@ -59,11 +59,15 @@ pub fn verify_with(dir: &Path, documents: &Path) -> Result<Vec<Finding>> {
         };
         let slug = slug_from_pointer(dir, &relative)?;
         // Bytes `project sync` has not yet moved into their matter folder
-        // still sit at the slug itself (LAW-189).
-        let laid_out = documents.join(crate::document_layout::bytes_relative(
-            Path::new(&slug),
-            pointer.matter_folder(),
-        ));
+        // still sit at the slug itself (LAW-189). The checkout's own `mail/…`
+        // bytes sit in its root `mail/`.
+        let relative_bytes =
+            crate::document_layout::bytes_relative(Path::new(&slug), pointer.matter_folder());
+        let laid_out = if documents == dir.join(crate::document_sync::DOCUMENT_DIRECTORY) {
+            crate::document_layout::bytes_path(dir, &relative_bytes)
+        } else {
+            documents.join(relative_bytes)
+        };
         let legacy = documents.join(&slug);
         let bytes_path = if !laid_out.exists() && legacy.is_file() {
             legacy

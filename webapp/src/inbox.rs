@@ -48,8 +48,8 @@ pub struct InboxRowView {
     /// Last activity, short and human ("Oct 11, 04:06 UTC").
     #[serde(default)]
     pub updated: String,
-    /// Last activity as the dense row shows it ("Oct 11"); the full
-    /// `updated` rides along as the element's title.
+    /// Last activity as a mail client's list shows it ([`mail_date`]); the
+    /// full `updated` rides along as the element's title.
     #[serde(default)]
     pub updated_short: String,
     /// Last activity as RFC 3339, for the `<time>` element.
@@ -813,6 +813,21 @@ fn inbox_channels() -> Vec<String> {
     ]
 }
 
+/// A message's date as a mail client's list prints it: the time on the day it
+/// arrived ("3:42 PM"), the month and day within the year ("Oct 11"), and the
+/// numeric date before that ("9/10/25"). Times are UTC, as the full title says.
+#[must_use]
+pub fn mail_date(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    use chrono::Datelike as _;
+    if at.date_naive() == now.date_naive() {
+        at.format("%-I:%M %p").to_string()
+    } else if at.year() == now.year() {
+        at.format("%b %-d").to_string()
+    } else {
+        at.format("%-m/%-d/%y").to_string()
+    }
+}
+
 #[cfg(feature = "server")]
 fn row_view(row: &store::inbox::IntakeRow, href: String) -> InboxRowView {
     let date = row.email_sent_at.unwrap_or(row.updated_at);
@@ -840,7 +855,7 @@ fn row_view(row: &store::inbox::IntakeRow, href: String) -> InboxRowView {
             contact_label,
         ),
         updated: date.format("%b %-d, %H:%M UTC").to_string(),
-        updated_short: date.format("%b %-d").to_string(),
+        updated_short: mail_date(date, chrono::Utc::now()),
         updated_iso: date.to_rfc3339(),
         direction: row.direction.clone(),
         has_attachments: row.has_attachments,
@@ -1846,6 +1861,8 @@ fn inbox_list(
     // The Brand chip earns its width only while rows of several Brands share
     // the list; once the switcher narrows to one, every row would repeat it.
     let show_brand = page.brand_filter.is_none() && page.brands.len() > 1;
+    // A matter's own inbox lists only that matter, so its rows carry no chip.
+    let show_matter = page.project_code.is_none();
     let items = page.rows.iter().enumerate().map(|(index, row)| {
         let unread = if row.unread { "Unread" } else { "Read" };
         let brand = row.brand_key.as_deref().map(|key| {
@@ -1877,15 +1894,27 @@ fn inbox_list(
                     span { class: "inbox-table__dot", aria_hidden: "true" }
                     span { class: "nav-visually-hidden", "{unread}" }
                 }
-                td { class: "inbox-table__sender",
+                td { class: "inbox-table__sender", title: row.person.as_ref().map(|person| person.name.clone()),
                     {channel_icon(&row.channel)}
                     span { class: "nav-visually-hidden", "{channel_name(&row.channel)}: " }
                     b { "{row.sender}" }
-                    if let Some(person) = row.person.as_ref() {
-                        div { class: "small muted", "{person.name}" }
-                    }
                 }
                 td { class: "inbox-table__subject",
+                    if show_matter {
+                        if let Some(matter) = matter {
+                            span { class: "tag grey inbox-table__tag", "{matter}" }
+                        } else {
+                            span { class: "tag grey inbox-table__tag", "Unassigned" }
+                        }
+                    }
+                    if show_brand {
+                        if let Some(brand) = brand {
+                            span { class: "tag grey inbox-table__tag", "{brand}" }
+                        }
+                    }
+                    if triage_tone(&row.next_action) != "grey" {
+                        span { class: "tag {triage_tone(&row.next_action)} inbox-table__tag", "{row.next_action}" }
+                    }
                     a {
                         href: "{row.href}",
                         onmounted: move |event| rows.write()[index] = Some(event.data()),
@@ -1910,25 +1939,10 @@ fn inbox_list(
                         "{row.subject}"
                     }
                     if let Some(preview) = row.preview.as_ref() {
-                        div { class: "inbox-table__preview small muted", "{preview}" }
+                        span { class: "inbox-table__preview muted", " — {preview}" }
                     }
                 }
-                td { class: "inbox-table__matter",
-                    if let Some(matter) = matter {
-                        "{matter}"
-                    } else {
-                        span { class: "muted", "Unassigned" }
-                    }
-                    if show_brand {
-                        if let Some(brand) = brand {
-                            div { class: "small muted", "{brand}" }
-                        }
-                    }
-                }
-                td { class: "hide-sm",
-                    span { class: "tag {triage_tone(&row.next_action)}", "{row.next_action}" }
-                }
-                td { class: "inbox-table__date hide-sm muted",
+                td { class: "inbox-table__date muted",
                     time { datetime: "{row.updated_iso}", title: "{row.updated}", "{row.updated_short}" }
                 }
             }
@@ -1954,9 +1968,7 @@ fn inbox_list(
                             }
                             th { scope: "col", "From" }
                             th { scope: "col", "Subject" }
-                            th { scope: "col", "Matter" }
-                            th { scope: "col", class: "hide-sm", "Triage" }
-                            th { scope: "col", class: "inbox-table__date hide-sm", "Received" }
+                            th { scope: "col", class: "inbox-table__date", "Received" }
                         }
                     }
                     tbody { {items} }

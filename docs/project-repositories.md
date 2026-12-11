@@ -167,6 +167,17 @@ remain authoritative. Bytes whose `sha256` already matches the committed pointer
 bytes is a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question
 without writing or uploading.
 
+Sync never uploads an editor's lock or temporary file: Word's `~$` owner file, a `~…tmp` or `.tmp` save file, an
+unfinished download, `Thumbs.db`, or `desktop.ini`. A run without `--only` never files a second copy of bytes already
+live: a new local file whose `sha256` matches a live document under another slug is reported, with that slug, and left
+alone. Delete the stale copy, or upload it on purpose with `--only documents/<path>`.
+
+A Pointer's `folder:` and the live row's Matter Folder stay in step. A `folder:` edit the checkout has not committed is
+the lawyer's intent, and sync files the live row there. A committed Pointer that no edit touched while the live row
+moved, because a colleague refiled it, takes the live folder instead, so sync never moves the document back and the
+committed Pointers agree with the live record. Commit the rewritten Pointer. To move a document, edit its `folder:` and
+run sync before committing the edit.
+
 Pass `--land` to a single-file document upload, `navigator mail parse`, or `navigator project docket ingest` to deliver
 the generated Pointers through repository review. Navigator copies the selected Pointers to a separate worktree, gates
 the change, and follows the review through merge and mirror verification. Without this flag, the command reports that
@@ -416,6 +427,12 @@ do with each: retire the inline images and repeated bytes (the same 180-day soft
 `mail/<asset id>/`, and leave rows from other channels alone. `--yes` applies the plan. A `502` or `504` on one delete
 is retried once; if the retry fails, the command stops and reports how many rows it already retired, and a later `--yes`
 continues with the rows still live. Run `navigator project sync` afterwards to write the new pointers.
+
+The bytes of every `mail/…` document sit in the checkout's git-ignored root `mail/`, beside `documents/`, with the saved
+`.eml` copies and drafts; their pointers stay under `blobs/mail/`. `navigator project sync` and `navigator project
+repository migrate-documents` move bytes an older checkout kept under `documents/mail/` there, leaving any file whose
+destination already holds different bytes; for one release `project gate` warns (rule `Y014`) while bytes remain under
+`documents/mail/`.
 
 A confirmed deletion calls `POST /app/api/projects/{id}/documents/{asset_id}/delete` with the commit that removed the
 pointer. The server stamps every revision of the slug chain with `deleted_at`, `purge_after` (180 days later), the
@@ -1431,6 +1448,21 @@ The same sync maintains the root around the checkouts in two layers:
 Workspace skills cover shared review and drafting procedures. A Project carries skills tied to its own repository,
 including the Project setup, Deadline and delivery procedures. Run `navigator sync` at the workspace root to update
 workspace skills. A Project skill with the same name takes precedence in that checkout, and sync reports the shadow.
+
+Run `navigator skill list --dir <workspace>` for the release, Firm, workspace-local, and user-level Agent Skills. The
+list shows overlapping names, identical skill folders, older user-level copies, and Firm skills shadowed by the release.
+Use `--json` for structured output.
+
+Run `navigator skill move <name> --to firm --dry-run` to check a workspace-local skill and preview a move. A live move
+validates a staged copy, opens a signed review from Firm main with cached Forgejo credentials, and records it in the
+workspace. Use `--firm <slug>` to select among multiple Firm Rules Repositories. Use `--to release` for a Navigator pull
+request. Release moves use an existing Navigator site session and a loopback Presidio analyzer
+(`NAVIGATOR_PII_ANALYZER_URL`, default `http://127.0.0.1:3000`) to check for private identifiers. The release catalog
+packages `SKILL.md`. The command lists any supporting files that need a different destination.
+
+After the destination installs the reviewed skill, `navigator sync` finishes the move. It retains workspace edits made
+after submission and reports any user-level copy for the lawyer to review.
+
 `navigator project repository sync-skills` removes matching copies of skills now supplied by the workspace.
 
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms

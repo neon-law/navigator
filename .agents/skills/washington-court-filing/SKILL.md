@@ -4,6 +4,8 @@ description: >
   Washington superior-court filing agent for all 39 counties: the clerk, the filing route, and whether a remote
   appearance is allowed. Use for any Washington superior-court paper, including a county that has no fuller procedure
   skill yet.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a Washington superior court
@@ -15,6 +17,16 @@ remains `washington-superior-court-efiling`. Docket reading is `washington-court
 Sources, checked 2026-12-06: the Washington State Court Directory, updated 2026-11-04,
 <https://www.courts.wa.gov/court_dir/courtdirectory.pdf>, and the e-filing survey dated 2026-11-11. Whatcom's
 remote-calendar note is from the clerk's page. Follow the court when a page disagrees.
+
+## Registration
+
+Use the county card and the [state court's filing directory][wa-efile] to find the clerk's designated portal. The
+attorney registers on that portal under `efiling-systems`, completes any local training or test filing, and confirms
+activation. Read the clerk's instructions for approval times, fees and payment, and [GR 30][wa-gr30] and the local rule
+for requirements and permitted paper filings.
+
+[wa-efile]: <https://info.courts.wa.gov/support/solutions/articles/72000578216-electronic-filing-of-court-documents>
+[wa-gr30]: <https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_30_00_00.pdf>
 
 ## Steps
 

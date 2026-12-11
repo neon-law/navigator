@@ -50,7 +50,6 @@ jsonwebtoken.workspace = true
 live-inquiry.workspace = true
 mail-parser.workspace = true
 mcp.workspace = true
-pdf-extract.workspace = true
 parquet.workspace = true
 p256.workspace = true
 pdf.workspace = true

@@ -4,6 +4,15 @@ description: >
   File in Okanogan County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when an Okanogan County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file an Okanogan County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Okanogan
+  court: Okanogan County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Okanogan County Superior Court

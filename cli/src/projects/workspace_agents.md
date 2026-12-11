@@ -31,10 +31,22 @@ Navigator defaults take precedence when a Firm skill uses the same name. Edits m
 ## Always
 
 - The installed `navigator` CLI is the authority. Check `navigator <verb> --help` before running a verb a skill names.
-- Use the Gmail MCP connector for Gmail. Email stays an unsent draft for the lawyer to review and send.
 - Legal documents, notes, and mail never enter Git. A Project repository commits pointers, not bytes.
 - Do not name one matter inside another matter's repository, or in a commit, branch, or pull request.
 - Linear issues carry no personal information: no client, matter, Project code, email, phone, or address.
+
+## Firm mailbox
+
+Run `navigator site whoami --host <host>` for each host in scope to identify the signed-in lawyer and Firm. When the
+hosts identify one Google-connected Firm, use its Gmail MCP connector mailbox. If several Firms are in scope, select the
+Project's owning Firm and verify the connector account. For a Project owned by a Microsoft 365 Firm, use that Firm's
+authorized mailbox connector.
+
+Use the Gmail MCP connector for Gmail reads, filing research, and drafting, including read-only questions and work
+delegated to workflows or subagents. For a pasted Gmail web link, search with `search_threads` using the known sender,
+subject keywords, or a date window such as `newer_than:3d`. Read the verified match with `get_thread`. If there is no
+reliable match, ask the lawyer for the sender or subject. Keep Gmail links out of the browser. Email stays an unsent
+draft for the lawyer to review and send.
 
 ## MCP connectors
 

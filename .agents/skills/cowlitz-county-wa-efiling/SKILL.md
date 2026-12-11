@@ -4,6 +4,15 @@ description: >
   File in Cowlitz County Superior Court, Washington: the county clerk, the filing route (no superior-court portal
   found), and whether a remote appearance is allowed. Use when a Cowlitz County superior-court paper is ready, a
   deadline depends on that court, or the lawyer asks where to file a Cowlitz County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Cowlitz
+  court: Cowlitz County Superior Court
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: washington_superior
 ---
 
 # File in Cowlitz County Superior Court

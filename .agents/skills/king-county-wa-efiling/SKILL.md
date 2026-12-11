@@ -4,6 +4,15 @@ description: >
   File in King County Superior Court, Washington: the county clerk, the filing route (Clerk's eFiling (KC Script)), and
   whether a remote appearance is allowed. Use when a King County superior-court paper is ready, a deadline depends on
   that court, or the lawyer asks where to file a King County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: King
+  court: King County Superior Court
+  efiling-system: king-county-script
+  vendor: court
+  efiling-mandatory: attorneys
+  pleading-paper: washington_superior
 ---
 
 # File in King County Superior Court

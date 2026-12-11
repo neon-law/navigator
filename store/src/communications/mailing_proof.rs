@@ -188,6 +188,7 @@ pub async fn record(
                 )),
                 assignee_id: None,
                 due_on: Some(date),
+                filing: None,
             };
             tasks::insert_task_on(&mut tx, id, project, actor, &task, None)
                 .await

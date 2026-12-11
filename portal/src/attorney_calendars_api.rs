@@ -969,7 +969,7 @@ async fn read_free_busy(
     Ok(windows)
 }
 
-async fn project_events(
+pub(crate) async fn project_events(
     state: &ApiState,
     project: &store::projects::Project,
     start: DateTime<FixedOffset>,

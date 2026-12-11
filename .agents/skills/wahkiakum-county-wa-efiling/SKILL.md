@@ -4,6 +4,15 @@ description: >
   File in Wahkiakum County Superior Court, Washington: the county clerk, the filing route (unconfirmed), and whether a
   remote appearance is allowed. Use when a Wahkiakum County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Wahkiakum County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Wahkiakum
+  court: Wahkiakum County Superior Court
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Wahkiakum County Superior Court

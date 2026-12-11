@@ -6,72 +6,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{ensure, Context, Result};
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{TimeDelta, Utc};
+use model::ics::{property, unfold, IcsTime};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-type Instant = DateTime<FixedOffset>;
 const MAX_SOURCE_BYTES: u64 = 16 << 20;
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-struct IcsTime {
-    raw: String,
-    timezone: Option<String>,
-}
-
-impl IcsTime {
-    fn instant(&self) -> Option<Instant> {
-        if let Some(raw) = self.raw.strip_suffix('Z') {
-            return Some(
-                NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%S")
-                    .ok()?
-                    .and_utc()
-                    .fixed_offset(),
-            );
-        }
-        if let Some(day) = self.date() {
-            return Some(day.and_hms_opt(0, 0, 0)?.and_utc().fixed_offset());
-        }
-        let zone: chrono_tz::Tz = self.timezone.as_deref()?.parse().ok()?;
-        let local = NaiveDateTime::parse_from_str(&self.raw, "%Y%m%dT%H%M%S").ok()?;
-        zone.from_local_datetime(&local)
-            .single()
-            .map(|value| value.fixed_offset())
-    }
-
-    fn key(&self) -> String {
-        if let Some(date) = self.date() {
-            return date.to_string();
-        }
-        self.instant().map_or_else(
-            || {
-                format!(
-                    "{}:{}",
-                    self.timezone.as_deref().unwrap_or_default(),
-                    self.raw
-                )
-            },
-            |instant| instant.to_utc().to_rfc3339(),
-        )
-    }
-
-    fn date(&self) -> Option<NaiveDate> {
-        NaiveDate::parse_from_str(&self.raw, "%Y%m%d").ok()
-    }
-
-    fn matches(&self, observed: &Value) -> bool {
-        if let Some(day) = self.date() {
-            return observed["date"]
-                .as_str()
-                .and_then(|value| value.parse().ok())
-                == Some(day);
-        }
-        let instant = observed["dateTime"]
+/// Whether an iCalendar time is the one a Google event resource's `start` or `end` records.
+fn matches(time: &IcsTime, observed: &Value) -> bool {
+    if let Some(day) = time.date() {
+        return observed["date"]
             .as_str()
-            .and_then(|value| value.parse().ok());
-        self.instant()
-            .is_some_and(|expected| Some(expected) == instant)
+            .and_then(|value| value.parse().ok())
+            == Some(day);
     }
+    let instant = observed["dateTime"]
+        .as_str()
+        .and_then(|value| value.parse().ok());
+    time.instant()
+        .is_some_and(|expected| Some(expected) == instant)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -86,20 +40,6 @@ struct Invitation {
     participants: BTreeSet<String>,
     reminder_minutes: BTreeSet<u32>,
     reminder_unresolved: bool,
-}
-
-fn property(line: &str) -> Option<(&str, &str, &str)> {
-    let mut quoted = false;
-    let (index, _) = line.char_indices().find(|&(_, character)| {
-        if character == '"' {
-            quoted = !quoted;
-        }
-        character == ':' && !quoted
-    })?;
-    let (name, parameters) = line[..index]
-        .split_once(';')
-        .unwrap_or((&line[..index], ""));
-    Some((name, parameters, &line[index + 1..]))
 }
 
 fn alarm_minutes(value: &str) -> Option<u32> {
@@ -125,14 +65,7 @@ fn alarm_minutes(value: &str) -> Option<u32> {
 }
 
 fn apply_property(event: &mut Invitation, name: &str, parameters: &str, value: &str) -> Result<()> {
-    let time = || IcsTime {
-        raw: value.to_owned(),
-        timezone: parameters.split(';').find_map(|parameter| {
-            let (key, zone) = parameter.split_once('=')?;
-            key.eq_ignore_ascii_case("TZID")
-                .then(|| zone.trim_matches('"').to_owned())
-        }),
-    };
+    let time = || IcsTime::new(parameters, value);
     match name.to_ascii_uppercase().as_str() {
         "UID" => value.clone_into(&mut event.uid),
         "DTSTART" => event.start = Some(time()),
@@ -141,13 +74,7 @@ fn apply_property(event: &mut Invitation, name: &str, parameters: &str, value: &
         "SEQUENCE" => event.sequence = value.parse().context("invalid invitation sequence")?,
         "DTSTAMP" => event.stamp = Some(value.to_owned()),
         "STATUS" => event.cancelled |= value.eq_ignore_ascii_case("CANCELLED"),
-        "ATTENDEE" | "ORGANIZER" => {
-            if let Some((scheme, email)) = value.split_once(':') {
-                if scheme.eq_ignore_ascii_case("mailto") {
-                    event.participants.insert(email.trim().to_ascii_lowercase());
-                }
-            }
-        }
+        "ATTENDEE" | "ORGANIZER" => event.participants.extend(model::ics::mailbox(value)),
         "TRIGGER" => match alarm_minutes(value) {
             Some(minutes) if !parameters.to_ascii_uppercase().contains("RELATED=END") => {
                 event.reminder_minutes.insert(minutes);
@@ -161,17 +88,7 @@ fn apply_property(event: &mut Invitation, name: &str, parameters: &str, value: &
 
 fn read_ics(raw: &[u8]) -> Result<Vec<Invitation>> {
     let raw = std::str::from_utf8(raw).context("calendar content is not UTF-8")?;
-    let mut lines: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        if let Some(suffix) = line.strip_prefix([' ', '\t']) {
-            lines
-                .last_mut()
-                .context("unexpected first folded calendar line")?
-                .push_str(suffix);
-        } else {
-            lines.push(line.into());
-        }
-    }
+    let lines = unfold(raw).context("unexpected first folded calendar line")?;
     let mut invitations = Vec::new();
     let mut current = None;
     let mut cancellation = false;
@@ -306,9 +223,9 @@ fn classify(invitation: &Invitation, report: &Value) -> &'static str {
                         || invitation
                             .start
                             .as_ref()
-                            .is_some_and(|start| start.matches(&event["start"]))
+                            .is_some_and(|start| matches(start, &event["start"]))
                 },
-                |instance| instance.matches(&event["original_start"]),
+                |instance| matches(instance, &event["original_start"]),
             )
         })
         .collect();
@@ -332,11 +249,11 @@ fn classify(invitation: &Invitation, report: &Value) -> &'static str {
         || !invitation
             .start
             .as_ref()
-            .is_some_and(|start| start.matches(&event["start"]))
+            .is_some_and(|start| matches(start, &event["start"]))
         || invitation
             .end
             .as_ref()
-            .is_some_and(|end| !end.matches(&event["end"]))
+            .is_some_and(|end| !matches(end, &event["end"]))
     {
         return "agenda_differs";
     }
@@ -569,15 +486,21 @@ END:VCALENDAR
         let day = time("20261212", None);
         assert_eq!(day.key(), "2026-12-12");
         assert!(day.instant().is_some());
-        assert!(day.matches(&json!({"date": "2026-12-12"})));
-        assert!(!day.matches(&json!({"dateTime": "2026-12-12T00:00:00Z"})));
+        assert!(matches(&day, &json!({"date": "2026-12-12"})));
+        assert!(!matches(&day, &json!({"dateTime": "2026-12-12T00:00:00Z"})));
         let zoned = time("20261212T100000", Some("America/Los_Angeles"));
         assert_eq!(zoned.key(), "2026-12-12T18:00:00+00:00");
-        assert!(zoned.matches(&json!({"dateTime": "2026-12-12T18:00:00Z"})));
+        assert!(matches(
+            &zoned,
+            &json!({"dateTime": "2026-12-12T18:00:00Z"})
+        ));
         let unknown = time("20261212T100000", Some("Mars/Olympus"));
         assert_eq!(unknown.instant(), None);
         assert_eq!(unknown.key(), "Mars/Olympus:20261212T100000");
-        assert!(!unknown.matches(&json!({"dateTime": "2026-12-12T18:00:00Z"})));
+        assert!(!matches(
+            &unknown,
+            &json!({"dateTime": "2026-12-12T18:00:00Z"})
+        ));
         assert_eq!(time("20261212T100000", None).instant(), None);
     }
 

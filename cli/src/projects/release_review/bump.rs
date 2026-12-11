@@ -11,7 +11,7 @@ use crate::{
         workspace_root, workspace_skills,
     },
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use model::forge::ForgeBackend;
 use serde_json::{json, Value};
 use std::{
@@ -90,13 +90,7 @@ impl Fleet {
             }
             projects.insert(code, dir);
         }
-        let staging = if let Some(dir) = staging {
-            dir.canonicalize().context("open the staging Project")?
-        } else if let [one] = staging_projects.as_slice() {
-            one.clone()
-        } else {
-            anyhow::bail!("select one synthetic staging checkout with --staging-project");
-        };
+        let staging = staging_checkout(&root, staging, &staging_projects)?;
         let code = staging
             .file_name()
             .and_then(|name| name.to_str())
@@ -135,6 +129,24 @@ impl Fleet {
             site_sessions,
             forgejo_sessions,
         })
+    }
+}
+
+fn staging_checkout(
+    root: &Path,
+    selected: Option<&Path>,
+    discovered: &[PathBuf],
+) -> Result<PathBuf> {
+    if let Some(dir) = selected {
+        return root
+            .join(dir)
+            .canonicalize()
+            .or_else(|_| dir.canonicalize())
+            .context("open the staging Project");
+    }
+    match discovered {
+        [one] => Ok(one.clone()),
+        _ => anyhow::bail!("select one synthetic staging checkout with --staging-project"),
     }
 }
 
@@ -213,7 +225,7 @@ fn checkout_forgejo_hosts(dir: &Path) -> Result<BTreeSet<String>> {
     Ok(hosts)
 }
 
-fn forgejo_host(remote: &str) -> Option<String> {
+pub(crate) fn forgejo_host(remote: &str) -> Option<String> {
     let root = ForgejoForge::remote_root(remote).ok()?;
     let url = url::Url::parse(&root).ok()?;
     let host = url.host_str()?;
@@ -470,6 +482,28 @@ async fn bump_approved(
     )?;
     ledger.start_scratch()?;
     ledger.approved_head = approved_head.map(str::to_owned);
+    if !draft {
+        let mut attention = BTreeMap::new();
+        for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+            let code = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("missing Project name")?;
+            if let Err(error) = project_team_preflight(dir, code, true).await {
+                attention.insert(
+                    code.to_owned(),
+                    json!({"issue":"ENG-1498","error":format!("{error:#}")}),
+                );
+            }
+        }
+        if !attention.is_empty() {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"attention":attention})
+            );
+            return Ok(false);
+        }
+    }
     let mut attention = synchronize(&fleet).await?;
     let staging_code = fleet
         .staging
@@ -479,6 +513,18 @@ async fn bump_approved(
     if attention.contains_key(staging_code) {
         println!("{}", json!({"release":tag,"attention":attention}));
         return Ok(false);
+    }
+
+    if !draft {
+        let registries = check_registries(&fleet, tag, BTreeMap::new()).await;
+        if registries.values().any(|row| row["status"] == "held") {
+            println!(
+                "{}",
+                json!({"release":tag,"rollout_id":rollout_id,"registries":registries,
+            "attention":attention,"ready":false})
+            );
+            return Ok(false);
+        }
     }
 
     if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
@@ -628,7 +674,76 @@ async fn post_rollout_receipts(
     Ok(receipts)
 }
 
-/// Read the authoritative state without checking out a remote ref or invoking OAuth.
+type RegistrySites = BTreeMap<String, BTreeSet<String>>;
+
+async fn registry_readiness(forge: &str, tag: &str, sites: &BTreeSet<String>) -> Value {
+    use project_scaffold::forgejo_release::Registry;
+
+    let registry = Registry::<String>::new(forge, String::new());
+    let mut failures = Vec::new();
+    match registry {
+        Ok(registry) => match registry.is_available(tag).await {
+            Ok(true) => return json!({"status":"available"}),
+            Ok(false) => {
+                failures.push("the registry is missing the target archive or checksum".to_owned());
+                for site in sites {
+                    match crate::forgejo_release::publish(site, forge, tag).await {
+                        Ok(_) => match registry.is_available(tag).await {
+                            Ok(true) => return json!({"status":"available","publisher":site}),
+                            Ok(false) => failures.push(format!(
+                                "{site}: the archive or checksum remains unavailable"
+                            )),
+                            Err(error) => failures.push(format!(
+                                "{site}: verify the published archive and checksum: {error:#}"
+                            )),
+                        },
+                        Err(error) => failures.push(format!("{site}: {error:#}")),
+                    }
+                }
+            }
+            Err(error) => failures.push(format!("read the release registry: {error:#}")),
+        },
+        Err(error) => failures.push(format!("configure the release registry: {error:#}")),
+    }
+    let host = sites
+        .first()
+        .map_or_else(String::new, |site| format!(" --host {site}"));
+    json!({
+        "status":"held","issue":"ENG-1500","release":tag,"reasons":failures,
+        "command":format!("navigator forgejo release mirror --url {forge} --version {tag}{host}")
+    })
+}
+
+async fn check_registries(
+    fleet: &Fleet,
+    tag: &str,
+    mut forges: RegistrySites,
+) -> BTreeMap<String, Value> {
+    for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
+        let Some(code) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Ok(project) = Coordinates::read(dir, code) else {
+            continue;
+        };
+        for (forge, codes) in &fleet.forgejo_sessions {
+            if codes.contains(code) {
+                forges
+                    .entry(forge.clone())
+                    .or_default()
+                    .insert(project.host.clone());
+            }
+        }
+    }
+    let mut rows = BTreeMap::new();
+    for (forge, sites) in forges {
+        let row = registry_readiness(&forge, tag, &sites).await;
+        rows.insert(forge, row);
+    }
+    rows
+}
+
+/// Verify fleet readiness and publish missing releases without opening reviews.
 async fn readiness(
     fleet: &Fleet,
     tag: &str,
@@ -637,6 +752,7 @@ async fn readiness(
     forgejo_sessions: &BTreeMap<&str, Value>,
 ) -> Value {
     let mut projects = BTreeMap::new();
+    let mut registries = BTreeMap::new();
     for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
         let name = dir
             .file_name()
@@ -644,7 +760,15 @@ async fn readiness(
             .to_string_lossy();
         let mut row = json!({"status":"ready", "holds":[]});
         let mut holds = Vec::new();
-        match project_readiness(dir, tag, dir == &fleet.staging, sessions, &mut row).await {
+        match project_readiness(
+            dir,
+            dir == &fleet.staging,
+            sessions,
+            &mut row,
+            &mut registries,
+        )
+        .await
+        {
             Ok(reasons) => holds = reasons,
             Err(error) => holds.push(format!("{error:#}")),
         }
@@ -653,6 +777,15 @@ async fn readiness(
         }
         row["holds"] = json!(holds);
         projects.insert(name, row);
+    }
+    let registries = check_registries(fleet, tag, registries).await;
+    if let Some(row) = fleet
+        .staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| projects.get_mut(name))
+    {
+        verify_preview_archive(row, &registries, tag).await;
     }
     let mut archives = BTreeMap::new();
     for host in &fleet.production_hosts {
@@ -681,10 +814,11 @@ async fn readiness(
     }
     let release_matches = crate::cli_version() == tag;
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
-        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,
+        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
         "ready":release_matches && sessions.values().all(|row| row.get("login").is_none())
             && forgejo_sessions.values().all(|row| row.get("login").is_none())
             && projects.values().all(|row| row["status"] == "ready")
+            && registries.values().all(|row| row["status"] == "available")
             && archives.values().all(|row| row["status"] == "verified")});
     plan["session_holds"] = json!(sessions
         .iter()
@@ -697,13 +831,54 @@ async fn readiness(
     plan
 }
 
+async fn verify_preview_archive(row: &mut Value, registries: &BTreeMap<String, Value>, tag: &str) {
+    if let Some(forge) = row["primary"]
+        .as_str()
+        .and_then(forgejo_host)
+        .filter(|forge| {
+            registries
+                .get(forge)
+                .is_some_and(|result| result["status"] == "available")
+        })
+    {
+        let registry =
+            project_scaffold::forgejo_release::Registry::<String>::new(&forge, String::new());
+        let verification = async { registry?.verify_archive(tag).await }.await;
+        match verification {
+            Ok(digest) => row["release_archive_sha256"] = json!(digest),
+            Err(error) => {
+                row["status"] = json!("held");
+                if let Some(holds) = row["holds"].as_array_mut() {
+                    holds.push(json!(format!("staging release archive: {error:#}")));
+                }
+            }
+        }
+    }
+}
+
+async fn project_team_preflight(dir: &Path, code: &str, apply: bool) -> Result<()> {
+    use crate::projects::surfaces::{project_team, resolve_project_id};
+
+    let coordinates = Coordinates::read(dir, code)?;
+    let (base, token) = crate::remote::resolve(Some(&coordinates.host))?;
+    let id = resolve_project_id(&base, &token, code).await?;
+    if let Some(team) = project_team(&base, &token, id, apply).await? {
+        ensure!(
+            !team.missing_member,
+            "Project repository is absent from Forgejo team {}; run navigator project setup (ENG-1498)",
+            team.team
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // Collect independent readiness findings in a fixed order.
 async fn project_readiness(
     dir: &Path,
-    tag: &str,
     staging: bool,
     sessions: &BTreeMap<&str, Value>,
     row: &mut Value,
+    registries: &mut RegistrySites,
 ) -> Result<Vec<String>> {
     use super::ReleaseForge as _;
 
@@ -725,6 +900,9 @@ async fn project_readiness(
     if !site_holds.is_empty() {
         return Ok(site_holds);
     }
+    if let Err(error) = project_team_preflight(dir, code, false).await {
+        return Ok(vec![format!("Forgejo Project team (ENG-1498): {error:#}")]);
+    }
     let project = super::workspace::checkout_project(dir, None).await?;
     if matches!(project.status.as_str(), "closed" | "archived") {
         return Ok(vec![format!("live Project is {}", project.status)]);
@@ -733,6 +911,15 @@ async fn project_readiness(
     let origin = inventory
         .origin
         .context("Project has no recorded source repository")?;
+    for forge in std::iter::once(origin.as_str())
+        .chain(inventory.forgejo.as_deref())
+        .filter_map(forgejo_host)
+    {
+        registries
+            .entry(forge)
+            .or_default()
+            .insert(coordinates.host.clone());
+    }
     let mut holds = Vec::new();
     let github = super::super::lifecycle::github_owner_name(&origin).is_ok();
     row["primary"] = json!(origin);
@@ -762,6 +949,30 @@ async fn project_readiness(
     }
     if let Err(error) = primary.verify_protection("main").await {
         holds.push(format!("main protection: {error:#}"));
+    }
+    if let Ok(sha) = &revision {
+        // ENG-1492: prove the gate workflow main defines still posts the
+        // check the protection requires — a renamed or removed gate holds
+        // every review on a check run that never posts.
+        match primary.required_check_contexts("main").await {
+            Ok(required) => match gate_workflow_row(dir, sha, github, &required) {
+                Ok(workflow) => row["gate_workflow"] = workflow,
+                Err(error) => holds.push(format!("gate workflow: {error:#}")),
+            },
+            Err(error) => holds.push(format!("required checks: {error:#}")),
+        }
+        // ENG-1492: standing-runner readiness — the same queue the standing
+        // controller polls must be readable with this credential, or no
+        // runner can ever pick the gate job up.
+        if !github {
+            row["runner_queue"] = match primary.standing_runner_queue().await {
+                Ok(queue) => queue,
+                Err(error) => {
+                    holds.push(format!("standing runner: {error:#}"));
+                    json!({"status": "unavailable"})
+                }
+            };
+        }
     }
     if github {
         if let Some(mirror) = inventory
@@ -797,10 +1008,6 @@ async fn project_readiness(
             holds.push("staging delivery requires a recorded Forgejo primary".into());
         } else {
             let forge = cached_forgejo(&origin)?;
-            match forge.release_registry()?.verify_archive(tag).await {
-                Ok(digest) => row["release_archive_sha256"] = json!(digest),
-                Err(error) => holds.push(format!("staging release archive: {error:#}")),
-            }
             if let Err(error) = forge.verify_workspace().await {
                 holds.push(format!("staging Actions settings: {error:#}"));
             }
@@ -852,6 +1059,49 @@ async fn snapshot_documents(
         .await
         .context("verify the committed Project coordinates against the live record")?;
     super::super::document_check::publish_preflight(temp.path()).await
+}
+
+/// ENG-1492: the gate workflow on the authoritative main, proven in the
+/// preview instead of after every review waits for a check run that never
+/// posts. GitHub primaries compare the context the workflow actually posts
+/// with the contexts the branch protection requires; a Forgejo primary
+/// carries the byte-exact generated gate, whose presence on main is the
+/// readiness fact (`sync-skills` restores it).
+#[allow(clippy::too_many_arguments)] // The row needs the checkout, revision, forge kind, and required contexts.
+fn gate_workflow_row(
+    dir: &Path,
+    revision: &str,
+    github: bool,
+    required: &[String],
+) -> Result<Value> {
+    if github {
+        for path in crate::github_setup::CI_WORKFLOW_PATHS {
+            let Ok(workflow) = git_text(dir, &["show", &format!("{revision}:{path}")]) else {
+                continue;
+            };
+            let Some(context) = crate::github_setup::required_check_context_in(
+                &workflow,
+                repository::DEFAULT_WORKFLOW_HOME,
+            )?
+            else {
+                continue;
+            };
+            ensure!(
+                required.is_empty() || required.contains(&context),
+                "main's {path} posts check context {context:?}, which main's protection does not require"
+            );
+            return Ok(json!({"path": path, "context": context}));
+        }
+        bail!(
+            "no workflow on main defines the required {} job; every review would wait for a check run that never posts",
+            crate::host::REQUIRED_CHECK
+        )
+    }
+    let gate = format!("{revision}:{}", repository::FORGEJO_GATE_WORKFLOW);
+    git_text(dir, &["cat-file", "-e", &gate]).with_context(|| {
+        "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills` with NAVIGATOR_FORGE_BACKEND=forgejo".to_string()
+    })?;
+    Ok(json!({"path": repository::FORGEJO_GATE_WORKFLOW}))
 }
 
 fn cached_forgejo(remote: &str) -> Result<ForgejoForge> {
@@ -1411,6 +1661,42 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_named_staging_checkout_resolves_inside_the_selected_workspace() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fleet(&root)?;
+        let fleet = Fleet::read(&root, &[], Some(Path::new("canary")))?;
+        assert_eq!(fleet.staging, root.join("canary"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_registry_names_the_operator_command_when_publication_is_unavailable(
+    ) -> Result<()> {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let forge = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex("^/api/packages/"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&forge)
+            .await;
+        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::new()).await;
+        assert_eq!(row["status"], "held");
+        assert_eq!(row["issue"], "ENG-1500");
+        assert_eq!(
+            row["command"],
+            format!(
+                "navigator forgejo release mirror --url {} --version 26.12.11",
+                forge.uri()
+            )
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_dry_run_reports_each_session_and_the_selected_projects() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -1677,6 +1963,88 @@ mod tests {
             error.to_string().contains("pins another release"),
             "{error:#}"
         );
+        Ok(())
+    }
+
+    /// A one-commit git checkout whose main carries exactly `workflow`.
+    fn workflow_checkout(workflow: Option<&str>) -> Result<(tempfile::TempDir, String)> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        git_text(dir, &["init", "-q", "-b", "main"])?;
+        git_text(dir, &["config", "user.email", "test@example.com"])?;
+        git_text(dir, &["config", "user.name", "Test"])?;
+        if let Some(workflow) = workflow {
+            let path = dir.join(".github/workflows/ci.yml");
+            fs::create_dir_all(path.parent().expect("workflow parent"))?;
+            fs::write(path, workflow)?;
+        }
+        fs::write(dir.join("README.md"), "fixture\n")?;
+        git_text(dir, &["add", "-A"])?;
+        git_text(dir, &["commit", "-qm", "workflow"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        Ok((temp, sha))
+    }
+
+    /// ENG-1492: the preview proves main still defines the gate check the
+    /// protection requires — a direct job posts `ci`, a thin caller of the
+    /// shared gate posts `ci / ci`, and a workflow posting anything the
+    /// protection does not require is a hold, not a silent wait.
+    #[tokio::test]
+    async fn the_preview_proves_the_gate_workflow_on_main_posts_the_required_check() -> Result<()> {
+        let direct = "jobs:\n  ci:\n    steps:\n      - run: 'true'\n";
+        let caller = format!(
+            "jobs:\n  ci:\n    uses: {}/.github/workflows/project-gate.yml@26.12.3\n",
+            repository::DEFAULT_WORKFLOW_HOME
+        );
+        let contexts = |names: &[&str]| {
+            names
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect::<Vec<String>>()
+        };
+        let (temp, sha) = workflow_checkout(Some(direct))?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))?;
+        assert_eq!(row["path"], ".github/workflows/ci.yml");
+        assert_eq!(row["context"], "ci");
+
+        let (temp, sha) = workflow_checkout(Some(&caller))?;
+        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci / ci"]))?;
+        assert_eq!(row["context"], "ci / ci");
+        let error = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not require"), "{error}");
+
+        let (temp, sha) = workflow_checkout(None)?;
+        let error = gate_workflow_row(temp.path(), &sha, true, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no workflow on main defines"), "{error}");
+        Ok(())
+    }
+
+    /// ENG-1492: a Forgejo primary's preview holds on a missing generated
+    /// gate workflow with its sync-skills remedy, and passes once main
+    /// carries it.
+    #[tokio::test]
+    async fn the_preview_holds_on_a_missing_forgejo_gate_and_passes_when_present() -> Result<()> {
+        let (temp, sha) = workflow_checkout(None)?;
+        let error = gate_workflow_row(temp.path(), &sha, false, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sync-skills"), "{error}");
+        let dir = temp.path();
+        fs::create_dir_all(dir.join(".forgejo/workflows"))?;
+        fs::write(
+            dir.join(repository::FORGEJO_GATE_WORKFLOW),
+            "on: [push]\njobs:\n  gate:\n    steps:\n      - run: 'true'\n",
+        )?;
+        git_text(dir, &["add", "-A"])?;
+        git_text(dir, &["commit", "-qm", "forgejo gate"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        let row = gate_workflow_row(dir, &sha, false, &[])?;
+        assert_eq!(row["path"], repository::FORGEJO_GATE_WORKFLOW);
         Ok(())
     }
 }

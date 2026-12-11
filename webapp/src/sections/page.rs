@@ -330,11 +330,13 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
             project_communications_tab(code),
         ],
         MatterViewer::ClientDri => vec![
+            MatterTab::Timeline.page_tab(code),
             MatterTab::Documents.page_tab(code),
             MatterTab::Billing.page_tab(code),
             MatterTab::Testimonial.page_tab(code),
         ],
         MatterViewer::Client => vec![
+            MatterTab::Timeline.page_tab(code),
             MatterTab::Documents.page_tab(code),
             MatterTab::Billing.page_tab(code),
         ],
@@ -1562,6 +1564,7 @@ mod tests {
                 [
                     "/app/projects/m",
                     "/app/projects/m/timeline",
+                    "/app/projects/m/matter-timeline",
                     "/app/projects/m/documents",
                     "/app/projects/m/billing",
                     "/app/projects/m/testimonial"
@@ -1572,6 +1575,7 @@ mod tests {
                 [
                     "/app/projects/m",
                     "/app/projects/m/timeline",
+                    "/app/projects/m/matter-timeline",
                     "/app/projects/m/documents",
                     "/app/projects/m/billing"
                 ]

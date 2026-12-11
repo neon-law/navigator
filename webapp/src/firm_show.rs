@@ -3,7 +3,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Choice, ChoiceGroup, ChoiceGroupOption, Field, FormCard, Heading};
+use crate::components::{
+    Choice, ChoiceGroup, ChoiceGroupOption, ExternalLink, Field, FormCard, Heading,
+};
 use crate::people::ViewerRole;
 
 /// The path segment base; `{id}` is appended by the route and by every link
@@ -887,7 +889,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                     p { a { class: "nav-link", href: "{url}", "{url}" } }
                 }
                 if let Some(url) = &fields.rules_repository_url {
-                    p { a { class: "nav-link", href: "{url}", "Firm rules repository" } }
+                    p { ExternalLink { class: "nav-link".to_string(), href: url.clone(), "Firm Rules" } }
                 } else if fields.can_edit {
                     p {
                         a { class: "nav-link", href: "{FIRM_SHOW_PATH}/{view.id}/edit#firm-rules-repository",
@@ -1552,6 +1554,8 @@ mod tests {
             ..Default::default()
         }));
         assert!(configured.contains(&format!(r#"href="{url}""#)));
+        assert!(configured.contains("Firm Rules"));
+        assert!(configured.contains("<title>opens in a new tab</title>"));
         let admin = render(Some(FirmFields {
             can_edit: true,
             ..Default::default()

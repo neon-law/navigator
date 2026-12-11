@@ -133,6 +133,21 @@ pub struct Filing {
     /// The court's filing code (`SAO`, `NOA`, `NEOJ`), printed as the first
     /// line above the counsel block (LAW-243).
     pub document_code: Option<String>,
+    /// The copy of an order handed to the judicial officer, not the one
+    /// filed with the Clerk: Clark County's LCR 7(b)(2)(B) wants no
+    /// "proposed" in its caption or footer.
+    pub presentation_copy: bool,
+}
+
+/// Whether the court's title names Clark County Superior Court,
+/// Washington, whose Clerk wants the total page count on page 1 and whose
+/// LCR 7(b)(2) sets the proposed-order labels.
+#[must_use]
+pub fn is_clark_county_washington(court: &[String]) -> bool {
+    let title = court.join(" ").to_ascii_uppercase();
+    title.contains("SUPERIOR")
+        && title.contains("WASHINGTON")
+        && (title.contains("COUNTY OF CLARK") || title.contains("CLARK COUNTY"))
 }
 
 const MONTHS: [&str; 12] = [
@@ -534,7 +549,8 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
         case,
         footer: Some(filing.footer_title.trim().to_string()),
         office,
-        page_count: matter.page_count,
+        page_count: matter.page_count
+            || (style == CaptionStyle::Washington && is_clark_county_washington(&matter.court)),
     }
 }
 
@@ -886,5 +902,25 @@ mod tests {
             compose(&m, &filing(), CaptionStyle::Trial).case[0],
             "Case No. __________"
         );
+    }
+
+    /// Clark County's Clerk wants the page count on every Washington
+    /// superior-court paper, so the court's title turns it on without a
+    /// manifest flag; another county's paper keeps it off.
+    #[test]
+    fn a_clark_county_washington_caption_counts_its_pages_without_a_flag() {
+        let mut m = matter();
+        m.page_count = false;
+        m.court = vec![
+            "SUPERIOR COURT OF WASHINGTON".into(),
+            "COUNTY OF CLARK".into(),
+        ];
+        assert!(compose(&m, &filing(), CaptionStyle::Washington).page_count);
+        m.court = vec!["Superior Court of Washington for Clark County".into()];
+        assert!(compose(&m, &filing(), CaptionStyle::Washington).page_count);
+        m.court = vec!["SUPERIOR COURT OF WASHINGTON, COUNTY OF SAMPLE".into()];
+        assert!(!compose(&m, &filing(), CaptionStyle::Washington).page_count);
+        m.court = vec!["EIGHTH JUDICIAL DISTRICT COURT, CLARK COUNTY, NEVADA".into()];
+        assert!(!is_clark_county_washington(&m.court));
     }
 }

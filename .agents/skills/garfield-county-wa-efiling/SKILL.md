@@ -4,6 +4,15 @@ description: >
   File in Garfield County Superior Court, Washington: the county clerk, the filing route (none published (joint local
   rule with Asotin)), and whether a remote appearance is allowed. Use when a Garfield County superior-court paper is
   ready, a deadline depends on that court, or the lawyer asks where to file a Garfield County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Garfield
+  court: Garfield County Superior Court
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: washington_superior
 ---
 
 # File in Garfield County Superior Court

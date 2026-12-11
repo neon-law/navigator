@@ -8,6 +8,14 @@ description: >
   the docket and omnibus agendas, and recording response deadlines and hearings in Navigator. Use whenever a Delaware
   bankruptcy paper is ready to file, a claim objection or CM/ECF notice arrives in a Delaware case, or the lawyer asks
   "where do I file this" for a Delaware Chapter 11.
+metadata:
+  kind: court-filing
+  jurisdiction: US
+  court: United States Bankruptcy Court for the District of Delaware
+  efiling-system: cm-ecf
+  vendor: us-courts
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File into a Delaware Chapter 11 case as a creditor's counsel
@@ -17,6 +25,15 @@ Sources, checked 2026-11-11: the [Local Rules effective 2025-02-01][lr] (amendme
 Information](https://www.deb.uscourts.gov/nextgen-information), [Claims Information][ci], [CM/ECF Attorney
 Training][tr], and the FRBP at [Cornell LII][frbp] (2024 restyle). A judge's chambers procedures can override; read the
 assigned judge's on the [court site][deb]. If a screen or rule differs, follow the court and update this skill.
+
+## Registration
+
+The attorney requests Delaware Bankruptcy filing access for their PACER account. Start at the court's
+[NextGen][deb-nextgen] page and use the shared `efiling-systems` steps. Wait for the court's approval. Confirm
+eligibility, local counsel, permitted paper filings, and fees under the court's rules and the procedure below. Direct
+questions without a published approval time to the clerk.
+
+[deb-nextgen]: <https://www.deb.uscourts.gov/nextgen-information>
 
 ## 1. Settle where it goes
 

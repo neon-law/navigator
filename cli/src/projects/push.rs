@@ -81,10 +81,10 @@ async fn checkout_forge(dir: &Path) -> Result<(bool, Box<dyn Forge>)> {
 }
 
 /// Deliver exactly one selected Jujutsu head and the changes it introduces.
-/// Pin the commit before reading its trailers and use the full change ID
+/// Pin the commit and use the full change ID
 /// for the topic so a rewrite keeps the same review branch.
 pub async fn dispatch_jj(dir: &Path, revision: &str) -> Result<()> {
-    let selected = super::jj_billing::change(dir, revision)?;
+    let selected = super::jj_changes::change(dir, revision)?;
     let (github, forge) = checkout_forge(dir).await?;
     run_jj(dir, selected, github, forge.as_ref()).await?;
     Ok(())
@@ -92,7 +92,7 @@ pub async fn dispatch_jj(dir: &Path, revision: &str) -> Result<()> {
 
 async fn run_jj(
     dir: &Path,
-    selected: super::jj_billing::JujutsuChange,
+    selected: super::jj_changes::JujutsuChange,
     github: bool,
     forge: &dyn Forge,
 ) -> Result<LaneReport> {
@@ -127,7 +127,7 @@ async fn run_jj(
         run_document_preflight(dir).await?;
 
         super::jj::output(dir, &["git", "fetch", "--remote", "origin"])?;
-        let outgoing = super::jj_billing::changes(
+        let outgoing = super::jj_changes::changes(
             dir,
             &format!("ancestors({head}) ~ ancestors(main@origin)"),
         )?;
@@ -144,7 +144,6 @@ async fn run_jj(
         }
 
         super::jj::push_revision(dir, &head, true)?;
-        super::jj_billing::stage_outgoing(dir, outgoing).await?;
         super::jj::push_revision(dir, &head, false)?;
         if let Some(review) = forge.find_merged_review(&target, "main", &head).await? {
             review
@@ -756,12 +755,17 @@ where
         unverified,
     };
     println!("{}", render_report(&report));
-    if report
+    match report
         .deployment
         .as_ref()
-        .is_none_or(|run| run.conclusion.as_deref() != Some("success"))
+        .map(|run| run.conclusion.as_deref())
     {
-        bail!("merged, but deployment did not succeed; inspect the delivery report");
+        Some(Some("success")) => {}
+        Some(Some(_)) => {
+            bail!("merged, but deployment did not succeed; inspect the delivery report")
+        }
+        Some(None) => bail!("merged; deployment is still in progress; re-run to check delivery"),
+        None => bail!("merged; deployment remains unverified; inspect the delivery report"),
     }
     anyhow::ensure!(
         report.unverified.is_empty(),
@@ -902,6 +906,11 @@ where
     loop {
         let verdict = forge.check_verdict(review).await?;
         if let Some(stall) = check_stall(&verdict) {
+            if matches!(verdict, CheckVerdict::HeldReview | CheckVerdict::Conflict) {
+                if let Some(sha) = forge.merge_commit(review).await? {
+                    return Ok(sha);
+                }
+            }
             bail!("{stall}");
         }
         if let CheckVerdict::Green = verdict {
@@ -957,6 +966,9 @@ where
 {
     loop {
         let verdict = forge.check_verdict(review).await?;
+        if let Some(sha) = forge.merge_commit(review).await? {
+            return Ok(sha);
+        }
         if let Some(stall) = check_stall(&verdict) {
             bail!("{stall}");
         }
@@ -969,9 +981,6 @@ where
             }
             sleep(CHECK_POLL).await;
             continue;
-        }
-        if let Some(sha) = forge.merge_commit(review).await? {
-            return Ok(sha);
         }
         if Instant::now() >= deadline {
             bail!(
@@ -1064,6 +1073,7 @@ mod tests {
         merge_after_polls: usize,
         opened: Mutex<Vec<ReviewRequest>>,
         deployment_conclusion: String,
+        pending_deployments: Mutex<usize>,
         deployment_missing: bool,
         identity_ok: bool,
         remote_ok: bool,
@@ -1086,6 +1096,7 @@ mod tests {
                 merge_after_polls: polls,
                 opened: Mutex::new(Vec::new()),
                 deployment_conclusion: "success".into(),
+                pending_deployments: Mutex::new(0),
                 deployment_missing: false,
                 identity_ok: true,
                 remote_ok: true,
@@ -1161,15 +1172,17 @@ mod tests {
             if self.deployment_missing {
                 return Ok(None);
             }
+            let mut pending = self.pending_deployments.lock().unwrap();
+            let conclusion = (*pending == 0 && !self.deployment_conclusion.is_empty())
+                .then(|| self.deployment_conclusion.clone());
+            *pending = pending.saturating_sub(1);
             Ok(Some(super::DeploymentRun {
                 url: "https://forge.example/run/8".into(),
                 commit: merge_commit.into(),
-                conclusion: (!self.deployment_conclusion.is_empty())
-                    .then(|| self.deployment_conclusion.clone()),
+                conclusion: conclusion.clone(),
                 jobs: vec![crate::projects::forge::DeploymentJob {
                     name: "seeds".into(),
-                    conclusion: (!self.deployment_conclusion.is_empty())
-                        .then(|| self.deployment_conclusion.clone()),
+                    conclusion,
                 }],
             }))
         }
@@ -1319,8 +1332,35 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            error.to_string().contains("deployment did not succeed"),
+            error
+                .to_string()
+                .contains("deployment is still in progress"),
             "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_that_merges_while_polled_waits_for_its_deployment() {
+        let mut forge = MockForge::green_after(1);
+        forge.check = CheckVerdict::HeldReview;
+        *forge.pending_deployments.lock().unwrap() = 2;
+
+        let commit = watch_check(&forge, &forge.review, instant_sleep)
+            .await
+            .unwrap();
+        let report = super::finish_delivery(
+            &forge,
+            &forge.review,
+            commit,
+            Instant::now() + super::CHECK_TIMEOUT,
+            instant_sleep,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.merge_commit, forge.merge_sha);
+        assert_eq!(
+            report.deployment.unwrap().conclusion.as_deref(),
+            Some("success")
         );
     }
 

@@ -4,6 +4,15 @@ description: >
   File in Ferry County Superior Court, Washington: the county clerk, the filing route (no portal found), and whether a
   remote appearance is allowed. Use when a Ferry County superior-court paper is ready, a deadline depends on that court,
   or the lawyer asks where to file a Ferry County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Ferry
+  court: Ferry County Superior Court
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: washington_superior
 ---
 
 # File in Ferry County Superior Court

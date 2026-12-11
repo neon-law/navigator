@@ -54,43 +54,61 @@ const PATTERNS: &[(&str, &str, &str)] = &[
 /// they match literally and case-insensitively, with boundaries at word edges.
 #[must_use]
 pub fn scan(text: &str, terms: &[String]) -> Vec<Finding> {
-    let mut found = Vec::new();
-    let generic: Vec<(&str, &str, Regex)> = PATTERNS
-        .iter()
-        .filter_map(|(k, p, re)| Regex::new(re).ok().map(|r| (*k, *p, r)))
-        .collect();
-    let starts_word = Regex::new(r"^\w").ok();
-    let ends_word = Regex::new(r"\w$").ok();
-    let named: Vec<Regex> = terms
-        .iter()
-        .map(|term| term.trim())
-        .filter(|term| !term.is_empty())
-        .filter_map(|term| {
-            let start = if starts_word.as_ref().is_some_and(|re| re.is_match(term)) {
-                r"\b"
-            } else {
-                ""
-            };
-            let end = if ends_word.as_ref().is_some_and(|re| re.is_match(term)) {
-                r"\b"
-            } else {
-                ""
-            };
-            Regex::new(&format!(r"(?i){start}{}{end}", regex::escape(term))).ok()
-        })
-        .collect();
-    for (index, line) in text.lines().enumerate() {
-        for (kind, placeholder, re) in &generic {
-            if re.is_match(line) {
-                found.push(Finding {
-                    line: index + 1,
-                    kind,
-                    placeholder,
-                });
+    Scanner::new(terms).scan(text, true)
+}
+
+pub(crate) struct Scanner {
+    generic: Vec<(&'static str, &'static str, Regex)>,
+    named: Vec<Regex>,
+}
+
+impl Scanner {
+    pub(crate) fn new(terms: &[String]) -> Self {
+        let generic: Vec<(&str, &str, Regex)> = PATTERNS
+            .iter()
+            .filter_map(|(k, p, re)| Regex::new(re).ok().map(|r| (*k, *p, r)))
+            .collect();
+        let starts_word = Regex::new(r"^\w").ok();
+        let ends_word = Regex::new(r"\w$").ok();
+        let named: Vec<Regex> = terms
+            .iter()
+            .map(|term| term.trim())
+            .filter(|term| !term.is_empty())
+            .filter_map(|term| {
+                let start = if starts_word.as_ref().is_some_and(|re| re.is_match(term)) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                let end = if ends_word.as_ref().is_some_and(|re| re.is_match(term)) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                Regex::new(&format!(r"(?i){start}{}{end}", regex::escape(term))).ok()
+            })
+            .collect();
+        Self { generic, named }
+    }
+
+    pub(crate) fn scan(&self, text: &str, include_generic: bool) -> Vec<Finding> {
+        let mut found = Vec::new();
+        let generic = if include_generic {
+            self.generic.as_slice()
+        } else {
+            &[]
+        };
+        for (index, line) in text.lines().enumerate() {
+            for (kind, placeholder, re) in generic {
+                if re.is_match(line) {
+                    found.push(Finding {
+                        line: index + 1,
+                        kind,
+                        placeholder,
+                    });
+                }
             }
-        }
-        for re in &named {
-            if re.is_match(line) {
+            if self.named.iter().any(|re| re.is_match(line)) {
                 found.push(Finding {
                     line: index + 1,
                     kind: "private name or Project code",
@@ -98,8 +116,8 @@ pub fn scan(text: &str, terms: &[String]) -> Vec<Finding> {
                 });
             }
         }
+        found
     }
-    found
 }
 
 #[cfg(test)]

@@ -193,6 +193,16 @@ impl World {
     }
 
     async fn run_with(&self, answers: &str, yes_delete: bool) -> (Result<()>, Vec<String>) {
+        self.run_mode(answers, yes_delete, false, false).await
+    }
+
+    async fn run_mode(
+        &self,
+        answers: &str,
+        yes_delete: bool,
+        pull: bool,
+        force_open: bool,
+    ) -> (Result<()>, Vec<String>) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let script = Script {
             answers: answers.chars().collect(),
@@ -206,6 +216,8 @@ impl World {
                 approval: Approval::Ask(Box::new(script)),
                 yes_delete,
                 scope: crate::document_sync::DocumentScope::all(),
+                pull,
+                force_open,
             },
         )
         .await;
@@ -699,4 +711,90 @@ async fn the_case_timeline_follows_the_live_docket() {
     assert!(!withdrawn.exists());
     assert_eq!(std::fs::read_to_string(&record).unwrap(), written);
     assert!(root.join("documents/Case Timeline/note.txt").exists());
+}
+
+/// Two live revisions of one document, a committed pointer on the older one,
+/// and `local` as the checkout's bytes.
+async fn moved_on(local: &[u8]) -> (World, Uuid) {
+    let (old, newer) = (Uuid::now_v7(), Uuid::now_v7());
+    let w = world(vec![
+        live(newer, NEWER, "e/one.pdf"),
+        live(old, FILED, "e/one.pdf"),
+    ])
+    .await;
+    put(w.root.path(), "documents/e/one.pdf", local);
+    put(
+        w.root.path(),
+        "blobs/e/one.pdf.yaml",
+        pointer(old, FILED, 1, None),
+    );
+    w.serve(newer, NEWER).await;
+    (w, newer)
+}
+
+/// LAW-696: a pull replaces an untouched older copy without asking, keeps the
+/// copy it replaced under `documents/.replaced/`, and uploads nothing: not a
+/// new file, and never an editor's lock file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_replaces_an_untouched_copy_and_sets_the_old_one_aside() {
+    let (w, _) = moved_on(FILED).await;
+    put(w.root.path(), "documents/e/new.pdf", b"a new local file");
+    put(w.root.path(), "documents/e/~$draft.docx", b"lock");
+
+    let (result, asked) = w.run_mode("", false, true, false).await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(asked.is_empty(), "a pull asks nothing: {asked:?}");
+    assert_eq!(w.read("e/one.pdf"), NEWER);
+    assert_eq!(w.uploads().await, 0, "a pull never uploads");
+    let replaced: Vec<_> = walkdir::WalkDir::new(w.root.path().join("documents/.replaced"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| std::fs::read(entry.path()).unwrap())
+        .collect();
+    assert_eq!(replaced, vec![FILED.to_vec()]);
+}
+
+/// LAW-696: a pull leaves local edits where they are, even when the live
+/// document moved on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_keeps_local_edits() {
+    let (w, _) = moved_on(EDITED).await;
+    let (result, asked) = w.run_mode("", false, true, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(asked.is_empty());
+    assert_eq!(w.read("e/one.pdf"), EDITED);
+    assert_eq!(w.uploads().await, 0);
+}
+
+/// LAW-697: a newer live revision never overwrites a document an editor
+/// holds open, unless `--force-open` says to.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_document_is_left_in_place_without_force_open() {
+    let (w, _) = moved_on(FILED).await;
+    // In a checkout the document sits in its kind's matter folder, and the
+    // editor's lock file beside it.
+    let folder = model::document_pointers::MatterFolder::for_kind("filing").as_str();
+    std::fs::remove_file(w.root.path().join("documents/e/one.pdf")).unwrap();
+    put(
+        w.root.path(),
+        &format!("documents/{folder}/e/one.pdf"),
+        FILED,
+    );
+    put(
+        w.root.path(),
+        &format!("documents/{folder}/e/~$one.pdf"),
+        b"lock",
+    );
+    let (result, asked) = w.run_mode("y", false, false, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(asked.is_empty(), "an open document is not even asked about");
+    assert_eq!(w.read("e/one.pdf"), FILED);
+
+    let (result, asked) = w.run_mode("y", false, false, true).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(w.read("e/one.pdf"), NEWER);
+    assert_eq!(w.uploads().await, 0, "the lock file is never uploaded");
 }

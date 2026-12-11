@@ -1332,9 +1332,12 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
             continue;
         }
         let file_name = entry.file_name().to_string_lossy();
-        // `.gitignore`, and the `.DS_Store` a Finder window leaves in every
-        // matter folder it opens, are never documents.
-        if file_name.starts_with('.') {
+        // An editor's lock file, the `.DS_Store` a Finder window leaves, and
+        // anything below a hidden folder such as `.replaced/` are never
+        // documents.
+        if model::editor_files::path_has_editor_artifact(relative)
+            || super::court_paper::is_packet_file(relative)
+        {
             continue;
         }
         let location = slash_path(relative)?;
@@ -1400,8 +1403,10 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
 /// The filename finding for a file at `path`, at `relative` below a
 /// documents tree: `None` when the name is one of the shipped folder
 /// conventions (docket ingest's names under `Docket Filings/`, the
-/// `INV-<digits>` invoices, an Authority sidecar), is Markdown work
-/// product, sits in a date-named folder, or already follows the
+/// `INV-<digits>` invoices, an Authority sidecar, a court filing's
+/// `Drafts/`, `Exhibits/`, and `File-Ready/`, whose names `C006` governs),
+/// is an editor's lock or temporary file, is Markdown work product, sits in
+/// a date-named folder, or already follows the
 /// `YYYY.MM.DD_name.ext` convention (C004); the message naming the
 /// convention otherwise. Shared by the document walk and the gate's
 /// name-only pass.
@@ -1414,6 +1419,8 @@ pub fn document_filename_finding(relative: &Path, path: &Path, file_name: &str) 
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(rules::c004::is_date_named_directory);
     if is_docket_filing
+        || super::court_paper::is_named_by_court_paper_rules(relative)
+        || model::editor_files::is_editor_artifact(file_name)
         || crate::document_sync::is_invoice_capture(relative)
         || crate::document_sync::is_authority_sidecar_path(path)
         || rules::c004::is_markdown_work_product(file_name)

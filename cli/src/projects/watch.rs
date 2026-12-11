@@ -214,6 +214,7 @@ fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, v
         workspace.print(dry_run);
         return;
     }
+    workspace.print_moves(dry_run);
     if !workspace.changes.is_empty() || !workspace.missing.is_empty() {
         let action = if dry_run { "planned" } else { "applied" };
         eprintln!(

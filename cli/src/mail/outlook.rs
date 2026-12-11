@@ -1109,7 +1109,7 @@ async fn file_message(
         visibility: "internal",
         thread_id: None,
     };
-    let filed = super::upload_and_file_eml(
+    let (filed, _) = super::upload_and_file_eml(
         document_client,
         &source,
         parsed,

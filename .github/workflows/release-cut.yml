@@ -13,26 +13,10 @@ name: release-cut
 # operator act with its own prerequisites — see docs/release-automation.md —
 # and is out of scope for the change that introduced this file.
 #
-# "NARROWLY SCOPED" IS ENFORCED, NOT ASSUMED. The pull request this workflow
-# opens can only ever be the output of `ops cut-release`: a version bump, its
-# `Cargo.lock`, and swept action pins (`docs/gitops.md#one-workflow-owns-
-# publishing--deployyml`). `merge` re-verifies that shape against the PR's
-# actual diff before touching it — it never trusts the branch name alone —
-# and merges with a token that can hold no more than `contents: write` +
-# `pull_requests: write` on this one repository, the same minimal grant
-# `docs/gitops.md`'s "Auto-merge identity" callout describes for
-# `navigator-merge-queue`. That grant cannot be reused to merge an ordinary
-# code change: `cli/tests/release_cut_workflow.rs` holds both the shape check
-# and the identity's absence of a `workflows` permission.
-#
-# Code review is untouched by any of this. `production`'s signed-commit,
-# linear-history, and required-`ci`-check rules carry no bypass actor
-# (`docs/gitops.md#review-gate-two-rulesets-with-a-narrow-bypass`), so they
-# bind this PR exactly as they bind a human's. What is automated is the
-# review-gate's approval requirement for THIS one mechanical shape, and only
-# once the release App is a resolvable CODEOWNERS entry scoped to the exact
-# paths above — a cutover prerequisite this file does not itself land. See
-# docs/release-automation.md#what-remains-before-cutover.
+# The release App writes the branch and opens the PR so its required CI
+# starts unattended. The writer token adds Workflows permission for swept
+# action pins. The merge token omits that permission and the merge step
+# checks the actual PR diff. The normal protection rules still govern main.
 
 on:
   schedule:
@@ -61,12 +45,14 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       pr-number: ${{ steps.open.outputs.pr-number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: skip if a release PR is already open
         id: existing
@@ -103,11 +89,9 @@ jobs:
           step: writing the version bump
           tag: ${{ steps.candidate.outputs.tag }}
 
-      - name: write the bump and open the PR
-        id: open
+      - name: write the version bump
         if: steps.candidate.outputs.tag != ''
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.candidate.outputs.tag }}
         run: |
           set -euo pipefail
@@ -116,6 +100,27 @@ jobs:
           git switch -c "release-train/cut-${TAG}"
           cargo run --locked -p hudson --quiet -- ops cut-release
           cargo run --locked -p hudson --quiet -- ops release pins
+
+      - name: mint the release App writer token
+        id: writer-token
+        if: steps.candidate.outputs.tag != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: push the release branch and open the PR
+        id: open
+        if: steps.writer-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.writer-token.outputs.token }}
+          TAG: ${{ steps.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git --hostname github.com --force
           git push -u origin "release-train/cut-${TAG}"
           url="$(gh pr create --base main --head "release-train/cut-${TAG}" \
               --title "chore(release): cut ${TAG}" \
@@ -138,8 +143,10 @@ jobs:
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
-      # THE WHOLE SCOPE CHECK. This App's grant is `contents: write` +
+      # THE WHOLE SCOPE CHECK. This token's grant is `contents: write` +
       # `pull_requests: write` and nothing else — no `workflows`, mirroring
       # `docs/gitops.md`'s auto-merge identity — so the only thing standing
       # between that grant and an arbitrary code merge is this diff check. It

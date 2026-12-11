@@ -204,6 +204,26 @@ pub enum DocumentAction {
         #[command(flatten)]
         execution: ExecutionArgs,
     },
+    /// Check whether a filing packet still names the reviewed Document revisions.
+    FilingPacketCheck {
+        #[command(flatten)]
+        host: HostOpt,
+        #[arg(long)]
+        project: String,
+        /// Local YAML manifest whose item order is the filing order.
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Show the exact Document revisions selected for a matter handoff.
+    ExportPreview {
+        #[command(flatten)]
+        host: HostOpt,
+        #[arg(long)]
+        project: String,
+        /// Person UUID of the participating handoff recipient.
+        #[arg(long)]
+        recipient: uuid::Uuid,
+    },
     /// Rewrite a PDF locally as rendered pages for review before service.
     Sanitize {
         /// Project code matching the current checkout.
@@ -957,6 +977,21 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
                 land,
             )
             .await
+        }
+        DocumentAction::FilingPacketCheck {
+            host,
+            project,
+            manifest,
+        } => {
+            crate::document_packets::check_filing_packet(host.host.as_deref(), &project, &manifest)
+                .await
+        }
+        DocumentAction::ExportPreview {
+            host,
+            project,
+            recipient,
+        } => {
+            crate::document_packets::export_preview(host.host.as_deref(), &project, recipient).await
         }
         DocumentAction::Sanitize {
             project,

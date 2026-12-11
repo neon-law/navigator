@@ -7,7 +7,7 @@ pub const PATH: &str = "/app/chat";
 /// One chat's page; the same component renders it and [`PATH`].
 pub const CHAT_PATH: &str = "/app/chat/{id}";
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatLabel {
     pub href: String,
     pub title: String,
@@ -19,6 +19,7 @@ pub struct ChatLabel {
 pub enum ChatTurn {
     Prompt(String),
     Reply(String),
+    ToolCall(String),
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -27,13 +28,157 @@ pub struct ChatView {
     pub tokens_href: String,
     /// `false` when the path names no chat of this person's; the page then answers `404`.
     pub found: bool,
-    pub chats: Vec<ChatLabel>,
+    pub(crate) panel: ChatPanelData,
     pub active: Option<ChatLabel>,
     pub turns: Vec<ChatTurn>,
-    pub csrf: String,
     pub invalid_prompt: bool,
+    pub read_only: bool,
     pub disclaimer: String,
     pub retention: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ChatPanelData {
+    pub(crate) chats: Vec<ChatLabel>,
+    csrf: String,
+    pub(crate) mcp_url: String,
+    pub(crate) claude_client_id: String,
+    workspace_credit_cents: Option<i64>,
+    allowance_remaining_cents: Option<i64>,
+}
+
+impl std::fmt::Debug for ChatPanelData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatPanelData").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn connector_settings() -> ChatPanelData {
+    use dioxus_fullstack_core::FullstackContext;
+    let host = FullstackContext::extract::<axum::http::HeaderMap, _>()
+        .await
+        .ok()
+        .and_then(|headers| {
+            headers
+                .get(axum::http::header::HOST)
+                .and_then(|host| host.to_str().ok())
+                .map(str::to_owned)
+        });
+    let origin = views::brand::request_base_url(host.as_deref())
+        .unwrap_or_else(|| "https://www.neonlaw.com".to_owned());
+    ChatPanelData {
+        mcp_url: format!("{}/app/mcp", origin.trim_end_matches('/')),
+        claude_client_id: std::env::var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID").unwrap_or_default(),
+        ..ChatPanelData::default()
+    }
+}
+
+#[cfg(feature = "server")]
+impl ChatPanelData {
+    pub(crate) async fn load(
+        &mut self,
+        pg: &store::postgres::PostgresDb,
+        person: uuid::Uuid,
+        firm: Option<uuid::Uuid>,
+        role: store::persons::Role,
+        chats: &[store::assistant_chat::AssistantChat],
+    ) -> Result<(), ServerFnError> {
+        use crate::lawyer_project_detail::server_error;
+        use dioxus_fullstack_core::FullstackContext;
+        self.chats = chats.iter().map(label).collect();
+        self.csrf = FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>()
+            .await
+            .map(|axum::Extension(token)| token.0)
+            .unwrap_or_default();
+        if role == store::persons::Role::Client {
+            let mut cents = 0;
+            if let Some(firm) = firm {
+                if let Some(project) = store::personal_projects::credit_project(pg, person, firm)
+                    .await
+                    .map_err(server_error)?
+                {
+                    cents = store::workspace_credit::balance(pg, firm, project)
+                        .await
+                        .map_err(server_error)?
+                        .display_cents();
+                }
+            }
+            self.workspace_credit_cents = Some(cents);
+        } else {
+            self.allowance_remaining_cents = Some(
+                store::daily_chat_allowance::remaining(pg, person, chrono::Utc::now())
+                    .await
+                    .map_err(server_error)?
+                    / 10_000,
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn chat_panel(view: &ChatPanelData, preview: bool, active: Option<&str>) -> Element {
+    use crate::client_workspace::{CHATGPT_GUIDE_HREF, CLAUDE_GUIDE_HREF};
+    use crate::portal_project_detail::format_usd;
+    rsx! {
+        nav { class: "card", aria_label: "Your Assistant Chats",
+            h2 { "Your chats" }
+            if preview {
+                p { class: "empty", "A client's chats are private to them, so a preview does not show them." }
+            } else {
+                form { method: "post", action: PATH,
+                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
+                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Start a chat" }
+                }
+                if let Some(cents) = view.workspace_credit_cents {
+                    p { "Workspace Credit: {format_usd(cents)}" }
+                    a { href: crate::profile::WORKSPACE_CREDIT_HREF, "Top up Workspace Credit" }
+                }
+                if let Some(cents) = view.allowance_remaining_cents {
+                    p { id: "daily-chat-allowance", "Daily Chat Allowance remaining: {format_usd(cents)}" }
+                }
+                if view.chats.is_empty() {
+                    p { class: "empty", "You have no chats yet." }
+                } else {
+                    ul { class: "client-rows",
+                        for chat in &view.chats {
+                            li { key: "{chat.href}",
+                                a { href: "{chat.href}", aria_current: (active == Some(chat.href.as_str())).then_some("page"), "{chat.title}" }
+                                time { datetime: "{chat.expires_at}", "{chat.deletion_label}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        section { class: "card", id: "connect-claude",
+            h2 { "Use Navigator in Claude" }
+            p { "Your Firm turns on Navigator access for you first." }
+            ol {
+                li { "Open Claude's " b { "Settings" } ", choose " b { "Connectors" } ", and click " b { "Add custom connector" } "." }
+                li { "Name it Navigator and enter " code { "{view.mcp_url}" } " as the remote MCP server URL." }
+                li {
+                    "Under " b { "Advanced settings" } ", use "
+                    if view.claude_client_id.is_empty() { "the OAuth Client ID from your Firm" }
+                    else { code { "{view.claude_client_id}" } }
+                    ". Leave the secret blank and click " b { "Add" } "."
+                }
+                li { "Click " b { "Connect" } ", sign in to Navigator, and review the access before allowing it." }
+                li { "Turn on Navigator in the tools menu of a new chat." }
+            }
+            a { href: CLAUDE_GUIDE_HREF, "Claude setup guide" }
+        }
+        section { class: "card", id: "connect-chatgpt",
+            h2 { "Use Navigator in ChatGPT" }
+            ol {
+                li { "In ChatGPT Plugins, choose " b { "Add custom MCP server" } " and name it Navigator." }
+                li { "Enter " code { "{view.mcp_url}" } " and select OAuth authentication." }
+                li { "In Advanced OAuth settings, enter " code { "navigator-chatgpt" } ", leave the secret blank, set the token endpoint method to " code { "none" } ", and keep " code { "navigator.formation" } " checked." }
+                li { "Create the plugin, sign in to Navigator, and review the access before allowing it." }
+            }
+            a { href: CHATGPT_GUIDE_HREF, "ChatGPT setup guide" }
+        }
+    }
 }
 
 /// The `?invalid=1` flash the prompt handler sets when it refuses a message.
@@ -68,21 +213,29 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     let invalid_prompt = FullstackContext::extract::<axum::extract::Query<ChatQuery>, _>()
         .await
         .is_ok_and(|axum::extract::Query(q)| q.invalid.is_some());
-    let csrf = FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>()
-        .await
-        .map(|axum::Extension(token)| token.0)
-        .unwrap_or_default();
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
-    let chats = store::assistant_chat::list_for(&pg, person)
+    let db = store::application_store::ApplicationStore::from(pg.clone());
+    let brand = crate::app_chrome::request_brand().await;
+    let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
         .await
         .map_err(server_error)?;
+    let chats = store::assistant_chat::list_for(&pg, person, firm)
+        .await
+        .map_err(server_error)?;
+    let role = store::persons::find_by_id(&db, person)
+        .await
+        .map_err(server_error)?
+        .map(|person| person.role);
+    let mut panel = connector_settings().await;
+    if let Some(role) = role {
+        panel.load(&pg, person, firm, role, &chats).await?;
+    }
     let mut view = ChatView {
         found: true,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
-        chats: chats.iter().map(label).collect(),
-        csrf,
+        panel,
         invalid_prompt,
         disclaimer: crate::public_chrome::marketing_copy("assistant_chat.disclaimer"),
         retention: crate::public_chrome::marketing_copy("assistant_chat.retention"),
@@ -90,12 +243,10 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     };
     if let Some(raw) = selected {
         let chat = match raw.parse::<uuid::Uuid>() {
-            Ok(id) => store::assistant_chat::get_for(&pg, person, id)
-                .await
-                .map_err(server_error)?,
+            Ok(id) => chats.iter().find(|chat| chat.id == id),
             Err(_) => None,
         };
-        let turns = match &chat {
+        let turns = match chat {
             Some(chat) => store::assistant_chat::turns(&pg, person, chat.id)
                 .await
                 .map_err(server_error)?,
@@ -108,13 +259,15 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
                 ..view
             });
         };
-        view.active = Some(label(&chat));
+        view.active = Some(label(chat));
+        view.read_only = chat.firm_id.is_none();
         view.turns = turns
             .into_iter()
             .filter_map(|entry| match entry.kind {
                 TurnKind::Prompt => Some(ChatTurn::Prompt(entry.content)),
                 TurnKind::Reply => Some(ChatTurn::Reply(entry.content)),
-                _ => None,
+                TurnKind::ToolCall => entry.tool_name.map(ChatTurn::ToolCall),
+                TurnKind::ToolResult => None,
             })
             .collect();
     }
@@ -131,7 +284,10 @@ fn label(chat: &store::assistant_chat::AssistantChat) -> ChatLabel {
         expires_at: chat.expires_at.to_rfc3339(),
         deletion_label: crate::public_chrome::marketing_copy("assistant_chat.deletes_on")
             .replace("{date}", &chat.expires_at.format("%B %-d, %Y").to_string()),
-        title: chat.title.clone().unwrap_or_else(|| "New chat".to_owned()),
+        title: chat
+            .title
+            .clone()
+            .unwrap_or_else(|| "Untitled chat".to_owned()),
     }
 }
 
@@ -168,23 +324,9 @@ pub fn AssistantChat() -> Element {
 pub fn AssistantChatPage(view: ChatView) -> Element {
     rsx! {
         div { class: "assistant-chat", id: "assistant-chat",
-            nav { aria_label: "Your Assistant Chats", class: "assistant-chat__sidebar",
+            aside { class: "assistant-chat__sidebar",
                 h1 { "Assistant Chat" }
-                form { method: "post", action: PATH,
-                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "New chat" }
-                }
-                ul {
-                    for chat in &view.chats {
-                        li { key: "{chat.href}",
-                            a { href: "{chat.href}",
-                                aria_current: view.active.as_ref().is_some_and(|active| active.href == chat.href).then_some("page"),
-                                "{chat.title}"
-                            }
-                            time { datetime: "{chat.expires_at}", "{chat.deletion_label}" }
-                        }
-                    }
-                }
+                {chat_panel(&view.panel, false, view.active.as_ref().map(|chat| chat.href.as_str()))}
             }
             section { class: "assistant-chat__conversation", aria_label: "Chat conversation",
                 if let Some(active) = &view.active {
@@ -214,6 +356,11 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
                             p { "{text}" }
                         }
                     },
+                    ChatTurn::ToolCall(name) => rsx! {
+                        li { class: "assistant-chat__tool", "data-tool-name": "{name}",
+                            small { "{name}" }
+                        }
+                    },
                     ChatTurn::Reply(text) => rsx! {
                         li { class: "assistant-chat__turn",
                             strong { "Assistant" }
@@ -223,19 +370,23 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
                 }
             }
         }
-        form { method: "post", action: "{action}", class: "assistant-chat__composer",
-            input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-            label { r#for: "assistant-chat-prompt", "Message" }
-            if view.invalid_prompt {
-                p { role: "alert", id: "assistant-chat-prompt-error", "Enter a message of 1–8,000 characters." }
+        if view.read_only {
+            p { "Start a new chat to continue." }
+        } else {
+            form { method: "post", action: "{action}", class: "assistant-chat__composer",
+                input { r#type: "hidden", name: "_csrf", value: "{view.panel.csrf}" }
+                label { r#for: "assistant-chat-prompt", "Message" }
+                if view.invalid_prompt {
+                    p { role: "alert", id: "assistant-chat-prompt-error", "Enter a message of 1–8,000 characters." }
+                }
+                textarea { class: "nav-input", id: "assistant-chat-prompt", name: "prompt",
+                    required: true, rows: 4,
+                    aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
+                }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send" }
+                p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
+                p { class: "assistant-chat__note", "{view.disclaimer}" }
             }
-            textarea { class: "nav-input", id: "assistant-chat-prompt", name: "prompt",
-                required: true, rows: 4,
-                aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
-            }
-            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send" }
-            p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
-            p { class: "assistant-chat__note", "{view.disclaimer}" }
         }
     }
 }

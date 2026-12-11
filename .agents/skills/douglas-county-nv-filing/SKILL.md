@@ -9,6 +9,15 @@ description: >
   the separate DMV implied-consent revocation hearing. Use whenever a Douglas County, Nevada justice-court criminal
   paper is ready, a DUI citation from that county arrives, or the lawyer asks "where do I file this" there. Clark
   County, Nevada is a different court and skill (`clark-county-nv-efiling`).
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Douglas
+  court: "East Fork Justice Court and Tahoe Justice Court, Douglas County"
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: numbered_rail_trial
 ---
 
 # Appear and file in a Douglas County, Nevada misdemeanor DUI

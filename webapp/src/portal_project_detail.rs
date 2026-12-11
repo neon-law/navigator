@@ -106,6 +106,8 @@ pub(crate) async fn invoice_views(
                     Status::Paid => "Paid",
                     Status::Void => "Void",
                     Status::Uncollectible => "Unpaid",
+                    // A chargeback holds the invoice while Stripe adjudicates it.
+                    Status::Disputed => "In dispute",
                     Status::Pending | Status::Draft => "Draft",
                 };
                 let id = invoice.id;
@@ -400,6 +402,9 @@ pub struct ProjectDetailView {
     /// The `?error=` flash a refused testimonial save redirects back with.
     #[serde(default)]
     pub error: Option<String>,
+    /// The client Timeline, read only when that tab is selected.
+    #[serde(default)]
+    pub timeline: Vec<crate::client_timeline::ClientTimelineRow>,
 }
 
 /// A signer refused the envelope.
@@ -761,6 +766,13 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
             .await,
         preview,
     );
+    let timeline = if selected_tab == MatterTab::Timeline {
+        crate::client_timeline::load(&application_store, id, &project.code, client_person)
+            .await
+            .map_err(ServerFnError::new)?
+    } else {
+        Vec::new()
+    };
     let lawyers = store::projects::lawyer_dri_people(&application_store, project.id)
         .await
         .unwrap_or_default()
@@ -797,6 +809,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         selected_tab,
         document_folder: query.folder,
         error: query.error,
+        timeline,
     })
 }
 
@@ -1289,6 +1302,8 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 crate::sections::ProjectCostsSection { view: view.project_costs.clone() }
             } else if view.selected_tab == MatterTab::Documents {
                 {shared_documents(&view)}
+            } else if view.selected_tab == MatterTab::Timeline {
+                crate::client_timeline::ClientTimeline { rows: view.timeline.clone() }
             } else if testimonial_selected {
                 if let Some(error) = view.error.as_ref() {
                     p { class: "nav-form-error", role: "alert", "{error}" }

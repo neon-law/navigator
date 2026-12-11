@@ -1,11 +1,13 @@
 //! Read `WhatsApp` text exports in source order and preserve their timestamp labels.
 
+#[cfg(any(feature = "server", test))]
 pub(crate) struct Entry<'a> {
     pub timestamp: &'a str,
     pub sender: &'a str,
     pub message: String,
 }
 
+#[cfg(any(feature = "server", test))]
 pub(crate) fn entries(text: &str) -> Vec<Entry<'_>> {
     let mut entries: Vec<Entry<'_>> = Vec::new();
     for line in text.trim_start_matches('\u{feff}').lines() {
@@ -70,12 +72,6 @@ pub fn supported(text: &str) -> bool {
         .any(|line| split_entry(line.trim_start_matches('\u{feff}')).is_some())
 }
 
-/// Render a page of source entries. Every source value and URL is escaped.
-#[must_use]
-pub fn timeline_html(text: &str, offset: usize, base: &str, download: &str) -> String {
-    timeline_with_images(text, offset, base, download, &[])
-}
-
 /// A dated image with session-protected links.
 pub struct TimelineImage {
     pub name: String,
@@ -85,6 +81,7 @@ pub struct TimelineImage {
     pub download: String,
 }
 
+#[cfg(feature = "server")]
 fn message_time(timestamp: &str) -> Option<chrono::NaiveDateTime> {
     let normalized = timestamp.replace(['\u{202f}', '\u{a0}'], " ");
     for date in ["%m/%d/%y", "%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y"] {
@@ -99,7 +96,9 @@ fn message_time(timestamp: &str) -> Option<chrono::NaiveDateTime> {
     None
 }
 
-/// Render the chat and filed images together without changing chat source order.
+/// Render the chat and filed images together without changing chat source order. Every source value and URL is
+/// escaped; the pager is the shared [`crate::components::Pagination`].
+#[cfg(feature = "server")]
 #[must_use]
 pub fn timeline_with_images(
     text: &str,
@@ -109,13 +108,15 @@ pub fn timeline_with_images(
     images: &[TimelineImage],
 ) -> String {
     use crate::html_escape::escape_attr as escape;
+    use dioxus::prelude::*;
     use std::fmt::Write as _;
-    const PAGE_SIZE: usize = 100;
+    const PAGE_SIZE: u32 = 100;
     const CARD: &str = "border:1px solid #cfdae6;border-radius:.6rem;padding:1rem;margin:.8rem 0";
     enum Item<'a> {
         Chat(&'a Entry<'a>),
         Image(&'a TimelineImage),
     }
+    let page_rows = usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX);
     let entries = entries(text);
     let mut images: Vec<_> = images.iter().collect();
     images.sort_by_key(|image| image.at);
@@ -132,45 +133,42 @@ pub fn timeline_with_images(
         items.push(Item::Chat(entry));
     }
     items.extend(images.map(Item::Image));
-    let page_count = items.len().div_ceil(PAGE_SIZE).max(1);
-    let max_offset = page_count.saturating_sub(1).saturating_mul(PAGE_SIZE);
-    let offset = requested_offset
-        .saturating_div(PAGE_SIZE)
-        .saturating_mul(PAGE_SIZE)
-        .min(max_offset);
-    let index = offset / PAGE_SIZE;
-    let base = escape(base);
+    let (offset, page, page_count) = crate::components::pagination::position(
+        u64::try_from(requested_offset).unwrap_or(u64::MAX),
+        u64::from(PAGE_SIZE),
+        u64::try_from(items.len()).unwrap_or(u64::MAX),
+    );
+    let index = usize::try_from(page - 1).unwrap_or(usize::MAX);
+    let max_offset = page_count
+        .saturating_sub(1)
+        .saturating_mul(u64::from(PAGE_SIZE));
+    let pager = dioxus_ssr::render_element(rsx! {
+        crate::components::Pagination {
+            current: u32::try_from(page).unwrap_or(u32::MAX),
+            total: u32::try_from(page_count).unwrap_or(u32::MAX),
+            page_size: PAGE_SIZE,
+            base_path: base.to_string(),
+        }
+    });
     let download = escape(download);
     let mut body = format!(
-        r#"<section><p>{} entries · Page {} of {page_count} · Offset {offset}</p><p class="muted">Chat timestamps and order come from the original export.</p>
-<p><a href="{download}">Download original text export</a></p></section><nav aria-label="Timeline pages">"#,
+        r#"<section><p>{} entries</p><p class="muted">Chat timestamps and order come from the original export.</p>
+<p><a href="{download}">Download original text export</a></p></section>{pager}"#,
         items.len(),
-        index + 1
     );
-    if index > 0 {
-        let _ = write!(
-            body,
-            r#"<a href="{base}?page[offset]={}">Previous</a>"#,
-            offset.saturating_sub(PAGE_SIZE)
-        );
-    }
-    if index + 1 < page_count {
-        let _ = write!(
-            body,
-            r#"<a href="{base}?page[offset]={}">Next</a>"#,
-            offset.saturating_add(PAGE_SIZE)
-        );
-    }
     let _ = write!(
         body,
-        r#"<form method="get"><label for="offset">Offset</label>
+        r#"<form method="get" aria-label="Go to offset"><label for="offset">Offset</label>
 <input id="offset" type="number" name="page[offset]" min="0" step="{PAGE_SIZE}" max="{max_offset}" value="{offset}" required><button>Go</button></form>"#
     );
-    body.push_str("</nav>");
     if items.len() > entries.len() {
         body.push_str(r#"<p class="muted">Image times are shown in UTC. Chat timestamps are quoted as exported and compared as UTC for placement.</p>"#);
     }
-    for item in items.iter().skip(index * PAGE_SIZE).take(PAGE_SIZE) {
+    for item in items
+        .iter()
+        .skip(index.saturating_mul(page_rows))
+        .take(page_rows)
+    {
         match item {
             Item::Chat(entry) => {
                 let _ = write!(
@@ -207,6 +205,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "server")]
     fn filed_image_appears_between_chat_entries_and_carries_its_date_provenance() {
         let image = TimelineImage {
             name: "Filed <image>".into(),
@@ -227,6 +226,32 @@ mod tests {
         assert!(image_at < html.find("Later").unwrap());
         assert!(html.contains("Filed 2026-11-03 09:02 UTC"));
         assert!(html.contains("loading=\"lazy\""));
+    }
+
+    /// The timeline pages with the shared pager, which keeps the timeline's own address.
+    #[test]
+    #[cfg(feature = "server")]
+    fn a_long_timeline_pages_with_the_shared_pager() {
+        use std::fmt::Write as _;
+        let text = (0..150).fold(String::new(), |mut text, i| {
+            let _ = writeln!(
+                text,
+                "[11/3/26, 9:{:02}:{:02} AM] Pat: Line {i}",
+                i / 60,
+                i % 60
+            );
+            text
+        });
+        let html = timeline_with_images(&text, 100, "/timeline", "/export", &[]);
+        assert!(html.contains("Page 2 of 2"), "{html}");
+        assert!(
+            html.contains(r#"href="/timeline?page%5Boffset%5D=0""#),
+            "{html}"
+        );
+        assert!(
+            html.contains("Line 149") && !html.contains("Line 99<"),
+            "{html}"
+        );
     }
 
     #[test]

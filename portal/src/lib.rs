@@ -111,6 +111,7 @@ pub(crate) mod firm_admin_api;
 pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
 pub(crate) mod handoffs_api;
+mod hearing_coverage;
 pub(crate) mod inbox_import_api;
 pub(crate) mod item_drawer;
 pub(crate) mod lawyer_mailbox;
@@ -185,7 +186,9 @@ pub mod expunge_request_route;
 pub mod expunge_route;
 mod firm_docusign;
 pub mod forgejo_oidc;
+mod forgejo_operator_api;
 pub mod forgejo_push_pipeline;
+mod forgejo_release_api;
 pub mod forgejo_webhook;
 pub mod github_oidc;
 pub mod glossary;
@@ -211,13 +214,13 @@ pub mod list_api;
 pub mod mail_signature_edit;
 pub mod marketing;
 pub mod matter_documents;
-pub mod matter_workspace;
 mod mcp_oauth;
 pub mod mcp_principal;
 pub(crate) mod nef_pipeline;
 pub mod notation_draft;
 pub mod notation_pdf;
 pub mod notation_preview_doc;
+pub(crate) mod notation_run;
 pub mod oauth;
 pub mod openapi;
 pub mod password_reset;
@@ -1228,6 +1231,7 @@ pub fn bootstrap_with_forgejo_oidc(
         },
     };
     crate::deadlines_api::install_mirror(api_state.clone());
+    let hearing_reader = Arc::new(crate::hearing_coverage::reader(api_state.clone()));
     let api = session_boundary(
         api::routes()
             .with_state(api_state)
@@ -1545,6 +1549,13 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    // The Notation Run page: the Notation's own workflow as a flow diagram.
+    let dioxus_notation_run = dioxus_app::notation_run_router(
+        admin_state.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     // #956 Phase 4: the lawyer re-ask screen renders through Dioxus at
     // /app/lawyer/notations/{id}/reask. Its pre-layer resolves the flagged set and
     // owns both the 404 and the bounce to review when nothing is parked; the
@@ -1613,6 +1624,7 @@ pub fn bootstrap_with_forgejo_oidc(
         })
         .unwrap_or_else(mcp::tools::list_templates::public_site_href);
     mcp_state.site_origin.clone_from(&origin);
+    let assistant_chat = assistant_chat::routes(&state, mcp_state.clone());
     let mcp_oauth = mcp_oauth::OAuth::new(&state, &origin);
     let mcp_layered = |mcp_state: mcp::McpState| {
         mcp::build_router(mcp_state)
@@ -2069,6 +2081,24 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let hearing_board = dioxus_app::csrf_page_router(
+        webapp::app_chrome::HEARINGS_PATH,
+        webapp::hearing_coverage::HearingBoard,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    )
+    .layer(axum::Extension(hearing_reader.clone()));
+    let hearing_page = dioxus_app::csrf_page_router(
+        model::hearing_coverage::SHOW_PATH,
+        webapp::hearing_coverage::HearingPage,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    )
+    .layer(axum::Extension(hearing_reader));
     let workspace_tasks = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Tasks.path(),
         webapp::workspace_agenda::WorkspaceTasks,
@@ -2483,8 +2513,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // active-subscription layer; build it before `state` moves into the
     // chain below.
     let sandbox = legal_sandbox::routes(&state);
-    let workspace = matter_workspace::routes(&state);
-    let assistant_chat = assistant_chat::routes(&state);
+    let profile_credit = credit_top_ups::profile_routes(&state);
     let firm_context_store = state.application_store.clone();
     let mut router = mount_brand_assets(router, brand_bundle.as_ref())
         .route("/site-brand.json", get(site_brand::site_brand))
@@ -2507,7 +2536,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(cli_auth)
         .merge(seed_token_auth)
         .merge(sandbox)
-        .merge(workspace)
+        .merge(profile_credit)
         .merge(assistant_chat);
     if let Some(oauth) = oauth_routes {
         router = router.merge(oauth);
@@ -2600,6 +2629,8 @@ pub fn bootstrap_with_forgejo_oidc(
         // The notation review-and-send screen (#956 Phase 4) renders through
         // Dioxus at `/app/lawyer/notations/{id}/review`.
         dioxus_intake_review,
+        // The Notation Run page at `/app/lawyer/notations/{id}/run`.
+        dioxus_notation_run,
         // The lawyer re-ask screen (#956 Phase 4) renders through Dioxus at
         // `/app/lawyer/notations/{id}/reask`.
         dioxus_reask,
@@ -2616,6 +2647,8 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_home,
         workspace_calendar,
         workspace_deadlines,
+        hearing_board,
+        hearing_page,
         workspace_tasks,
         workspace_reports,
         billing_dashboard,
@@ -2818,7 +2851,7 @@ pub fn bootstrap_with_forgejo_oidc(
         ))
         .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(host_layer)
-        .layer(axum::middleware::from_fn(app_error_pages_in_inter))
+        .layer(axum::middleware::from_fn(app_error_pages_workspace_type))
         .layer(PropagateRequestIdLayer::new(X_REQUEST_ID))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
@@ -2892,10 +2925,8 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
     })
 }
 
-/// An error page under `/app` is shown inside the portal, so it reads in Navigator's Inter like every other signed-in
-/// page (Waleed, 2026-12-05), whichever handler refused and whichever error page it chose. Only HTML error responses
-/// under `/app` that do not already carry the type are rewritten.
-async fn app_error_pages_in_inter(req: Request<axum::body::Body>, next: Next) -> Response {
+/// Apply workspace typography to HTML errors served outside the Dioxus document middleware.
+async fn app_error_pages_workspace_type(req: Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path();
     let in_app = path == "/app" || path.starts_with("/app/");
     let response = next.run(req).await;
@@ -2913,14 +2944,15 @@ async fn app_error_pages_in_inter(req: Request<axum::body::Body>, next: Next) ->
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let html = String::from_utf8_lossy(&bytes);
-    if html.contains("Inter Prototype") || !html.contains("</head>") {
+    if html.contains("data-navigator-type") || !html.contains("</head>") {
         return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
-    let html = html.replacen(
-        "</head>",
-        &format!("{}</head>", webapp::error_pages::NAVIGATOR_INTER),
-        1,
-    );
+    let font_head = if html.contains("GORPSerif-Regular.woff2") {
+        webapp::redesign::WORKSPACE_TYPE
+    } else {
+        dioxus_app::workspace_font_head()
+    };
+    let html = html.replacen("</head>", &format!("{font_head}</head>"), 1);
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(html))
 }
@@ -2963,9 +2995,8 @@ mod app_error_type_tests {
     use axum::{body::Body, http::Request, routing::get, Router};
     use tower::ServiceExt as _;
 
-    /// A handler's visitor 404 under `/app` comes back in Navigator's Inter; the same page off `/app` is untouched.
     #[tokio::test]
-    async fn an_app_error_page_reads_in_inter_and_a_public_one_does_not() {
+    async fn only_app_errors_receive_workspace_typography() {
         let refuse = || async {
             (
                 axum::http::StatusCode::NOT_FOUND,
@@ -2975,7 +3006,9 @@ mod app_error_type_tests {
         let router = Router::new()
             .route("/app/projects/x", get(refuse))
             .route("/somewhere", get(refuse))
-            .layer(axum::middleware::from_fn(super::app_error_pages_in_inter));
+            .layer(axum::middleware::from_fn(
+                super::app_error_pages_workspace_type,
+            ));
         let body = |uri: &'static str| {
             let router = router.clone();
             async move {
@@ -2992,8 +3025,10 @@ mod app_error_type_tests {
         };
         assert!(body("/app/projects/x?preview=client")
             .await
-            .contains("Inter Prototype"));
-        assert!(!body("/somewhere").await.contains("Inter Prototype"));
+            .contains(webapp::redesign::WORKSPACE_TYPE));
+        assert!(!body("/somewhere")
+            .await
+            .contains(webapp::redesign::WORKSPACE_TYPE));
     }
 }
 

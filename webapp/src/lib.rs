@@ -43,6 +43,7 @@ pub mod clerk;
 pub mod cli_release;
 pub mod client_intake;
 pub mod client_preview;
+pub mod client_timeline;
 pub mod client_workspace;
 pub mod components;
 pub mod contact_page;
@@ -52,7 +53,6 @@ pub mod csrf;
 pub mod design;
 mod ephemeris_labels;
 pub mod local_path;
-pub mod matter_workspace;
 pub mod sandbox;
 // Server-only: the DocuSign consent callback is returned inline from
 // `portal` rather than a Dioxus router, so it renders its component through
@@ -98,6 +98,8 @@ pub mod graph_views;
 #[cfg(feature = "server")]
 pub mod guieb_shook;
 pub mod harvard_outline;
+#[cfg(feature = "server")]
+pub mod hearing_coverage;
 pub mod home;
 pub mod html_escape;
 pub mod inbox;
@@ -128,6 +130,7 @@ pub mod notation_draft;
 pub mod notation_outline;
 pub mod notation_preview;
 mod notation_preview_storage;
+pub mod notation_run;
 pub mod notation_show;
 pub mod notation_workflow;
 pub mod notations_about;

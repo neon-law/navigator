@@ -3,6 +3,15 @@ name: delaware-county-ny-filing
 description: >
   File in Supreme Court, Delaware County, New York: the County Clerk, the NYSCEF or paper route, and whether a remote
   appearance is allowed. Use when a Delaware County Supreme Court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NY
+  county: Delaware
+  court: "Supreme Court, Delaware County, New York"
+  efiling-system: nyscef
+  vendor: nys-ucs
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File in Supreme Court, Delaware County

@@ -65,8 +65,13 @@ Slack is connected **once per Firm**. The Firm's `slack_bot_token` is the one bo
 repository's `cd` posts goes through it, and the Nightly Project Update repairs membership and writes the channel canvas
 with it. Each pull request in a Project repository keeps one message in that channel: `project-gate.yml` posts it on the
 first run and edits it in place on every later run, merge, or close, listing the Pointers it files and calling out each
-one it makes `visibility: client` as a client release. A closed or archived Project's channel is archived, never
-deleted, because its history is part of the matter's record, and a reopened Project's channel is unarchived: `POST
+one it makes `visibility: client` as a client release. Each Task created, completed, reopened, cancelled, or
+rescheduled, and each Deadline created, updated, rescheduled, completed, cancelled, or reopened, posts one message there
+naming the change, the title, the date or start time with its time zone, the assignee, and a link to the record. A
+change made on a mirrored Project Calendar event reaches the channel as the Deadline or Task change it becomes. The post
+follows the change from any surface and never blocks it; a Project with no recorded channel posts nothing, and the
+notice's DBOS outcome records why. A closed or archived Project's channel is archived, never deleted, because its
+history is part of the matter's record, and a reopened Project's channel is unarchived: `POST
 /app/api/projects/{id}/lifecycle` does it right after the status changes, `POST /app/api/integrations/slack/lifecycle`
 does it for one Project or for every Project the caller may use (`all`), with `dry_run` to list what it would change,
 and the Nightly Project Update repeats it as the backstop. Each change is logged against the Project. The channel is

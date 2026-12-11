@@ -93,8 +93,10 @@ erDiagram
     assistant_chat {
         datetime created_at
         datetime expires_at
+        uuid firm_id
         uuid id
         uuid person_id
+        uuid project_id
         string title
         datetime updated_at
     }
@@ -393,6 +395,15 @@ erDiagram
         uuid person_id
         string status
         datetime updated_at
+    }
+    daily_chat_allowance {
+        datetime allowance_day
+        uuid firm_id
+        uuid id
+        uuid person_id
+        datetime reserved_at
+        int reserved_micros
+        int settled_micros
     }
     database_origin {
         json authority_contract
@@ -835,6 +846,7 @@ erDiagram
         datetime updated_at
     }
     firm {
+        string approved_email_domain
         uuid entity_id
         string esign_provider
         uuid id
@@ -1379,6 +1391,7 @@ erDiagram
         int amount_cents
         boolean client_visible
         string external_id
+        int fee_cents
         uuid id
         datetime inserted_at
         uuid invoice_id
@@ -1705,7 +1718,9 @@ erDiagram
     }
     onboarding_signature_evidence {
         string asset_id
+        string client_signed_on
         string firm_id
+        string method
         string project_id
         string provider
         string provider_account_email
@@ -2148,6 +2163,7 @@ erDiagram
         datetime due_at
         json due_on
         int effort_minutes
+        json filing
         json hearing
         uuid id
         datetime inserted_at
@@ -2325,7 +2341,9 @@ erDiagram
         uuid assignee_id
         string body
         datetime deleted_at
+        datetime due_at
         datetime due_on
+        json filing
         json handoff
         uuid id
         datetime inserted_at
@@ -2762,6 +2780,7 @@ erDiagram
         uuid project_id
         uuid reservation_id
         int trust_cents
+        json trust_posting
     }
     entity }o--|| address : references
     person }o--|| address : references
@@ -2771,7 +2790,9 @@ erDiagram
     person }o--|| archive_receipt : references
     person }o--|| asset : references
     project }o--|| asset : references
+    firm }o--|| assistant_chat : references
     person }o--|| assistant_chat : references
+    project }o--|| assistant_chat : references
     assistant_chat }o--|| assistant_turn : references
     person }o--|| assistant_turn : references
     notation }o--|| attestation : references
@@ -2799,6 +2820,8 @@ erDiagram
     stage_definition }o--|| contingency_term_tier : references
     jurisdiction }o--|| credential : references
     person }o--|| credential : references
+    firm }o--|| daily_chat_allowance : references
+    person }o--|| daily_chat_allowance : references
     database_origin }o--|| database_origin_upgrade : references
     database_origin }o--|| database_recovery : references
     person }o--|| deadline_proposal : references

@@ -1787,6 +1787,39 @@ impl DocumentClient {
         serde_json::from_str(&text).context("parse document inventory response")
     }
 
+    /// The full live inventory is required to check for superseded revisions.
+    pub(crate) async fn list_firm_documents(&self) -> Result<Vec<LiveDocumentSummary>> {
+        #[derive(Deserialize)]
+        struct FirmInventory {
+            documents: Vec<LiveDocumentSummary>,
+        }
+
+        let text = self
+            .door(
+                reqwest::Method::GET,
+                "documents?firm_inventory=true",
+                None,
+                "list Firm documents",
+            )
+            .await?;
+        let inventory: FirmInventory =
+            serde_json::from_str(&text).context("read the Firm document inventory")?;
+        Ok(inventory.documents)
+    }
+
+    pub(crate) async fn handoff_preview(&self, recipient: Uuid) -> Result<serde_json::Value> {
+        let path = format!("handoffs?recipient_person_id={recipient}");
+        let body = self
+            .door(
+                reqwest::Method::GET,
+                &path,
+                None,
+                "preview document handoff",
+            )
+            .await?;
+        serde_json::from_str(&body).context("read handoff preview")
+    }
+
     /// `GET /app/api/projects/{id}/service` — every Service on the Project.
     pub async fn list_service(&self) -> Result<Vec<model::project_service::ProjectService>> {
         let text = self
@@ -2672,6 +2705,19 @@ fn validate_streaming_upload_size(actual: usize) -> Result<()> {
     Ok(())
 }
 
+/// Refuse an editor's lock file, temporary save, or folder metadata before
+/// anything is read or sent: it is never a document.
+pub fn refuse_editor_artifact(file: &Path) -> Result<()> {
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match model::editor_files::classify(&name) {
+        Some(artifact) => Err(anyhow!("refusing {}: {}", file.display(), artifact.rule())),
+        None => Ok(()),
+    }
+}
+
 /// `navigator site document upload --project <code> --file … --kind …`
 /// — file a local document into a matter through the REST door
 /// (`POST /app/api/projects/{id}/documents`). `--kind` is required and must
@@ -2723,6 +2769,10 @@ pub(crate) async fn document_upload_landing(
     folder: Option<model::document_pointers::MatterFolder>,
     land: bool,
 ) -> ExitCode {
+    if let Err(error) = refuse_editor_artifact(file) {
+        eprintln!("navigator site document upload: {error}");
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = model::documents::validate_onboarding_envelope(
         kind,
         execution.signing,
@@ -3696,9 +3746,12 @@ fn blob_relative(key: &str) -> String {
     format!("{}/{key}.yaml", crate::document_sync::POINTER_DIRECTORY)
 }
 
-/// The root-relative bytes for a local key.
+/// The root-relative bytes for a local key: below `documents/`, or in the
+/// root `mail/` for a `mail/…` key.
 fn bytes_relative(key: &str) -> String {
-    format!("{}/{key}", crate::document_sync::DOCUMENT_DIRECTORY)
+    crate::document_layout::bytes_path(Path::new(""), Path::new(key))
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// The root-relative bytes for a local key described by the pointer at
@@ -3712,11 +3765,7 @@ fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
             } else {
                 crate::document_layout::bytes_relative(Path::new(key), pointer.matter_folder())
             };
-            format!(
-                "{}/{}",
-                crate::document_sync::DOCUMENT_DIRECTORY,
-                relative.to_string_lossy().replace('\\', "/")
-            )
+            bytes_relative(&relative.to_string_lossy())
         }
         _ => bytes_relative(key),
     }
@@ -3994,7 +4043,7 @@ pub(crate) async fn file_archive_at(
 /// — file one inbound message's attachments into a matter, entirely
 /// server-side (`POST /app/api/projects/{id}/mail/file`, #517). The
 /// attachment bytes never reach this process; only the Pointer this
-/// prints and stages under `documents/mail/<message>/` does, so the result
+/// prints and stages under `blobs/mail/<message>/` does, so the result
 /// is committable without the bytes ever having transited the checkout.
 /// `--dry-run` writes nothing and only lists what would be filed.
 #[allow(clippy::too_many_arguments)]
@@ -6838,9 +6887,13 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
             println!("{}", serde_json::to_string_pretty(&st)?);
         } else {
             println!(
-                "{} state {}{} (delivery {}, document_ready {})",
+                "{} state {}{}{} (delivery {}, document_ready {})",
                 palette::dim(format!("notation {notation_id}")),
                 palette::highlight(&st.state),
+                st.reviewer
+                    .as_ref()
+                    .map(|reviewer| format!(" (reviewer: {} <{}>)", reviewer.name, reviewer.email))
+                    .unwrap_or_default(),
                 st.signature_request_id
                     .as_deref()
                     .map(|id| format!(", signature request {id}"))
@@ -6848,6 +6901,9 @@ pub async fn notation_status(host: Option<&str>, notation_id: Uuid, json: bool) 
                 st.delivery.as_deref().unwrap_or("—"),
                 st.document_ready,
             );
+            if let Some(render) = &st.render {
+                println!("{}", render_line(render));
+            }
         }
         Ok(())
     })
@@ -6867,6 +6923,52 @@ struct NotationStatus {
     /// server that doesn't yet emit the field.
     #[serde(default)]
     document_ready: bool,
+    /// What the rendered document was assembled from; absent before a render
+    /// and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render: Option<RenderProvenance>,
+    /// The lawyer whose session moved the Notation into review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<NotationReviewer>,
+}
+
+/// The review status body's `reviewer` object.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct NotationReviewer {
+    name: String,
+    email: String,
+}
+
+/// The review status body's `render` object.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct RenderProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brand_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letterhead_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rendered_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<String>,
+}
+
+/// One line naming a render's source revision, letterhead Brand and
+/// revision, and why it is stale when it is.
+fn render_line(render: &RenderProvenance) -> String {
+    let field = |value: &Option<String>| value.clone().unwrap_or_else(|| "—".to_string());
+    let line = format!(
+        "rendered {} from source {} on the {} letterhead (revision {})",
+        field(&render.rendered_at),
+        field(&render.source_revision),
+        field(&render.brand_key),
+        field(&render.letterhead_revision),
+    );
+    match &render.stale {
+        Some(stale) => format!("{line} — stale: {stale}; supersede it and re-render"),
+        None => line,
+    }
 }
 
 /// Render a non-2xx server response into an actionable line. The app's
@@ -7216,6 +7318,15 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_editor_lock_file_is_refused_before_upload() {
+        let error = super::refuse_editor_artifact(std::path::Path::new("documents/~$a.docx"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Office lock file"), "{error}");
+        assert!(super::refuse_editor_artifact(std::path::Path::new("documents/a.docx")).is_ok());
+    }
+
     use std::process::ExitCode;
     use std::sync::LazyLock;
 
@@ -14978,5 +15089,27 @@ mod tests {
 
         let exit = super::notation_envelope_status_in(dir.path(), None, notation_id).await;
         assert_eq!(exit, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn notation_status_names_the_render_letterhead_and_a_stale_reason() {
+        let render: super::RenderProvenance = serde_json::from_value(serde_json::json!({
+            "source_revision": "abc1234",
+            "brand_key": "daybridge",
+            "letterhead_revision": "rev-1",
+            "rendered_at": "2026-12-10T01:00:00+00:00",
+        }))
+        .unwrap();
+        assert_eq!(
+            super::render_line(&render),
+            "rendered 2026-12-10T01:00:00+00:00 from source abc1234 on the daybridge letterhead \
+             (revision rev-1)"
+        );
+        let stale = super::RenderProvenance {
+            stale: Some("rendered on neon, not daybridge".into()),
+            ..render
+        };
+        assert!(super::render_line(&stale)
+            .ends_with("— stale: rendered on neon, not daybridge; supersede it and re-render"));
     }
 }

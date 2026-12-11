@@ -4,6 +4,15 @@ description: >
   File in the Seventh Judicial District Court for White Pine County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when a White Pine County district-court paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: White Pine
+  court: "Seventh Judicial District Court, White Pine County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Seventh Judicial District Court, White Pine County

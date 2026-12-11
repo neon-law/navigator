@@ -82,10 +82,9 @@ the gap in the private matter handoff.
   merge `origin/main`, or force-push `main`. Follow `.agents/skills/pull-changes/SKILL.md` for conflict handling,
   validation, and `--force-with-lease`. A host-side sync tool is allowed only when the sandbox blocks rebase; report it.
 * "Push changes", "push this", "ship it", and "land it" mean review the signed Jujutsu change and run the Project gate.
-  When the author supplies hours and a work date, run `navigator jj stage-time --hours <hours> --date <YYYY-MM-DD>` to
-  write and stage a Billing Annotation for lawyer review. Its UUID survives retries. Changes with no supplied time can
-  go straight to `navigator jj push`. Verify the exact merge commit's deployment. Follow
-  `.agents/skills/push-changes/SKILL.md`.
+  Run `navigator jj push` and verify the exact merge commit's deployment. Record actual time manually. The Project's
+  Tasks and private Slack channel carry the follow-up, and the Time entries dashboard can use the Project's Git history
+  to fill the entry form. Follow `.agents/skills/push-changes/SKILL.md`.
 * "Save work" means a signed Jujutsu change rebased onto the latest `origin/main`, the Navigator gate green, and a
   ready pull request against `main`; "save this" and "save it" mean the same. Verify squash auto-merge is armed
   (`autoMergeRequest` non-null or the pull request is already merged), follow the required checks through confirmed
@@ -146,7 +145,9 @@ the gap in the private matter handoff.
 * `notes/` is git-ignored. Write call notes there for `navigator project communication create --body-file`.
 * `mail/` is git-ignored. Saved mail lives there: `navigator mail save <message-url>` writes a message's
   `YYYY.MM.DD_<subject>.eml` copy, and email bodies kept on disk for `navigator mail draft --body-file` belong there
-  too. The gate requires a matching pointer for each saved .eml and refuses tracked files under `mail/`.
+  too. Every document whose slug begins `mail/` (pointer `blobs/mail/…`) keeps its bytes here, beside `documents/`, and
+  `navigator project sync` pulls them here. The gate requires a matching pointer for each saved .eml and refuses tracked
+  files under `mail/`.
 * Handoff note: work that may outlast the session keeps its state in `notes/HANDOFF-<topic>.md.local`. The gate does
   not read it, and no matter fact leaves the repository. Follow `.agents/skills/working-notes/SKILL.md`.
   * Write it before a session ends with work in flight, near compaction, or when the lawyer asks. Rewrite it when the

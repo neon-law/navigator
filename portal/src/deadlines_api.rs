@@ -11,7 +11,7 @@ use axum::Json;
 use serde::Deserialize;
 use store::persons::Role;
 use store::project_deadlines::{
-    AuthorityKind, CalendarRole, Category, DeadlineIdentity, DueOnInput, Hearing,
+    AuthorityKind, CalendarRole, Category, DeadlineIdentity, DueOnInput, FilingRecord, Hearing,
 };
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ pub(crate) struct CreateDeadlineRequest {
     due_on: Option<DueOnInput>,
     hearing: Option<Hearing>,
     effort_minutes: Option<i32>,
+    filing: Option<FilingRecord>,
     authority_kind: AuthorityKind,
     #[serde(default)]
     authority: String,
@@ -58,6 +59,9 @@ pub(crate) struct UpdateDeadlineRequest {
     due_on: Option<DueOnInput>,
     hearing: Option<Hearing>,
     effort_minutes: Option<i32>,
+    /// `null` clears the filing record.
+    #[serde(default, deserialize_with = "present")]
+    filing: Option<Option<FilingRecord>>,
     authority_kind: Option<String>,
     authority: Option<String>,
     source: Option<String>,
@@ -67,17 +71,19 @@ pub(crate) struct UpdateDeadlineRequest {
     /// An empty string clears the category.
     category: Option<String>,
     internal_lead_days: Option<Option<i64>>,
-    #[serde(default, deserialize_with = "present_client_lead")]
+    #[serde(default, deserialize_with = "present")]
     client_lead_days: Option<Option<i64>>,
     /// New reminders, in minutes before; `null` returns the deadline to its kind's default.
-    #[serde(default, deserialize_with = "present_reminders")]
+    #[serde(default, deserialize_with = "present")]
     reminder_minutes: Option<Option<Vec<i64>>>,
 }
 
+/// A field that is present, `null` included, so `null` clears and an omitted field leaves the value as it is.
 #[allow(clippy::option_option)]
-fn present_reminders<'de, D>(deserializer: D) -> Result<Option<Option<Vec<i64>>>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
     Deserialize::deserialize(deserializer).map(Some)
 }
@@ -101,14 +107,6 @@ async fn save_reminders(
     store::reminders::set_for_deadline(deadline_id, minutes, actor)
         .await
         .map_err(map_deadline)
-}
-
-#[allow(clippy::option_option)]
-fn present_client_lead<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
 }
 
 async fn require_participant(
@@ -409,6 +407,7 @@ pub(crate) async fn create_deadline(
             due_on,
             hearing: input.hearing,
             effort_minutes: input.effort_minutes,
+            filing: input.filing,
             due_at,
             authority_kind: input.authority_kind.to_string(),
             authority: input.authority,
@@ -473,6 +472,7 @@ pub(crate) async fn update_deadline(
             due_on,
             hearing: input.hearing,
             effort_minutes: input.effort_minutes,
+            filing: input.filing,
             authority_kind: input.authority_kind,
             authority: input.authority,
             source: input.source,

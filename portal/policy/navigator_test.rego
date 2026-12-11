@@ -35,6 +35,14 @@ test_project_references_allow_only_lawyer_tier if {
     not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
 }
 
+test_handoff_preview_requires_a_lawyer_session_with_matter_content_access if {
+    path := ["app", "api", "projects", "p", "handoffs"]
+    ci := object.union(admin_session, {"source": "ci", "scope": {"project_id": "p"}})
+    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": ci}
+}
+
 # ---------- Owner/Admin bypass ----------
 
 # The bypass rule grants admin every path no other rule allows — pin it
@@ -3974,6 +3982,23 @@ test_forgejo_citation_uses_the_project_review_gate if {
 
 test_ci_cannot_read_court_date_review_even_with_admin_tier if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "court-date-proposals"], "method": "GET", "session": {"role": "admin", "source": "ci"}}
+}
+
+test_hearing_board_requires_lawyer_and_refuses_ci if {
+    path := ["app", "api", "lawyer", "hearings"]
+    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": {"role": "admin", "source": "ci"}}
+}
+
+test_hearing_page_requires_session_and_refuses_ci if {
+    path := ["app", "hearings", "synthetic"]
+    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+    authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+    authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": null}
+    not authz.allow with input as {"path": path, "method": "GET", "session": {"role": "admin", "source": "ci"}}
 }
 
 test_project_labels_require_lawyer_tier if {

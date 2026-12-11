@@ -151,6 +151,11 @@ enum Command {
         #[arg(long, hide = true)]
         ci: bool,
     },
+    /// Inventory and move Agent Skills between workspace layers.
+    Skill {
+        #[command(subcommand)]
+        action: projects::workspace_skill_commands::SkillCommand,
+    },
     /// Synchronize your participating open and pitch Project checkouts, the
     /// workspace `AGENTS.md`, the generic skills, and each of your Firms'
     /// supplemental Firm skills.
@@ -179,7 +184,7 @@ enum Command {
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report readiness through read-only checks without opening sign-in.
+        /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.
@@ -348,6 +353,17 @@ enum GithubCmd {
 
 #[derive(Subcommand)]
 enum ForgejoCmd {
+    /// Exchange one Navigator sign-in for a short-lived Git credential on
+    /// every Forgejo origin the checkout's remotes name (ENG-1494).
+    Login {
+        /// Navigator site to sign in to. The current Project checkout's host,
+        /// or the sole stored site login, identifies it when omitted.
+        #[arg(long)]
+        host: Option<String>,
+        /// Forgejo origins to cover beyond the checkout's remotes.
+        #[arg(long)]
+        forge: Vec<String>,
+    },
     Release {
         #[command(subcommand)]
         action: ForgejoReleaseCmd,
@@ -362,6 +378,9 @@ enum ForgejoReleaseCmd {
         url: String,
         #[arg(long)]
         version: String,
+        /// Navigator site to ask for publication under its Owner session.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -445,11 +464,20 @@ fn run_github(action: GithubCmd) -> ExitCode {
     }
 }
 
-fn run_forgejo(action: ForgejoCmd) -> ExitCode {
+async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
     match action {
+        ForgejoCmd::Login { host, forge } => {
+            match crate::forgejo_exchange::run(host.as_deref(), &forge).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("navigator: forgejo login: {error:#}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         ForgejoCmd::Release {
-            action: ForgejoReleaseCmd::Mirror { url, version },
-        } => match crate::forgejo_release::run(&url, &version) {
+            action: ForgejoReleaseCmd::Mirror { url, version, host },
+        } => match crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("navigator: forgejo release mirror: {error:#}");
@@ -788,6 +816,9 @@ fn dispatch(cli: Cli) -> ExitCode {
             errors_only,
             ci: _,
         } => run_validate(&dir, fix, errors_only),
+        Command::Skill { action } => {
+            runtime().block_on(projects::workspace_skill_commands::run(action))
+        }
         Command::Sync {
             host,
             bump,
@@ -823,7 +854,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::Site { action } => run_site(action),
         Command::Release { action } => runtime().block_on(run_release(action)),
         Command::Github { action } => run_github(action),
-        Command::Forgejo { action } => run_forgejo(action),
+        Command::Forgejo { action } => runtime().block_on(run_forgejo(action)),
         Command::Calendar(args) => runtime().block_on(args.run()),
         Command::Billing { host, json } => {
             runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
@@ -1172,9 +1203,16 @@ pub enum ProjectsCmd {
         #[arg(long)]
         file: Option<PathBuf>,
         /// Also check a Git range (for example `origin/main..HEAD`): each
-        /// commit message and every line the range adds.
+        /// commit message and the paths and text each commit adds.
         #[arg(long)]
         range: Option<String>,
+        /// Also check staged paths and added text.
+        #[arg(long)]
+        staged: bool,
+        /// Use only resolved or explicit private terms for Git content. Draft
+        /// fields still get the generic identifier check.
+        #[arg(long)]
+        git_private_terms_only: bool,
         /// Also check this pull request title.
         #[arg(long)]
         pr_title: Option<String>,
@@ -1247,6 +1285,12 @@ pub enum ProjectsCmd {
     Service {
         #[command(subcommand)]
         action: ServiceCmd,
+    },
+    /// Check, promote, serve, and view a Filing Packet: one Court Paper
+    /// Folder and the `packet.yaml` beside its subfolders.
+    Packet {
+        #[command(subcommand)]
+        action: PacketCmd,
     },
     /// Log a call as an internal-note Communication, or read the log.
     Communication {
@@ -1382,6 +1426,11 @@ pub enum ProjectsCmd {
         #[arg(long = "answers-from", alias = "answers-file")]
         answers_from: Option<PathBuf>,
     },
+    /// Verify a manually executed onboarding retainer.
+    Onboarding {
+        #[command(subcommand)]
+        action: projects::onboarding_verify::ProjectOnboardingCmd,
+    },
     /// Open the offboarding letter, then close and archive a signed-off Project.
     Offboard {
         /// Close the Project as of this RFC 3339 timestamp.
@@ -1511,6 +1560,16 @@ pub enum ProjectsCmd {
         /// Reconcile only this path below documents/ or blobs/ (a file or directory).
         #[arg(long, value_name = "DOCUMENT_PATH")]
         only: Option<PathBuf>,
+        /// Download newer live revisions only, unasked. Never uploads,
+        /// deletes, or refiles; keeps local edits; moves each replaced local
+        /// copy to documents/.replaced/<stamp>/ and prints what changed.
+        #[arg(long, conflicts_with_all = ["yes", "yes_delete"])]
+        pull: bool,
+        /// Replace a document even while an editor holds its lock file
+        /// (`~$…`, `.~lock.…#`) beside it. Without it, an open document is
+        /// left as it is, because the editor would write its old text back.
+        #[arg(long)]
+        force_open: bool,
     },
     /// Show this Project's notation runs against each current workflow template.
     /// Reads `navigator.yaml` in the current checkout to choose the live matter.
@@ -2760,6 +2819,13 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// List upcoming hearings and coverage gaps across visible matters.
+    Coverage {
+        #[command(flatten)]
+        args: projects::hearing_coverage::CoverageArgs,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Brief the signed-in lawyer on deadlines across visible open matters.
     Brief {
         /// Include every host with a stored Navigator session.
@@ -2842,6 +2908,8 @@ pub enum DeadlineCmd {
         /// Estimated work, such as 30m, 4h, 3d, or 0. A day is eight hours.
         #[arg(long, value_parser = projects::deadline::effort_minutes)]
         effort: Option<i32>,
+        #[command(flatten)]
+        filing: projects::deadline::FilingOpts,
         /// `statute`, `court_rule`, `court_order`, `contract`, or `internal`.
         #[arg(long)]
         authority_kind: model::project_deadlines::AuthorityKind,
@@ -2922,6 +2990,11 @@ pub enum DeadlineCmd {
         /// Estimated work, such as 30m, 4h, 3d, or 0. A day is eight hours.
         #[arg(long, value_parser = projects::deadline::effort_minutes)]
         effort: Option<i32>,
+        #[command(flatten)]
+        filing: projects::deadline::FilingOpts,
+        /// Remove the filing record.
+        #[arg(long, conflicts_with = "efiling_system")]
+        clear_filing: bool,
         #[arg(long)]
         authority_kind: Option<String>,
         #[arg(long)]
@@ -3356,6 +3429,69 @@ pub struct HostOpt {
     pub host: Option<String>,
 }
 
+#[derive(Subcommand)]
+pub enum PacketCmd {
+    /// Run the e-filing preflight over every PDF in `Pre-Filing/` and
+    /// `File-Ready/` under the packet's court profile. An open finding fails;
+    /// an expected blank (a case number not yet assigned, a date waiting in
+    /// `Pre-Filing/`) is reported and passes. Court profiles: `generic`,
+    /// `wa-clark-superior`.
+    Check {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Print the reports as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stamp the case number and dates into each `Pre-Filing/` paper's Word
+    /// source, render it with `LibreOffice`, strip its metadata, and write it
+    /// to `File-Ready/` only when the check is clean. Records the values in
+    /// `packet.yaml`. Requires `LibreOffice` (`brew install --cask libreoffice`).
+    Promote {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The case number the Clerk assigned.
+        #[arg(long)]
+        case_number: Option<String>,
+        /// A named date, `name=YYYY-MM-DD`, such as `hearing=2027-01-15`;
+        /// repeat for each.
+        #[arg(long = "date", value_parser = projects::packet::promote::parse_date)]
+        dates: Vec<(String, chrono::NaiveDate)>,
+    },
+    /// Print the recipient-by-paper matrix, flag a recipient listed at two
+    /// addresses, and compose the declaration of service. Without
+    /// `--dry-run`, after service, record each delivery with `project
+    /// service add`.
+    Serve {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Print the plan and declaration; record nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// `YYYY-MM-DD`: the date service was made. Required to record.
+        #[arg(long)]
+        served_on: Option<chrono::NaiveDate>,
+        /// Write the declaration of service to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Write `packet.html` beside the papers: every paper by stage with its
+    /// pages, signature, and open blanks, the selected PDF, and a Serve tab.
+    View {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Open the page in the default browser.
+        #[arg(long)]
+        open: bool,
+    },
+}
+
 /// Stack for the thread that runs the CLI. The dispatch below holds every
 /// subcommand's future in one frame, which once overflowed a 1 MiB main
 /// thread (deploy 26.10.7), so the CLI runs on a thread with headroom rather
@@ -3493,6 +3629,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::FeedbackCheck {
             file,
             range,
+            staged,
+            git_private_terms_only,
             pr_title,
             pr_body_file,
             terms,
@@ -3504,6 +3642,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::feedback_check::Sources {
                     file,
                     range,
+                    staged,
+                    git_private_terms_only,
                     pr_title,
                     pr_body_file,
                 },
@@ -3813,6 +3953,34 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 .await
             }
         },
+        ProjectsCmd::Packet { action } => match action {
+            PacketCmd::Check { folder, json } => projects::packet::check::run(&folder, json),
+            PacketCmd::Promote {
+                folder,
+                case_number,
+                dates,
+            } => projects::packet::promote::run(
+                &folder,
+                &projects::packet::promote::Values { case_number, dates },
+            ),
+            PacketCmd::Serve {
+                folder,
+                dry_run,
+                served_on,
+                out,
+                host,
+            } => {
+                projects::packet::serve::run(projects::packet::serve::Request {
+                    folder: &folder,
+                    dry_run,
+                    served_on,
+                    out: out.as_deref(),
+                    host: host.host.as_deref(),
+                })
+                .await
+            }
+            PacketCmd::View { folder, open } => projects::packet::view::run(&folder, open),
+        },
         ProjectsCmd::Service { action } => match action {
             ServiceCmd::List { host, project } => {
                 projects::service::list(host.host.as_deref(), project.as_deref()).await
@@ -3922,6 +4090,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            DeadlineCmd::Coverage { args, host } => {
+                match projects::hearing_coverage::run(args, host.host.as_deref()).await {
+                    Ok(exit) => exit,
+                    Err(error) => {
+                        eprintln!("navigator: {error:#}");
+                        std::process::ExitCode::FAILURE
+                    }
+                }
+            }
             DeadlineCmd::Brief {
                 host,
                 all_hosts,
@@ -3970,6 +4147,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 confirm,
                 prep_file,
                 effort,
+                filing,
                 authority_kind,
                 authority,
                 source,
@@ -4002,6 +4180,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                         prep_file,
                     },
                     effort,
+                    filing,
                     authority_kind.to_string(),
                     authority,
                     source,
@@ -4034,6 +4213,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 hearing_minutes,
                 hearing_location,
                 effort,
+                filing,
+                clear_filing,
                 authority_kind,
                 authority,
                 source,
@@ -4060,6 +4241,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     }),
                     projects::deadline::hearing_details(hearing_minutes, hearing_location),
                     effort,
+                    filing,
+                    clear_filing,
                     authority_kind,
                     authority,
                     source,
@@ -4394,6 +4577,33 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Onboarding {
+            action:
+                projects::onboarding_verify::ProjectOnboardingCmd::Verify {
+                    project_code,
+                    method,
+                    client_signed_on,
+                    firm_signed_on,
+                    envelope_id,
+                    asset,
+                    apply,
+                    json,
+                    host,
+                },
+        } => {
+            projects::onboarding_verify::run(projects::onboarding_verify::VerifyArgs {
+                host: host.host.as_deref(),
+                project_code: project_code.as_deref(),
+                method: &method,
+                client_signed_on,
+                firm_signed_on,
+                envelope_id,
+                asset,
+                apply,
+                as_json: json,
+            })
+            .await
+        }
         ProjectsCmd::Offboard {
             effective_at,
             plan,
@@ -4473,12 +4683,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             yes,
             yes_delete,
             only,
+            pull,
+            force_open,
         } => {
             document_sync::run_project_sync(
                 std::path::Path::new("."),
-                dry_run,
-                yes,
-                yes_delete,
+                document_sync::SyncRequest {
+                    dry_run,
+                    yes,
+                    yes_delete,
+                    pull,
+                    force_open,
+                },
                 only.as_deref(),
             )
             .await
@@ -5435,7 +5651,9 @@ pub fn standalone_tree_passes(dir: &std::path::Path) -> std::io::Result<Vec<Gate
 
 /// `C004` (LAW-196) — every document file the checkout holds under
 /// `documents/` keeps the `YYYY.MM.DD_name.ext` convention, with the same
-/// shipped-folder exemptions the document walk applies. Name-only: a
+/// shipped-folder exemptions the document walk applies. Each Court Paper
+/// Folder is then held to `C005`–`C012` ([`projects::court_paper`]); their
+/// warnings print without failing the run. Name-only: a
 /// checkout that never downloaded the bytes finds nothing here, and
 /// `project gate --check` still holds the bytes it has to their pointers.
 pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
@@ -5496,6 +5714,19 @@ pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<Gate
                     path.display().to_string(),
                     Some("C004"),
                     message,
+                ));
+            }
+        }
+    }
+    if is_project_repository(dir) && documents.is_dir() {
+        for finding in projects::court_paper::check(&documents)? {
+            let path = finding.path.display().to_string();
+            print_violation(&path, finding.line, finding.code, &finding.message);
+            if rules::severity_for_code(finding.code) == rules::Severity::Error {
+                errors.push(GateError::new(
+                    format!("{path}:{}", finding.line),
+                    Some(finding.code),
+                    finding.message,
                 ));
             }
         }
@@ -7709,6 +7940,19 @@ mod gate_helpers_tests {
         .expect("write");
         let exempt = document_filename_pass(dir.path()).expect("walks");
         assert!(exempt.is_empty());
+
+        // A Court Paper Folder: a stray subfolder only warns, a lock file
+        // is no document, and a File-Ready paper that is not a PDF fails
+        // under C008 rather than C004.
+        let filing = documents.join("Work Product/Motions (Work Product)/Sample Motion");
+        std::fs::create_dir_all(filing.join("Scratch")).expect("mkdir");
+        std::fs::create_dir_all(filing.join("File-Ready")).expect("mkdir");
+        std::fs::create_dir_all(filing.join("Drafts")).expect("mkdir");
+        std::fs::write(filing.join("Drafts/~$sample.docx"), "lock").expect("write");
+        std::fs::write(filing.join("File-Ready/sample.docx"), "bytes").expect("write");
+        let court_paper = document_filename_pass(dir.path()).expect("walks");
+        let codes: Vec<_> = court_paper.iter().map(|e| e.code.as_deref()).collect();
+        assert_eq!(codes, vec![Some("C008")]);
     }
 
     #[test]

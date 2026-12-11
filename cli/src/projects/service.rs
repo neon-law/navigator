@@ -159,18 +159,24 @@ pub async fn add(
                 );
                 return Ok(body);
             }
-            let (base, token, id) = coordinates(host, project).await?;
-            call(
-                reqwest::Client::new()
-                    .post(format!("{base}/app/api/projects/{id}/service"))
-                    .bearer_auth(token)
-                    .json(&body),
-                "add",
-            )
-            .await
+            record(host, project, &new).await
         }
         .await,
     )
+}
+
+/// Write one Service record and return the row the site stored.
+pub async fn record(host: Option<&str>, project: Option<&str>, new: &NewService) -> Result<Value> {
+    let body = add_body(new)?;
+    let (base, token, id) = coordinates(host, project).await?;
+    call(
+        reqwest::Client::new()
+            .post(format!("{base}/app/api/projects/{id}/service"))
+            .bearer_auth(token)
+            .json(&body),
+        "add",
+    )
+    .await
 }
 
 /// The frontmatter key that names the served document's slug.

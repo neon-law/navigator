@@ -1,0 +1,18 @@
+# The e-filing checklist each court profile applies, as data. A county filing
+# skill's paper rules belong here, cited to the skill that surveyed them, so
+# `navigator project packet check` applies them instead of an agent re-reading
+# the skill. `generic` is the profile a packet with no `court:` uses.
+- key: generic
+  name: Any court
+  jurisdiction: the State in which this action is pending
+  signature: typed
+- key: wa-clark-superior
+  name: Clark County Superior Court, Washington
+  source: .agents/skills/clark-county-wa-efiling/SKILL.md
+  jurisdiction: the State of Washington
+  signature: gr30
+  page_count_corner: true
+  black_and_white: true
+  min_dpi: 300
+  one_document_per_file: true
+  proposed_order_labels: true

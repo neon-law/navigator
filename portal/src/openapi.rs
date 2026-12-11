@@ -1013,7 +1013,8 @@ fn canonical_document(base: &str) -> Value {
             "x-mcp-tool": "show_person",
             "description":
               "JSON:API filtering, sorting, and pagination. `filter[name]` and \
-               `filter[email]` match a case-insensitive substring. `sort` takes `name` and \
+               `filter[email]` match a case-insensitive substring. `filter[search]` matches a \
+               case-insensitive substring in either field. `sort` takes `name` and \
                `email`, comma separated, `-` for descending; the default is `name`. \
                `page[size]` is 1 to 100 (default 50). Follow `links.next` / `links.prev`. \
                A cursor walk uses opaque `page[after]` / `page[before]` values valid only \
@@ -1023,6 +1024,7 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [
               { "name": "filter[name]", "in": "query", "schema": { "type": "string" } },
               { "name": "filter[email]", "in": "query", "schema": { "type": "string" } },
+              { "name": "filter[search]", "in": "query", "schema": { "type": "string" } },
               { "name": "sort", "in": "query", "schema": { "type": "string", "example": "-name,email" } },
               { "name": "page[size]", "in": "query",
                 "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
@@ -1422,7 +1424,8 @@ fn canonical_document(base: &str) -> Value {
             "tags": ["Firms"],
             "responses": {
               "200": { "description": "The caller's Firms and their library clone URLs", "content": { "application/json": {
-                "schema": { "type": "array", "items": { "type": "object", "required": ["slug", "repository_url"], "properties": {
+                "schema": { "type": "array", "items": { "type": "object", "required": ["name", "slug", "repository_url"], "properties": {
+                  "name": { "type": "string", "description": "The Firm's display name." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug." },
                   "repository_url": { "type": ["string", "null"], "description": "`<forgejo root>/<organization>/library.git`." }
                 } } }
@@ -1717,6 +1720,22 @@ fn canonical_document(base: &str) -> Value {
               "403": { "description": "Caller is not an interactive administrator" },
               "404": { "description": "Firm unavailable to this caller" }
             }
+          }
+        },
+        "/app/api/forgejo/git-credential": {
+          "post": {
+            "summary": "Mint the caller's own short-lived Forgejo Git credential",
+            "description": "The operator exchange (ENG-1494). Requires an unscoped interactive session with a linked Person and a matching deployment Forgejo origin. Finds the caller's Forgejo account by exact email, replaces the account's single managed `navigator:git` access token (repository read and write scopes) through the operator-minting projection, and returns the fresh credential with its ten-minute push-ready lifetime. The deployment stores nothing. A scoped (CI) session is refused. A Person with no Forgejo account answers `404 no_forgejo_account`; the remedy is one Forgejo sign-in.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["forge"], "properties": { "forge": { "type": "string", "format": "uri" } } } } } },
+            "responses": { "200": { "description": "A minted credential", "content": { "application/json": { "schema": { "type": "object", "required": ["login", "password", "ttl_seconds"], "properties": { "login": { "type": "string" }, "password": { "type": "string" }, "ttl_seconds": { "type": "integer" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Scoped session or no linked Person" }, "404": { "description": "No Forgejo account carries the Person's email" }, "409": { "description": "More than one Forgejo account carries the email" }, "422": { "description": "The requested Forgejo does not match the deployment origin" }, "502": { "description": "Forgejo refused or failed the mint" }, "503": { "description": "The deployment Forgejo or operator-minting projection is unavailable" } }
+          }
+        },
+        "/app/api/forgejo/releases/mirror": {
+          "post": {
+            "summary": "Mirror an exact Navigator release to this site's Forgejo",
+            "description": "Requires an unscoped Navigator Owner session and a matching deployment Forgejo origin. Downloads the published archive and SHA-256, verifies the bytes, and publishes them with the dedicated release-publisher projection.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["forge", "version"], "properties": { "forge": { "type": "string", "format": "uri" }, "version": { "type": "string" } } } } } },
+            "responses": { "200": { "description": "The release is available", "content": { "application/json": { "schema": { "type": "object", "required": ["uploaded"], "properties": { "uploaded": { "type": "boolean" } } } } } }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner role required" }, "422": { "description": "Invalid tag or Forgejo origin" }, "502": { "description": "The source or registry refused publication" }, "503": { "description": "The deployment Forgejo or publisher projection is unavailable" } }
           }
         },
         "/app/api/firms/{id}/forgejo-organization": {
@@ -3044,6 +3063,33 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/lawyer/hearings": {
+          "get": {
+            "summary": "List Hearings across the signed-in lawyer's dashboard Projects",
+            "description": "Defaults to upcoming Hearings through the next 14 court-local dates, including today. Returns recorded Hearings, pending dates, and court events without a Deadline.",
+            "parameters": [
+              { "name": "from", "in": "query", "schema": { "type": "string", "format": "date" } },
+              { "name": "through", "in": "query", "schema": { "type": "string", "format": "date" } },
+              { "name": "lawyer", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+              { "name": "state", "in": "query", "schema": { "type": "string" } },
+              { "name": "mode", "in": "query", "schema": { "type": "string", "enum": ["remote_approved", "remote_requested", "in_person", "unknown"] } },
+              { "name": "needs_coverage", "in": "query", "schema": { "type": "boolean", "default": false } }
+            ],
+            "responses": {
+              "200": { "description": "Filtered Hearing rows and Projects whose Calendars could not be read", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["filter", "rows", "unreadable_calendars"],
+                "properties": {
+                  "filter": { "type": "object" },
+                  "rows": { "type": "array", "items": { "type": "object", "required": ["project", "title", "starts_at", "mode", "coverage_status", "flags"] } },
+                  "unreadable_calendars": { "type": "array", "items": { "type": "string" } }
+                }
+              } } } },
+              "400": { "description": "Invalid Hearing filters" },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Interactive lawyer session required" }
+            }
+          }
+        },
         "/app/api/lawyer/deadline-projects": {
           "get": {
             "summary": "List Projects for the signed-in lawyer's Deadline reports",
@@ -3309,6 +3355,20 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/project-forgejo-team/{id}": {
+          "get": {
+            "summary": "Check membership of the Project repository in the Firm's Forgejo team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. Reports membership for an explicitly configured selected-repository team.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team and membership status" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+          },
+          "post": {
+            "summary": "Reconcile the Firm's Forgejo provisioning team",
+            "description": "Requires an unscoped Owner or an Admin of the owning Firm. The dedicated team grants access to private, unarchived repositories corresponding to the Firm's open or pitch Projects.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Team reconciled" }, "204": { "description": "No team configured" }, "401": { "description": "Sign-in required" }, "403": { "description": "Owner or Admin role required" }, "404": { "description": "Project unavailable" }, "424": { "description": "Forgejo team or provisioning grant unavailable" } }
+          }
+        },
         "/app/api/project-forgejo-mirrors/{id}": {
           "get": {
             "operationId": "previewProjectForgejoMirrorRepair",
@@ -3341,6 +3401,36 @@ fn canonical_document(base: &str) -> Value {
               "409": { "description": "Forgejo could not verify private repository identity or URL. Includes a recovery step.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "422": { "description": "Forgejo configuration is incomplete or Forgejo rejected the Firm token. Includes a recovery step.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "503": { "description": "The Firm credential or Forgejo request is unavailable. Includes a recovery step.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/onboarding/verify": {
+          "post": {
+            "summary": "Attest a manually executed onboarding retainer",
+            "description": "Lawyer-tier, firm-side participation required. The signed-in lawyer attests that the Project's current onboarding revision was fully executed outside a provider workflow: by hand (`wet_ink`), as an emailed PDF (`emailed_pdf`), or through a Firm-only DocuSign countersignature (`docusign_countersign`, which requires the Firm's completed envelope id). A dry run (`apply: false`) validates without recording. Recording the attestation makes the Project's execution verified; a newer onboarding revision clears it until re-verified.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true,
+                "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": { "schema": { "type": "object", "required": ["asset_id", "method", "client_signed_on"], "properties": {
+                "asset_id": { "type": "string", "format": "uuid", "description": "The current onboarding revision the lawyer attests." },
+                "method": { "type": "string", "enum": ["wet_ink", "emailed_pdf", "docusign_countersign"], "description": "How the retainer was executed outside a provider workflow." },
+                "client_signed_on": { "type": "string", "format": "date", "description": "The client's own signing date; not in the future." },
+                "firm_signed_on": { "type": "string", "format": "date", "description": "The Firm's countersignature date; defaults to the client's date; not in the future." },
+                "envelope_id": { "type": "string", "format": "uuid", "description": "The Firm's DocuSign envelope id; required for `docusign_countersign`." },
+                "apply": { "type": "boolean", "default": false, "description": "Record the attestation. A dry run validates and reports without writing." }
+              } } } }
+            },
+            "responses": {
+              "200": { "description": "The attestation (recorded, or validated as a dry run)", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "Invalid method, dates, or missing envelope id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No Project or onboarding revision in firm-side participation scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "409": { "description": "The onboarding revision changed under the verification, or the Project is not open for verification", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "422": { "description": "The DocuSign countersign envelope is not completed or could not be validated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
           }
         },
@@ -3659,6 +3749,15 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/projects/{id}/handoffs": {
+          "get": {
+            "summary": "Preview the legal files in a handoff",
+            "description": "Reports the bundle path, revision, checksum, matter folder, visibility, and Work Product flag for each file the recipient's current Project access admits. This reads inventory metadata and creates no handoff. Authorization: lawyer tier and Project participation.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "recipient_person_id", "in": "query", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": { "200": { "description": "The selected files and recipient lens", "content": { "application/json": { "schema": { "type": "object" } } } }, "404": { "description": "No such Project or the caller does not participate" }, "422": { "description": "The recipient does not participate in the Project" } }
+          },
           "post": {
             "summary": "Prepare a legal-files-only handoff",
             "description": "Records an immutable manifest of the current revision of every live legal document the recipient's own matter lens admits, after reading and verifying every byte from Navigator storage (the active copy, or the verified archived copy). Source and history, Notation internals, deleted chains, and recovery metadata never ship. A missing or damaged file fails the handoff. `required` marks a handoff whose acknowledgment closing the Project waits for. Authorization: lawyer tier and Project participation; otherwise 404.",
@@ -3911,7 +4010,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Create a task",
             "description": "Creates one Project task in `todo` and appends an immutable creation audit event. The assignee, when given, must participate in the same Project; due_on is a calendar date. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "assignee_id": { "type": "string", "format": "uuid" }, "due_on": { "type": "string", "format": "date" }, "reminder_minutes": { "type": "array", "maxItems": 5, "items": { "type": "integer", "minimum": 0, "maximum": 40320 }, "description": "Reminders on the task’s Google Calendar event, in minutes before." } } } } } },
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "assignee_id": { "type": "string", "format": "uuid" }, "due_on": { "type": "string", "format": "date" }, "filing": { "$ref": "#/components/schemas/FilingRecord" }, "reminder_minutes": { "type": "array", "maxItems": 5, "items": { "type": "integer", "minimum": 0, "maximum": 40320 }, "description": "Reminders on the task’s Google Calendar event, in minutes before." } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "201": { "description": "The stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Invalid task or assignee is not a participant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           }
         },
@@ -3925,7 +4024,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Edit task details",
             "description": "Updates the supplied title, body or due date and records changes in the Task audit history. A blank body clears it.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "due_on": { "type": "string", "format": "date" }, "reminder_minutes": { "type": "array", "maxItems": 5, "items": { "type": "integer", "minimum": 0, "maximum": 40320 }, "description": "New reminders, in minutes before; an empty list removes them. A change a lawyer makes in Google Calendar comes back here." } } } } } },
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "due_on": { "type": "string", "format": "date" }, "filing": { "description": "null clears the filing record.", "oneOf": [{ "$ref": "#/components/schemas/FilingRecord" }, { "type": "null" }] }, "reminder_minutes": { "type": "array", "maxItems": 5, "items": { "type": "integer", "minimum": 0, "maximum": 40320 }, "description": "New reminders, in minutes before; an empty list removes them. A change a lawyer makes in Google Calendar comes back here." } } } } } },
             "responses": { "200": { "description": "Stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No visible task on the requested Project" }, "422": { "description": "Invalid task details" } }
           },
           "delete": {
@@ -3951,22 +4050,6 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["state"], "properties": { "state": { "type": "string", "enum": ["todo", "in_progress", "done"] } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such task on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The updated task; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "The transition is not valid from the current state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
-          }
-        },
-        "/app/api/projects/{id}/billing-annotations": {
-          "post": {
-            "summary": "Stage the authenticated timekeeper's Jujutsu billing annotation",
-            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
-            "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["id","change_id","commit_id","tenths","performed_on"],"properties":{"id":{"type":"string","format":"uuid"},"change_id":{"type":"string","pattern":"^[k-z]{32}$"},"commit_id":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},"tenths":{"type":"integer","minimum":1,"maximum":240},"performed_on":{"type":"string","format":"date"}}}}}},
-            "responses":{
-              "204":{"description":"Staged or already recorded"},
-              "401":{"description":"Authentication required"},
-              "403":{"description":"Lawyer tier required"},
-              "404":{"description":"No such Project or no firm-side participation"},
-              "409":{"description":"Conflicting source or time"},
-              "422":{"description":"Invalid annotation"},
-              "503":{"description":"Billing storage temporarily unavailable"}
-            }
           }
         },
         "/app/api/projects/{id}/time-entry-proposals": {
@@ -4522,7 +4605,7 @@ fn canonical_document(base: &str) -> Value {
           },
           "post": {
             "summary": "Create a deadline",
-            "description": "Store a deadline and return the written row. Supply nonnegative effort_minutes or use the Firm’s category default. A deposition includes its role, taking party, and explicitly selected preparation in the hearing object. An optional title (at most 200 characters) names what is due. Supply an RFC 3339 timestamp with an offset in due_at, or a civil due_on date with an optional IANA timezone and local cutoff. An omitted zone inherits the Project default. Submit court dates and hearings to the Project’s court-date-proposals endpoint for evidence-backed lawyer confirmation. The internal lead time is never shorter than the client lead time. Dates are stored as given; court days are not computed. Replaying a cancelled row is refused without changing it; POST to the row's /reopen endpoint first. Replaying a complete row updates its fields and preserves complete status. Optional reminder_minutes sets its own reminders (minutes before, at most five, up to 40320); omitted, it takes its kind’s default.",
+            "description": "Store a deadline and return the written row. Supply nonnegative effort_minutes or use the Firm’s category default. A deposition includes its role, taking party, and explicitly selected preparation in the hearing object. An optional title (at most 200 characters) names what is due. Supply an RFC 3339 timestamp with an offset in due_at, or a civil due_on date with an optional IANA timezone and local cutoff. An omitted zone inherits the Project default. Submit court dates and hearings to the Project’s court-date-proposals endpoint for evidence-backed lawyer confirmation. The internal lead time is never shorter than the client lead time. Dates are stored as given; court days are not computed. Replaying a cancelled row is refused without changing it; POST to the row's /reopen endpoint first. Replaying a complete row updates its fields and preserves complete status. An optional filing object records the e-filing system (efiling_system, required), the court’s filing_code, and the court_skill that documents the court. Optional reminder_minutes sets its own reminders (minutes before, at most five, up to 40320); omitted, it takes its kind’s default.",
             "x-mcp-tool": "create_deadline",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -4538,7 +4621,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/deadlines/{deadline_id}": {
           "patch": {
             "summary": "Update a deadline",
-            "description": "Change the stored fields and return the written row. Use effort_minutes to change the estimate. An empty title clears it. Status changes only through complete, cancel, and reopen. reminder_minutes sets the deadline’s own reminders (minutes before, at most five, up to 40320); null returns it to its kind’s default. Reminders reach its Google Calendar event, and a change a lawyer makes there comes back.",
+            "description": "Change the stored fields and return the written row. Use effort_minutes to change the estimate. An empty title clears it. A filing object replaces the filing record and null clears it. Status changes only through complete, cancel, and reopen. reminder_minutes sets the deadline’s own reminders (minutes before, at most five, up to 40320); null returns it to its kind’s default. Reminders reach its Google Calendar event, and a change a lawyer makes there comes back.",
             "x-mcp-tool": "update_deadline",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
@@ -6554,13 +6637,20 @@ fn canonical_document(base: &str) -> Value {
                document is left out unless a lawyer-lens caller sends `include_deleted=true`, which \
                adds `deleted_at`, `purge_after`, `deleted_by_person_id`, and `deleted_commit_sha` to \
                those rows; a client never sees one. Authorization: any \
-               authenticated session; out-of-scope matter → 404.",
+               authenticated session; out-of-scope matter → 404. With `firm_inventory=true`, the caller \
+               must have the Firm lens and the response wraps the complete active inventory in `documents`.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
-              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens." }
+              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens or Firm inventory." },
+              { "name": "firm_inventory", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Require Firm access and return only active document revisions." }
             ],
             "responses": {
-              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } },
+              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "oneOf": [
+                { "type": "array", "items": { "type": "object" } },
+                { "type": "object", "required": ["documents"], "properties": {
+                  "documents": { "type": "array", "items": { "type": "object" } }
+                } }
+              ] } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
@@ -8717,6 +8807,8 @@ pub fn documented_operations() -> Vec<(String, String)> {
 /// of reaching into `store::` on its own — an exemption opts a tool out
 /// of that pressure, so it needs a reason a reader can disagree with.
 pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
+    ("search_project_records", "Searches only within the private Assistant Chat context, which is available through the chat turn route."),
+    ("read_project_document", "Reads a citation within the private Assistant Chat context, which is available through the chat turn route."),
     ("start_formation", "Opens a Project formation through the same intake engine as the website start form. The web form is outside /app/api."),
     ("resume_formation", "Reads the signed-in respondent's next formation question through the intake engine. The corresponding web page is outside /app/api."),
     ("answer_formation", "Records the signed-in respondent's answer through the intake engine. The corresponding web form is outside /app/api."),
@@ -8812,6 +8904,7 @@ fn add_court_date_schemas(document: &mut Value) {
     schemas["CourtDateRect"] = json!({"type":"object","required":["x","y","width","height"],"properties":{
         "x":num,"y":num,"width":num,"height":num}});
     schemas["ForgejoCitationPin"] = mcp::tools::project_deadlines::forgejo_pin_schema();
+    schemas["FilingRecord"] = mcp::tools::project_deadlines::filing_schema();
     schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page","rects"],"properties":{
         "role":{"enum":["signed_order","trigger","authority"]},"id":{"type":"string","format":"uuid"},
         "sha256_hex":{"type":"string","pattern":"^[0-9a-f]{64}$"},"page":{"type":"integer","minimum":1},

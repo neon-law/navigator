@@ -94,6 +94,9 @@ pub enum Status {
     Paid,
     Void,
     Uncollectible,
+    /// A charge on the invoice is under a Stripe dispute (ENG-1441). The
+    /// provider snapshot's own status returns when the dispute resolves.
+    Disputed,
 }
 
 impl Status {
@@ -106,6 +109,7 @@ impl Status {
             Self::Paid => "paid",
             Self::Void => "void",
             Self::Uncollectible => "uncollectible",
+            Self::Disputed => "disputed",
         }
     }
 
@@ -207,6 +211,9 @@ pub struct Payment {
     pub payer: Option<String>,
     pub memo: Option<String>,
     pub client_visible: bool,
+    /// The processing fee the provider kept on this row: a refund's own
+    /// balance-transaction fee, read at cost (ENG-1441). Zero on payments.
+    pub fee_cents: i64,
     pub inserted_at: DateTime<Utc>,
 }
 
@@ -659,10 +666,14 @@ pub async fn stripe_refresh_queue() -> Result<Vec<(Uuid, Uuid)>, MatterInvoiceEr
 
 /// Apply provider status and verified delivery on the existing invoice.
 /// Preserve newer statuses and the private state of void and imported records.
+/// A live chargeback holds the invoice's status while it is contested
+/// (ENG-1441): `dispute_active` marks a `sent` or `paid` invoice `disputed`,
+/// and a dispute's resolution lets the snapshot's own status through.
 pub async fn reconcile_stripe_status(
     invoice: &MatterInvoice,
     status: Status,
     publish: bool,
+    dispute_active: bool,
 ) -> Result<(), MatterInvoiceError> {
     let pg = authority::authority().await?;
     let query = sqlx::query(
@@ -672,6 +683,8 @@ pub async fn reconcile_stripe_status(
             FOR UPDATE
          ), reconciled AS (
             SELECT id, CASE
+                WHEN status IN ('sent','paid') AND $5 AND $2 IN ('sent','paid') THEN 'disputed'
+                WHEN status='disputed' AND NOT $5 THEN $2
                 WHEN status='draft' AND $2 IN ('sent','paid','void','uncollectible') THEN $2
                 WHEN status='sent' AND $2 IN ('paid','void','uncollectible') THEN $2
                 WHEN status='uncollectible' AND $2 IN ('paid','void') THEN $2
@@ -688,7 +701,8 @@ pub async fn reconcile_stripe_status(
     .bind(invoice.id)
     .bind(status.as_str())
     .bind(publish)
-    .bind(invoice.project_id);
+    .bind(invoice.project_id)
+    .bind(dispute_active);
     authority::execute(&pg, query).await?;
     Ok(())
 }
@@ -784,6 +798,155 @@ pub async fn record_payment(
         .await?
         .ok_or(MatterInvoiceError::NotFound)?;
     Ok((invoice, recorded))
+}
+
+/// A refund returned against an invoice: the ledger row carries the same
+/// money a payment row would, negative (ENG-1441).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRefund {
+    /// The amount returned to the payer, positive.
+    pub amount_cents: i64,
+    pub received_on: NaiveDate,
+    pub source: Source,
+    /// The provider's refund (or dispute-withdrawal) identity, required:
+    /// a refund must name its evidence, and the id makes the webhook and
+    /// the recovery loop record it once.
+    pub external_id: String,
+    #[serde(default)]
+    pub payer: Option<String>,
+    #[serde(default)]
+    pub memo: Option<String>,
+    #[serde(default)]
+    pub client_visible: bool,
+    /// The processing fee Stripe kept, read off the refund's balance
+    /// transaction at cost (the IOLTA top-up precedent). Usually zero —
+    /// a payment's fee is not returned with the payment.
+    #[serde(default)]
+    pub fee_cents: i64,
+}
+
+/// Record a refund the payer has back: its own ledger row, negative, where
+/// a payment row would carry the same money positive (ENG-1441). A refund
+/// never changes the invoice's status — the provider snapshot moves it —
+/// and it cannot exceed the invoice's net paid. Recording the same source
+/// and external id again returns the first refund.
+///
+/// # Errors
+/// [`MatterInvoiceError::Invalid`] for a bad refund, a pending, draft, or
+/// void invoice, or a refund exceeding net paid;
+/// [`MatterInvoiceError::NotFound`] for an invoice off the Project;
+/// [`MatterInvoiceError::Conflict`] when a concurrent refund took the
+/// balance first.
+pub async fn record_refund(
+    project: Uuid,
+    invoice: Uuid,
+    actor: Option<Uuid>,
+    input: &NewRefund,
+) -> Result<(MatterInvoice, Payment), MatterInvoiceError> {
+    if input.amount_cents <= 0
+        || input.fee_cents < 0
+        || input.received_on > Utc::now().date_naive()
+        || matches!(input.source, Source::Imported)
+        || !text(Some(input.external_id.as_str()), 200)
+        || !text(input.payer.as_deref(), 300)
+        || !text(input.memo.as_deref(), 2000)
+    {
+        return Err(MatterInvoiceError::Invalid(
+            "a refund is a positive amount returned today or earlier, named by its provider id",
+        ));
+    }
+    let current = find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    if matches!(
+        current.status,
+        Status::Void | Status::Pending | Status::Draft
+    ) {
+        return Err(MatterInvoiceError::Invalid(
+            "a pending, draft, or void invoice takes no refund",
+        ));
+    }
+    let paid = payments(invoice)
+        .await?
+        .iter()
+        .map(|payment| payment.amount_cents)
+        .sum::<i64>();
+    if paid - input.amount_cents < 0 {
+        return Err(MatterInvoiceError::Conflict("refund"));
+    }
+    let pg = authority::authority().await?;
+    let id = Uuid::now_v7();
+    let query = sqlx::query(
+        "INSERT INTO matter_invoice_payment (id,invoice_id,amount_cents,received_on,source,external_id,
+         payer,memo,client_visible,recorded_by,fee_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (invoice_id,source,external_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(invoice)
+    .bind(-input.amount_cents)
+    .bind(input.received_on)
+    .bind(input.source.as_str())
+    .bind(input.external_id.trim())
+    .bind(input.payer.as_deref().map(str::trim))
+    .bind(input.memo.as_deref().map(str::trim))
+    .bind(input.client_visible)
+    .bind(actor)
+    .bind(input.fee_cents);
+    // The insert serializes on the invoice row (the replacement trigger
+    // takes it FOR UPDATE), so two refunds race only through the paid
+    // check above; the ledger's only refund writer is the idempotent
+    // snapshot refresh, so the window is theoretical.
+    authority::execute(&pg, query).await?;
+    let recorded = payments(invoice)
+        .await?
+        .into_iter()
+        .find(|payment| {
+            payment.id == id
+                || (payment.source == input.source
+                    && payment.external_id.as_deref() == Some(input.external_id.trim()))
+        })
+        .ok_or(MatterInvoiceError::NotFound)?;
+    if recorded.amount_cents != -input.amount_cents {
+        return Err(MatterInvoiceError::Conflict("refund"));
+    }
+    let invoice = find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    Ok((invoice, recorded))
+}
+
+/// The Stripe ledger invoice whose recorded payment carries one of these
+/// provider identities (a charge or its payment intent): how a dispute or
+/// out-of-band refund event, which names no invoice, finds the invoice it
+/// belongs to (ENG-1441).
+///
+/// # Errors
+/// [`MatterInvoiceError::Postgres`] when the lookup fails.
+pub async fn for_payment_external(
+    externals: &[String],
+) -> Result<Option<(Uuid, Uuid)>, MatterInvoiceError> {
+    if externals.is_empty() {
+        return Ok(None);
+    }
+    let pg = authority::authority().await?;
+    let rows: Vec<(Uuid, Uuid)> = authority::rows(
+        &pg,
+        sqlx::query(
+            "SELECT jsonb_build_array(m.project_id, m.id) AS row FROM matter_invoice m
+             JOIN matter_invoice_payment p ON p.invoice_id = m.id
+             WHERE m.source = 'stripe' AND p.external_id = ANY($1) LIMIT 2",
+        )
+        .bind(externals),
+    )
+    .await?;
+    // Two invoices naming the same payment cannot be disambiguated from an
+    // event; the caller treats that as no match rather than guessing.
+    Ok(if rows.len() == 1 {
+        rows.into_iter().next()
+    } else {
+        None
+    })
 }
 
 /// Move an invoice to `status` with a reason: sent, void, uncollectible, or

@@ -10,6 +10,8 @@ pub mod c003;
 pub mod c004;
 pub mod citation;
 pub mod clauses;
+pub mod court_filing;
+pub mod court_paper;
 pub use forms::conditions;
 pub mod d001;
 pub mod d002;
@@ -116,6 +118,7 @@ pub mod s103;
 pub mod s104;
 pub mod s105;
 pub mod s106;
+pub mod s107;
 pub mod source_archive;
 pub mod tables;
 pub mod template_catalog;
@@ -245,6 +248,7 @@ pub use s103::S103KindEnum;
 pub use s104::S104MissingKind;
 pub use s105::S105DocumentTerminology;
 pub use s106::S106MarkdownHygiene;
+pub use s107::S107CourtFilingMetadata;
 pub use workflow_steps::{
     is_allowed_prefix, lookup as lookup_workflow_step, StepStatus, WorkflowStep, WORKFLOW_STEPS,
 };
@@ -381,6 +385,9 @@ pub fn description_for_code(code: &str) -> &'static str {
         "S106" => {
             "Markdown must be valid UTF-8, free of control characters and the U+FFFD replacement character, and use only the allowed non-ASCII typography"
         }
+        "S107" => {
+            "Court-filing Agent Skills declare their metadata and entry guides describe registration"
+        }
         "S104" => "A file's declared `kind:` must agree with its notation/event structure",
         "N101" => "Notation template must declare a non-empty `title`",
         "N102" => "Notation template must declare a valid `respondent_type`",
@@ -441,6 +448,14 @@ pub fn description_for_code(code: &str) -> &'static str {
         "C002" => "Content page must declare a non-empty `description`",
         "C003" => "Blog post filename must be `YYYYMMDD_slug.md`",
         "C004" => "Document filename must be `YYYY.MM.DD_name.ext`",
+        "C005" => "A Court Paper Folder holds only `Outlines/`, `Drafts/`, `Exhibits/`, and `File-Ready/`",
+        "C006" => "A court paper's draft, exhibit set, or File-Ready name follows its folder's convention",
+        "C007" => "`Drafts/` holds one current version of each paper",
+        "C008" => "`File-Ready/` holds only PDFs",
+        "C009" => "A File-Ready paper carries no drafting placeholder or highlight",
+        "C010" => "A draft carries a drafting placeholder or highlight",
+        "C011" => "A File-Ready exhibit cite names an exhibit and page in one exhibit set",
+        "C012" => "A draft's exhibit cite names no exhibit or page in the exhibit sets",
         "D001" => "Matter page section must be a recognized section type",
         "D002" => "Matter page section must be in the declared kind's catalog",
         "D003" => "Matter page must carry its required sections",
@@ -531,7 +546,9 @@ pub fn severity_for_code(code: &str) -> Severity {
         // than blocking. (M057, the disk-resolution check, stays an
         // error — a broken path is a bug.) N108 blocks once this package
         // is newer than `F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE`.
-        "N112" | "N133" | "N134" | "N135" | "M061" => Severity::Warning,
+        // The court-paper advisories C005, C010, and C012 (a stray
+        // subfolder, and a draft still in progress) report without blocking.
+        "N112" | "N133" | "N134" | "N135" | "M061" | "C005" | "C010" | "C012" => Severity::Warning,
         "N108" if !n108_compatibility_expired() => Severity::Warning,
         _ => Severity::Error,
     }

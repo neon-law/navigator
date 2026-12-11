@@ -7,6 +7,15 @@ description: >
   reopening fees, the attorney-in-the-loop browser run that stops before Submit, NEF service, the 11:59 p.m. rule, and
   the stamped copy and deadlines in Navigator. Use whenever a Washoe County district-court document is ready to file, or
   the lawyer asks "where do I file this" for a Reno matter. Clark County, Nevada is `clark-county-nv-efiling`.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Washoe
+  court: "Second Judicial District Court, Washoe County"
+  efiling-system: eflex
+  vendor: tybera
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File into a Washoe County district-court case
@@ -28,6 +37,9 @@ this skill.
 
 - **Court:** Second Judicial District Court, Washoe County, Nevada. Family Division at 1 S. Sierra St., general
   jurisdiction at 75 Court St., Reno ([EFiling](https://www.washoecourts.com/EFiling)).
+- **Justice courts** (Reno, Sparks, Incline Village–Crystal Bay, Wadsworth) are a different filing path:
+  `nevada-justice-court-filing`. Reno Municipal Court is not covered by either skill; confirm its route on the court's
+  own page.
 - **Case number:** prefix, two-digit year, five digits, e.g. `DV24-00000`, `FV24-00000`, `CV24-00000`, plus a
   `Dept. No.` (WDCR 10(11)(d); the rule's sample caption uses `CV99-00000`). The court's search index shows `DV` on
   divorce cases, `FV` on other family cases (custody, visitation), `CV` on civil. **Unconfirmed:** the court publishes

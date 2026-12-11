@@ -126,6 +126,7 @@ async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid, due: chrono
                 internal_lead_days: None,
                 client_lead_days: None,
                 replay_key: None,
+                filing: None,
             },
         )
         .await
@@ -237,6 +238,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         let quiet = provider.capture.posted_messages();
         assert_eq!(quiet.len(), 1);
         assert!(!quiet[0].1.contains("<@"));
+        assert!(quiet[0].1.contains("No manual time entries for 2026-11-19"));
         assert_court_deadline_notice(&quiet[0].1, due.timestamp());
 
         let zone = store::projects::calendar_timezone(&source, &project)
@@ -253,6 +255,24 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
                 body: Some("Synthetic details".to_owned()),
                 assignee_id: Some(person.id),
                 due_on: Some(today),
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+        store::time_entries::create(
+            &pg,
+            project.id,
+            person.id,
+            &store::time_entries::NewTimeEntry {
+                attorney_id: person.id,
+                performed_on: "2026-11-20".parse().unwrap(),
+                minutes: 12,
+                description: "Synthetic private billing narrative".into(),
+                activity: None,
+                billable: false,
+                rate_cents_per_hour: 0,
+                source: store::time_entries::TimeEntrySource::Manual,
             },
         )
         .await
@@ -282,6 +302,8 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         assert!(message.contains("*Assigned Tasks due today (1)*"));
         assert!(message.contains("Draft motion &lt;!channel&gt;"));
         assert!(!message.contains("Synthetic details"));
+        assert!(message.contains("Manual time entries for 2026-11-20: 1."));
+        assert!(!message.contains("Synthetic private billing narrative"));
         assert_court_deadline_notice(message, due.timestamp());
         sqlx::query("UPDATE firm SET slack_project_updates=false WHERE id=$1")
             .bind(project.firm_id.unwrap())

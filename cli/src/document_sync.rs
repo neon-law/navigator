@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
@@ -61,7 +61,7 @@ pub(crate) fn committed_slug_of_document_bytes(
     relative: &Path,
 ) -> Result<Option<LocatedDocument>> {
     let mut found = None;
-    let target = root.join(DOCUMENT_DIRECTORY).join(relative);
+    let target = crate::document_layout::bytes_path(root, relative);
     for pointer_path in crate::document_read::discover_pointers(root)? {
         let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
             continue;
@@ -661,14 +661,21 @@ async fn sync_authority_capture(
 /// Reconcile the complete caller-visible live document inventory into the
 /// current Project checkout, including documents whose pointer has never
 /// existed locally.
-pub async fn run_project_sync(
-    root: &Path,
-    dry_run: bool,
-    yes: bool,
-    yes_delete: bool,
-    only: Option<&Path>,
-) -> ExitCode {
-    match project_sync(root, dry_run, yes, yes_delete, only).await {
+/// What `navigator project sync` was asked to do.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // each flag is its own command-line switch
+pub struct SyncRequest {
+    pub dry_run: bool,
+    pub yes: bool,
+    pub yes_delete: bool,
+    /// `--pull`: download newer live revisions only.
+    pub pull: bool,
+    /// `--force-open`: overwrite a document an editor holds open.
+    pub force_open: bool,
+}
+
+pub async fn run_project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) -> ExitCode {
+    match project_sync(root, request, only).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("navigator: {error:#}");
@@ -699,13 +706,18 @@ impl DocumentScope {
                 .any(|part| !matches!(part, std::path::Component::Normal(_)))
         {
             return Err(anyhow!(
-                "--only must name a path below documents/ or blobs/ without traversal"
+                "--only must name a path below documents/, mail/, or blobs/ without traversal"
             ));
         }
         let relative = path
             .strip_prefix(DOCUMENT_DIRECTORY)
             .or_else(|_| path.strip_prefix(POINTER_DIRECTORY))
-            .map_err(|_| anyhow!("--only must name a path below documents/ or blobs/"))?;
+            .or_else(|error| {
+                path.starts_with(crate::document_layout::MAIL_DIRECTORY)
+                    .then_some(path)
+                    .ok_or(error)
+            })
+            .map_err(|_| anyhow!("--only must name a path below documents/, mail/, or blobs/"))?;
         if relative.as_os_str().is_empty() {
             return Ok(Self(None));
         }
@@ -890,6 +902,73 @@ fn folder_reconcile(plan: &ProjectSyncPlan) -> Option<FolderChange> {
         Some(folder) => FolderChange::Set(folder),
         None => FolderChange::Clear,
     })
+}
+
+/// Where the live row files a document, for a message.
+fn live_folder_note(plan: &ProjectSyncPlan) -> String {
+    plan.live_folder.as_deref().map_or_else(
+        || "its kind's default placement".to_string(),
+        str::to_string,
+    )
+}
+
+/// Keep each committed pointer's `folder:` in step with a live move.
+///
+/// A `folder:` edit the checkout has not committed is the lawyer's stated
+/// intent, and sync files the live row there (LAW-241). A committed pointer
+/// that no edit touched and whose live row now sits elsewhere is stale: a
+/// colleague moved the document. Its `folder:` takes the live Matter Folder,
+/// so the next sync does not move the document back and the committed
+/// pointers agree with the live record. A checkout that is not a Git
+/// repository cannot tell the two apart and keeps the LAW-241 behavior.
+/// Returns the pointers rewritten, or that a dry run would rewrite.
+fn adopt_live_folders(
+    root: &Path,
+    plans: &[ProjectSyncPlan],
+    dry_run: bool,
+) -> Result<BTreeSet<PathBuf>> {
+    let moved: Vec<&ProjectSyncPlan> = plans
+        .iter()
+        .filter(|plan| folder_reconcile(plan).is_some())
+        .collect();
+    if moved.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let Some(edited) = crate::document_deletion::edited_pointers(root) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut adopted = BTreeSet::new();
+    for plan in moved {
+        let relative = plan
+            .pointer_target
+            .strip_prefix(root)
+            .ok()
+            .and_then(|relative| slash_path(relative).ok());
+        if relative.is_none_or(|relative| edited.contains(&relative)) {
+            continue;
+        }
+        let Some(mut pointer) = plan.committed.clone() else {
+            continue;
+        };
+        pointer.folder = model::document_pointers::MatterFolder::parse_checked_folder(
+            plan.live_folder.as_deref(),
+        )?;
+        let note = live_folder_note(plan);
+        if dry_run {
+            println!(
+                "would keep {} in {note}, where a live move filed it",
+                plan.label
+            );
+        } else {
+            write_pointer_atomically(&plan.pointer_target, &pointer.to_yaml()?)?;
+            println!(
+                "kept {} in {note}, where a live move filed it; commit the pointer",
+                plan.label
+            );
+        }
+        adopted.insert(plan.pointer_target.clone());
+    }
+    Ok(adopted)
 }
 
 /// The dry-run line for a folder change (LAW-241), pure so tests can pin
@@ -1243,7 +1322,7 @@ fn project_sync_plans_scoped(
                 // reconciled the live row first. Find this identity's ignored local bytes.
                 for folder in model::document_pointers::MatterFolder::ALL {
                     let candidate = crate::document_layout::bytes_relative(&relative, folder);
-                    let path = root.join(DOCUMENT_DIRECTORY).join(&candidate);
+                    let path = crate::document_layout::bytes_path(root, &candidate);
                     if path == document_target || !path.try_exists()? {
                         continue;
                     }
@@ -1333,7 +1412,10 @@ fn project_sync_plans_scoped(
             );
         }
         plans.push(ProjectSyncPlan {
-            label: format!("documents/{}", slash_path(&relative)?),
+            label: slash_path(&crate::document_layout::bytes_path(
+                Path::new(""),
+                &relative,
+            ))?,
             slug: current.slug.clone(),
             pointer,
             committed,
@@ -1428,6 +1510,34 @@ enum Step {
     Refused,
     /// Reported only; neither side is touched.
     Unreconciled,
+    /// Held back, with the reason: an open document, or a write `--pull`
+    /// never makes.
+    Held(&'static str),
+}
+
+/// Why `plan` is held back in this mode; see [`crate::document_pull::held`].
+fn held_back(plan: &ProjectSyncPlan, pull: bool, force_open: bool) -> Option<&'static str> {
+    crate::document_pull::held(
+        plan.decision,
+        &plan.document_target,
+        plan.local.is_some(),
+        pull,
+        force_open,
+    )
+}
+
+/// The step a pull takes, unasked: it fetches, and writes pointers, only.
+fn pull_step(plan: &ProjectSyncPlan) -> Step {
+    match plan.decision {
+        Decision::Download | Decision::ReplaceLocal => Step::Fetch,
+        Decision::RewritePointer => Step::Pointer,
+        Decision::CouldNotReconcile(_) => Step::Unreconciled,
+        Decision::Nothing
+        | Decision::UploadNew
+        | Decision::Upload
+        | Decision::Conflict
+        | Decision::SoftDelete => Step::Nothing,
+    }
 }
 
 fn short(sha256: &str) -> &str {
@@ -1610,7 +1720,7 @@ fn local_only_documents(
         .collect();
     let live: std::collections::BTreeSet<_> = plans
         .iter()
-        .filter_map(|plan| plan.label.strip_prefix("documents/"))
+        .map(|plan| plan.label.strip_prefix("documents/").unwrap_or(&plan.label))
         .collect();
     let mut local = LocalOnly::default();
     for path in binaries {
@@ -1618,6 +1728,11 @@ fn local_only_documents(
         let relative = path
             .strip_prefix(&documents)
             .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+        // Bytes left under `documents/mail/` are the relocation's report, not
+        // new documents: every `mail/…` slug keeps its bytes in the root `mail/`.
+        if relative.starts_with(crate::document_layout::MAIL_DIRECTORY) {
+            continue;
+        }
         let (slug_path, _) = slug_of_document_bytes(root, relative)?;
         if !scope.includes(&slug_path) {
             continue;
@@ -1648,10 +1763,25 @@ fn local_only_documents(
                 continue;
             }
         }
-        local.new_files.push(NewFile {
-            label: format!("documents/{}", slash_path(relative)?),
-            path,
-        });
+        let label = format!("documents/{}", slash_path(relative)?);
+        // An unscoped run never files a second copy of bytes already live:
+        // a stale local copy under an old name would otherwise become a
+        // duplicate document. `--only` uploads it on purpose.
+        if scope.0.is_none() {
+            if let Some(live) = read_local_copy(&path)?.and_then(|copy| {
+                plans
+                    .iter()
+                    .find(|plan| plan.pointer.current_version.sha256 == copy.sha256)
+            }) {
+                local.notices.push(format!(
+                    "{label}: its bytes are already live as {}; not uploaded as a second document. \
+                     Delete the stale copy, or upload it on purpose with `--only {label}`",
+                    live.label
+                ));
+                continue;
+            }
+        }
+        local.new_files.push(NewFile { path, label });
     }
     for pointer in crate::document_read::discover_pointers(root)? {
         let Some(slug) = slug_for_pointer(&pointer) else {
@@ -1803,9 +1933,8 @@ async fn upload_local_revision(
 ) -> Result<()> {
     ensure_document_path_is_safe(root, path, false, true)?;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let relative = path
-        .strip_prefix(root.join(DOCUMENT_DIRECTORY))
-        .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+    let relative = crate::document_layout::relative_of_bytes(root, path)
+        .ok_or_else(|| anyhow!("{} is outside documents/ and mail/", path.display()))?;
     let (slug_path, dropped_into) = slug_of_document_bytes(root, relative)?;
     let slug = slash_path(&slug_path)?;
     let (pointer_path, has_existing_pointer) = pointer_path_for_source(root, path)?;
@@ -1847,21 +1976,27 @@ async fn upload_local_revision(
 }
 
 /// How `project sync` is run: `--dry-run`, and who may say yes.
+#[allow(clippy::struct_excessive_bools)] // each flag is its own command-line switch
 pub struct SyncMode {
     pub dry_run: bool,
     pub approval: Approval,
     /// `--yes-delete`: the only flag that answers a deletion. `--yes` does not.
     pub yes_delete: bool,
     pub scope: DocumentScope,
+    /// `--pull`: download newer live revisions only; see [`crate::document_pull`].
+    pub pull: bool,
+    /// `--force-open`: replace a document even while an editor holds it open.
+    pub force_open: bool,
 }
 
-async fn project_sync(
-    root: &Path,
-    dry_run: bool,
-    yes: bool,
-    yes_delete: bool,
-    only: Option<&Path>,
-) -> Result<()> {
+async fn project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) -> Result<()> {
+    let SyncRequest {
+        dry_run,
+        yes,
+        yes_delete,
+        pull,
+        force_open,
+    } = request;
     let root = root.canonicalize().context("resolve checkout")?;
     let scope = DocumentScope::parse(&root, only)?;
     recover_interrupted_pull_scoped(&root, &scope)?;
@@ -1886,12 +2021,14 @@ async fn project_sync(
             approval,
             yes_delete,
             scope,
+            pull,
+            force_open,
         },
     )
     .await?;
-    // A run scoped to one document path leaves the Project's pages and
-    // caption alone.
-    if scoped {
+    // A run scoped to one document path, and a pull, leave the Project's
+    // pages and caption alone.
+    if scoped || pull {
         return Ok(());
     }
     let path = root.join(crate::projects::manifest::FILE);
@@ -2102,7 +2239,7 @@ fn check_documents_ignored(root: &Path) -> Result<()> {
 
 /// Give a checkout with no root `.gitignore` the canonical one, and return
 /// its path; one the checkout already has is never rewritten.
-fn ensure_root_gitignore(root: &Path) -> Result<PathBuf> {
+pub(crate) fn ensure_root_gitignore(root: &Path) -> Result<PathBuf> {
     let ignore = root.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, crate::projects::repository::ROOT_GITIGNORE)
@@ -2267,14 +2404,33 @@ fn report_dry_run_plans(
     plans: &[ProjectSyncPlan],
     authorities: &[AuthorityCopy],
     local: &LocalOnly,
+    adopted: &BTreeSet<PathBuf>,
+    mode: &SyncMode,
 ) {
     let (mut added, mut updated, mut skipped) = (0usize, 0usize, 0usize);
     for plan in plans {
+        if let Some(reason) = held_back(plan, mode.pull, mode.force_open) {
+            println!("hold {}: {reason}", plan.label);
+            skipped += 1;
+            continue;
+        }
+        if mode.pull && plan.decision == Decision::ReplaceLocal {
+            println!(
+                "would replace {} with live revision {}; the local copy moves to {DOCUMENT_DIRECTORY}/{}/",
+                plan.label,
+                plan.live_revision,
+                crate::document_pull::REPLACED_DIRECTORY
+            );
+            updated += 1;
+            continue;
+        }
         println!("{}", dry_run_line(plan));
         if !plan.dropped_keys.is_empty() {
             println!("  {}", dropped_keys_note(plan));
         }
-        if let Some(note) = folder_dry_run_note(plan) {
+        if let Some(note) = folder_dry_run_note(plan)
+            .filter(|_| !mode.pull && !adopted.contains(&plan.pointer_target))
+        {
             println!("{note}");
         }
         match plan.decision {
@@ -2286,7 +2442,12 @@ fn report_dry_run_plans(
     for copy in authorities.iter().filter(|copy| copy.missing) {
         println!("would fetch {}", copy.label);
     }
-    if !local.new_files.is_empty() {
+    if mode.pull && !local.new_files.is_empty() {
+        println!(
+            "{} new local document(s) stay unuploaded; --pull never uploads",
+            local.new_files.len()
+        );
+    } else if !local.new_files.is_empty() {
         println!(
             "would ask once to upload {} new document(s):",
             local.new_files.len()
@@ -2393,11 +2554,21 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             LiveService::new()
         }
     };
-    let plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
+    let mut plans = project_sync_plans_scoped(
+        root,
+        inventory.clone(),
+        &removed,
+        &mode.scope,
+        &live_service,
+    )?;
+    let adopted = adopt_live_folders(root, &plans, mode.dry_run)?;
+    if !adopted.is_empty() && !mode.dry_run {
+        plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
+    }
     let authorities = authority_copies(root, &mode.scope)?;
     let local = local_only_documents(root, &plans, &removed, &mode.scope)?;
     if mode.dry_run {
-        report_dry_run_plans(&plans, &authorities, &local);
+        report_dry_run_plans(&plans, &authorities, &local, &adopted, &mode);
         return Ok(());
     }
 
@@ -2413,13 +2584,27 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
         raw_document_is_git_ignored(root, &copy.target)?;
     }
 
+    let (pull, force_open) = (mode.pull, mode.force_open);
     let mut asker = Asker::new(mode.approval);
     let mut tally = Tally::default();
     let mut steps = Vec::with_capacity(plans.len());
     for plan in &plans {
-        steps.push((plan, resolve_plan(plan, &mut asker, mode.yes_delete)?));
+        let step = if let Some(reason) = held_back(plan, pull, force_open) {
+            Step::Held(reason)
+        } else if pull {
+            pull_step(plan)
+        } else {
+            resolve_plan(plan, &mut asker, mode.yes_delete)?
+        };
+        steps.push((plan, step));
     }
     let upload_new = if local.new_files.is_empty() {
+        Resolution::Decline
+    } else if pull {
+        println!(
+            "{} new local document(s) stay unuploaded; --pull never uploads",
+            local.new_files.len()
+        );
         Resolution::Decline
     } else {
         let listing = local
@@ -2437,6 +2622,10 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     for (plan, step) in &steps {
         match (step, &plan.decision) {
             (Step::Nothing, _) => tally.skipped += 1,
+            (Step::Held(reason), _) => {
+                println!("hold {}: {reason}", plan.label);
+                tally.skipped += 1;
+            }
             (Step::Fetch, _) if !plan.pointer_target.exists() => tally.added += 1,
             (Step::Pointer | Step::Fetch, _) => tally.updated += 1,
             (Step::Declined, _) => tally.declined += 1,
@@ -2452,7 +2641,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             "{} new document(s): upload needs approval; run in a terminal or rerun with --yes",
             local.new_files.len()
         ));
-    } else if upload_new == Resolution::Decline && !local.new_files.is_empty() {
+    } else if upload_new == Resolution::Decline && !local.new_files.is_empty() && !pull {
         tally.declined += local.new_files.len();
     }
     local.report_unreconciled();
@@ -2467,10 +2656,13 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     // local copy cannot be retrieved. Finish the metadata write before staging
     // any copies so a slow download does not hold up the refile.
     for (plan, step) in &steps {
-        if matches!(
-            step,
-            Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined
-        ) {
+        // A pull writes nothing to the site, a refile included.
+        if pull
+            || matches!(
+                step,
+                Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined | Step::Held(_)
+            )
+        {
             continue;
         }
         let (target, note) = match folder_reconcile(plan) {
@@ -2516,6 +2708,20 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     let staging = tempfile::tempdir().context("create project sync staging area")?;
     let (staged, unreadable) = stage_project_sync(&fetches, &authorities, client, &staging).await?;
     tally.failures.extend(unreadable);
+    // A pull keeps each local copy it replaces, so the lawyer can compare.
+    let mut set_aside = Vec::new();
+    if pull {
+        let stamp = crate::document_pull::stamp_now();
+        for (plan, fetch) in &fetches {
+            let replaced = staged
+                .iter()
+                .any(|pull| pull.target == plan.document_target);
+            if *fetch && replaced && plan.local.is_some() && plan.document_target.is_file() {
+                let aside = crate::document_pull::set_aside(root, &plan.document_target, &stamp)?;
+                set_aside.push((plan.label.clone(), aside, plan.document_target.clone()));
+            }
+        }
+    }
     if !staged.is_empty() {
         let mut transaction = begin_pull_transaction(root, staging, staged)?;
         match publish_pull_transaction(root, &mut transaction) {
@@ -2525,6 +2731,15 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
                 return Err(error);
             }
             Err(PublicationFailure::AfterCommit(error)) => return Err(error),
+        }
+    }
+    if !set_aside.is_empty() {
+        println!("replaced {} local cop(ies):", set_aside.len());
+        for (label, previous, current) in &set_aside {
+            println!(
+                "{}",
+                crate::document_pull::diff_summary(label, previous, current)
+            );
         }
     }
 
@@ -2640,8 +2855,9 @@ fn refusal(plan: &ProjectSyncPlan, decision: Decision) -> String {
 }
 
 /// The local path a Blob's own bytes belong at — `blobs/<slug>.yaml` maps to
-/// `documents/<slug>`. Refuses to resolve outside `<root>/documents/`, the
-/// same lexical guard `document get` uses in the other direction
+/// `documents/<slug>`, and `blobs/mail/<…>.yaml` to the root `mail/<…>`.
+/// Refuses to resolve outside that folder, the same lexical guard
+/// `document get` uses in the other direction
 /// (`document_read::refuse_destination_in_documents`).
 pub fn pull_target(root: &Path, pointer_relative: &Path) -> Result<PathBuf> {
     let slug = slug_for_pointer(pointer_relative).ok_or_else(|| {
@@ -2655,8 +2871,16 @@ pub fn pull_target(root: &Path, pointer_relative: &Path) -> Result<PathBuf> {
                 .join(", "),
         )
     })?;
-    let documents_dir = crate::document_read::lexical(root, Path::new(DOCUMENT_DIRECTORY));
-    let resolved = crate::document_read::lexical(&documents_dir, &slug);
+    let folder = if slug.starts_with(crate::document_layout::MAIL_DIRECTORY) {
+        crate::document_layout::MAIL_DIRECTORY
+    } else {
+        DOCUMENT_DIRECTORY
+    };
+    let documents_dir = crate::document_read::lexical(root, Path::new(folder));
+    let resolved = crate::document_read::lexical(
+        root,
+        &crate::document_layout::bytes_path(Path::new(""), &slug),
+    );
     if !resolved.starts_with(&documents_dir) {
         return Err(anyhow!(
             "refusing to write {} outside {}",
@@ -2743,16 +2967,23 @@ fn write_pull_transaction_state(transaction: &Path, state: &PullTransactionState
     result
 }
 
-/// A pull publishes a document's bytes under `documents/` and its Blob under
-/// `blobs/` together; nothing else in the checkout is ever a pull target.
+/// A pull publishes a document's bytes under `documents/` (or, for a `mail/…`
+/// slug, the root `mail/`) and its Blob under `blobs/` together; nothing else
+/// in the checkout is ever a pull target.
 fn ensure_pull_target_parent_is_safe(root: &Path, target: &Path) -> Result<()> {
     let documents = crate::document_read::lexical(root, Path::new(DOCUMENT_DIRECTORY));
     let blobs = crate::document_read::lexical(root, Path::new(POINTER_DIRECTORY));
-    if !target.starts_with(&documents) && !target.starts_with(&blobs) {
+    let mail =
+        crate::document_read::lexical(root, Path::new(crate::document_layout::MAIL_DIRECTORY));
+    if ![&documents, &blobs, &mail]
+        .iter()
+        .any(|folder| target.starts_with(folder))
+    {
         return Err(anyhow!(
-            "refusing to write {} outside {} and {}",
+            "refusing to write {} outside {}, {}, and {}",
             target.display(),
             documents.display(),
+            mail.display(),
             blobs.display()
         ));
     }
@@ -2885,6 +3116,12 @@ fn recover_interrupted_pull_scoped(root: &Path, scope: &DocumentScope) -> Result
                     .ok()
                     .map(Path::to_path_buf)
                     .or_else(|| slug_for_pointer(&target.target))
+                    .or_else(|| {
+                        target
+                            .target
+                            .starts_with(crate::document_layout::MAIL_DIRECTORY)
+                            .then(|| target.target.clone())
+                    })
                     .ok_or_else(|| {
                         anyhow!(
                             "interrupted publication has a target outside documents/ and blobs/"
@@ -3256,9 +3493,8 @@ fn prepare_pointer_parent(root: &Path, pointer_path: &Path) -> Result<()> {
 /// The Blob for the bytes at `path` below `documents/` — whichever spelling
 /// is on disk, and whether it exists yet.
 fn pointer_path_for_source(root: &Path, path: &Path) -> Result<(PathBuf, bool)> {
-    let below = path
-        .strip_prefix(root.join(DOCUMENT_DIRECTORY))
-        .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+    let below = crate::document_layout::relative_of_bytes(root, path)
+        .ok_or_else(|| anyhow!("{} is outside documents/ and mail/", path.display()))?;
     // Bytes in a matter folder name the slug below it (LAW-189).
     let (slug, _) = slug_of_document_bytes(root, below)?;
     let slug = slug.as_path();
@@ -3366,9 +3602,16 @@ fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
                 entry.path().display()
             ));
         }
-        // `.gitignore`, and the `.DS_Store` a Finder window leaves in every
-        // matter folder it opens, are never documents.
-        if !entry.file_type().is_file() || entry.file_name().to_string_lossy().starts_with('.') {
+        // An editor's lock or temporary file (Word's `~$` owner file), the
+        // `.DS_Store` a Finder window leaves, and anything below a hidden
+        // folder such as `.replaced/` are never documents: they are not
+        // planned, counted, uploaded, or given a pointer.
+        if !entry.file_type().is_file()
+            || entry.path().strip_prefix(documents).is_ok_and(|relative| {
+                model::editor_files::path_has_editor_artifact(relative)
+                    || crate::projects::court_paper::is_packet_file(relative)
+            })
+        {
             continue;
         }
         // An Authority sidecar is metadata consulted by its known derived
@@ -4631,7 +4874,7 @@ mod tests {
             ("/documents/a.pdf", "without traversal"),
             (
                 "templates/a.md",
-                "must name a path below documents/ or blobs/",
+                "must name a path below documents/, mail/, or blobs/",
             ),
             ("documents/Work Product", "not the whole folder"),
         ] {
@@ -4640,6 +4883,9 @@ mod tests {
         }
         let everything = parse("blobs").unwrap();
         assert!(everything.includes(Path::new("cases/roe.html")));
+        assert!(parse("mail/message")
+            .unwrap()
+            .includes(Path::new("mail/message/notice.pdf")));
         for only in [
             "blobs/cases/roe.html.yaml",
             "blobs/cases",
@@ -4765,6 +5011,86 @@ mod tests {
             removed_in: Some("abcdef1234567890".into()),
             dropped_keys: vec!["signing"],
         }
+    }
+
+    /// An unscoped sync reports, and does not upload, a new file whose
+    /// bytes are already live under another slug; `--only` uploads it.
+    #[test]
+    fn an_unscoped_sync_does_not_file_live_bytes_twice() {
+        let root = tempfile::tempdir().unwrap();
+        write_under(
+            root.path(),
+            "documents/Work Product/2026.12.01_old-copy.pdf",
+            "same",
+        );
+        write_under(root.path(), "documents/Work Product/~$memo.docx", "lock");
+        let mut plan = bare_plan(Decision::Nothing);
+        plan.pointer.current_version.sha256 = model::documents::sha256_hex(b"same");
+        let removed = crate::document_deletion::RemovedPointers::default();
+        let local = super::local_only_documents(
+            root.path(),
+            std::slice::from_ref(&plan),
+            &removed,
+            &super::DocumentScope::all(),
+        )
+        .unwrap();
+        assert!(local.new_files.is_empty());
+        assert_eq!(local.notices.len(), 1);
+        assert!(
+            local.notices[0].contains("already live as memos/note.pdf"),
+            "{}",
+            local.notices[0]
+        );
+        let scope = super::DocumentScope(Some(std::path::PathBuf::from("Work Product")));
+        let local = super::local_only_documents(root.path(), &[plan], &removed, &scope).unwrap();
+        assert_eq!(local.new_files.len(), 1);
+    }
+
+    /// A committed pointer a colleague's live move left behind takes the
+    /// live folder; an uncommitted `folder:` edit is kept for sync to file.
+    #[test]
+    fn a_live_move_updates_an_unedited_committed_pointer() {
+        let git = |root: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(root)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let root = tempfile::tempdir().unwrap();
+        git(root.path(), &["init", "--quiet"]);
+        let mut plan = bare_plan(Decision::Nothing);
+        plan.removed_in = None;
+        plan.committed = Some(plan.pointer.clone());
+        plan.live_folder = Some("Work Product".into());
+        plan.pointer_target = root.path().join("blobs/memos/note.pdf.yaml");
+        let yaml = plan.pointer.to_yaml().unwrap();
+        write_under(root.path(), "blobs/memos/note.pdf.yaml", &yaml);
+        git(root.path(), &["add", "."]);
+        git(root.path(), &["commit", "--quiet", "-m", "pointer"]);
+
+        let dry =
+            super::adopt_live_folders(root.path(), std::slice::from_ref(&plan), true).unwrap();
+        assert_eq!(dry.len(), 1);
+        assert_eq!(std::fs::read_to_string(&plan.pointer_target).unwrap(), yaml);
+
+        let adopted =
+            super::adopt_live_folders(root.path(), std::slice::from_ref(&plan), false).unwrap();
+        assert!(adopted.contains(&plan.pointer_target));
+        let rewritten = super::read_pointer(&plan.pointer_target).unwrap().unwrap();
+        assert_eq!(
+            rewritten.folder,
+            Some(model::document_pointers::MatterFolder::WorkProduct)
+        );
+
+        // Now the rewrite is itself an uncommitted edit: intent, left alone.
+        plan.live_folder = Some("Engagement".into());
+        assert!(super::adopt_live_folders(root.path(), &[plan], false)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -5336,14 +5662,14 @@ mod drive_placement_tests {
         )
         .unwrap();
         std::fs::write(&target, b"partially published").unwrap();
-        let scope = DocumentScope(Some(PathBuf::from("allowed.pdf")));
+        let scope = super::DocumentScope(Some(PathBuf::from("allowed.pdf")));
         assert!(recover_interrupted_pull_scoped(root.path(), &scope)
             .unwrap_err()
             .to_string()
             .contains("out-of-scope"));
         assert_eq!(std::fs::read(&target).unwrap(), b"partially published");
         assert!(tx.path.exists());
-        recover_interrupted_pull_scoped(root.path(), &DocumentScope::all()).unwrap();
+        recover_interrupted_pull_scoped(root.path(), &super::DocumentScope::all()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"before");
     }
 

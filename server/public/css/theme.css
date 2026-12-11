@@ -7434,3 +7434,48 @@ a.nav-steps__step:focus-visible {
   border-radius: .5rem;
 }
 .workspace-create__menu a { padding: .5rem; }
+
+/* Daybridge keeps one column: the footer's 72rem measure, from the header
+   through every band. A hero illustration or a stage graph widens a practice
+   page's shell to 88rem and caps each band at 62rem, so the copy sits left
+   of that footer column. */
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) :is(
+  .site-header__nav,
+  .public-shell__main
+) {
+  width: min(100%, 72rem);
+  margin-inline: auto;
+}
+
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-page--practice .fm-band__inner,
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-stages__extras {
+  max-width: none;
+}
+
+/* The priced-stages intro is centered in that column. Practice pages
+   otherwise left-align every band heading, which wins over the wide
+   steps band's own centering. */
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-band--steps--wide .fm-band__heading,
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp {
+  align-items: center;
+  text-align: center;
+}
+
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp__entries {
+  justify-content: center;
+}
+
+/* A practice statement keeps each paragraph to a reading measure. On
+   Daybridge the statement is one box across the footer column, so the
+   paragraphs fill that box. */
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-page--practice .fm-statement__body p {
+  max-width: none;
+}
+
+/* A row of two cards otherwise keeps the three-column track and leaves the
+   last column empty. Fewer than three cards share the full column. */
+@media (min-width: 52rem) {
+  html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .commitment-benefit-grid:not(:has(> :nth-child(3))) {
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  }
+}

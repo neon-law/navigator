@@ -187,15 +187,6 @@ fn bundle_assets_router(dir: &std::path::Path) -> Router {
 ///
 /// Only the HTML render response is rewritten; the wasm/glue assets pass
 /// through untouched.
-/// The prototype's Inter for every signed-in page, whatever the brand (Waleed, 2026-12-05).
-fn signed_in_type(path: &str) -> &'static str {
-    if path == "/app" || path.starts_with("/app/") {
-        webapp::redesign::SIGNED_IN_TYPE
-    } else {
-        ""
-    }
-}
-
 pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // Navigator publishes one language. The `PageLayout` set `<html lang>`
     // and the Dioxus port has no `PageLayout`, so it is stamped onto the SSR
@@ -256,11 +247,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     let html = stamp_document_title(&html, &path, views::brand::FIRM_BRAND.site_name);
     let html = html
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
-        .replacen(
-            "</head>",
-            &format!("{viewport}{brand_assets}{}</head>", signed_in_type(&path)),
-            1,
-        );
+        .replacen("</head>", &format!("{viewport}{brand_assets}</head>"), 1);
     let html = if *SAMPLE_MATTERS {
         open_with_banner(&html, &SAMPLE_MATTERS_BANNER)
     } else {
@@ -453,8 +440,8 @@ fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) ->
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if workspace.is_some() {
-        WORKSPACE_FONT_HEAD.to_string()
+    let font_head = if path == "/app" || path.starts_with("/app/") {
+        workspace_font_head().to_string()
     } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
     } else if brand_fonts.contains("EB Garamond") {
@@ -579,8 +566,13 @@ static WORKSPACE_FONT_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::n
         ));
     }
     head.push_str("</style>");
+    head.push_str(webapp::redesign::WORKSPACE_TYPE);
     head
 });
+
+pub(crate) fn workspace_font_head() -> &'static str {
+    &WORKSPACE_FONT_HEAD
+}
 
 /// DeleteYourData.com's Plus Jakarta Sans, built from the process asset
 /// origin exactly as GORP's is: the faces are bucket-served on the same
@@ -2150,6 +2142,65 @@ pub fn intake_review_router(
                 .layer(from_fn_with_state(state, inject_intake_review)),
         )
         .with_state(fullstack_state(cfg, webapp::intake_review::IntakeReview))
+        .route_layer(from_fn_with_state(
+            (sessions, policy),
+            crate::policy::require_policy,
+        ))
+        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+}
+
+/// The Notation Run page: one pass through a Notation's own workflow.
+pub const LAWYER_NOTATION_RUN_PATH: &str = "/app/lawyer/notations/{id}/run";
+
+/// Resolve the Notation Run and inject it as
+/// [`webapp::notation_run::InjectedNotationRun`]; a missing or out-of-scope
+/// Notation answers its `404` here.
+async fn inject_notation_run(
+    axum::extract::State(state): axum::extract::State<crate::admin::AdminState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let Some(notation_id) = notation_id_from_path(&req) else {
+        return (StatusCode::NOT_FOUND, "notation not found").into_response();
+    };
+    let Some(session) = req.extensions().get::<crate::session::SessionData>() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match crate::notation_run::resolve(&state, notation_id, session).await {
+        Ok(data) => {
+            req.extensions_mut()
+                .insert(webapp::notation_run::InjectedNotationRun(data));
+            next.run(req).await
+        }
+        Err(response) => response,
+    }
+}
+
+/// The gated Dioxus Notation Run page, with its CSRF token for the next
+/// action's form.
+pub fn notation_run_router(
+    state: crate::admin::AdminState,
+    sessions: crate::session::SessionStore,
+    policy: crate::policy::PolicyClient,
+    auth: crate::auth::AuthConfig,
+) -> Router {
+    let application_store = state.application_store.clone();
+    let cfg = ServeConfig::new().context_providers(std::sync::Arc::new(vec![Box::new(move || {
+        Box::new(application_store.clone()) as Box<dyn std::any::Any>
+    })
+        as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>]));
+    Router::<FullstackState>::new()
+        .route(
+            LAWYER_NOTATION_RUN_PATH,
+            get(render_handler)
+                .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_app_brand_mark))
+                .layer(from_fn(inject_csrf_token))
+                .layer(from_fn(dioxus_document_head))
+                .layer(from_fn_with_state(state, inject_notation_run)),
+        )
+        .with_state(fullstack_state(cfg, webapp::notation_run::NotationRun))
         .route_layer(from_fn_with_state(
             (sessions, policy),
             crate::policy::require_policy,
@@ -6227,10 +6278,10 @@ mod tests {
             !public_html.contains(navigator_favicon_fragment(views::brand::brand_key())),
             "public pages keep their firm-branded favicon: {public_html}"
         );
-        // Every signed-in page reads in the prototype's Inter, whatever the brand; a brand's public site keeps its face.
         assert!(
-            portal_html.contains(webapp::redesign::SIGNED_IN_TYPE),
-            "the portal page pins the brand font variables to Inter: {portal_html}"
+            portal_html.contains(webapp::redesign::WORKSPACE_TYPE)
+                && portal_html.contains("GORPSerif-Regular.woff2"),
+            "the portal page applies and loads its workspace font: {portal_html}"
         );
         assert!(
             !public_html.contains("data-navigator-type"),

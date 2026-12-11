@@ -35,6 +35,7 @@ serde = { workspace = true, features = ["derive"] }
 # the wasm bundle.
 serde_json = { workspace = true }
 forms = { workspace = true }
+model = { workspace = true, optional = true }
 percent-encoding = { workspace = true }
 # Geometry types only (`Point`, `AngularLine`, `LineBody`, `Angle`): the map
 # consumes precomputed line-engine polylines and performs no astronomy itself.
@@ -192,7 +193,7 @@ web = ["dioxus/web", "dep:dioxus-fullstack-core"]
 # Selected transitively by `web`; pulls the server-side renderer so
 # `dioxus-server`'s `render_handler` can SSR `App`, plus the `store` query
 # layer the server functions run against and the request-extraction helper.
-server = ["dioxus/server", "dep:store", "dep:dioxus-fullstack-core", "dep:axum", "dep:views", "dep:cloud", "dep:tracing", "dep:dioxus-ssr", "dep:reqwest", "dep:tokio", "dep:rules", "dep:workflows", "dep:futures", "dep:word", "dep:serde_yaml", "dep:base64", "dep:hmac", "dep:sha2", "dep:repos", "dep:geotime", "dep:url"]
+server = ["dioxus/server", "dep:store", "dep:dioxus-fullstack-core", "dep:axum", "dep:views", "dep:cloud", "dep:tracing", "dep:dioxus-ssr", "dep:reqwest", "dep:tokio", "dep:rules", "dep:workflows", "dep:futures", "dep:word", "dep:serde_yaml", "dep:base64", "dep:hmac", "dep:sha2", "dep:repos", "dep:geotime", "dep:url", "dep:model"]
 
 [lints]
 workspace = true

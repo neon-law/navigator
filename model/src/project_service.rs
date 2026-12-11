@@ -49,7 +49,7 @@ impl ServiceMethod {
 
     /// The method as a certificate of service states it.
     #[must_use]
-    pub const fn certificate_phrase(self) -> &'static str {
+    pub const fn delivery_phrase(self) -> &'static str {
         match self {
             Self::Personal => "by personal delivery",
             Self::Mail => "by mail",

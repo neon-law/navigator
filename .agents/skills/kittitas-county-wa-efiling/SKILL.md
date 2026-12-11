@@ -4,6 +4,15 @@ description: >
   File in Kittitas County Superior Court, Washington: the county clerk, the filing route (county registration portal),
   and whether a remote appearance is allowed. Use when a Kittitas County superior-court paper is ready, a deadline
   depends on that court, or the lawyer asks where to file a Kittitas County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Kittitas
+  court: Kittitas County Superior Court
+  efiling-system: court-portal
+  vendor: unknown
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Kittitas County Superior Court

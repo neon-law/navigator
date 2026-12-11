@@ -216,6 +216,12 @@ pub(crate) async fn directory_page(
             clauses.push(format!("{column} ILIKE ${}", texts.len()));
         }
     }
+    let search = params.filter("search");
+    if !search.is_empty() {
+        texts.push(listing::like_contains(search));
+        let bind = texts.len();
+        clauses.push(format!("(name ILIKE ${bind} OR email::text ILIKE ${bind})"));
+    }
     // Former members (deactivated people) are listed only when asked for, under `status=former`.
     clauses.push(if params.filter("status") == "former" {
         "id IN (SELECT id FROM person WHERE deactivated_at IS NOT NULL)".to_owned()

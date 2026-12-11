@@ -100,6 +100,7 @@ fn all_shipped_codes() -> BTreeSet<&'static str> {
     codes.insert(UNFORMATTED_CODE);
     codes.insert(PUBLIC_SNAPSHOT_CODE);
     codes.insert(cli::pii_audit::CODE);
+    codes.extend(rules::court_paper::CODES);
     codes
 }
 
@@ -123,6 +124,6 @@ fn every_shipped_code_has_an_entry_in_the_gate_docs() {
 /// Pin the exhaustive count so a rule addition or removal is a visible diff here, not a silent
 /// change to how many codes the doc is supposed to cover.
 #[test]
-fn the_shipped_code_count_is_one_hundred_and_twenty_five() {
-    assert_eq!(all_shipped_codes().len(), 125);
+fn the_shipped_code_count_is_one_hundred_and_thirty_four() {
+    assert_eq!(all_shipped_codes().len(), 134);
 }

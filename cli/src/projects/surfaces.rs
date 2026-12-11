@@ -79,6 +79,49 @@ pub(super) async fn resolve_visible_project(
     Ok(project)
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct ProjectTeam {
+    pub team: String,
+    pub missing_member: bool,
+}
+
+pub(super) async fn project_team(
+    site: &str,
+    token: &str,
+    id: Uuid,
+    apply: bool,
+) -> Result<Option<ProjectTeam>> {
+    let response = crate::remote::authenticated_client_builder(site)?
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?
+        .request(
+            if apply {
+                reqwest::Method::POST
+            } else {
+                reqwest::Method::GET
+            },
+            format!("{site}/app/api/project-forgejo-team/{id}"),
+        )
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_LENGTH, "0")
+        .send()
+        .await?;
+    let status = response.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::NO_CONTENT | reqwest::StatusCode::NOT_FOUND
+    ) {
+        return Ok(None);
+    }
+    let body = response.text().await?;
+    anyhow::ensure!(
+        status.is_success(),
+        "{}",
+        crate::remote::server_error(status, &body)
+    );
+    Ok(Some(serde_json::from_str(&body)?))
+}
+
 /// Create or adopt the Project's three handles through the admin-tier
 /// reconcile door, `POST /app/api/project-surfaces/{id}`.
 pub async fn post_reconcile(base: &str, token: &str, project_id: Uuid) -> Result<ProjectSurfaces> {

@@ -1,12 +1,10 @@
 ---
 title: Billing Annotation
-description: A Jujutsu change trailer that stages a timekeeper's work for review on a Project.
+description: A recorded Jujutsu time attestation retained for review and billing history.
 ---
 
-A **Billing Annotation** identifies one block of work by UUID, service date, and hours in tenths. The timekeeper stages
-it with `navigator jj push` or `navigator jj stage-time`, or a span of them at once with `navigator jj stage-time
---since`. Navigator retains the full change ID, original commit ID, and authenticated timekeeper. A Project lawyer
-reviews it on the Billing tab. Approval records one [Time Entry](time-entry.md) with the reviewed description. Denial
-retains the reviewer's reason.
+A **Billing Annotation** records a block of work in tenths of an hour. It links the original change, commit, and
+timekeeper to the review decision and any resulting [Time Entry](time-entry.md). A lawyer records new time using the
+manual form.
 
 The table is `billing_annotation`.

@@ -8,6 +8,8 @@ description: >
   yet, when deciding which e-filing account to register, or when asked "can we e-file in <county>". Per-court steps live
   in the court's own skill (`clark-county-wa-efiling`, `benton-county-wa-efiling`); records are
   `washington-court-records`.
+metadata:
+  kind: filing-guide
 ---
 
 # Washington superior-court e-filing: which system, county by county
@@ -121,7 +123,8 @@ Almost every system excludes bench copies, protection orders, often ex parte pap
 ## Writing a new county skill
 
 When a matter lands in a county, write `<county>-county-wa-efiling` from that county's Clerk page, using the Clark and
-Benton skills as the shape, and record any new account in the Firm's companion skill.
+Benton skills as the shape, and record any new account in the Firm's companion skill. Give it a `Court paper rules`
+section laid out as `court-filing-drafts` describes, verified against the county's current local rules.
 
 [tyler]: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>
 [immediate-order]: <https://www.courts.wa.gov/forms/?fa=forms.contribute&formID=14>

@@ -4,9 +4,26 @@ description: >-
   Prepare civil filings in existing U.S. District Court cases in the Northern District of California. Covers NextGen
   CM/ECF event selection, civil local rules and judge's standing orders, service, and saving the Notice of Electronic
   Filing and filed copy in Navigator.
+metadata:
+  kind: court-filing
+  jurisdiction: US
+  court: United States District Court for the Northern District of California
+  efiling-system: cm-ecf
+  vendor: us-courts
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File in Northern District of California civil CM/ECF
+
+## Registration
+
+Follow the court's [account setup][account] and [admission and membership instructions][admission]. The attorney
+requests filing access in PACER for this district, following the district's separate general or pro hac vice admission
+procedure. Wait for ECF Helpdesk confirmation before filing. Use [Civil L.R. 5-1][rules] for paper exceptions and [the
+e-filing guide][efile] for events that collect fees by card.
+
+[admission]: <https://cand.uscourts.gov/attorneys/admission-bar-membership>
 
 ## Confirm the court, account, and event
 

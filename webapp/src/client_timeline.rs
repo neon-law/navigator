@@ -1,0 +1,361 @@
+//! The client's Timeline tab: what a client may follow of their matter, in date order. Three sources only:
+//!
+//! - the **public docket**: Docket Entries on the court's docket, with the filed Document linked when it is shared;
+//! - **communication with the other side**: client-visible messages from or to a counterparty or opposing counsel,
+//!   never a firm-internal note or an unshared call;
+//! - **events the client is invited to** on the Project Calendar.
+//!
+//! The firm's own Timeline (`crate::matter_redesign::MatterTimeline`) shows everything else.
+
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// Where a client Timeline row comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientTimelineKind {
+    Docket,
+    OtherSide,
+    Event,
+}
+
+impl ClientTimelineKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Docket => "Court docket",
+            Self::OtherSide => "Other side",
+            Self::Event => "Calendar",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Docket => "docket",
+            Self::OtherSide => "other-side",
+            Self::Event => "event",
+        }
+    }
+}
+
+/// One dated row on the client's Timeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientTimelineRow {
+    /// `YYYY-MM-DD`, for order and display.
+    pub date: String,
+    pub kind: ClientTimelineKind,
+    pub title: String,
+    pub detail: String,
+    /// The shared Document, for a docket entry that has one.
+    pub href: Option<String>,
+}
+
+/// What the client Timeline is built from, already read for this matter.
+#[cfg(feature = "server")]
+pub struct ClientTimelineInputs<'a> {
+    pub code: &'a str,
+    pub entries: &'a [store::cases::DocketEntry],
+    pub assets: &'a [store::assets::Asset],
+    /// The client-visible thread (`store::communications::for_project_client_visible`).
+    pub communications: &'a [store::communications::Communication],
+    /// The matter's counterparty participants, by person id and lowercased email.
+    pub counterparties: &'a [(uuid::Uuid, String)],
+    pub events: &'a [store::ics::IcsEvent],
+    /// The reading client's lowercased email; `None` sees no calendar events.
+    pub invitee: Option<&'a str>,
+}
+
+/// The rows, oldest first.
+#[cfg(feature = "server")]
+#[must_use]
+pub fn rows(inputs: &ClientTimelineInputs<'_>) -> Vec<ClientTimelineRow> {
+    let day = |at: &str| {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .map(|at| at.to_utc().date_naive().to_string())
+            .ok()
+    };
+    let shared = |id: uuid::Uuid| {
+        inputs
+            .assets
+            .iter()
+            .any(|asset| asset.id == id && asset.visibility == store::documents::visibility::CLIENT)
+    };
+    let mut rows: Vec<ClientTimelineRow> = inputs
+        .entries
+        .iter()
+        .filter(|entry| store::cases::is_on_court_docket(entry))
+        .filter_map(|entry| {
+            let date = match entry.scheduled_on {
+                Some(at) => at.date_naive(),
+                None => {
+                    crate::project_timeline::parse_filed_date(entry.filed_or_served_on.as_deref()?)?
+                }
+            };
+            Some(ClientTimelineRow {
+                date: date.to_string(),
+                kind: ClientTimelineKind::Docket,
+                title: entry.title.clone(),
+                detail: entry.court_reference(),
+                href: entry
+                    .document_asset_id
+                    .filter(|id| shared(*id))
+                    .map(|id| format!("/app/projects/{}/documents/{id}", inputs.code)),
+            })
+        })
+        .collect();
+    let other_side = |message: &store::communications::Communication| {
+        message.counterparty_role.as_deref()
+            == Some(store::communications::counterparty_role::OPPOSING_COUNSEL)
+            || inputs.counterparties.iter().any(|(id, email)| {
+                message.author_person_id == Some(*id)
+                    || message.counterparty.as_deref().is_some_and(|address| {
+                        address.to_ascii_lowercase().contains(email.as_str())
+                    })
+            })
+    };
+    rows.extend(
+        inputs
+            .communications
+            .iter()
+            .filter(|message| other_side(message))
+            .filter_map(|message| {
+                Some(ClientTimelineRow {
+                    date: day(&message.occurred_at)?,
+                    kind: ClientTimelineKind::OtherSide,
+                    title: message
+                        .subject
+                        .clone()
+                        .unwrap_or_else(|| "Message".to_owned()),
+                    detail: message.counterparty.clone().unwrap_or_default(),
+                    href: None,
+                })
+            }),
+    );
+    if let Some(invitee) = inputs.invitee {
+        rows.extend(
+            inputs
+                .events
+                .iter()
+                .filter(|event| event.participants.contains(invitee))
+                .filter_map(|event| {
+                    let start = event.start.as_ref()?;
+                    let date = start
+                        .date()
+                        .or_else(|| start.instant().map(|at| at.to_utc().date_naive()))?;
+                    let title = event
+                        .summary
+                        .strip_prefix(inputs.code)
+                        .and_then(|rest| rest.strip_prefix(':'))
+                        .unwrap_or(&event.summary)
+                        .trim();
+                    Some(ClientTimelineRow {
+                        date: date.to_string(),
+                        kind: ClientTimelineKind::Event,
+                        title: title.to_owned(),
+                        detail: start
+                            .instant()
+                            .filter(|_| start.date().is_none())
+                            .map_or_else(
+                                || "All day".to_owned(),
+                                |at| at.to_utc().format("%H:%M UTC").to_string(),
+                            ),
+                        href: None,
+                    })
+                }),
+        );
+    }
+    rows.sort_by(|a, b| a.date.cmp(&b.date));
+    rows
+}
+
+/// Read this matter's client Timeline for the reading client.
+///
+/// # Errors
+/// A store read fails.
+#[cfg(feature = "server")]
+pub async fn load(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    code: &str,
+    client: Option<uuid::Uuid>,
+) -> Result<Vec<ClientTimelineRow>, String> {
+    let error = |e: &dyn std::fmt::Display| e.to_string();
+    let entries = store::cases::docket_for_project(application_store, project_id)
+        .await
+        .map_err(|e| error(&e))?;
+    let assets = store::assets::for_project(application_store, project_id)
+        .await
+        .map_err(|e| error(&e))?;
+    let communications =
+        store::communications::for_project_client_visible(application_store, project_id)
+            .await
+            .map_err(|e| error(&e))?;
+    let participations = store::projects::participations_for_project(application_store, project_id)
+        .await
+        .map_err(|e| error(&e))?;
+    let counterparty_ids: Vec<uuid::Uuid> = participations
+        .iter()
+        .filter(|row| row.participation == "counterparty")
+        .map(|row| row.person_id)
+        .collect();
+    let mut people = counterparty_ids.clone();
+    people.extend(client);
+    let people = store::persons::find_by_ids(application_store, &people)
+        .await
+        .map_err(|e| error(&e))?;
+    let email = |id: uuid::Uuid| {
+        people
+            .iter()
+            .find(|person| person.id == id)
+            .map(|person| person.email.trim().to_ascii_lowercase())
+    };
+    let counterparties: Vec<(uuid::Uuid, String)> = counterparty_ids
+        .iter()
+        .filter_map(|id| Some((*id, email(*id)?)))
+        .collect();
+    let invitee = client.and_then(email);
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| error(&e))?;
+    let events = store::project_calendar::recorded_events(&pg, project_id)
+        .await
+        .map_err(|e| error(&e))?;
+    Ok(rows(&ClientTimelineInputs {
+        code,
+        entries: &entries,
+        assets: &assets,
+        communications: &communications,
+        counterparties: &counterparties,
+        events: &events,
+        invitee: invitee.as_deref(),
+    }))
+}
+
+/// The client's Timeline: one dated list, each row badged with where it comes from.
+#[component]
+pub fn ClientTimeline(rows: Vec<ClientTimelineRow>) -> Element {
+    rsx! {
+        section { class: "portal-section client-timeline", "aria-labelledby": "client-timeline-heading",
+            h2 { id: "client-timeline-heading", "Timeline" }
+            p { class: "nav-muted",
+                "Your case's public court docket, messages with the other side, and calendar events you are invited to."
+            }
+            if rows.is_empty() {
+                p { class: "nav-empty", "Nothing to show yet." }
+            } else {
+                ol { class: "client-timeline__list",
+                    for (n, row) in rows.iter().enumerate() {
+                        li { key: "{n}", class: "client-timeline__row", "data-kind": row.kind.key(),
+                            time { datetime: "{row.date}", "{row.date}" }
+                            span { class: "nav-badge", "{row.kind.label()}" }
+                            if let Some(href) = row.href.as_deref() {
+                                a { href: "{href}", strong { "{row.title}" } }
+                            } else {
+                                strong { "{row.title}" }
+                            }
+                            if !row.detail.is_empty() {
+                                span { class: "nav-muted", " · {row.detail}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::{rows, ClientTimelineInputs, ClientTimelineKind};
+
+    fn message(
+        author: Option<uuid::Uuid>,
+        counterparty: &str,
+        role: Option<&str>,
+        subject: &str,
+    ) -> store::communications::Communication {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(), "project_id": uuid::Uuid::nil(), "channel": "email_inbound",
+            "direction": "inbound", "author_person_id": author, "counterparty": counterparty,
+            "counterparty_role": role, "subject": subject, "body": "", "occurred_at": "2026-12-03T12:00:00-08:00",
+            "agreements": [], "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-03T20:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_client_sees_the_public_docket_the_other_side_and_events_they_are_invited_to() {
+        let entries = [
+            crate::project_timeline::tests::entry("4", "motion", Some("2026-12-01"), None),
+            crate::project_timeline::tests::entry(
+                "5",
+                "hearing",
+                None,
+                Some("2026-12-20T17:00:00Z"),
+            ),
+        ];
+        let opponent = uuid::Uuid::from_u128(9);
+        let communications = [
+            message(
+                Some(opponent),
+                "Opposing <opp@example.test>",
+                None,
+                "Settlement offer",
+            ),
+            message(
+                None,
+                "counsel@example.test",
+                Some("opposing_counsel"),
+                "Meet and confer",
+            ),
+            message(None, "court@example.test", Some("court"), "Clerk notice"),
+            message(
+                None,
+                "client@example.test",
+                Some("client"),
+                "Client question",
+            ),
+        ];
+        let calendar = |uid: &str, summary: &str, who: &str| {
+            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nDTSTART;VALUE=DATE:20261215\r\nATTENDEE:mailto:{who}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            store::ics::events(&raw).remove(0)
+        };
+        let events = [
+            calendar("a", "acme: Prep session", "client@example.test"),
+            calendar("b", "acme: Strategy (firm only)", "lawyer@example.test"),
+        ];
+        let rows = rows(&ClientTimelineInputs {
+            code: "acme",
+            entries: &entries,
+            assets: &[],
+            communications: &communications,
+            counterparties: &[(opponent, "opp@example.test".to_owned())],
+            events: &events,
+            invitee: Some("client@example.test"),
+        });
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| (row.date.as_str(), row.kind, row.title.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("2026-12-01", ClientTimelineKind::Docket, "Entry 4"),
+                (
+                    "2026-12-03",
+                    ClientTimelineKind::OtherSide,
+                    "Settlement offer"
+                ),
+                (
+                    "2026-12-03",
+                    ClientTimelineKind::OtherSide,
+                    "Meet and confer"
+                ),
+                ("2026-12-15", ClientTimelineKind::Event, "Prep session"),
+                ("2026-12-20", ClientTimelineKind::Docket, "Entry 5"),
+            ]
+        );
+        assert!(
+            rows.iter().all(|row| row.href.is_none()),
+            "an unshared filing is listed without its document"
+        );
+    }
+}

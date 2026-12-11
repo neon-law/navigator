@@ -17,6 +17,7 @@ pub mod provenance;
 pub mod redline;
 mod render;
 pub mod service;
+pub mod stamp;
 
 pub use import::{
     apply_import, body_offset, diff_report, dry_run_import, plan_import, ImportError, ImportPlan,
@@ -55,6 +56,17 @@ pub fn package_text(filename: &str, bytes: &[u8]) -> Result<String, WordError> {
     preflight::validate_filename(filename)?;
     preflight::validate_zip(bytes)?;
     import::accepted_text(bytes).ok_or(WordError::CorruptPackage)
+}
+
+/// The main story's body XML of a validated Word package, for a caller that
+/// reads run properties (highlight, for one) the visible text drops.
+///
+/// # Errors
+/// The same refusals as [`package_text`].
+pub fn package_body_xml(filename: &str, bytes: &[u8]) -> Result<String, WordError> {
+    preflight::validate_filename(filename)?;
+    preflight::validate_zip(bytes)?;
+    import::extract_body_xml(bytes).ok_or(WordError::CorruptPackage)
 }
 
 /// Errors at the Rust-owned document boundary. These variants intentionally

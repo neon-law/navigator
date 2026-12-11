@@ -179,10 +179,9 @@ COPY .agents           .agents
 # compile once: a separate `-p store` build recompiled them for 17 minutes and
 # pushed the image past the build job's 90-minute cap (deploy run 44350693129).
 #
-# `CARGO_BUILD_JOBS=2` caps parallel rustc processes so the build fits the
-# 8-vCPU runner's memory: release run 48237632542 (26.12.9) had `portal`
-# SIGKILLed with "cannot allocate memory" at full parallelism.
-RUN CARGO_BUILD_JOBS=2 cargo build --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
+# Serialize Cargo jobs to reduce peak memory. Two jobs exhausted the
+# 8-vCPU runner's memory while compiling portal in release run 48753093195.
+RUN CARGO_BUILD_JOBS=1 cargo build --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
     && cp "target/$(cat /tmp/rust-target)/release/navigator-migrate" /usr/local/bin/navigator-migrate \

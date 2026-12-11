@@ -1602,3 +1602,28 @@
     border-bottom: none;
   }
 }
+
+.notation-workflow__node--done rect {
+  stroke: var(--nav-color-primary);
+}
+
+.notation-workflow__node--current rect {
+  fill: var(--nav-color-primary);
+  stroke: var(--nav-color-primary);
+  stroke-width: 4;
+}
+
+.notation-workflow__node--current text {
+  fill: var(--nav-color-bg);
+}
+
+.notation-workflow__node-detail {
+  font-size: 0.66rem;
+  font-weight: 400;
+}
+
+.notation-workflow__node-action {
+  fill: var(--nav-color-primary);
+  font-size: 0.72rem;
+  text-decoration: underline;
+}

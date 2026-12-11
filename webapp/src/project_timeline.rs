@@ -171,6 +171,17 @@ pub(crate) async fn matter_activity<'a>(
             events.push(activity(&deadline.updated_at, title, "Deadline complete"));
         }
     }
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| e.to_string())?;
+    for event in store::project_calendar::recorded_events(&pg, project_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        if let Some(at) = event.start.as_ref().and_then(store::ics::IcsTime::instant) {
+            events.push(activity(&at.to_rfc3339(), &event.summary, CALENDAR_EVENT));
+        }
+    }
     let notations = store::notations::list_by_project(db, project_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -196,6 +207,9 @@ pub(crate) async fn matter_activity<'a>(
     }
     Ok(())
 }
+
+/// The status of a Project Calendar event on the Timeline.
+pub(crate) const CALENDAR_EVENT: &str = "Calendar event";
 
 #[cfg(feature = "server")]
 fn activity(at: &str, title: &str, kind: &str) -> CalendarEvent {
@@ -224,13 +238,13 @@ pub(crate) fn parse_filed_date(raw: &str) -> Option<chrono::NaiveDate> {
 }
 
 #[cfg(all(test, feature = "server"))]
-mod tests {
+pub(crate) mod tests {
     use super::timeline_events;
     use store::cases::DocketEntry;
     use store::project_deadlines::Deadline;
     use uuid::Uuid;
 
-    fn entry(
+    pub(crate) fn entry(
         number: &str,
         kind: &str,
         filed: Option<&str>,
@@ -284,6 +298,7 @@ mod tests {
             updated_at: String::new(),
             calendar_sequence: None,
             calendar_review_pending: false,
+            filing: None,
         }
     }
 
@@ -388,6 +403,33 @@ mod tests {
             .await
             .unwrap();
             assert!(other.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn matter_activity_carries_the_project_calendars_events() {
+        store::test_support::with_required_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let (project, firm) = store::test_support::seed_calendar_project().await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO project_calendar_event_backup (project_id,firm_id,calendar_id,resource_href,etag,ics) \
+                 VALUES ($1,$2,'cal','/a.ics','1',$3)",
+            )
+            .bind(project)
+            .bind(firm)
+            .bind("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.test\r\nSUMMARY:Client meeting\r\nDTSTART:20261212T170000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let mut events = Vec::new();
+            super::matter_activity(&db, project, &mut events, &[], &[], std::iter::empty())
+                .await
+                .unwrap();
+            assert!(events.iter().any(|e| e.event == "Client meeting"
+                && e.status == super::CALENDAR_EVENT
+                && e.sort_date.as_deref() == Some("2026-12-12T17:00:00+00:00")));
         })
         .await;
     }

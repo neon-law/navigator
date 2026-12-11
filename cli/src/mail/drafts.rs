@@ -173,6 +173,33 @@ pub(super) fn raw(draft: &RawDraft) -> Result<Vec<u8>> {
     )
 }
 
+pub(super) fn project_copy(id: &str, raw: &[u8]) -> Result<Option<PathBuf>> {
+    let checkout = Path::new(".");
+    if current_project_context().0.is_none() {
+        return Ok(None);
+    }
+    let path = write_project_copy(checkout, id, raw).with_context(|| {
+        format!("Gmail draft {id} was saved unsent, but its Project copy failed")
+    })?;
+    Ok(Some(path))
+}
+
+fn write_project_copy(checkout: &Path, id: &str, raw: &[u8]) -> Result<PathBuf> {
+    let message = MessageParser::default()
+        .parse(raw)
+        .context("read the unsent draft MIME")?;
+    let date = chrono::Local::now().format("%Y.%m.%d").to_string();
+    let name = conventional_mail_name(&date, message.subject().unwrap_or("Draft"));
+    let digest = model::documents::sha256_hex(&[id.as_bytes(), b"\0", raw].concat());
+    let stem = name.trim_end_matches(".eml");
+    let path = checkout
+        .join(MAIL_DIRECTORY)
+        .join(format!("{stem}_draft-{}.eml", &digest[..12]));
+    ensure_project_mail_path(checkout, &path)?;
+    write_saved_mail(&path, &[b"X-Unsent: 1\r\n", raw].concat())?;
+    Ok(path)
+}
+
 fn replacement_headers(request: &DraftRequest) -> Result<Vec<(&'static str, String)>> {
     let mut headers = Vec::new();
     for (name, values) in [
@@ -324,8 +351,10 @@ pub(super) async fn update(
     let saved = gmail
         .save_draft_bytes(Some(&draft.id), draft.message.thread_id.as_deref(), &result)
         .await?;
+    let local_copy = project_copy(&saved.id, &result)?;
     Ok(SavedDraft {
         id: saved.id,
+        local_copy,
         account: account.to_owned(),
         attachments: count,
         signature_source: if body.is_some() {
@@ -509,5 +538,33 @@ mod tests {
         assert_eq!(bytes, std::fs::read(direct).unwrap());
         assert_eq!(provenance[0].sha256, model::documents::sha256_hex(&bytes));
         assert!(!provenance[0].commit.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod project_copy_tests {
+    use super::*;
+
+    #[test]
+    fn private_project_draft_copy_is_idempotent_and_cannot_be_filed() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        let raw = b"From: lawyer@example.test\r\nDate: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nDraft.";
+        assert!(write_project_copy(root, "draft-01", raw).is_err());
+        std::fs::write(root.join(".gitignore"), "/mail/\n").unwrap();
+
+        let path = write_project_copy(root, "draft-01", raw).unwrap();
+        assert_eq!(write_project_copy(root, "draft-01", raw).unwrap(), path);
+        assert_eq!(path.parent().unwrap(), root.join("mail"));
+        assert!(parse_eml_for_filing(raw).is_some());
+        let saved = std::fs::read(path).unwrap();
+        assert!(saved.starts_with(b"X-Unsent: 1\r\n"));
+        assert!(parse_eml_for_filing(&saved).is_none());
     }
 }

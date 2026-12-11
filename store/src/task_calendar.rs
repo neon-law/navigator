@@ -370,6 +370,7 @@ async fn settle_google_changes(
                 title: title.filter(|t| !t.is_empty() && *t != task.title),
                 body,
                 due_on: (task.due_on != Some(day)).then_some(day),
+                filing: None,
             };
             if patch.title.is_some() || patch.body.is_some() || patch.due_on.is_some() {
                 if let Err(error) =
@@ -468,10 +469,12 @@ mod tests {
             body: Some("Two pages.".into()),
             assignee_id: None,
             due_on: due,
+            due_at: None,
             deadline_id: None,
             state: TaskState::Todo,
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            filing: None,
         }
     }
 
@@ -526,6 +529,7 @@ mod tests {
                     body: None,
                     assignee_id: None,
                     due_on: Some(due),
+                    filing: None,
                 },
             )
             .await
@@ -590,6 +594,7 @@ mod tests {
                 body: Some("Two pages.".into()),
                 assignee_id: None,
                 due_on: Some(due),
+                filing: None,
             };
             let deleted = crate::tasks::create(&pg, project_id, lawyer, &new_task("Draft the reply outline"))
                 .await

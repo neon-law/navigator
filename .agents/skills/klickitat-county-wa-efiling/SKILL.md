@@ -4,6 +4,15 @@ description: >
   File in Klickitat County Superior Court, Washington: the county clerk, the filing route (TrueFiling), and whether a
   remote appearance is allowed. Use when a Klickitat County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Klickitat County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Klickitat
+  court: Klickitat County Superior Court
+  efiling-system: truefiling
+  vendor: imagesoft
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Klickitat County Superior Court

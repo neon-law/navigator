@@ -70,6 +70,11 @@ fn reconcile_outcome(
                 repository_url: surfaces.repository_url,
                 ..base
             },
+            SurfaceStatus::Reopened => ReconcileOutcome {
+                outcome: "reopened".to_string(),
+                repository_url: surfaces.repository_url,
+                ..base
+            },
             SurfaceStatus::Skipped => ReconcileOutcome {
                 outcome: "skipped".to_string(),
                 detail: Some(

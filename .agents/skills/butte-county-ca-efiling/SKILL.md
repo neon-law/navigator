@@ -3,6 +3,15 @@ name: butte-county-ca-efiling
 description: >
   File in the Superior Court of California, County of Butte: the clerk, the electronic-filing route, and whether a civil
   remote appearance is allowed. Use when a Butte County, California paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Butte
+  court: "Superior Court of California, County of Butte"
+  efiling-system: california-efsp
+  vendor: tyler
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Superior Court of California, County of Butte

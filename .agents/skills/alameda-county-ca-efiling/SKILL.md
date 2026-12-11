@@ -4,6 +4,15 @@ description: >
   File in the Superior Court of California, County of Alameda: the clerk, the electronic-filing route, and whether a
   civil remote appearance is allowed. Use when an Alameda County, California paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Alameda
+  court: "Superior Court of California, County of Alameda"
+  efiling-system: california-efsp
+  vendor: journal-technologies
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Superior Court of California, County of Alameda

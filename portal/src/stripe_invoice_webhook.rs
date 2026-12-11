@@ -14,11 +14,50 @@ use crate::{matter_invoice_api::InvoiceError, AppState};
 
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
+/// The invoice a signed event names: directly, or through the charge a
+/// refund or dispute carries (ENG-1441). An event outside the ledger's
+/// interest is `Ignored`, never an error — Stripe stops retrying an event
+/// answered 204, so an ignored kind is dropped deliberately but never
+/// silently.
+#[derive(Debug, PartialEq, Eq)]
+enum InvoiceRef<'a> {
+    Ignored,
+    /// The event names a Stripe invoice id.
+    Invoice(&'a str),
+    /// The event names only payment evidence — a charge and/or its payment
+    /// intent — and the ledger resolves the invoice from the payment
+    /// recorded for them.
+    Charge(Vec<&'a str>),
+}
+
+impl<'a> InvoiceRef<'a> {
+    /// A refund or dispute names no invoice; its charge (and payment
+    /// intent) resolve the ledger row whose payment carries them.
+    fn payment_evidence(object: &'a Value) -> Result<Self, StatusCode> {
+        let charge = optional_field(object, "charge")?;
+        let intent = optional_field(object, "payment_intent")?;
+        let evidence: Vec<&'a str> = [charge, intent].into_iter().flatten().collect();
+        Ok(if evidence.is_empty() {
+            Self::Ignored
+        } else {
+            Self::Charge(evidence)
+        })
+    }
+}
+
+fn optional_field<'a>(object: &'a Value, field: &str) -> Result<Option<&'a str>, StatusCode> {
+    match &object[field] {
+        Value::Null => Ok(None),
+        Value::String(value) => Ok(Some(value.as_str())),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
 fn matching_invoice<'a>(
     event: &'a Value,
     account: &str,
     livemode: bool,
-) -> Result<Option<&'a str>, StatusCode> {
+) -> Result<InvoiceRef<'a>, StatusCode> {
     let invalid = StatusCode::BAD_REQUEST;
     if event["livemode"].as_bool() != Some(livemode)
         || (!event["account"].is_null() && event["account"].as_str() != Some(account))
@@ -28,11 +67,12 @@ fn matching_invoice<'a>(
     let kind = event["type"].as_str().ok_or(invalid)?;
     let object = &event["data"]["object"];
     let id = object["id"].as_str().ok_or(invalid)?;
-    let invoice = match kind {
-        "invoice_payment.paid" => match &object["invoice"] {
-            Value::Null => None,
-            Value::String(invoice) => Some(invoice.as_str()),
-            _ => return Err(invalid),
+    Ok(match kind {
+        // invoice_payment.paid and a charge refunded in whole or part name
+        // their invoice.
+        "invoice_payment.paid" | "charge.refunded" => match optional_field(object, "invoice")? {
+            Some(invoice) => InvoiceRef::Invoice(invoice),
+            None => InvoiceRef::Ignored,
         },
         "invoice.created"
         | "invoice.finalized"
@@ -42,10 +82,22 @@ fn matching_invoice<'a>(
         | "invoice.payment_succeeded"
         | "invoice.voided"
         | "invoice.deleted"
-        | "invoice.marked_uncollectible" => Some(id),
-        _ => None,
-    };
-    Ok(invoice)
+        | "invoice.marked_uncollectible" => InvoiceRef::Invoice(id),
+        // A refund created or updated out of band names its invoice when
+        // Stripe knows it; otherwise its charge resolves the ledger row.
+        "refund.created" | "refund.updated" => match optional_field(object, "invoice")? {
+            Some(invoice) => InvoiceRef::Invoice(invoice),
+            None => InvoiceRef::payment_evidence(object)?,
+        },
+        // A chargeback names only its charge; the ledger finds the invoice
+        // from the payment recorded for it.
+        "charge.dispute.created"
+        | "charge.dispute.updated"
+        | "charge.dispute.closed"
+        | "charge.dispute.funds_withdrawn"
+        | "charge.dispute.funds_reinstated" => InvoiceRef::payment_evidence(object)?,
+        _ => InvoiceRef::Ignored,
+    })
 }
 
 fn valid_signature(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
@@ -132,44 +184,94 @@ pub(crate) async fn webhook(
     let Ok(mode) = store::firm_secrets::stripe_mode() else {
         return StatusCode::BAD_REQUEST;
     };
-    let id = match matching_invoice(&event, &account, mode == store::firm_secrets::Mode::Live) {
-        Ok(Some(id)) => id,
-        Ok(None) => return StatusCode::NO_CONTENT,
+    let (stripe_invoice_id, ledger_row) = match matching_invoice(
+        &event,
+        &account,
+        mode == store::firm_secrets::Mode::Live,
+    ) {
+        Ok(InvoiceRef::Invoice(id)) => (id.to_owned(), None),
+        Ok(InvoiceRef::Charge(evidence)) => {
+            let evidence: Vec<String> = evidence.into_iter().map(str::to_owned).collect();
+            match matter_invoices::for_payment_external(&evidence).await {
+                Ok(Some((project_id, invoice_id))) => {
+                    (invoice_id.to_string(), Some((project_id, invoice_id)))
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        event = "stripe_invoice_event_unmatched",
+                        kind = event["type"].as_str().unwrap_or_default(),
+                        firm_id = %firm,
+                        "no ledger invoice records this charge"
+                    );
+                    return StatusCode::NO_CONTENT;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "stripe_invoice_refresh_failed",
+                        firm_id = %firm,
+                        error = %error
+                    );
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+            }
+        }
+        Ok(InvoiceRef::Ignored) => {
+            tracing::warn!(
+                event = "stripe_invoice_event_ignored",
+                kind = event["type"].as_str().unwrap_or_default(),
+                firm_id = %firm,
+                "Stripe event of a kind the invoice ledger does not consume: dropped without retry"
+            );
+            return StatusCode::NO_CONTENT;
+        }
         Err(status) => return status,
     };
-    let result = async {
-        let invoice = matter_invoices::for_stripe_account(&account, id).await?;
-        let project = match &invoice {
-            Some(invoice) => {
-                store::projects::find_by_id(&state.application_store, invoice.project_id).await?
-            }
-            None => None,
-        };
-        // A Firm's signature refreshes only that Firm's invoices.
-        if let Some(invoice) = invoice.filter(|_| project.is_some_and(|p| p.firm_id == Some(firm)))
-        {
-            refresh(
-                &state.application_store,
-                state.runtime_kms.as_ref(),
-                &invoice,
-            )
-            .await?;
-        }
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
+    let result = refresh_matched(&state, firm, &account, &stripe_invoice_id, ledger_row).await;
     match result {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(error) => {
             tracing::warn!(
                 event = "stripe_invoice_refresh_failed",
                 firm_id = %firm,
-                stripe_invoice_id = id,
+                stripe_invoice_id = %stripe_invoice_id,
                 error = %error
             );
             StatusCode::SERVICE_UNAVAILABLE
         }
     }
+}
+
+/// Resolves the event's invoice and refreshes it from Stripe when the
+/// signature's Firm owns it. A dispute or out-of-band refund resolved by
+/// ledger evidence has its invoice known even when Stripe's own account
+/// lookup cannot find it.
+async fn refresh_matched(
+    state: &AppState,
+    firm: uuid::Uuid,
+    account: &str,
+    stripe_invoice_id: &str,
+    ledger_row: Option<(uuid::Uuid, uuid::Uuid)>,
+) -> anyhow::Result<()> {
+    let invoice = match ledger_row {
+        Some((project_id, invoice_id)) => matter_invoices::find(project_id, invoice_id).await?,
+        None => matter_invoices::for_stripe_account(account, stripe_invoice_id).await?,
+    };
+    let project = match &invoice {
+        Some(invoice) => {
+            store::projects::find_by_id(&state.application_store, invoice.project_id).await?
+        }
+        None => None,
+    };
+    // A Firm's signature refreshes only that Firm's invoices.
+    if let Some(invoice) = invoice.filter(|_| project.is_some_and(|p| p.firm_id == Some(firm))) {
+        refresh(
+            &state.application_store,
+            state.runtime_kms.as_ref(),
+            &invoice,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The reason a draft deleted in Stripe is closed with.
@@ -211,10 +313,98 @@ pub(crate) async fn refresh(
         }
         _ => Ok(false),
     };
-    // A temporary event-history failure still allows the payment ledger to catch up.
-    apply_snapshot(&stripe, invoice, &snapshot, matches!(delivery, Ok(true))).await?;
+    // Refunds and disputes read back under the same snapshot discipline
+    // the invoice status does (ENG-1441).
+    let dispute_active = read_back_charges(&stripe, invoice, id).await?;
+    apply_snapshot(
+        &stripe,
+        invoice,
+        &snapshot,
+        matches!(delivery, Ok(true)),
+        dispute_active,
+    )
+    .await?;
     delivery?;
     Ok(())
+}
+
+/// Read the invoice's charges back: record each succeeded refund as its
+/// own negative ledger row (fees at cost off the balance transaction) and
+/// report whether a chargeback is live. A failed readback degrades to the
+/// invoice-only refresh, logged — the recovery queue retries within its
+/// window, and refusing the whole refresh would stall payments behind the
+/// charge list.
+async fn read_back_charges(
+    stripe: &billing::stripe::StripeInvoiceClient<'_>,
+    invoice: &MatterInvoice,
+    id: &str,
+) -> anyhow::Result<bool> {
+    let charges = match stripe.invoice_charges(id).await {
+        Ok(charges) => Some(charges),
+        Err(error) => {
+            tracing::warn!(
+                event = "stripe_invoice_charges_readback_failed",
+                stripe_invoice_id = id,
+                error = %error
+            );
+            None
+        }
+    };
+    let Some(charges) = charges else {
+        return Ok(false);
+    };
+    for charge in &charges {
+        // Same degradation discipline as the charge list: a refund
+        // readback failure is logged and the next refresh (event or
+        // recovery queue) retries it.
+        let refunds = match stripe.charge_refunds(&charge.id).await {
+            Ok(refunds) => refunds,
+            Err(error) => {
+                tracing::warn!(
+                    event = "stripe_invoice_charges_readback_failed",
+                    stripe_invoice_id = id,
+                    stripe_charge_id = %charge.id,
+                    error = %error
+                );
+                continue;
+            }
+        };
+        for refund in refunds {
+            // A pending refund has not moved money yet; its `updated`
+            // event or a later readback records it once it has.
+            if refund.status != "succeeded" {
+                continue;
+            }
+            let received_on = DateTime::from_timestamp(refund.created, 0)
+                .ok_or_else(|| {
+                    billing::BillingError::Provider("invalid Stripe refund date".into())
+                })?
+                .date_naive();
+            matter_invoices::record_refund(
+                invoice.project_id,
+                invoice.id,
+                None,
+                &matter_invoices::NewRefund {
+                    amount_cents: refund.amount,
+                    received_on,
+                    source: Source::Stripe,
+                    external_id: refund.id.clone(),
+                    payer: None,
+                    memo: refund.reason.clone(),
+                    client_visible: invoice.client_visible,
+                    fee_cents: refund
+                        .balance_transaction
+                        .as_ref()
+                        .map_or(0, |fee| fee.fee.max(0)),
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(charges
+        .iter()
+        .filter_map(|charge| charge.dispute.as_ref())
+        .any(billing::stripe::ChargeDispute::is_active))
 }
 
 fn can_publish(invoice: &MatterInvoice, snapshot: &billing::stripe::SentInvoice) -> bool {
@@ -237,6 +427,7 @@ pub(crate) async fn apply_snapshot(
     invoice: &MatterInvoice,
     snapshot: &billing::stripe::SentInvoice,
     confirmed_sent: bool,
+    dispute_active: bool,
 ) -> Result<(), InvoiceError> {
     if snapshot.total != invoice.amount_cents {
         return Err(matter_invoices::MatterInvoiceError::Conflict(
@@ -300,7 +491,7 @@ pub(crate) async fn apply_snapshot(
             }
         }
     }
-    matter_invoices::reconcile_stripe_status(invoice, status, publish).await?;
+    matter_invoices::reconcile_stripe_status(invoice, status, publish, dispute_active).await?;
     Ok(())
 }
 
@@ -363,7 +554,7 @@ mod tests {
         });
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some("in_sample"))
+            Ok(InvoiceRef::Invoice("in_sample"))
         );
         assert_eq!(
             matching_invoice(&event, "acct_other", false),
@@ -378,7 +569,7 @@ mod tests {
         event["data"]["object"] = serde_json::json!({"id": "inpay_sample", "invoice": "in_sample"});
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some("in_sample"))
+            Ok(InvoiceRef::Invoice("in_sample"))
         );
         event["data"]["object"]["invoice"] = Value::from(true);
         assert_eq!(
@@ -410,7 +601,7 @@ mod tests {
         });
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some("in_sample"))
+            Ok(InvoiceRef::Invoice("in_sample"))
         );
         for kind in [
             "invoice.created",
@@ -425,7 +616,7 @@ mod tests {
             event["type"] = Value::from(kind);
             assert_eq!(
                 matching_invoice(&event, "acct_sample", false),
-                Ok(Some("in_sample")),
+                Ok(InvoiceRef::Invoice("in_sample")),
                 "{kind}"
             );
         }
@@ -442,10 +633,79 @@ mod tests {
         );
         event["type"] = Value::from("invoice_payment.paid");
         event["data"]["object"] = serde_json::json!({"id": "inpay_sample", "invoice": null});
-        assert_eq!(matching_invoice(&event, "acct_sample", false), Ok(None));
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Ignored)
+        );
         event["type"] = Value::from("customer.created");
         event["data"]["object"] = serde_json::json!({"id": "cus_sample"});
-        assert_eq!(matching_invoice(&event, "acct_sample", false), Ok(None));
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Ignored)
+        );
+    }
+
+    #[test]
+    fn refund_and_dispute_events_resolve_their_invoice_or_charge() {
+        let mut event = serde_json::json!({
+            "type": "charge.refunded",
+            "account": null,
+            "livemode": false,
+            "data": { "object": {
+                "id": "ch_sample", "invoice": "in_sample"
+            }}
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Invoice("in_sample"))
+        );
+
+        // A refund event names its invoice when Stripe knows it; otherwise
+        // its charge (and payment intent) resolve the ledger row.
+        event["type"] = Value::from("refund.created");
+        event["data"]["object"] = serde_json::json!({
+            "id": "re_sample", "invoice": "in_sample", "charge": "ch_sample"
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Invoice("in_sample"))
+        );
+        event["data"]["object"] = serde_json::json!({
+            "id": "re_sample", "invoice": null, "charge": "ch_sample",
+            "payment_intent": "pi_sample"
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Charge(vec!["ch_sample", "pi_sample"]))
+        );
+        event["data"]["object"] = serde_json::json!({"id": "re_sample"});
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Ignored)
+        );
+
+        // A chargeback names only its charge.
+        event["type"] = Value::from("charge.dispute.created");
+        event["data"]["object"] = serde_json::json!({
+            "id": "dp_sample", "charge": "ch_sample", "payment_intent": null
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(InvoiceRef::Charge(vec!["ch_sample"]))
+        );
+        for kind in [
+            "charge.dispute.updated",
+            "charge.dispute.closed",
+            "charge.dispute.funds_withdrawn",
+            "charge.dispute.funds_reinstated",
+        ] {
+            event["type"] = Value::from(kind);
+            assert_eq!(
+                matching_invoice(&event, "acct_sample", false),
+                Ok(InvoiceRef::Charge(vec!["ch_sample"])),
+                "{kind}"
+            );
+        }
     }
 
     fn test_webhook_secret() -> String {
@@ -742,6 +1002,7 @@ mod tests {
                 &mismatch,
                 &snapshot("in_mismatch", "open", 1, 0),
                 false,
+                false,
             )
             .await
             .unwrap_err();
@@ -754,6 +1015,7 @@ mod tests {
                 &stripe,
                 &unknown,
                 &snapshot("in_unknown", "weird", 2_500, 0),
+                false,
                 false,
             )
             .await
@@ -781,6 +1043,7 @@ mod tests {
                     &invoice,
                     &snapshot(external_id, provider, 2_500, paid),
                     confirmed,
+                    false,
                 )
                 .await
                 .unwrap_or_else(|error| panic!("{external_id}: {error}"));
@@ -831,7 +1094,9 @@ mod tests {
             let stripe =
                 billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
             let open = snapshot("in_confirmed", "open", 2_500, 0);
-            apply_snapshot(&stripe, &draft, &open, false).await.unwrap();
+            apply_snapshot(&stripe, &draft, &open, false, false)
+                .await
+                .unwrap();
             let stored = matter_invoices::find(project.id, draft.id)
                 .await
                 .unwrap()
@@ -841,9 +1106,13 @@ mod tests {
 
             // Apply a newer payment snapshot first, then replay older send evidence.
             let paid = snapshot("in_confirmed", "paid", 2_500, 0);
-            apply_snapshot(&stripe, &draft, &paid, false).await.unwrap();
+            apply_snapshot(&stripe, &draft, &paid, false, false)
+                .await
+                .unwrap();
             for _ in 0..2 {
-                apply_snapshot(&stripe, &draft, &open, true).await.unwrap();
+                apply_snapshot(&stripe, &draft, &open, true, false)
+                    .await
+                    .unwrap();
             }
             let stored = matter_invoices::for_stripe_account("acct_synthetic", "in_confirmed")
                 .await
@@ -855,7 +1124,7 @@ mod tests {
 
             let private = ledger_invoice(project.id, "in_private", Status::Sent).await;
             let open = snapshot("in_private", "open", 2_500, 0);
-            apply_snapshot(&stripe, &private, &open, true)
+            apply_snapshot(&stripe, &private, &open, true, false)
                 .await
                 .unwrap();
             let stored = matter_invoices::find(project.id, private.id)
@@ -936,6 +1205,7 @@ mod tests {
                 &invoice,
                 &snapshot("in_paid", "paid", 2_500, 1_500),
                 true,
+                false,
             )
             .await
             .unwrap();
@@ -988,6 +1258,7 @@ mod tests {
                 &stored,
                 &snapshot("in_paid", "paid", 2_500, 200),
                 false,
+                false,
             )
             .await
             .unwrap();
@@ -1016,6 +1287,7 @@ mod tests {
                 &stripe,
                 &stored,
                 &snapshot("in_paid", "paid", 2_500, 100),
+                false,
                 false,
             )
             .await
@@ -1232,5 +1504,165 @@ mod tests {
                 .contains("no longer has invoice in_gone_sent"));
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn refunds_read_back_as_negative_rows_and_a_dispute_holds_the_status() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
+                .expect("sandbox client");
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "stripe refunds").await;
+            let invoice = ledger_invoice(project.id, "in_refunded", Status::Paid).await;
+            matter_invoices::record_payment(
+                project.id,
+                invoice.id,
+                None,
+                &matter_invoices::NewPayment {
+                    amount_cents: 2_500,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Stripe,
+                    external_id: Some("pi_ok".into()),
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                },
+            )
+            .await
+            .unwrap();
+
+            mount_refund_mocks(&server).await;
+
+            let dispute_active = read_back_charges(&stripe, &invoice, "in_refunded")
+                .await
+                .unwrap();
+            assert!(dispute_active, "a live chargeback holds the invoice");
+            let refund_rows: Vec<_> = matter_invoices::payments(invoice.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.amount_cents < 0)
+                .collect();
+            assert_eq!(
+                refund_rows.len(),
+                1,
+                "only the succeeded refund is recorded"
+            );
+            assert_eq!(refund_rows[0].external_id.as_deref(), Some("re_ok"));
+            assert_eq!(refund_rows[0].amount_cents, -800);
+            assert_eq!(
+                refund_rows[0].fee_cents, 59,
+                "the fee is read at cost off the balance transaction"
+            );
+            assert_eq!(
+                refund_rows[0].memo.as_deref(),
+                Some("requested_by_customer")
+            );
+
+            // A replay — event or recovery loop — converges on the first row.
+            let replay = read_back_charges(&stripe, &invoice, "in_refunded")
+                .await
+                .unwrap();
+            assert!(replay);
+            assert_eq!(
+                matter_invoices::payments(invoice.id).await.unwrap().len(),
+                2
+            );
+
+            // While the dispute is live the invoice holds at disputed; once
+            // it resolves, the provider snapshot's own status returns.
+            assert_dispute_holds_then_releases(&stripe, project.id, invoice.id).await;
+        })
+        .await;
+    }
+
+    async fn mount_refund_mocks(server: &wiremock::MockServer) {
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/charges"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": [{
+                        "id": "ch_ok", "invoice": "in_refunded", "livemode": false,
+                        "amount_refunded": 1_000,
+                        "dispute": { "id": "dp_ok", "status": "needs_response" }
+                    }],
+                    "has_more": false
+                })),
+            )
+            .mount(server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/refunds"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": [
+                        // A pending refund is not money moved yet.
+                        {"id": "re_pending", "amount": 200, "created": 1_700_000_000,
+                         "status": "pending", "charge": "ch_ok", "livemode": false},
+                        {"id": "re_ok", "amount": 800, "created": 1_700_000_000,
+                         "status": "succeeded", "charge": "ch_ok", "livemode": false,
+                         "reason": "requested_by_customer",
+                         "balance_transaction": {"fee": 59}}
+                    ],
+                    "has_more": false
+                })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    /// While the dispute is live the invoice holds at disputed; once it
+    /// resolves, the provider snapshot's own status returns.
+    async fn assert_dispute_holds_then_releases(
+        stripe: &billing::stripe::StripeInvoiceClient<'_>,
+        project_id: uuid::Uuid,
+        invoice_id: uuid::Uuid,
+    ) {
+        let stored = matter_invoices::find(project_id, invoice_id)
+            .await
+            .unwrap()
+            .unwrap();
+        apply_snapshot(
+            stripe,
+            &stored,
+            &snapshot("in_refunded", "paid", 2_500, 0),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            matter_invoices::find(project_id, invoice_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Disputed
+        );
+        let held = matter_invoices::find(project_id, invoice_id)
+            .await
+            .unwrap()
+            .unwrap();
+        apply_snapshot(
+            stripe,
+            &held,
+            &snapshot("in_refunded", "paid", 2_500, 0),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            matter_invoices::find(project_id, invoice_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Paid
+        );
     }
 }

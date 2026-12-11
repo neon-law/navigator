@@ -1824,7 +1824,7 @@ pub async fn advance_to_lawyer_review(
     Ok(state)
 }
 
-async fn review_workflow_spec(
+pub(crate) async fn review_workflow_spec(
     application_store: &store::application_store::ApplicationStore,
     storage: &Arc<dyn cloud::StorageService>,
     notation: &store::notations::Notation,
@@ -2241,8 +2241,14 @@ async fn approval_document_payload(
         .await?
     } else {
         let format = template_output(template.kind.as_deref());
-        let letterhead =
-            project_letterhead(deps.application_store, notation.project_id, &body, &format).await?;
+        let letterhead = project_letterhead(
+            deps.application_store,
+            deps.assets_storage,
+            notation.project_id,
+            &body,
+            &format,
+        )
+        .await?;
         store::notations::record_render(
             deps.application_store,
             notation_id,
@@ -2606,7 +2612,7 @@ fn envelope_card(
         })
 }
 
-async fn review_notation(
+pub(crate) async fn review_notation(
     state: &AdminState,
     notation_id: Uuid,
     session: &crate::session::SessionData,
@@ -2660,6 +2666,13 @@ pub(crate) async fn resolve_intake_review(
             .flatten();
 
     let (document_ready, approval_progress) = review_document_status(state, &notation_row).await;
+    let render = render_provenance(state, &notation_row).await;
+    let reviewer = crate::notation_run::reviewer(
+        &state.application_store,
+        state.workflow_runtime.as_ref(),
+        &notation_row,
+    )
+    .await;
     if format == Some("json") {
         return Err(axum::Json(serde_json::json!({
             "notation_id": notation_id,
@@ -2668,9 +2681,12 @@ pub(crate) async fn resolve_intake_review(
             "delivery": notation_row.delivery,
             "document_ready": document_ready,
             "approval_progress": approval_progress,
+            "render": render,
+            "reviewer": reviewer,
         }))
         .into_response());
     }
+    let header = crate::notation_run::matter_header(&state.application_store, &notation_row).await;
 
     // The envelope status card (LAW-326): the same read the REST status
     // door serves. A notation with no envelope carries no card.
@@ -2682,37 +2698,7 @@ pub(crate) async fn resolve_intake_review(
     .await;
     let envelope = envelope_card(&status, &notation_row);
 
-    let assembled = match assemble_document(&render_deps(state), notation_id).await {
-        Ok(document) => document,
-        Err(WorkflowDriveError::Context(ContextError::Questionnaire(error))) => {
-            let (status, message) = if matches!(
-                error.as_ref(),
-                notation_session::NotationSessionError::QuestionnaireAuthorityMissing
-            ) {
-                (StatusCode::BAD_REQUEST, error.to_string())
-            } else {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "could not resolve the document questionnaire".to_string(),
-                )
-            };
-            return Err((status, message).into_response());
-        }
-        Err(WorkflowDriveError::Context(error @ ContextError::MatterPageOrigin)) => {
-            return Err((StatusCode::CONFLICT, error.to_string()).into_response());
-        }
-        Err(WorkflowDriveError::TemplateBody(_)) => {
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "could not read the pinned document body",
-            )
-                .into_response());
-        }
-        Err(error) => {
-            tracing::warn!(error = %error, %notation_id, "review: render failed");
-            AssembledDocument::default()
-        }
-    };
+    let assembled = review_document(state, notation_id).await?;
     // Offer the questionnaire's questions as flaggable in the "Request changes"
     // panel while the notation awaits review.
     let reask_questions = questionnaire_questions(state, notation_id)
@@ -2757,6 +2743,71 @@ pub(crate) async fn resolve_intake_review(
         approve_send_label: "Approve and render PDF".to_string(),
         document_title: offboarding_title,
         confirm_delivery,
+        render,
+        header,
+        reviewer,
+    })
+}
+
+/// The review screen's assembled document. A failure the lawyer can act on
+/// answers its status; any other render failure shows an empty document.
+async fn review_document(
+    state: &AdminState,
+    notation_id: Uuid,
+) -> Result<AssembledDocument, Response> {
+    match assemble_document(&render_deps(state), notation_id).await {
+        Ok(document) => Ok(document),
+        Err(WorkflowDriveError::Context(ContextError::Questionnaire(error))) => {
+            let (status, message) = if matches!(
+                error.as_ref(),
+                notation_session::NotationSessionError::QuestionnaireAuthorityMissing
+            ) {
+                (StatusCode::BAD_REQUEST, error.to_string())
+            } else {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not resolve the document questionnaire".to_string(),
+                )
+            };
+            Err((status, message).into_response())
+        }
+        Err(WorkflowDriveError::Context(error @ ContextError::MatterPageOrigin)) => {
+            Err((StatusCode::CONFLICT, error.to_string()).into_response())
+        }
+        Err(WorkflowDriveError::TemplateBody(_)) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not read the pinned document body",
+        )
+            .into_response()),
+        Err(error) => {
+            tracing::warn!(error = %error, %notation_id, "review: render failed");
+            Ok(AssembledDocument::default())
+        }
+    }
+}
+
+/// The review screen's render provenance, `None` until the document was
+/// rendered.
+pub(crate) async fn render_provenance(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+) -> Option<webapp::intake_review::RenderProvenance> {
+    notation.rendered_at?;
+    let staleness = webapp::lawyer_project_notations::notation_render_staleness(
+        &state.application_store,
+        notation,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, notation_id = %notation.id, "review: staleness read failed");
+        None
+    });
+    Some(webapp::intake_review::RenderProvenance {
+        source_revision: notation.template_source_commit_sha.clone(),
+        brand_key: notation.rendered_brand_key.clone(),
+        letterhead_revision: notation.rendered_letterhead_revision.clone(),
+        rendered_at: notation.rendered_at.map(|at| at.to_rfc3339()),
+        stale: staleness.map(|staleness| staleness.to_string()),
     })
 }
 
@@ -3537,9 +3588,16 @@ pub(crate) struct FramedLetterhead {
 }
 
 /// The letterhead a Project's letter renders on, or `None` for an output
-/// format that carries no letterhead.
-async fn project_letterhead(
+/// format that carries no letterhead: the Project's own Brand's runtime
+/// letterhead row — the row `/app/admin/brands` edits and the CLI's local
+/// render reads over `GET /app/api/brands/{key}/letterhead` — framed by
+/// [`views::brand::runtime_letterhead`], so a Draft renders on the same
+/// letterhead on the server and on a lawyer's laptop. A Brand the stores do
+/// not know wears its compiled frame, and a Project with no Brand the
+/// default Brand's.
+pub(crate) async fn project_letterhead(
     application_store: &store::application_store::ApplicationStore,
+    assets_storage: &Arc<dyn cloud::StorageService>,
     project_id: Uuid,
     template: &str,
     format: &pdf::OutputFormat,
@@ -3550,39 +3608,67 @@ async fn project_letterhead(
     let project = store::projects::find_by_id(application_store, project_id)
         .await
         .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
-    let Some(project) = project.filter(|project| {
-        views::brand::server_letterhead_brand(&project.brand) == views::brand::BrandKey::GuiebShook
-    }) else {
-        return Ok(Some(FramedLetterhead {
-            letterhead: pdf::Letterhead::default(),
-            brand_key: views::brand::BrandKey::Neon.as_str().to_owned(),
-            revision: None,
-        }));
-    };
+    let brand_key = views::brand::letterhead_brand_key(
+        project
+            .as_ref()
+            .map_or("", |project| project.brand.as_str()),
+    )
+    .to_owned();
     let template_jurisdiction = rules::frontmatter::extract(template)
         .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "jurisdiction"));
     let jurisdiction = project
-        .onboarding_jurisdiction
-        .as_deref()
+        .as_ref()
+        .and_then(|project| project.onboarding_jurisdiction.as_deref())
         .or(template_jurisdiction.as_deref())
         .unwrap_or_default();
-    let brand = &views::brand::GUIEB_SHOOK_BRANDING;
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
+    let row = store::brand_letterheads::for_brand_key(application_store, &pg, &brand_key)
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
+    let Some(row) = row else {
+        let key = views::brand::BrandKey::parse(&brand_key).unwrap_or(views::brand::BrandKey::Neon);
+        let mut letterhead = views::brand::letterhead(key).unwrap_or_default();
+        if key == views::brand::BrandKey::GuiebShook {
+            views::brand::address_guieb_shook_letterhead(&mut letterhead, jurisdiction);
+        }
+        return Ok(Some(FramedLetterhead {
+            letterhead,
+            brand_key: key.as_str().to_owned(),
+            revision: None,
+        }));
+    };
+    let logo = if views::brand::letterhead_wants_logo(&row) {
+        Some(brand_logo(assets_storage, row.logo_object_key.as_deref()).await)
+    } else {
+        None
+    };
+    let (letterhead, warning) = views::brand::runtime_letterhead(&row, logo, jurisdiction);
+    if let Some(warning) = warning {
+        tracing::warn!(brand = %brand_key, "{warning}");
+    }
     Ok(Some(FramedLetterhead {
-        letterhead: pdf::Letterhead {
-            name: brand.firm.site_name.into(),
-            entity: brand.firm.legal_entity.into(),
-            email: brand.firm_email.into(),
-            phone: brand.published_phone().into(),
-            web: views::brand::BrandKey::GuiebShook.canonical_host().into(),
-            postal_address: views::brand::guieb_shook_letterhead_office(jurisdiction)
-                .map(|office| office.address_lines().join("\n"))
-                .unwrap_or_default(),
-            font_family: "Instrument Sans".into(),
-            mark: pdf::LetterheadMark::GuiebShook,
-        },
-        brand_key: views::brand::BrandKey::GuiebShook.as_str().to_owned(),
-        revision: None,
+        letterhead,
+        brand_key,
+        revision: row.updated_at,
     }))
+}
+
+/// A Brand's uploaded mark, read from the public assets bucket the site
+/// draws it from.
+async fn brand_logo(
+    assets_storage: &Arc<dyn cloud::StorageService>,
+    object_key: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let Some(key) = object_key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return Err("the Brand has no uploaded mark object".to_string());
+    };
+    assets_storage
+        .get(key)
+        .await
+        .map(|object| object.bytes)
+        .map_err(|error| format!("reading {key}: {error}"))
 }
 
 /// The captive `clientUserId` for the client recipient of `notation_id`.
@@ -4742,11 +4828,13 @@ clauses:
                 ),
             ]);
             let format = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
-            let letterhead = super::project_letterhead(&store, project.id, template, &format)
-                .await
-                .unwrap()
-                .expect("a letter wears a letterhead")
-                .letterhead;
+            let assets = crate::test_support::fs_storage().await;
+            let letterhead =
+                super::project_letterhead(&store, &assets, project.id, template, &format)
+                    .await
+                    .unwrap()
+                    .expect("a letter wears a letterhead")
+                    .letterhead;
             let render_source = |body| {
                 super::typst_body_with_letterhead(body, &answers, &answers, &format, &letterhead)
             };
@@ -4760,6 +4848,68 @@ clauses:
             assert!(regular.contains("our professional obligations in Nevada"));
             assert!(regular.contains("Reno, Nevada"));
             assert!(pdf::render(&regular).unwrap().starts_with(b"%PDF-"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_letter_renders_on_the_project_brand_letterhead_the_cli_frames() {
+        use store::test_support::{seed_compiled_brands_postgres, with_required_postgres};
+
+        with_required_postgres(async {
+            let store = store::application_store::ApplicationStore::uninitialized();
+            seed_compiled_brands_postgres(&store).await;
+            let key = views::brand::BrandKey::Daybridge.as_str();
+            let project = store::projects::create(
+                &store,
+                &store::projects::NewProject {
+                    code: format!("synthetic-letterhead-{}", Uuid::now_v7().simple()),
+                    name: "Synthetic Letterhead".into(),
+                    status: "open".into(),
+                    brand: key.into(),
+                    entity_id: store::test_support::seed_entity(&store).await,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let pg = store::postgres::PostgresDb::from_env().await.unwrap();
+            let brand = store::brands::find_by_key(&store, key)
+                .await
+                .unwrap()
+                .unwrap();
+            store::brand_letterheads::put(
+                &pg,
+                brand.id,
+                &store::brand_letterheads::LetterheadFields {
+                    wordmark: Some("Daybridge Letters".into()),
+                    phone: Some("+1 555 010 0002".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let format = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
+            let assets = crate::test_support::fs_storage().await;
+
+            let server = super::project_letterhead(&store, &assets, project.id, "", &format)
+                .await
+                .unwrap()
+                .expect("a letter wears a letterhead");
+            // The CLI's local render reads the same row over the letterhead
+            // door and frames it with the same function.
+            let door = store::brand_letterheads::for_brand_key(&store, &pg, key)
+                .await
+                .unwrap()
+                .unwrap();
+            let (local, _) = views::brand::runtime_letterhead(&door, None, "");
+
+            assert_eq!(server.brand_key, key);
+            assert_eq!(server.revision, door.updated_at);
+            assert!(server.revision.is_some(), "the row's revision is recorded");
+            assert_eq!(server.letterhead, local);
+            assert_eq!(server.letterhead.name, "Daybridge Letters");
+            assert_ne!(server.letterhead, pdf::Letterhead::default());
         })
         .await;
     }

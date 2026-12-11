@@ -274,15 +274,119 @@ fn merge_never_writes_repository_contents_at_the_workflow_or_cut_job_level() {
 }
 
 #[test]
-fn no_job_requests_the_workflows_permission() {
-    let text = workflow_text();
-    assert!(
-        !text.contains("workflows: write") && !text.contains("workflows:write"),
-        "no job here may hold the `workflows` permission — the same boundary \
-         `docs/gitops.md`'s auto-merge identity callout draws for \
-         `navigator-merge-queue`, so a PR touching `.github/workflows/**` still cannot merge \
-         itself through a widened grant"
+fn workflow_tokens_stay_read_only_and_the_merge_app_token_cannot_write_workflows() {
+    for scope in [workflow(), job("cut"), job("merge")] {
+        let permissions = scope["permissions"]
+            .as_mapping()
+            .expect("explicit permissions");
+        assert!(permissions
+            .values()
+            .all(|value| value.as_str() == Some("read")));
+    }
+
+    let merge = job("merge");
+    let steps = merge["steps"].as_sequence().expect("merge declares steps");
+    let grant = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("app-token"))
+        .expect("merge mints an App token")["with"]
+        .as_mapping()
+        .expect("merge declares token inputs");
+    for permission in ["permission-contents", "permission-pull-requests"] {
+        assert_eq!(grant[permission].as_str(), Some("write"));
+    }
+    assert_eq!(
+        grant
+            .keys()
+            .filter(|key| key
+                .as_str()
+                .is_some_and(|key| key.starts_with("permission-")))
+            .count(),
+        2,
+        "the release merge token must exclude the writer's Workflows permission"
     );
+}
+
+#[test]
+fn only_the_candidate_writer_uses_the_repository_scoped_release_app_token() {
+    let cut = job("cut");
+    let steps = cut["steps"].as_sequence().expect("cut declares steps");
+    let checkout = &steps[0];
+    assert_eq!(
+        checkout["with"]["persist-credentials"].as_bool(),
+        Some(false)
+    );
+
+    let lookup = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("existing"))
+        .expect("cut looks for an open PR");
+    assert_eq!(
+        lookup["env"]["GH_TOKEN"].as_str(),
+        Some("${{ github.token }}")
+    );
+    assert_eq!(cut["permissions"]["pull-requests"].as_str(), Some("read"));
+
+    let mint = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("writer-token"))
+        .expect("cut mints a release App writer token");
+    let write = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("open"))
+        .expect("cut pushes and opens the PR");
+    let build = steps
+        .iter()
+        .position(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|script| script.contains("ops release pins"))
+        })
+        .expect("cut builds the release commit");
+    assert!(build < mint && mint < write);
+    assert!(steps[build]["env"]["GH_TOKEN"].is_null());
+
+    let inputs = &steps[mint]["with"];
+    assert_eq!(
+        inputs["app-id"].as_str(),
+        Some("${{ vars.RELEASE_APP_ID }}")
+    );
+    assert_eq!(
+        inputs["private-key"].as_str(),
+        Some("${{ secrets.RELEASE_APP_PRIVATE_KEY }}")
+    );
+    assert!(inputs["owner"].is_null() && inputs["repositories"].is_null());
+    for permission in [
+        "permission-contents",
+        "permission-pull-requests",
+        "permission-workflows",
+    ] {
+        assert_eq!(inputs[permission].as_str(), Some("write"));
+    }
+    assert_eq!(
+        steps[mint]["if"].as_str(),
+        Some("steps.candidate.outputs.tag != ''")
+    );
+    assert_eq!(
+        steps[write]["if"].as_str(),
+        Some("steps.writer-token.outputs.token != ''")
+    );
+    assert_eq!(
+        steps[write]["env"]["GH_TOKEN"].as_str(),
+        Some("${{ steps.writer-token.outputs.token }}")
+    );
+
+    let script = steps[write]["run"].as_str().expect("writer runs a script");
+    let setup = script
+        .find("gh auth setup-git --hostname github.com")
+        .expect("Git uses gh authentication");
+    let push = script
+        .find("git push")
+        .expect("writer pushes the release branch");
+    let open = script
+        .find("gh pr create")
+        .expect("writer opens the release PR");
+    assert!(setup < push && push < open);
 }
 
 #[test]

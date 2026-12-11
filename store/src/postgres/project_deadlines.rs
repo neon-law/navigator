@@ -11,6 +11,7 @@ pub(crate) struct Normalized {
     pub(crate) due_on: Option<crate::project_deadlines::DueOn>,
     pub(crate) hearing: Option<crate::project_deadlines::Hearing>,
     pub(crate) effort_minutes: Option<i32>,
+    pub(crate) filing: Option<crate::project_deadlines::FilingRecord>,
     pub(crate) authority_kind: String,
     pub(crate) authority: String,
     pub(crate) source: String,
@@ -80,6 +81,7 @@ fn same_payload(
     let n = stored.normalized;
     same_schedule(row, stored, same_due)
         && row.effort_minutes == effort
+        && row.filing == n.filing
         && row.title == n.title
         && row.description == n.description
         && row.source == n.source
@@ -408,6 +410,7 @@ pub(crate) async fn persist_preparation(
                 body: Some(format!("Estimated effort: {} minutes", task.effort_minutes)),
                 assignee_id,
                 due_on: Some(task.due_at.date_naive()),
+                filing: None,
             },
             Some(&handoff),
         )
@@ -541,6 +544,9 @@ pub(crate) async fn persist_on(
     if let Some(hearing) = &n.hearing {
         row["hearing"] = serde_json::json!(hearing);
     }
+    if let Some(filing) = &n.filing {
+        row["filing"] = serde_json::json!(filing);
+    }
     let result = matter::upsert_on(&mut *conn, "project_deadlines", row).await?;
     Ok(result)
 }
@@ -569,6 +575,7 @@ mod tests {
             due_on: None,
             hearing,
             effort_minutes: effort,
+            filing: None,
             authority_kind: "internal".into(),
             authority: "Synthetic checklist".into(),
             source: "lawyer".into(),

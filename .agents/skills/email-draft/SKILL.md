@@ -15,6 +15,18 @@ voice; without one, read a few recent messages in `in:sent` before drafting anyt
 For a Project, read `navigator mail route --project <code> --host <host>` and use the enrolled mailbox. Use the Gmail
 connector for Gmail. In Microsoft 365, prepare and reopen the draft in the designated Outlook mailbox.
 
+## Invite a client to call or text
+
+Use the signed-in lawyer's mobile Person Phone when the draft invites the client to reach the lawyer directly. For a
+connector draft, resolve the lawyer with `navigator site whoami --host <host>`. Then read the lawyer's Person Phones.
+
+```bash
+navigator site person show --email <lawyer-email> --host <host>
+```
+
+In a body file for `navigator mail draft`, use `{{lawyer_mobile}}`. If the mobile number is missing, flag it for the
+lawyer's review. The office number belongs in the counsel block.
+
 ## The default signature closes every email; no sign-off
 
 - Every `create_draft` call passes `includeSignature: true`, so the draft carries the account's default signature.

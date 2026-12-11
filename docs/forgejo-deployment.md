@@ -188,6 +188,20 @@ application, issues access tokens for one hour, and rotates a refresh token on u
 synthetic user before withdrawing an existing credential. Verify that the same credential fails after revocation. Git
 commit signing and SSH server host identity have separate keys.
 
+An operator who works across several Forgejo origins signs in once instead of once per origin. `navigator forgejo login`
+signs in to Navigator, then asks `POST /app/api/forgejo/git-credential` for each Forgejo origin the checkout's remotes
+name (plus any `--forge` arguments). The door finds the session Person's Forgejo account by exact email, replaces that
+account's single managed `navigator:git` access token (`read:repository`, `write:repository`), and returns the fresh
+credential, which the CLI stores with a ten-minute `password_expiry_utc` through `git credential approve`. Hosts whose
+cached credential is still push-ready are reused without a mint. The deployment stores nothing; the managed token on the
+account is replaced at every mint, so an account never accumulates Navigator-minted tokens. Provision a dedicated
+Forgejo account for the minting identity with user-token administration, bind a Generic JWT integration to it, add its
+generated audience under `operator-git` in `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set
+`NAVIGATOR_FORGEJO_OPERATOR_LOGIN` to that account's login, and roll the web deployment so the renderer mounts
+`operator-git/binding.json` and its rotating token under `NAVIGATOR_FORGEJO_IDENTITY_DIR`. The reserved
+`navigator-admin` seat never mints. Forgejo-side enforcement of a short token lifetime is the deployment's
+responsibility; the CLI's ten-minute reserve bounds only the stored copy.
+
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for
 the observer, another for the controller, and a third for the release publisher. Each integration trusts the exact
@@ -318,6 +332,12 @@ A repository-provisioning account can use a Forgejo team with repository creatio
 repositories. Use mirror repair for that account. Firm organization reconciliation grants the configured Firm account
 organization ownership. Use it when you intend to grant that membership.
 
+Set `NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS` in the deployment record to a JSON map from immutable Firm UUIDs to their
+dedicated Forgejo team IDs. Each team must grant read access to selected repositories in its Firm organization. The
+organization provisioner grant needs permission to read the organization's repositories and change the team's repository
+list. Project setup and fleet delivery reconcile the team's repository access from open and pitch Project records. The
+fleet preview reports missing membership and points to Project setup.
+
 Mirror repair reads the owning Firm's projected identity. A grant limited to existing repositories can verify or update
 those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
 grant that permits repository creation in the Firm's organization.
@@ -396,10 +416,21 @@ guide](https://forgejo.org/docs/v15.0/admin/actions/registration/#runner-modes).
 Generated workflows install the release `navigator.yaml` pins from Forgejo's generic package
 `<forgejo>/api/packages/navigator/generic/navigator/<version>/navigator-<version>-linux.tar.gz`, and verify it against
 the `.sha256` beside it. A runner therefore never reaches GitHub, whose front-end and release-asset addresses rotate.
-`navigator forgejo release mirror --url <forgejo> --version <tag>` downloads the GitHub Release once on a trusted host,
-checks the digest, creates the public `navigator` organization when it is missing, and uploads both files. It is
-idempotent. The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It
-also mirrors any missing release pinned by a waiting job before starting its runner.
+`navigator forgejo release mirror --url <forgejo> --version <tag> --host <site>` asks the site to publish under an
+unscoped Navigator Owner session. The site matches the Forgejo origin to its deployment, downloads the published archive
+and checksum, verifies the archive and uploads both with its dedicated publisher identity. An invocation without
+`--host` can use Git OAuth directly and uses the site session when Git OAuth cannot read the release organization. The
+current Project host or the sole stored site login identifies that site. Publication is idempotent.
+
+For each site that publishes releases, create a Forgejo Generic JWT integration on a dedicated account with package
+write access in the public `navigator` organization. Bind it to the deployment issuer and the exact
+`system:serviceaccount:<namespace>:navigator-web` subject. Add its generated audience under `release-publisher` in the
+`audiences` map of `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set `NAVIGATOR_FORGEJO_ROOT_URL` to the forge origin, and
+roll the web deployment. The renderer mounts `release-publisher/binding.json` and its rotating ten-minute `token` under
+`NAVIGATOR_FORGEJO_IDENTITY_DIR`. Use a distinct audience for the standing runner publisher.
+
+The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It also mirrors
+any missing release pinned by a waiting job before starting its runner.
 
 ### Runner controller
 

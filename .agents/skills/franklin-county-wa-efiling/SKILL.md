@@ -4,6 +4,15 @@ description: >
   File in Franklin County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when a Franklin County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a Franklin County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Franklin
+  court: Franklin County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Franklin County Superior Court

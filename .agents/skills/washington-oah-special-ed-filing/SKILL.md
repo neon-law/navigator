@@ -3,6 +3,14 @@ name: washington-oah-special-ed-filing
 description: >
   Prepare Washington Office of Administrative Hearings special-education due process requests and later filings. Use for
   initial filing and service, case-directed exchanges, prehearing conferences, and recording deadlines.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  court: "Office of Administrative Hearings, special education"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_limited
 ---
 
 # File in a Washington special-education due process case

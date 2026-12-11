@@ -8,6 +8,15 @@ description: >
   the midnight rule, printed courtesy copies, reserving hearing dates in the Court Reservation System, and filing the
   stamped copy back into Navigator. Use whenever a Los Angeles Superior Court civil document is ready to file, a
   deadline depends on that court's docket, or the lawyer asks "where do I file this" for a Los Angeles matter.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Los Angeles
+  court: "Superior Court of California, County of Los Angeles, unlimited civil"
+  efiling-system: california-efsp
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File into a Los Angeles Superior Court unlimited civil case
@@ -140,8 +149,14 @@ only after the stamped copy is filed; never archive a rejection until it is resu
 
 ## 8. Read the docket, courtesy copies, and deadlines
 
-- **Case summary**: [Civil Case Access][access] takes the case number. Document images and name searches cost a fee
-  (charged on download) and need an account or guest sign-in; hand the tab to the lawyer for any sign-in or payment.
+- **Case summary and document images**. Enter the number in [Civil Case Access][access] and choose **Search**. On the
+  summary, choose **Click here to access document images for this case**. The [login][images] opens in a new tab. Hand
+  the tab to the lawyer. The lawyer can sign in or continue as a guest, select the docket entries, pay, and download
+  each PDF.
+- **Purchases**. The court keeps purchased documents available for 30 days from the receipt date. Guests need a
+  receipt number to retrieve purchases under [Guest Information][guest]. Download each PDF when the purchase completes.
+- **File the record**. Save the PDFs under the Project's private `documents/` directory. From the checkout, run
+  `navigator project sync`.
 - **Hearing dates**: motions are not scheduled by e-filing. Reserve a date in the **Court Reservation System**,
   [portal-lasc.journaltech.com/public-portal](https://portal-lasc.journaltech.com/public-portal/) (FAQ 37), or call the
   department if it does not use CRS. **E-file the motion within three business days** of reserving or the reservation is
@@ -171,3 +186,5 @@ Hearings take `--calendar-role hearing --category hearing`.
 [r2257]: <https://courts.ca.gov/cms/rules/index.cfm?title=two&linkid=rule2%5F257>
 [r31110]: <https://courts.ca.gov/cms/rules/index.cfm?title=three&linkid=rule3%5F1110>
 [access]: <https://www.lacourt.ca.gov/pages/lp/access-a-case/tp/find-case-information/cp/os-civil-case-access>
+[images]: <https://www.lacourt.ca.gov/paos/v2web3/Login>
+[guest]: <https://www.lacourt.ca.gov/paos/v2web3/GuestInformation>

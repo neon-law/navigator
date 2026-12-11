@@ -145,7 +145,9 @@ struct Filters {
     category: Option<String>,
     task_project: Option<String>,
     kind: Option<String>,
-    page: Option<usize>,
+    /// The Deadlines list's `page[offset]`.
+    #[serde(rename = "page[offset]")]
+    offset: Option<u64>,
     range: Option<u64>,
     assignee: Option<String>,
     mode: Option<String>,
@@ -726,6 +728,11 @@ async fn recorded_agenda_entries(
             d.category.as_deref(),
         );
         let slot = deadline_slot(&d);
+        let href = if d.is_court_hearing() && d.due_on.is_none() {
+            model::hearing_coverage::hearing_href(d.id)
+        } else {
+            item_href(&p.code, "deadlines", d.id)
+        };
         entries.push(Entry {
             slot,
             overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
@@ -737,7 +744,7 @@ async fn recorded_agenda_entries(
             category: d.category,
             title,
             project: p.name.clone(),
-            href: item_href(&p.code, "deadlines", d.id),
+            href,
             state: d.status,
             done_href: None,
             time,
@@ -1612,7 +1619,7 @@ pub(super) mod tests {
     fn due_by_includes_the_cutoff_and_filters_before_pagination() {
         let mut view = sample_agenda();
         view.filters = serde_json::from_value(serde_json::json!({
-            "due_by": view.today, "page": 2
+            "due_by": view.today, "page[offset]": 25
         }))
         .unwrap();
         let template = view.entries[0].clone();
@@ -1764,7 +1771,7 @@ pub(super) mod tests {
             title: format!("Synthetic deadline {i}"),
             ..original_entries[0].clone()
         }));
-        view.filters.page = Some(usize::MAX);
+        view.filters.offset = Some(u64::MAX);
         let last_page = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         assert!(last_page.contains("Page 2 of 2") && last_page.contains("Synthetic deadline 25"));
         assert!(!last_page.contains("Review fixture motion"));
@@ -1845,6 +1852,7 @@ pub(super) mod tests {
                 internal_lead_days: Some(3),
                 client_lead_days: None,
                 replay_key: None,
+                filing: None,
             };
             store::project_deadlines::create(
                 &db,
@@ -1873,6 +1881,7 @@ pub(super) mod tests {
                     body: None,
                     assignee_id: Some(lawyer),
                     due_on: NaiveDate::from_ymd_opt(2099, 1, 2),
+                    filing: None,
                 },
             )
             .await

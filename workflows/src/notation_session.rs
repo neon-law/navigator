@@ -341,8 +341,12 @@ pub async fn start_notation(
     .await
 }
 
+/// [`start_notation`] with the Notation's signing delivery.
+///
+/// # Errors
+/// As [`start_notation`].
 #[allow(clippy::too_many_arguments)]
-async fn start_notation_with_delivery(
+pub async fn start_notation_with_delivery(
     application_store: &store::application_store::ApplicationStore,
     runtime: &dyn StateMachineRuntime,
     storage: Option<&Arc<dyn StorageService>>,

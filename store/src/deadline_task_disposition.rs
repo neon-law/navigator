@@ -240,6 +240,7 @@ async fn convert(
                 .filter(|body| !body.trim().is_empty()),
             assignee_id: deadline.owner_person_id,
             due_on: Some(due_on),
+            filing: None,
         },
         Some(&handoff),
     )
@@ -481,6 +482,7 @@ mod tests {
                     body: None,
                     assignee_id: Some(actor),
                     due_on: Some(civil),
+                    filing: None,
                 },
             )
             .await

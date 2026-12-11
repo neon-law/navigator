@@ -96,7 +96,7 @@ pub(super) async fn signed_body(
     let Some(path) = path else {
         return Ok(None);
     };
-    let (text, _) = mail::draft_body(path, false)?;
+    let (text, _) = mail::draft_body(path, false, host).await?;
     if unsigned {
         return Ok(Some(text));
     }

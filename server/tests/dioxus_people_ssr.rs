@@ -200,6 +200,69 @@ async fn admin_people_honors_jsonapi_sort_descending_by_name() {
     .await;
 }
 
+#[tokio::test]
+async fn admin_people_searches_names_and_emails_before_paginating() {
+    store::test_support::with_required_postgres(async {
+        let application_store = store::application_store::ApplicationStore::uninitialized();
+        insert_person(
+            &application_store,
+            "directory-quartz-fixture-01",
+            "first@test.invalid",
+        )
+        .await;
+        insert_person(
+            &application_store,
+            "directory-sample-fixture-02",
+            "quartz@test.invalid",
+        )
+        .await;
+        insert_person(
+            &application_store,
+            "directory-unmatched-fixture-03",
+            "other@test.invalid",
+        )
+        .await;
+
+        let (status, first) = render_people_as(
+            &application_store,
+            "/app/admin/people?filter%5Bsearch%5D=QUARTZ&page%5Bsize%5D=1",
+            webapp::people::ViewerRole::Owner,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(first.contains(r#"name="filter[search]""#));
+        assert!(first.contains(r#"value="QUARTZ""#));
+        assert!(first.contains("directory-quartz-fixture-01"));
+        assert!(!first.contains("directory-sample-fixture-02"));
+        assert!(!first.contains("directory-unmatched-fixture-03"));
+        let document = scraper::Html::parse_document(&first);
+        let sort = scraper::Selector::parse("a.sort-name").unwrap();
+        let href = document.select(&sort).next().unwrap().attr("href").unwrap();
+        let link = url::Url::parse("http://localhost")
+            .unwrap()
+            .join(href)
+            .unwrap();
+        let query: std::collections::HashMap<_, _> = link.query_pairs().into_owned().collect();
+        assert_eq!(
+            query.get("filter[search]").map(String::as_str),
+            Some("QUARTZ")
+        );
+        assert_eq!(query.get("sort").map(String::as_str), Some("-name"));
+
+        let (status, second) = render_people_as(
+            &application_store,
+            "/app/admin/people?filter%5Bsearch%5D=QUARTZ&page%5Bsize%5D=1&page%5Boffset%5D=1",
+            webapp::people::ViewerRole::Owner,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(second.contains("directory-sample-fixture-02"));
+        assert!(!second.contains("directory-quartz-fixture-01"));
+        assert!(!second.contains("directory-unmatched-fixture-03"));
+    })
+    .await;
+}
+
 /// An Admin with no `person_id` (and therefore no `person_firm_role`) sees
 /// an empty directory rather than every person in the deployment.
 #[tokio::test]

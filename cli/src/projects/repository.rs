@@ -1233,6 +1233,7 @@ fn repo_local_tooling(
 /// than by a second closed list of nested paths. [`repo_local_tooling`]
 /// reads every root the same way, and a root `scripts/` is its warning
 /// rather than an unlisted-root error.
+#[allow(clippy::too_many_lines)] // One rule per layout finding, read top to bottom.
 fn validate_layout_entry(
     root: &Path,
     is_file: bool,
@@ -1314,6 +1315,23 @@ fn validate_layout_entry(
             path,
             "`blobs/` holds only `*.yaml` document pointers; the bytes they name belong under the Git-ignored `documents/`",
         ));
+    }
+    // A pointer whose document is an editor's lock file or folder metadata
+    // names something that was never a document (LAW-697).
+    if first == POINTER_DIRECTORY && is_file {
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(crate::document_sync::strip_pointer_extension);
+        if let Some(artifact) = named.and_then(model::editor_files::classify) {
+            errors.push(Finding::at(
+                path,
+                format!(
+                    "this pointer names an editor or system file, and {}; remove the pointer and retire its live row with `navigator site document retire`",
+                    artifact.rule()
+                ),
+            ));
+        }
     }
     if let Some(component) = components
         .iter()
@@ -2115,7 +2133,10 @@ pub const DOCUMENT_GITIGNORE_CODE: &str = "Y014";
 /// leaves the checkout alone.
 ///
 /// For one release (LAW-189) `--ci` reports the legacy layout as a warning,
-/// so an upgraded Project stays green until its move is committed.
+/// so an upgraded Project stays green until its move is committed. Bytes
+/// left under `documents/mail/` are a warning too, for one release: every
+/// `mail/…` slug keeps its bytes in the root `mail/`, and `project sync`
+/// moves them there.
 fn validate_documents_gitignore(
     root: &Path,
     write_fixes: bool,
@@ -2123,6 +2144,13 @@ fn validate_documents_gitignore(
     warnings: &mut Vec<Finding>,
 ) {
     let documents = root.join(DOCUMENT_DIRECTORY);
+    let legacy_mail = documents.join(MAIL_DIRECTORY);
+    if legacy_mail.is_dir() {
+        warnings.push(Finding::at(
+            legacy_mail,
+            format!("{DOCUMENT_GITIGNORE_CODE}: bytes still sit under `documents/mail/`; every `mail/…` document keeps its bytes in the root `mail/`. Run `navigator project sync` or `navigator project repository migrate-documents` to move them; the next release refuses them"),
+        ));
+    }
     let (legacy, guard) = match crate::document_sync::legacy_layout(root) {
         Ok(found) => found,
         Err(error) => {
@@ -5427,6 +5455,24 @@ jobs:
         );
     }
 
+    /// LAW-697: a committed pointer for an editor's lock file fails the gate.
+    #[test]
+    fn a_pointer_naming_an_editor_lock_file_fails() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        std::fs::create_dir_all(root.path().join("blobs/memos")).unwrap();
+        for name in ["~$a.docx.yaml", "a.docx.yaml"] {
+            std::fs::write(
+                root.path().join("blobs/memos").join(name),
+                pointer_yaml("internal"),
+            )
+            .unwrap();
+        }
+        let found = layout_findings(root.path());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("Office lock file"), "{found:?}");
+    }
+
     /// One `visibility: client` pointer under `blobs/`, as YAML text.
     fn pointer_yaml(visibility: &str) -> String {
         format!(
@@ -5822,6 +5868,27 @@ jobs:
         assert!(errors.is_empty(), "{errors:#?}");
         assert_eq!(warnings.len(), 1, "{warnings:#?}");
         assert!(root.path().join("documents/.gitignore").is_file());
+    }
+
+    /// `Y014`: bytes left under `documents/mail/` warn, in CI and locally,
+    /// and stay where they are for `project sync` to move.
+    #[test]
+    fn mail_bytes_under_documents_warn_for_one_release() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("documents/mail/message/file.pdf");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"%PDF").unwrap();
+        for write_fixes in [false, true] {
+            let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+            validate_documents_gitignore(root.path(), write_fixes, &mut errors, &mut warnings);
+            assert!(errors.is_empty(), "{errors:#?}");
+            assert_eq!(warnings.len(), 1, "{warnings:#?}");
+            assert!(
+                warnings[0].message.contains("root `mail/`"),
+                "{warnings:#?}"
+            );
+        }
+        assert!(legacy.is_file());
     }
 
     #[test]

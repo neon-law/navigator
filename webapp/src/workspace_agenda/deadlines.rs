@@ -73,9 +73,9 @@ impl Query {
         }
     }
 
-    /// This page's address with `status` (and the page) changed and every other filter kept.
-    fn href(&self, status: &str, page: usize) -> String {
-        let mut parts = vec![format!("status={status}")];
+    /// This page's filters with `status` changed and every other filter kept, as query pairs.
+    fn pairs(&self, status: &str) -> Vec<(String, String)> {
+        let mut pairs = vec![("status".to_string(), status.to_string())];
         for (key, value) in [
             ("term", self.term.as_str()),
             ("owner", self.owner.as_str()),
@@ -83,19 +83,26 @@ impl Query {
             ("matter", self.matter.as_str()),
         ] {
             if !value.is_empty() {
-                parts.push(format!("{key}={}", super::calendar::enc(value)));
+                pairs.push((key.to_string(), value.to_string()));
             }
         }
         if let Some(date) = self.due_by {
-            parts.push(format!("due_by={date}"));
+            pairs.push(("due_by".to_string(), date.to_string()));
         }
         if let Some(firm) = self.firm {
-            parts.push(format!("firm={firm}"));
+            pairs.push(("firm".to_string(), firm.to_string()));
         }
-        if page > 1 {
-            parts.push(format!("page={page}"));
-        }
-        format!("/app/deadlines?{}", parts.join("&"))
+        pairs
+    }
+
+    /// This page's address, on its first page, with `status` changed and every other filter kept.
+    fn href(&self, status: &str) -> String {
+        let query: Vec<String> = self
+            .pairs(status)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={}", super::calendar::enc(&value)))
+            .collect();
+        format!("/app/deadlines?{}", query.join("&"))
     }
 }
 
@@ -179,7 +186,7 @@ fn filter_bar(
             if let Some(firm) = q.firm { input { r#type: "hidden", name: "firm", value: "{firm}" } }
             div { class: "seg",
                 for ((k, label), n) in TABS.iter().zip(counts.iter()) {
-                    a { class: if q.status == *k { "on" } else { "" }, href: "{q.href(k, 1)}",
+                    a { class: if q.status == *k { "on" } else { "" }, href: "{q.href(k)}",
                         "{label}\u{a0}" span { class: "muted", "data-dl-count": "{k}", "{n}" }
                     }
                 }
@@ -237,9 +244,13 @@ pub(super) fn deadlines(view: &Agenda) -> Element {
             key(a).cmp(&key(b))
         }
     });
-    let pages = rows.len().div_ceil(PAGE).max(1);
-    let page = view.filters.page.unwrap_or(1).clamp(1, pages);
-    let shown = &rows[(page - 1) * PAGE..(page * PAGE).min(rows.len())];
+    let (offset, page, pages) = crate::components::pagination::position(
+        view.filters.offset.unwrap_or(0),
+        u64::try_from(PAGE).unwrap_or(u64::MAX),
+        u64::try_from(rows.len()).unwrap_or(u64::MAX),
+    );
+    let start = usize::try_from(offset).unwrap_or(0);
+    let shown = &rows[start..(start + PAGE).min(rows.len())];
     let mut groups: Vec<(&'static str, Vec<&Entry>)> = Vec::new();
     for e in shown {
         let g = group(e, today, completed);
@@ -284,11 +295,13 @@ pub(super) fn deadlines(view: &Agenda) -> Element {
                 }
             }
         }
-        if pages > 1 {
-            nav { class: "pager", "aria-label": "Results pages", style: "display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px",
-                if page > 1 { a { class: "btn sm", href: "{q.href(&q.status, page - 1)}", "Previous" } }
-                span { class: "small muted", "Page {page} of {pages}" }
-                if page < pages { a { class: "btn sm", href: "{q.href(&q.status, page + 1)}", "Next" } }
+        if !rows.is_empty() {
+            crate::components::Pagination {
+                current: u32::try_from(page).unwrap_or(u32::MAX),
+                total: u32::try_from(pages).unwrap_or(u32::MAX),
+                page_size: u32::try_from(PAGE).unwrap_or(u32::MAX),
+                base_path: "/app/deadlines".to_string(),
+                extra_query: q.pairs(&q.status),
             }
         }
     }

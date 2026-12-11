@@ -250,6 +250,16 @@ pub async fn import_project_files_with_folders(
             return Err(DriveImportError::FolderMismatch);
         }
         for entry in drive.list_tree(&folder.drive_folder_id).await? {
+            // An editor's lock file or folder metadata synced into the
+            // dropbox is never a document: it is not listed, refused, or
+            // filed.
+            if model::editor_files::is_editor_artifact(&entry.file.name)
+                || model::editor_files::path_has_editor_artifact(std::path::Path::new(
+                    &entry.relative_path,
+                ))
+            {
+                continue;
+            }
             if !usable_relative_path(&entry.relative_path)
                 && (usable_name(&entry.file.name) || entry.relative_path != entry.file.name)
             {

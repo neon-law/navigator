@@ -3,6 +3,8 @@ name: new-york-court-filing
 description: >
   New York filing agent for Supreme Court in all 62 counties: the County Clerk, NYSCEF or paper filing, and whether a
   remote appearance is allowed. Use when the lawyer asks where to file in a New York county.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a New York court
@@ -37,6 +39,17 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
 
 Complete or move the Deadline the filing satisfied with `navigator project deadline complete`. Record a date the order
 or notice actually sets with the `deadline` skill.
+
+## Registration
+
+On the [NYSCEF home page][nyscef-home], the New York attorney creates their filer account using their attorney
+registration details. Confirm approval and access in NYSCEF. Use the court's Authorized Courts and Case Types list to
+confirm coverage, and its instructions to check the case filing fee and payment method. In a consensual program, record
+consent where appropriate. In a mandatory Supreme Court program, follow [22 NYCRR 202.5-bb][ny-rule] for the limited
+paper-filing routes, including an applicable exemption or emergency.
+
+[nyscef-home]: <https://iapps.courts.state.ny.us/nyscef/HomePage>
+[ny-rule]: <https://www.nycourts.gov/rules/rule/section-2025-bb-electronic-filing-supreme-court-mandatory-program>
 
 ## County cards
 

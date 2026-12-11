@@ -4,6 +4,8 @@ description: >-
   File a United States trademark application from a Project's `trademarks/<slug>.yaml` with `navigator project trademark
   file`, entering USPTO Trademark Center in the lawyer's browser up to the signature screen and stopping there. Use when
   the lawyer asks to file, submit, or enter a trademark application, or to record its serial number and filing receipt.
+metadata:
+  kind: filing-guide
 ---
 
 # File a trademark application through Trademark Center

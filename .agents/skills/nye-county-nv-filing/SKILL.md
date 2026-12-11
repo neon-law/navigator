@@ -3,6 +3,15 @@ name: nye-county-nv-filing
 description: >
   File papers in an existing civil case in Nevada's Fifth Judicial District Court, Nye County. Use for choosing the
   correct clerk, preparing a wet-signed paper packet, checking fees and service, and saving the file-stamped return.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Nye
+  court: "Fifth Judicial District Court, Nye County"
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Fifth Judicial District Court, Nye County

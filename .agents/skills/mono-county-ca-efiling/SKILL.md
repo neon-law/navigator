@@ -3,6 +3,15 @@ name: mono-county-ca-efiling
 description: >
   File in the Superior Court of California, County of Mono: the clerk, the electronic-filing route, and whether a civil
   remote appearance is allowed. Use when a Mono County, California paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Mono
+  court: "Superior Court of California, County of Mono"
+  efiling-system: california-efsp
+  vendor: journal-technologies
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Superior Court of California, County of Mono

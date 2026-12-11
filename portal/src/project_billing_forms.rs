@@ -310,15 +310,6 @@ fn switch_decision(
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct SetRateForm {
-    hourly_rate: String,
-    effective_on: String,
-    /// Whose rate: the signed-in lawyer when blank.
-    #[serde(default)]
-    person: String,
-}
-
 /// The refusal for anyone who is not a principal of the firm.
 pub(crate) const PRINCIPALS_ONLY: &str =
     "Only the firm’s principals set or change rates. Ask one of them to change this rate.";
@@ -339,18 +330,57 @@ fn hourly_rate_cents(raw: &str) -> Option<i32> {
     i32::try_from(dollars.checked_mul(100)?.checked_add(cents)?).ok()
 }
 
-/// `POST /app/projects/{code}/rates` — add a matter-scoped Attorney Rate for
-/// the current lawyer; the date and amount are validated before insertion.
+/// The matter rate list as posted: the date the new rates take effect and each row's person and typed hourly rate, in
+/// the list's order. A blank rate leaves that person's rate alone.
+type RateCard = (chrono::NaiveDate, Vec<(Uuid, i32)>);
+
+/// Read the posted rate list, or the message that sends the lawyer back to fix it.
+fn rate_card(fields: &[(String, String)]) -> Result<RateCard, &'static str> {
+    let field = |name: &'static str| {
+        fields
+            .iter()
+            .filter(move |(key, _)| key == name)
+            .map(|(_, value)| value.trim())
+    };
+    let effective_on = field("effective_on")
+        .next()
+        .and_then(|raw| chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok())
+        .ok_or("Give the date these hourly rates take effect.")?;
+    let people: Vec<_> = field("person").collect();
+    let rates: Vec<_> = field("hourly_rate").collect();
+    if people.len() != rates.len() {
+        return Err("Every row needs its person and hourly rate.");
+    }
+    let mut rows = Vec::new();
+    for (person, rate) in people.into_iter().zip(rates) {
+        if rate.is_empty() {
+            continue;
+        }
+        let person = person
+            .parse::<Uuid>()
+            .map_err(|_| "Choose people on this matter.")?;
+        let cents =
+            hourly_rate_cents(rate).ok_or("Enter a non-negative hourly rate in dollars.")?;
+        rows.push((person, cents));
+    }
+    Ok((effective_on, rows))
+}
+
+/// `POST /app/projects/{code}/rates` — save the matter's rate list. Each row whose typed rate differs from the rate
+/// that governs that person on this matter on the effective date becomes a new matter-scoped Attorney Rate; the rest
+/// are left alone. A Lawyer DRI of the matter prices its lawyers and clerks, and a principal of its firm anyone on its
+/// firm side (`store::firm_principals::may_set_rate`).
 pub(crate) async fn set_matter_rate(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
     Path(code): Path<String>,
-    Form(input): Form<SetRateForm>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
+    const UNAVAILABLE: &str = "Billing is unavailable. Try again shortly.";
     let Some(session) = session else {
         return not_found_response();
     };
-    let Some(person_id) = session.person_id else {
+    let Some(actor) = session.person_id else {
         return not_found_response();
     };
     let Some(project) = store::projects::find_by_code(&application_store, &code)
@@ -363,75 +393,62 @@ pub(crate) async fn set_matter_rate(
     if !firm_side_viewer(&application_store, &session, project.id).await {
         return not_found_response();
     }
-    // Whose rate on this matter: blank is the signed-in lawyer's. Only a principal of the matter's firm sets one.
-    let actor = person_id;
-    let person_id = match input.person.trim() {
-        "" => person_id,
-        raw => match raw.parse::<Uuid>() {
-            Ok(person) => person,
-            Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
-        },
+    let (effective_on, rows) = match rate_card(&fields) {
+        Ok(card) => card,
+        Err(message) => return back_to_billing(&code, None, Some(message)),
     };
-    match store::firm_principals::may_set_rate(actor, person_id, Some(project.id)).await {
-        Ok(true) => {}
-        Ok(false) => return back_to_billing(&code, None, Some(PRINCIPALS_ONLY)),
-        Err(_) => {
-            return back_to_billing(
-                &code,
-                None,
-                Some("Billing is unavailable. Try again shortly."),
-            )
+    for (person, _) in &rows {
+        match store::firm_principals::may_set_rate(actor, *person, Some(project.id)).await {
+            Ok(true) => {}
+            Ok(false) => return back_to_billing(&code, None, Some(LEAD_OR_PRINCIPAL_ONLY)),
+            Err(_) => return back_to_billing(&code, None, Some(UNAVAILABLE)),
         }
     }
-    let Some(hourly_rate_cents) = hourly_rate_cents(&input.hourly_rate) else {
-        return back_to_billing(
-            &code,
-            None,
-            Some("Enter a non-negative hourly rate in dollars."),
-        );
-    };
-    let Ok(effective_on) = chrono::NaiveDate::parse_from_str(input.effective_on.trim(), "%Y-%m-%d")
-    else {
-        return back_to_billing(
-            &code,
-            None,
-            Some("Give the date this hourly rate takes effect."),
-        );
-    };
     let Ok(pg) =
         crate::time_tracking_api::prepared_store(&application_store, "set_matter_rate", project.id)
             .await
     else {
-        return back_to_billing(
-            &code,
-            None,
-            Some("Billing is unavailable. Try again shortly."),
-        );
+        return back_to_billing(&code, None, Some(UNAVAILABLE));
     };
-    match store::attorney_rates::set_hourly_rate(
-        &pg,
-        store::attorney_rates::NewAttorneyRate {
+    let Ok(current) = store::attorney_rates::matter_rates(&pg, project.id, effective_on).await
+    else {
+        return back_to_billing(&code, None, Some(UNAVAILABLE));
+    };
+    let mut saved = 0;
+    for (person_id, hourly_rate_cents) in rows {
+        let row = current.iter().find(|row| row.person_id == person_id);
+        if row.is_some_and(|row| row.hourly_rate_cents == Some(hourly_rate_cents)) {
+            continue;
+        }
+        let rate = store::attorney_rates::NewAttorneyRate {
             person_id,
             project_id: Some(project.id),
             hourly_rate_cents,
             effective_on,
-        },
-    )
-    .await
-    {
-        Ok(_) => back_to_billing(&code, Some("Matter rate added to history."), None),
-        Err(store::attorney_rates::FeeStructureError::Conflict) => back_to_billing(
-            &code,
-            None,
-            Some("A rate already exists for that date. Add a rate with a new effective date."),
-        ),
-        Err(_) => back_to_billing(
-            &code,
-            None,
-            Some("Billing is unavailable. Try again shortly."),
-        ),
+        };
+        match store::attorney_rates::set_hourly_rate(&pg, rate).await {
+            Ok(_) => saved += 1,
+            Err(store::attorney_rates::FeeStructureError::Conflict) => {
+                let name = row.map_or("someone", |row| row.name.as_str());
+                let message = format!(
+                    "{saved} rate(s) saved. {name} already has a rate effective that day; choose a new effective date for it."
+                );
+                return back_to_billing(&code, None, Some(&message));
+            }
+            Err(_) => return back_to_billing(&code, None, Some(UNAVAILABLE)),
+        }
     }
+    let flash = match saved {
+        0 => "No rate changed.".to_owned(),
+        1 => format!("1 matter rate saved, effective {effective_on}."),
+        n => format!("{n} matter rates saved, effective {effective_on}."),
+    };
+    back_to_billing(&code, Some(&flash), None)
 }
+
+/// The refusal for someone who is neither a Lawyer DRI of the matter nor a principal of its firm.
+const LEAD_OR_PRINCIPAL_ONLY: &str =
+    "Only the matter’s lead attorney or a principal of its firm changes rates on this matter.";
 
 /// The Rates page's forms: a person's default rate, their rate on one matter, or naming or removing a principal.
 #[derive(Deserialize)]
@@ -2400,6 +2417,43 @@ fn flash_for_timer(error: &store::timers::TimerError) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The matter rate list posts every row; blank rows are left alone and a bad row sends the lawyer back.
+    #[test]
+    fn the_rate_list_reads_each_rows_person_and_rate_in_order() {
+        use super::rate_card;
+        let [a, b] = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+        let post = |rows: &[(&str, &str)]| {
+            rate_card(
+                &rows
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (on, rows) = post(&[
+            ("_csrf", "t"),
+            ("person", &a.to_string()),
+            ("hourly_rate", "250"),
+            ("person", &b.to_string()),
+            ("hourly_rate", ""),
+            ("effective_on", "2026-12-10"),
+        ])
+        .unwrap();
+        assert_eq!(on.to_string(), "2026-12-10");
+        assert_eq!(rows, [(a, 25_000)], "a blank rate leaves that person alone");
+        assert!(
+            post(&[("person", &a.to_string()), ("hourly_rate", "1")]).is_err(),
+            "no date"
+        );
+        assert!(post(&[
+            ("effective_on", "2026-12-10"),
+            ("person", &a.to_string()),
+            ("hourly_rate", "-5"),
+        ])
+        .is_err());
+        assert!(post(&[("effective_on", "2026-12-10"), ("person", &a.to_string())]).is_err());
+    }
+
     /// Who edits a time entry: its attorney or the Owner on a matter they are on, and a Firm admin from that
     /// Firm's own host; anyone else on the matter is told it is not theirs, and anyone else sees nothing.
     #[test]

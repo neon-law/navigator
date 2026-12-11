@@ -3,6 +3,8 @@ name: california-court-filing
 description: >
   California superior-court filing agent for all 58 counties: the clerk, whether the court offers electronic filing, and
   the civil remote-appearance rule. Use when the lawyer asks where to file in a California county.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a California superior court
@@ -34,6 +36,43 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
 
 Complete or move the Deadline the filing satisfied with `navigator project deadline complete`. Record a date the order
 or notice actually sets with the `deadline` skill.
+
+## Substitute counsel with MC-050
+
+Use [MC-050][mc050] in a civil or family case when the party and the applicable lawyers consent to change counsel. For a
+motion to withdraw by court order, follow [rule 3.1362][crc31362] and forms MC-051, MC-052, and MC-053. For completion
+of a limited-scope family appearance, check [rule 5.425][crc5425] for the FL-955 procedure.
+
+1. From the Project checkout, run `navigator form fill mc-050 --project <code> --out <private-pdf-path>`. Check
+   the case, county, party, former representation, incoming counsel, and signature and date fields on the printable
+   first page. Resolve missing fields against the case record before sending the form.
+2. Obtain the client's signature and those of former and incoming counsel where applicable. Use
+   `navigator project envelope prepare-pdf <code> <private-pdf-path> --open` and repeat `--anchor <role>=<person-email>`
+   for each applicable signer. The roles are `client`, `former_attorney` when present, and `firm`. The lawyer reviews
+   the form, recipients, and fields before sending. Verify completion with `navigator project envelope status`, the
+   Project code, and `--envelope-id <id>`.
+3. Follow the Judicial Council's [service and filing instructions][mc050-help]. An eligible nonparty adult who lives
+   or works in the county of mailing mails a copy to every other party, through their counsel when represented. Include
+   the unsigned proof of service. After mailing, the server signs the original proof on page two. Attach it to the
+   signed first page. Use `certified-mail` if the lawyer elects that method.
+4. Use the county card's filing route for both pages. After acceptance, file the stamped copy with the upload
+   command above and verify counsel on the court docket. Update the applicable counsel in the Project's `navigator.yaml`
+   and review every affected Deadline with the `deadline` skill.
+
+[mc050]: <https://www.selfhelp.courts.ca.gov/jcc-form/MC-050>
+[crc31362]: <https://courts.ca.gov/cms/rules/index/three/rule3_1362>
+[crc5425]: <https://courts.ca.gov/cms/rules/index/five/rule5_425>
+[mc050-help]: <https://selfhelp.courts.ca.gov/substitution-attorney>
+
+## Registration
+
+Start at the county card's court link. The lawyer opens an account with a provider from the court's approved list, or
+registers with the court if it accepts direct filing. Confirm the account is active and supports the court and case
+type. Check the provider's fees and accepted payment methods and the court's filing fees before filing. For approval
+times or an account awaiting activation, check with the provider or clerk. Read the local rule and [rule 2.253][crc2253]
+for paper options or an exemption where electronic filing is mandatory. See `efiling-systems` for the shared steps.
+
+[crc2253]: <https://courts.ca.gov/cms/rules/index/two/rule2_253>
 
 ## County cards
 

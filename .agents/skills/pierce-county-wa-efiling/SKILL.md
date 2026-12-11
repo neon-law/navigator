@@ -4,6 +4,15 @@ description: >
   File in Pierce County Superior Court, Washington: the county clerk, the filing route (LINX), and whether a remote
   appearance is allowed. Use when a Pierce County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a Pierce County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Pierce
+  court: Pierce County Superior Court
+  efiling-system: court-portal
+  vendor: court
+  efiling-mandatory: attorneys
+  pleading-paper: washington_superior
 ---
 
 # File in Pierce County Superior Court
