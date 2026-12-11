@@ -812,10 +812,26 @@ async fn readiness(
         };
         archives.insert(host, result);
     }
+    let mut workspace_holds = Vec::new();
+    if let Some(host) = fleet.hosts.keys().next() {
+        let selected = fleet.hosts.values().flatten().cloned().collect();
+        match Box::pin(workspace_skills::sync_selected(
+            &fleet.root,
+            host,
+            true,
+            Some(&selected),
+        ))
+        .await
+        {
+            Ok(report) => workspace_holds = report.missing,
+            Err(error) => workspace_holds.push(format!("{error:#}")),
+        }
+    }
     let release_matches = crate::cli_version() == tag;
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
         "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
-        "ready":release_matches && sessions.values().all(|row| row.get("login").is_none())
+        "workspace_holds":workspace_holds,
+        "ready":workspace_holds.is_empty() && release_matches && sessions.values().all(|row| row.get("login").is_none())
             && forgejo_sessions.values().all(|row| row.get("login").is_none())
             && projects.values().all(|row| row["status"] == "ready")
             && registries.values().all(|row| row["status"] == "available")

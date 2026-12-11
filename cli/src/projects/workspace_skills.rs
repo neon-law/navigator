@@ -892,7 +892,8 @@ pub(super) async fn sync_selected(
         })
         .collect();
     let firm_root = root.join(FIRM_DIRECTORY);
-    let available = sync_libraries(&firm_root, &libraries, dry_run, &mut report).await;
+    let release = selected.is_some();
+    let available = sync_libraries(&firm_root, &libraries, dry_run, release, &mut report).await;
     let separate_libraries = libraries
         .iter()
         .filter_map(|(slug, source)| {
@@ -902,7 +903,14 @@ pub(super) async fn sync_selected(
         })
         .collect();
     let library_root = root.join(FIRM_LIBRARY_DIRECTORY);
-    let _ = sync_libraries(&library_root, &separate_libraries, dry_run, &mut report).await;
+    let _ = sync_libraries(
+        &library_root,
+        &separate_libraries,
+        dry_run,
+        release,
+        &mut report,
+    )
+    .await;
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         !project_firms.contains_key(&checkout.code)
@@ -951,6 +959,7 @@ async fn sync_libraries<'a>(
     firm_root: &Path,
     libraries: &'a BTreeMap<String, FirmRulesSource>,
     dry_run: bool,
+    release: bool,
     report: &mut Report,
 ) -> BTreeSet<&'a String> {
     let mut available = BTreeSet::new();
@@ -969,6 +978,21 @@ async fn sync_libraries<'a>(
             }
             continue;
         };
+        if release && source.library {
+            let availability = async {
+                super::forge_forgejo::ForgejoForge::from_remote_with(url, |origin| {
+                    crate::forgejo_release::cached_git_credential(origin).map(|(token, _)| token)
+                })?
+                .verify_firm_library()
+                .await
+            };
+            if let Err(error) = availability.await {
+                report.missing.push(format!(
+                    "Firm `{slug}` library: {error:#}. Check the binding with `navigator site firm library` and have the Firm administrator reconcile access or provision its library."
+                ));
+                continue;
+            }
+        }
         let folder = firm_root.join(slug);
         let matches_binding = checked_out_from(&folder, url);
         if dry_run {
