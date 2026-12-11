@@ -184,10 +184,8 @@ pub enum ToolLoopError {
 /// Ask `router` for steps until it is done, running each call through
 /// `call` and feeding the result back.
 ///
-/// Only a tool named in `tools` is ever dispatched: any other name is
-/// answered with an error result the model can read, and `call` never sees
-/// it. Unlike the A2A loop there is no confirmation pause, because the
-/// caller offers read-only tools only. `max_steps` bounds the number of
+/// The dispatcher receives the offer decision for every request so it can
+/// audit refusals as well as executions. `max_steps` bounds the number of
 /// router hops, so one prompt cannot loop forever.
 pub async fn run_tool_loop<F, Fut>(
     router: &dyn AgentRouter,
@@ -197,7 +195,7 @@ pub async fn run_tool_loop<F, Fut>(
     mut call: F,
 ) -> Result<ToolLoopOutcome, ToolLoopError>
 where
-    F: FnMut(String, Value) -> Fut,
+    F: FnMut(String, Value, bool) -> Fut,
     Fut: std::future::Future<Output = Value>,
 {
     let mut call_usage = Vec::new();
@@ -216,11 +214,8 @@ where
                 let offered = tools
                     .iter()
                     .any(|t| t["name"].as_str() == Some(chosen.tool_name.as_str()));
-                let content = if offered {
-                    call(chosen.tool_name.clone(), chosen.arguments.clone()).await
-                } else {
-                    serde_json::json!({ "error": "that tool was not offered to this chat" })
-                };
+                let content =
+                    call(chosen.tool_name.clone(), chosen.arguments.clone(), offered).await;
                 history.extend(Turn::exchange(chosen, content));
                 call_usage.push(usage);
             }
@@ -291,7 +286,8 @@ mod tests {
             vec![Turn::User("What is a Matter?".into())],
             &glossary_tools(),
             6,
-            |name, arguments| {
+            |name, arguments, offered| {
+                assert!(offered);
                 calls.lock().unwrap().push((name, arguments));
                 async { json!({ "content": [{ "type": "text", "text": "A Matter is…" }] }) }
             },
@@ -320,7 +316,7 @@ mod tests {
             vec![Turn::User("loop forever".into())],
             &glossary_tools(),
             3,
-            |_, _| async { json!({}) },
+            |_, _, _| async { json!({}) },
         )
         .await
         .unwrap_err();
@@ -328,8 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tool_that_was_not_offered_is_refused_and_never_dispatched() {
-        let dispatched = Mutex::new(0);
+    async fn the_dispatcher_receives_unoffered_calls_marked_out_of_scope() {
         let outcome = run_tool_loop(
             &Scripted {
                 tool: "create_person",
@@ -338,14 +333,13 @@ mod tests {
             vec![Turn::User("add someone".into())],
             &glossary_tools(),
             6,
-            |_, _| {
-                *dispatched.lock().unwrap() += 1;
-                async { json!({}) }
+            |_, _, offered| {
+                assert!(!offered);
+                async { json!({"error": "not offered"}) }
             },
         )
         .await
         .unwrap();
-        assert_eq!(*dispatched.lock().unwrap(), 0);
         let Turn::Result { content, .. } = &outcome.history[2] else {
             panic!("the refusal is fed back as the call's result");
         };
@@ -359,7 +353,7 @@ mod tests {
             vec![Turn::User("hi".into())],
             &glossary_tools(),
             6,
-            |_, _| async { json!({}) },
+            |_, _, _| async { json!({}) },
         )
         .await
         .unwrap_err();

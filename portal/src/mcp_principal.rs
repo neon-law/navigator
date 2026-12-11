@@ -59,6 +59,7 @@ pub async fn inject_principal(
                 person_id: session.person_id,
                 formation_project: None,
                 firm_id: None,
+                assistant_chat: false,
             };
             req.extensions_mut().insert(principal);
         }

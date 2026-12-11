@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use store::assistant_chat;
 use store::assistant_turns::{AssistantTurnError, NewTurn, TurnKind};
+use store::persons::Role;
 use store::postgres::PostgresDb;
 use uuid::Uuid;
 use webapp::assistant_chat::PATH;
@@ -24,7 +25,13 @@ const MAX_STEPS: usize = 6;
 const UNCONFIGURED: &str = "Assistant is not configured in this environment";
 const COMPLETION_FAILED: &str = "The assistant couldn't answer this time. Please try again.";
 
-pub(crate) fn routes(state: &AppState) -> Router {
+#[derive(Clone)]
+struct ChatState {
+    router: Arc<dyn AgentRouter>,
+    mcp: mcp::McpState,
+}
+
+pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
     let router = state.assistant_chat_router.clone().unwrap_or_else(|| {
         configured_router(|key| std::env::var(key).ok()).unwrap_or_else(|| Arc::new(NullRouter))
     });
@@ -37,7 +44,7 @@ pub(crate) fn routes(state: &AppState) -> Router {
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
                 crate::csrf::require_csrf,
             ))
-            .with_state(router),
+            .with_state(ChatState { router, mcp }),
     )
 }
 
@@ -68,6 +75,10 @@ enum ChatError {
     Database(#[from] store::postgres::PostgresError),
     #[error(transparent)]
     Turn(#[from] store::assistant_turns::AssistantTurnError),
+    #[error(transparent)]
+    Firm(#[from] store::firms::FirmError),
+    #[error(transparent)]
+    Person(#[from] store::persons::PersonError),
 }
 
 impl IntoResponse for ChatError {
@@ -111,8 +122,9 @@ struct Prompt {
 }
 
 async fn prompt(
-    State(router): State<Arc<dyn AgentRouter>>,
+    State(state): State<ChatState>,
     Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
     Path(id): Path<String>,
     Form(form): Form<Prompt>,
 ) -> Result<Response, ChatError> {
@@ -124,6 +136,18 @@ async fn prompt(
         // The page answers `422` with the message's error when it sees the flash.
         return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
     }
+
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let chat_owner = store::persons::find_by_id(db, person)
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let mut principal = mcp::Principal::new(chat_owner.email);
+    principal.person_id = Some(chat_owner.id);
+    principal.firm_id = Some(firm);
+    principal.assistant_chat = true;
 
     let submitted = assistant_chat::start_exchange(
         &pg,
@@ -154,20 +178,30 @@ async fn prompt(
             _ => None,
         })
         .collect();
-    let answer = answer(router.as_ref(), person, history).await;
+    let answer = answer(&state, &principal, person, chat_owner.role, history).await;
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
     Ok(Redirect::to(&chat_url(id)).into_response())
 }
 
-async fn answer(router: &dyn AgentRouter, person: Uuid, history: Vec<Turn>) -> Vec<NewTurn> {
+async fn answer(
+    state: &ChatState,
+    principal: &mcp::Principal,
+    person: Uuid,
+    role: Role,
+    history: Vec<Turn>,
+) -> Vec<NewTurn> {
     let history_len = history.len();
-    let tools = [
-        mcp::tools::glossary_list::descriptor(),
-        mcp::tools::glossary_show::descriptor(),
-    ];
-    let outcome = run_tool_loop(router, history, &tools, MAX_STEPS, glossary).await;
+    let tools = mcp::tools::assistant_catalog_for(role);
+    let outcome = run_tool_loop(
+        state.router.as_ref(),
+        history,
+        &tools,
+        MAX_STEPS,
+        |name, arguments, offered| dispatch_tool(&state.mcp, principal, name, arguments, offered),
+    )
+    .await;
     let (text, usage, mut turns) = match outcome {
         Ok(outcome) => {
             let mut usage = outcome.call_usage.into_iter();
@@ -218,13 +252,32 @@ async fn answer(router: &dyn AgentRouter, person: Uuid, history: Vec<Turn>) -> V
     turns
 }
 
-async fn glossary(name: String, arguments: Value) -> Value {
-    let result = match name.as_str() {
-        "glossary_list" => mcp::tools::glossary_list::call(&arguments).await,
-        "glossary_show" => mcp::tools::glossary_show::call(&arguments).await,
-        _ => return json!({"error": "Tool unavailable"}),
+async fn dispatch_tool(
+    state: &mcp::McpState,
+    principal: &mcp::Principal,
+    name: String,
+    arguments: Value,
+    offered: bool,
+) -> Value {
+    use mcp::tools::ToolError;
+
+    let message = match mcp::tools::dispatch_single(
+        state,
+        Some(principal),
+        &name,
+        &arguments,
+        offered,
+        false,
+    )
+    .await
+    {
+        Ok(value) => return value,
+        Err(ToolError::Forbidden(_)) => "forbidden: This tool is outside the chat's access.",
+        Err(ToolError::NotFound(_)) => "not found: The requested record is unavailable.",
+        Err(ToolError::InvalidArguments(_)) => "invalid arguments: Check the tool description.",
+        Err(_) => "The tool could not complete this request.",
     };
-    result.unwrap_or_else(|_| json!({"error": "No matching glossary entry"}))
+    json!({"isError": true, "content": [{"type": "text", "text": message}]})
 }
 
 fn turn(

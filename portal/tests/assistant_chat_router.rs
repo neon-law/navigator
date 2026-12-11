@@ -18,6 +18,151 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn client_chat_audits_the_owner_and_refuses_a_tool_outside_its_catalog() {
+    use tracing::instrument::WithSubscriber;
+
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let owner_id = person(&pg, Role::Client).await;
+        let owner = session(owner_id, Role::Client);
+        let (router, sessions) = router(Arc::new(RefusedTool)).await;
+        let href = new_chat(&router, &sessions, &owner).await;
+        let audit = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::clone(&audit);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || AuditWriter(Arc::clone(&events)))
+            .finish();
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic")),
+        )
+        .with_subscriber(subscriber)
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let audit = String::from_utf8(audit.lock().unwrap().clone()).unwrap();
+        let events: Vec<_> = audit
+            .lines()
+            .filter(|line| line.contains("mcp.tool.authorization"))
+            .collect();
+        assert_eq!(events.len(), 2, "{audit}");
+        for event in &events {
+            assert!(event.contains(&format!("person_id={owner_id}")), "{event}");
+            assert!(event.contains(r#"role="client""#), "{event}");
+        }
+        assert!(events[0].contains(r#"outcome="forbidden""#));
+        assert!(events[1].contains(r#"outcome="ok""#));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn chat_project_list_stays_at_the_serving_firm() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let owner_id = person(&pg, Role::Client).await;
+        let owner = session(owner_id, Role::Client);
+        let (router, sessions) = router(Arc::new(ProjectList)).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let (foreign, _) = store::test_support::seed_firm_with_new_brand(&db, "foreign-chat").await;
+        let local_project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Local").await;
+        let foreign_project =
+            store::test_support::seed_project_on_firm(&db, Some(foreign), "Synthetic Foreign")
+                .await;
+        for project_id in [local_project.id, foreign_project.id] {
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id,
+                    person_id: owner_id,
+                    dri: store::participation::DriRequest::Unchanged,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let href = new_chat(&router, &sessions, &owner).await;
+        let response = send(
+            &router,
+            &sessions,
+            &owner,
+            &format!("{href}/turns"),
+            Some(prompt_form(&owner, "Synthetic")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    })
+    .await;
+}
+
+struct ProjectList;
+
+#[async_trait::async_trait]
+impl AgentRouter for ProjectList {
+    async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+        assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
+        if let Some(Turn::Result { content, .. }) = history.last() {
+            let projects = content["structuredContent"]["projects"].as_array().unwrap();
+            assert_eq!(projects.len(), 1);
+            assert_eq!(projects[0]["name"], "Synthetic Local");
+            return Ok(Step::Done("I found your Project.".into()));
+        }
+        Ok(Step::Call(RoutedCall::named("list_projects", json!({}))))
+    }
+}
+
+struct AuditWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for AuditWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct RefusedTool;
+
+#[async_trait::async_trait]
+impl AgentRouter for RefusedTool {
+    async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+        assert!(!tools.iter().any(|tool| tool["name"] == "create_person"));
+        match history.last() {
+            Some(Turn::Result {
+                tool_name, content, ..
+            }) if tool_name == "create_person" => {
+                assert_eq!(content["isError"], true);
+                assert!(content["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("forbidden:"));
+                Ok(Step::Call(RoutedCall::named(
+                    "glossary_show",
+                    json!({"term": "Matter"}),
+                )))
+            }
+            Some(Turn::Result { content, .. }) => {
+                assert_eq!(content["structuredContent"]["title"], "Matter");
+                Ok(Step::Done("I looked up the definition.".into()))
+            }
+            _ => Ok(Step::Call(RoutedCall::named("create_person", json!({})))),
+        }
+    }
+}
+
+#[tokio::test]
 async fn assistant_chat_routes_require_an_interactive_session() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
@@ -196,13 +341,8 @@ struct Scripted;
 #[async_trait::async_trait]
 impl AgentRouter for Scripted {
     async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool["name"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["glossary_list", "glossary_show"]
-        );
+        assert!(tools.iter().any(|tool| tool["name"] == "glossary_show"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "create_person"));
         if let Some(Turn::Result { content, .. }) = history.last() {
             assert_eq!(content["structuredContent"]["title"], "Matter");
             return Ok(Step::Done("A Matter is a legal engagement.".into()));
@@ -229,10 +369,12 @@ impl AgentRouter for Scripted {
 }
 
 async fn router(provider: Arc<dyn AgentRouter>) -> (Router, SessionStore) {
+    let db = ApplicationStore::uninitialized();
+    store::test_support::seed_compiled_brands_postgres(&db).await;
     let state = AppState {
         policy: PolicyClient::embedded().unwrap(),
         assistant_chat_router: Some(provider),
-        ..portal::test_support::app_state(ApplicationStore::uninitialized()).await
+        ..portal::test_support::app_state(db).await
     };
     let sessions = state.sessions.clone();
     // The page renders on Dioxus's own task, which reaches the fixture pool through the request.
@@ -257,6 +399,7 @@ async fn person(pg: &PostgresDb, role: Role) -> Uuid {
 fn session(person_id: Uuid, role: Role) -> SessionData {
     SessionData {
         person_id: Some(person_id),
+        email: Some(format!("{person_id}@example.com")),
         ..SessionData::fresh("synthetic-chat-viewer", role)
     }
 }

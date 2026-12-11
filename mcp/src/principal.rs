@@ -24,6 +24,8 @@ pub struct Principal {
     pub formation_project: Option<uuid::Uuid>,
     /// Firm bound into a remote connector's signed access token.
     pub firm_id: Option<uuid::Uuid>,
+    /// The in-process, read-only Assistant Chat admission scope.
+    pub assistant_chat: bool,
 }
 
 impl Principal {
@@ -34,6 +36,7 @@ impl Principal {
             formation_project: None,
             firm_id: None,
             person_id: None,
+            assistant_chat: false,
         }
     }
     /// Use the immutable Person identifier on Navigator sessions. The external

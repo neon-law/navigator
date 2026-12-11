@@ -165,7 +165,7 @@ fn tool_result(call_id: &str, content: &Value) -> ClaudeToolResult {
         } else {
             text.join("\n\n")
         },
-        is_error: false,
+        is_error: content["isError"].as_bool().unwrap_or_default(),
     }
 }
 
@@ -223,7 +223,7 @@ mod tests {
             vec![Turn::User("create a work in progress".into())],
             &mcp::tools::assistant_catalog(),
             6,
-            |name, _| async move { panic!("unexpected tool {name}") },
+            |name, _, _| async move { panic!("unexpected tool {name}") },
         )
         .await
         .unwrap();
@@ -264,7 +264,10 @@ mod tests {
             vec![Turn::User("What is a Matter?".into())],
             &mcp::tools::assistant_catalog(),
             6,
-            glossary,
+            |name, arguments, offered| {
+                assert!(offered);
+                glossary(name, arguments)
+            },
         )
         .await
         .unwrap();

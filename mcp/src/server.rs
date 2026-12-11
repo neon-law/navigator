@@ -107,7 +107,7 @@ pub fn build_router(state: McpState) -> Router {
 #[derive(Clone)]
 pub struct PersonalCatalog;
 
-fn personal_tool(name: &str) -> bool {
+pub(crate) fn personal_tool(name: &str) -> bool {
     matches!(
         name,
         tools::formation::START
@@ -116,6 +116,8 @@ fn personal_tool(name: &str) -> bool {
             | "list_projects"
             | "list_templates"
             | "list_public_pages"
+            | "glossary_list"
+            | "glossary_show"
     )
 }
 

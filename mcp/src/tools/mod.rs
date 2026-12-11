@@ -149,6 +149,25 @@ pub fn assistant_catalog() -> Vec<Value> {
         .collect()
 }
 
+fn assistant_tool(role: Role, name: &str) -> bool {
+    firm_tool(name)
+        && (ASSISTANT_TOOLS.contains(&name) || name == "list_projects")
+        && (role != Role::Client || crate::server::personal_tool(name))
+}
+
+/// Read-only descriptors available to the chat owner's current tier at the Firm.
+#[must_use]
+pub fn assistant_catalog_for(role: Role) -> Vec<Value> {
+    list_tools()
+        .into_iter()
+        .filter(|descriptor| {
+            descriptor["name"]
+                .as_str()
+                .is_some_and(|name| assistant_tool(role, name))
+        })
+        .collect()
+}
+
 /// Whether `tool_name` (prefixed or unprefixed) is in
 /// [`advertised_catalog`]. False for an unknown name as well as a gated
 /// one, so a caller that wants to tell those apart checks
@@ -292,7 +311,12 @@ pub async fn call_tool(
 pub fn firm_tool(name: &str) -> bool {
     matches!(
         name,
-        "list_projects" | "create_project" | "create_person" | "add_matter_note"
+        "list_projects"
+            | "create_project"
+            | "create_person"
+            | "add_matter_note"
+            | "glossary_list"
+            | "glossary_show"
     )
 }
 
@@ -314,9 +338,13 @@ pub async fn dispatch_single(
     };
     let confirmation_required = requires_confirmation(name);
     let personal = matches!(name, formation::START | formation::ANSWER);
+    let chat_scope = principal.filter(|principal| principal.assistant_chat);
     let authorized = known
         && within_scope
         && (principal.and_then(|p| p.firm_id).is_none() || firm_tool(name))
+        && chat_scope.is_none_or(|chat| {
+            chat.firm_id.is_some() && actor.is_some_and(|i| assistant_tool(i.role, name))
+        })
         && actor.is_some_and(|i| personal || !is_side_effecting(name) || i.role.is_lawyer_tier())
         && (!confirmation_required || confirmed);
     let result = match caller {
@@ -393,6 +421,18 @@ async fn dispatch_tool(
     arguments: &Value,
 ) -> Result<Value, ToolError> {
     if let Some((principal, firm)) = principal.and_then(|p| p.firm_id.map(|firm| (p, firm))) {
+        if matches!(name, "glossary_list" | "glossary_show") {
+            return dispatch_person_tool(state, Some(principal), caller, name, arguments).await;
+        }
+        if principal.assistant_chat && name == "list_projects" {
+            return list_projects::for_chat(
+                &state.application_store,
+                caller.answer_identity()?,
+                firm,
+                arguments,
+            )
+            .await;
+        }
         return dispatch_firm_tool(
             &state.application_store,
             principal,

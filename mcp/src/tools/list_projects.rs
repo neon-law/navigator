@@ -118,6 +118,28 @@ pub(super) async fn for_firm(
     .await
 }
 
+pub(super) async fn for_chat(
+    db: &store::application_store::ApplicationStore,
+    actor: super::Identity,
+    firm: uuid::Uuid,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    super::decode_args::<Option<Args>>(arguments)?;
+    let mut projects = store::access::visible_projects(db, Some(actor.person_id), actor.role)
+        .await
+        .map_err(ToolError::Database)?;
+    store::access::filter_workspace_projects(&mut projects, Some(firm));
+    project_list(
+        db,
+        &ReadScope::Membership {
+            person_id: actor.person_id,
+            role: actor.role,
+        },
+        &projects,
+    )
+    .await
+}
+
 async fn project_list(
     application_store: &store::application_store::ApplicationStore,
     scope: &ReadScope,
