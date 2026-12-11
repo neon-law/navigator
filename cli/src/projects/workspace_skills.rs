@@ -10,7 +10,7 @@
 //! A Project checkout sees the generic layer plus its own Firm's skills and
 //! rules, and never another Firm's: its git-ignored `.claude/skills/` holds
 //! one relative link per skill, and its `.claude/rules/AGENTS.md` links the
-//! repository's `AGENTS.md`. Navigator defaults take precedence on name collisions.
+//! repository's `AGENTS.md`. The Firm's skill takes precedence over a same-named Navigator default.
 //! Each Firm fails closed on its own: an unreadable
 //! host or an unreachable repository leaves the generic layer and every other
 //! Firm in place, and sync names what is missing. A checkout whose Firm
@@ -269,6 +269,22 @@ fn materialize_selected(
         .iter()
         .map(|(name, _)| ((*name).to_string(), format!("{ROOT_LINK}{name}")))
         .collect();
+    let single_firm_workspace =
+        selected.is_none() && preserve.is_empty() && project_firms.len() == checkouts.len();
+    if let Some((slug, names)) = firms
+        .first_key_value()
+        .filter(|_| single_firm_workspace && active_firms.len() == 1)
+    {
+        for name in names {
+            if let Some(link) = root_links.get_mut(name) {
+                *link = format!("{ROOT_LINK}{slug}/{name}");
+                io.report.notes.push(format!(
+                    "workspace: Firm `{slug}` skill {name} overrides Navigator {}",
+                    crate::display_version()
+                ));
+            }
+        }
+    }
     for (slug, names) in &firms {
         for name in names {
             root_links
@@ -329,14 +345,14 @@ fn link_checkout(
         .collect();
     if let Some((slug, names)) = firm.and_then(|slug| firms.get(slug).map(|names| (slug, names))) {
         for name in names {
-            if links.contains_key(name) {
+            let prior = links.insert(name.clone(), format!("{PROJECT_LINK}{slug}/{name}"));
+            if prior.is_some() {
                 io.report.notes.push(format!(
-                    "{}: kept the Navigator default {name}; supplemental skill is {slug}/{name}",
-                    checkout.code
+                    "{}: Firm `{slug}` skill {name} overrides Navigator {}",
+                    checkout.code,
+                    crate::display_version()
                 ));
-                continue;
             }
-            links.insert(name.clone(), format!("{PROJECT_LINK}{slug}/{name}"));
         }
     } else if preserve.contains(&checkout.code) {
         for (name, link) in existing_firm_links(&checkout.dir.join(CLAUDE_SKILLS)) {
@@ -1826,7 +1842,7 @@ mod tests {
     }
 
     #[test]
-    fn each_checkout_sees_its_own_firm_skills_and_preserves_the_default_on_collision() {
+    fn a_firm_override_is_scoped_to_its_projects_and_its_single_firm_workspace() {
         let root = tempfile::tempdir().unwrap();
         project(root.path(), "alpha-matter", "firm-a");
         project(root.path(), "beta-matter", "firm-b");
@@ -1844,7 +1860,7 @@ mod tests {
         assert!(report.missing.is_empty(), "{:?}", report.missing);
 
         let alpha = root.path().join("alpha-matter").join(CLAUDE_SKILLS);
-        assert_eq!(skill_text(&alpha.join("email-draft")), GENERIC[1].1);
+        assert_eq!(skill_text(&alpha.join("email-draft")), "A voice\n");
         assert_eq!(
             skill_text(&root.path().join(SKILLS).join("firm-a/email-draft")),
             "A voice\n"
@@ -1854,10 +1870,14 @@ mod tests {
         let beta = root.path().join("beta-matter").join(CLAUDE_SKILLS);
         assert_eq!(skill_text(&beta.join("certified-mail")), "B vendor\n");
         assert_eq!(skill_text(&beta.join("email-draft")), GENERIC[1].1);
-        assert!(report
-            .notes
-            .iter()
-            .any(|note| note.contains("default email-draft")));
+        assert!(report.notes.iter().any(|note| note.contains(&format!(
+            "skill email-draft overrides Navigator {}",
+            crate::display_version()
+        ))));
+        assert_eq!(
+            skill_text(&root.path().join(CLAUDE_SKILLS).join("email-draft")),
+            GENERIC[1].1
+        );
 
         let namespaced = root
             .path()
@@ -1873,6 +1893,46 @@ mod tests {
                     .join("firm-a-certified-mail")
             ),
             "A vendor\n"
+        );
+    }
+
+    #[test]
+    fn a_workspace_alias_requires_all_checkouts_to_resolve_to_one_firm() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), "alpha-matter", "firm-a");
+        firm_skill(root.path(), "firm-a", "email-draft", "A voice\n");
+        let scope = firms(&[("alpha-matter", "firm-a")]);
+        let report = materialize(root.path(), GENERIC, &scope, &BTreeSet::new(), false).unwrap();
+        assert!(report
+            .notes
+            .iter()
+            .any(|note| note.starts_with("workspace: Firm")));
+        let active = root.path().join(CLAUDE_SKILLS).join("email-draft");
+        assert_eq!(skill_text(&active), "A voice\n");
+        assert_eq!(
+            skill_text(&root.path().join(SKILLS).join("email-draft")),
+            GENERIC[1].1
+        );
+
+        project(root.path(), "unknown-matter", "unknown-firm");
+        materialize(
+            root.path(),
+            GENERIC,
+            &scope,
+            &BTreeSet::from(["unknown-matter".to_string()]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(skill_text(&active), GENERIC[1].1);
+        assert_eq!(
+            skill_text(
+                &root
+                    .path()
+                    .join("alpha-matter")
+                    .join(CLAUDE_SKILLS)
+                    .join("email-draft")
+            ),
+            "A voice\n"
         );
     }
 

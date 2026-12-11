@@ -1468,9 +1468,11 @@ after submission and reports any user-level copy for the lawyer to review.
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms
 and their rules repository bindings (`GET /app/api/firm-libraries`). Sync matches the checkout's manifest `firm` UUID or
 slug to the host's Firm listing and uses the canonical slug for paths and links. Sync clones or refreshes each bound
-repository with `jj` and preserves local edits. Navigator defaults take precedence on name collisions. A checkout
-receives only its owning Firm's supplemental skills. Run `navigator site firm library --host <host>` to inspect that
-host's bindings. A full workspace sync prefers its own environment when the hosts there agree. Sync reports both
+repository with `jj` and preserves local edits. A checkout receives only its owning Firm's skills. A same-named Firm
+skill overrides the Navigator default in that Project. Sync reports the override and the release of the default. The
+default stays readable under the workspace's `.agents/skills/<skill>/` for reference. Sync overrides the unqualified
+workspace link only when all checkouts resolve to one Firm. Run `navigator site firm library --host <host>` to inspect
+that host's bindings. A full workspace sync prefers its own environment when the hosts there agree. Sync reports both
 bindings and links each checkout to the selected source only when its host reports that same binding.
 
 Codex loads the Project contract and its Firm rules from the ignored `AGENTS.override.md` in the checkout. Claude loads
