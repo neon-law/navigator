@@ -8343,6 +8343,32 @@ CREATE TRIGGER project_email_domain_update BEFORE UPDATE ON person_project_role
         )
     ) EXECUTE FUNCTION enforce_firm_email_domain();
 
+-- Migration: 20261211120500_scope_assistant_chat.sql
+-- A chat retains its Firm and optional Project for its entire lifetime.
+ALTER TABLE assistant_chat ADD COLUMN firm_id UUID;
+ALTER TABLE assistant_chat ADD COLUMN project_id UUID;
+ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_firm FOREIGN KEY (firm_id) REFERENCES firm(id) ON DELETE CASCADE;
+ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_project_firm FOREIGN KEY (project_id, firm_id) REFERENCES project(id, firm_id) ON DELETE CASCADE;
+ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_project_scope CHECK (project_id IS NULL OR firm_id IS NOT NULL);
+
+-- Migration: 20261211121000_personal_workspace_credit_trust.sql
+-- A personal Project's Workspace Credit movement can carry its own trust posting.
+ALTER TABLE workspace_credit_movement ADD COLUMN trust_posting JSONB;
+ALTER TABLE workspace_credit_movement ADD CONSTRAINT workspace_credit_movement_personal_trust CHECK (trust_posting IS NULL OR trust_cents > 0);
+
+-- Migration: 20261211121500_daily_chat_allowance.sql
+-- Each pass holds one Person's Daily Chat Allowance for the Pacific calendar day.
+CREATE TABLE daily_chat_allowance (
+    id UUID PRIMARY KEY,
+    person_id UUID NOT NULL REFERENCES person(id),
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    allowance_day DATE NOT NULL,
+    reserved_at TIMESTAMPTZ NOT NULL,
+    reserved_micros BIGINT NOT NULL CHECK (reserved_micros > 0 AND reserved_micros <= 20000000),
+    settled_micros BIGINT CHECK (settled_micros >= 0 AND settled_micros <= reserved_micros)
+);
+CREATE INDEX daily_chat_allowance_person_day ON daily_chat_allowance (person_id, allowance_day);
+
 -- Migration: 20261211150000_filing_record.sql
 -- The filing record of the paper a Deadline or Task tracks: its e-filing system, the court's filing code, and the
 -- court-filing Agent Skill. Rust validates the vocabulary, so registering a system needs no migration.

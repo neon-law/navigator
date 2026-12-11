@@ -795,6 +795,8 @@ async fn exercise_mobile_connector() {
         .into_iter()
         .collect()
     );
+    let glossary = formation_call(&app, &token, "glossary_list", json!({})).await;
+    assert_eq!(glossary["isError"], true);
     let mut second = claims.clone();
     second["custom"]["firm_id"] = json!(other);
     let second = sign(&second);

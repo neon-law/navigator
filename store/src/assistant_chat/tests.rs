@@ -12,12 +12,12 @@ async fn chat_is_scoped_to_its_owner_and_distinct_from_the_standalone_transcript
     let sibling = create(&pg, owner).await.unwrap();
 
     assert!(get_for(&pg, other, chat.id).await.unwrap().is_none());
-    assert!(list_for(&pg, other).await.unwrap().is_empty());
+    assert!(list_for(&pg, other, None).await.unwrap().is_empty());
     assert_eq!(
         get_for(&pg, owner, chat.id).await.unwrap(),
         Some(chat.clone())
     );
-    assert_eq!(list_for(&pg, owner).await.unwrap().len(), 2);
+    assert_eq!(list_for(&pg, owner, None).await.unwrap().len(), 2);
 
     let prompt = test_turn(owner, TurnKind::Prompt, "What is a Matter?");
     let reply = test_turn(owner, TurnKind::Reply, "An engagement.");
@@ -151,7 +151,7 @@ async fn expiry_is_fixed_and_purge_only_removes_due_chat_rows_and_turns() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(list_for(&pg, owner).await.unwrap()[0].id, younger.id);
+    assert_eq!(list_for(&pg, owner, None).await.unwrap()[0].id, younger.id);
     append_turns(&pg, owner, younger.id, &[prompt])
         .await
         .unwrap()

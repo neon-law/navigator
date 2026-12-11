@@ -175,3 +175,145 @@ pub async fn refresh(
         }
     }
 }
+
+#[derive(Clone)]
+struct ProfileCredit {
+    db: ApplicationStore,
+    kms: std::sync::Arc<dyn cloud::RuntimeKms>,
+}
+
+pub(crate) fn profile_routes(state: &crate::AppState) -> axum::Router {
+    use axum::routing::{get, post};
+    use webapp::profile::{WORKSPACE_CREDIT_RETURN_PATH, WORKSPACE_CREDIT_TOP_UP_PATH};
+
+    crate::gated(
+        state,
+        axum::Router::new()
+            .route(WORKSPACE_CREDIT_TOP_UP_PATH, post(profile_top_up))
+            .route(WORKSPACE_CREDIT_RETURN_PATH, get(profile_return))
+            .route_layer(axum::middleware::from_fn_with_state(
+                (state.sessions.clone(), crate::csrf::CsrfMode::Form),
+                crate::csrf::require_csrf,
+            ))
+            .with_state(ProfileCredit {
+                db: state.application_store.clone(),
+                kms: state.runtime_kms.clone(),
+            }),
+    )
+}
+
+use axum::extract::{Extension, Form, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use store::persons::{Person, Role};
+use views::brand::BrandKey;
+
+async fn profile_context(
+    state: &ProfileCredit,
+    session: &crate::SessionData,
+    brand: BrandKey,
+) -> Option<(Person, Uuid, PostgresDb)> {
+    let id = session.person_id?;
+    let db = &state.db;
+    let person = store::persons::find_by_id(db, id).await.ok()??;
+    if person.role != Role::Client {
+        return None;
+    }
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await
+        .ok()??;
+    let pg = db.postgres().await.ok()?;
+    Some((person, firm, pg))
+}
+
+#[derive(serde::Deserialize)]
+struct ProfileTopUp {
+    dollars: i64,
+}
+
+async fn profile_top_up(
+    State(state): State<ProfileCredit>,
+    Extension(session): Extension<crate::SessionData>,
+    Extension(brand): Extension<BrandKey>,
+    headers: HeaderMap,
+    Form(input): Form<ProfileTopUp>,
+) -> Response {
+    let Some((person, firm, pg)) = profile_context(&state, &session, brand).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(cents) = input
+        .dollars
+        .checked_mul(100)
+        .filter(|cents| *cents >= credit_top_ups::MINIMUM_CENTS)
+    else {
+        return credit_profile(Some("minimum")).into_response();
+    };
+    let authority = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let Some(base) = views::brand::request_base_url(authority) else {
+        return credit_profile(Some("unavailable")).into_response();
+    };
+    let project =
+        store::personal_projects::ensure_credit_project(&pg, person.id, firm, brand.as_str()).await;
+    let Ok(project) = project else {
+        return credit_profile(Some("unavailable")).into_response();
+    };
+    let Ok(Some(project)) = store::projects::find_by_id(&state.db, project).await else {
+        return credit_profile(Some("unavailable")).into_response();
+    };
+    let return_url = format!(
+        "{}{}",
+        base.trim_end_matches('/'),
+        webapp::profile::WORKSPACE_CREDIT_RETURN_PATH
+    );
+    match open(
+        &state.db,
+        &pg,
+        state.kms.as_ref(),
+        &project,
+        (person.id, &person.email),
+        cents,
+        &return_url,
+    )
+    .await
+    {
+        Ok(checkout) => Redirect::to(&checkout).into_response(),
+        Err(TopUpRefusal::BelowMinimum) => credit_profile(Some("minimum")).into_response(),
+        Err(TopUpRefusal::OpenTopUp) => credit_profile(Some("open")).into_response(),
+        Err(_) => credit_profile(Some("unavailable")).into_response(),
+    }
+}
+
+async fn profile_return(
+    State(state): State<ProfileCredit>,
+    Extension(session): Extension<crate::SessionData>,
+    Extension(brand): Extension<BrandKey>,
+) -> Response {
+    let Some((person, firm, pg)) = profile_context(&state, &session, brand).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(Some(project)) = store::personal_projects::credit_project(&pg, person.id, firm).await
+    else {
+        return credit_profile(None).into_response();
+    };
+    let Ok(pending) = credit_top_ups::pending_for_project(&pg, project).await else {
+        return credit_profile(Some("pending")).into_response();
+    };
+    for top_up in pending {
+        if !matches!(
+            refresh(&state.db, &pg, state.kms.as_ref(), &top_up).await,
+            Ok(true)
+        ) {
+            return credit_profile(Some("pending")).into_response();
+        }
+    }
+    credit_profile(None).into_response()
+}
+
+fn credit_profile(outcome: Option<&str>) -> Redirect {
+    match outcome {
+        Some(outcome) => Redirect::to(&format!("/app/profile?top_up={outcome}#workspace-credit")),
+        None => Redirect::to(webapp::profile::WORKSPACE_CREDIT_HREF),
+    }
+}

@@ -136,13 +136,21 @@ async fn locked(
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, CreditError> {
     let mut tx = pg.0.begin().await?;
     on_firm(&mut *tx, firm_id, project_id).await?;
+    lock_project(&mut tx, project_id).await?;
+    Ok(tx)
+}
+
+async fn lock_project(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('workspace_credit:' || $1::TEXT, 0))",
     )
-    .bind(project_id)
-    .execute(&mut *tx)
+    .bind(project)
+    .execute(&mut **tx)
     .await?;
-    Ok(tx)
+    Ok(())
 }
 
 async fn balance_in(
@@ -196,6 +204,7 @@ async fn write_settled(
     amount_micros: i64,
     key: &str,
     reservation_id: Option<Uuid>,
+    personal: bool,
 ) -> Result<Settled, CreditError> {
     if let Some(row) = sqlx::query(
         "SELECT id, trust_cents FROM workspace_credit_movement \
@@ -221,10 +230,18 @@ async fn write_settled(
     };
     let trust_cents = trust_delta_cents(before, after).abs();
     let id = Uuid::now_v7();
+    let trust_posting = if personal && trust_cents > 0 {
+        Some(
+            serde_json::to_value(trust_movement(project_id, kind, id, trust_cents))
+                .map_err(|error| CreditError::Trust(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     sqlx::query(
         "INSERT INTO workspace_credit_movement \
-         (id, project_id, kind, amount_micros, idempotency_key, reservation_id, trust_cents) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         (id, project_id, kind, amount_micros, idempotency_key, reservation_id, trust_cents, trust_posting) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id)
     .bind(project_id)
@@ -233,6 +250,7 @@ async fn write_settled(
     .bind(key)
     .bind(reservation_id)
     .bind(trust_cents)
+    .bind(trust_posting)
     .execute(&mut **tx)
     .await?;
     Ok(Settled {
@@ -252,15 +270,7 @@ async fn post_trust(
     if settled.trust_cents == 0 {
         return Ok(());
     }
-    let now = Utc::now().to_rfc3339();
-    let cents = settled.trust_cents;
-    let movement = match kind {
-        "top_up" => Movement::deposit(project_id, "USD", usd(cents), cents, now),
-        "refund" => Movement::refund(project_id, cents, now),
-        _ => Movement::earned_draw(project_id, cents, now),
-    }
-    .with_phase(TRUST_PHASE)
-    .with_external_ref(format!("workspace-credit:{}", settled.id));
+    let movement = trust_movement(project_id, kind, settled.id, settled.trust_cents);
     match trust::record_project_movement(store, project_id, &movement)
         .await
         .map_err(CreditError::Trust)?
@@ -268,6 +278,34 @@ async fn post_trust(
         trust::Recorded::NoAnchor => Err(CreditError::NoTrustAnchor),
         trust::Recorded::Posted | trust::Recorded::AlreadyRecorded => Ok(()),
     }
+}
+
+fn trust_movement(project_id: Uuid, kind: &str, id: Uuid, cents: i64) -> Movement {
+    let now = Utc::now().to_rfc3339();
+    let movement = match kind {
+        "top_up" => Movement::deposit(project_id, "USD", usd(cents), cents, now),
+        "refund" => Movement::refund(project_id, cents, now),
+        _ => Movement::earned_draw(project_id, cents, now),
+    };
+    movement
+        .with_phase(TRUST_PHASE)
+        .with_external_ref(format!("workspace-credit:{id}"))
+}
+
+pub(crate) async fn project_trust_movements(
+    store: &ApplicationStore,
+    project: Uuid,
+) -> Result<Vec<Movement>, String> {
+    let pg = store.postgres().await.map_err(|error| error.to_string())?;
+    let postings: Vec<sqlx::types::Json<Movement>> = sqlx::query_scalar(
+        "SELECT trust_posting FROM workspace_credit_movement
+         WHERE project_id=$1 AND trust_posting IS NOT NULL ORDER BY id",
+    )
+    .bind(project)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(postings.into_iter().map(|posting| posting.0).collect())
 }
 
 fn usd(cents: i64) -> String {
@@ -352,8 +390,11 @@ async fn settle_movement(
     if amount_micros < 0 {
         return Err(CreditError::Invalid("an amount is never negative"));
     }
-    require_anchor(store, project_id).await?;
     let mut tx = locked(pg, firm_id, project_id).await?;
+    let personal = crate::personal_projects::has_credit_jurisdiction(&mut tx, project_id).await?;
+    if !personal {
+        require_anchor(store, project_id).await?;
+    }
     if kind != "top_up" {
         let available = balance_in(&mut tx, project_id).await?.available_micros();
         if available < amount_micros && !already(&mut tx, project_id, kind, key).await? {
@@ -362,9 +403,20 @@ async fn settle_movement(
             });
         }
     }
-    let settled = write_settled(&mut tx, project_id, kind, amount_micros, key, None).await?;
+    let settled = write_settled(
+        &mut tx,
+        project_id,
+        kind,
+        amount_micros,
+        key,
+        None,
+        personal,
+    )
+    .await?;
     tx.commit().await?;
-    post_trust(store, project_id, kind, &settled).await?;
+    if !personal {
+        post_trust(store, project_id, kind, &settled).await?;
+    }
     Ok(settled.created)
 }
 
@@ -470,13 +522,16 @@ pub async fn settle(
     let project_id = reservation.project_id;
     let key = reservation.id.to_string();
     let mut tx = locked(pg, firm_id, project_id).await?;
+    let personal = crate::personal_projects::has_credit_jurisdiction(&mut tx, project_id).await?;
     let closed_by: Option<String> =
         sqlx::query_scalar("SELECT kind FROM workspace_credit_movement WHERE reservation_id = $1")
             .bind(reservation.id)
             .fetch_optional(&mut *tx)
             .await?;
     let settled = match closed_by.as_deref() {
-        Some("debit") => write_settled(&mut tx, project_id, "debit", 0, &key, None).await?,
+        Some("debit") => {
+            write_settled(&mut tx, project_id, "debit", 0, &key, None, personal).await?
+        }
         Some(_) => return Err(CreditError::ReservationClosed),
         None => {
             write_settled(
@@ -486,12 +541,16 @@ pub async fn settle(
                 actual_micros,
                 &key,
                 Some(reservation.id),
+                personal,
             )
             .await?
         }
     };
     tx.commit().await?;
-    post_trust(store, project_id, "debit", &settled).await
+    if !personal {
+        post_trust(store, project_id, "debit", &settled).await?;
+    }
+    Ok(())
 }
 
 /// Release a whole reservation, as when the completion failed: it costs
@@ -559,6 +618,133 @@ pub async fn sweep_expired(pg: &PostgresDb, now: DateTime<Utc>) -> Result<u64, C
         tx.commit().await?;
     }
     Ok(released)
+}
+
+/// Transfer a reviewed matter balance into its client lead's personal Project.
+pub async fn transfer_to_personal_project(
+    pg: &PostgresDb,
+    firm: Uuid,
+    source: Uuid,
+    destination: Uuid,
+) -> Result<i64, CreditError> {
+    if source == destination {
+        return Err(CreditError::Invalid("a transfer requires two Projects"));
+    }
+    let mut tx = pg.pool().begin().await?;
+    lock_transfer_projects(&mut tx, firm, source, destination).await?;
+    let key = format!("workspace-credit-transfer:{source}");
+    let source_balance = balance_in(&mut tx, source).await?;
+    if already(&mut tx, source, "adjustment", &key).await? {
+        if source_balance.settled_micros != 0 {
+            return Err(CreditError::Invalid(
+                "a new balance requires separate reconciliation",
+            ));
+        }
+        return Ok(0);
+    }
+    let pending_purchase: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM purchase
+        WHERE project_id=$1 AND processing_fee_cents IS NOT NULL AND state IN ('invoicing','invoiced'))")
+        .bind(source)
+        .fetch_one(&mut *tx)
+        .await?;
+    if source_balance.reserved_micros != 0 || pending_purchase {
+        return Err(CreditError::Invalid(
+            "wait for pending charges and top-ups to settle",
+        ));
+    }
+    let micros = source_balance.settled_micros;
+    if micros == 0 {
+        return Ok(0);
+    }
+    let cents = source_balance.display_cents();
+    let destination_balance = balance_in(&mut tx, destination).await?;
+    if micros < 0
+        || cents
+            != trust_delta_cents(
+                destination_balance.settled_micros,
+                destination_balance.settled_micros + micros,
+            )
+    {
+        return Err(CreditError::Invalid(
+            "reconcile fractional-cent credit before transferring",
+        ));
+    }
+    let mut movement = Movement::refund(source, cents, Utc::now().to_rfc3339())
+        .with_phase(TRUST_PHASE)
+        .with_external_ref(&key);
+    movement.to_account = trust::trust_account(destination);
+    for (project, delta, kind) in [
+        (source, -micros, trust::MovementKind::TransferOut),
+        (destination, micros, trust::MovementKind::TransferIn),
+    ] {
+        movement.kind = kind;
+        movement
+            .validate_for_project(project)
+            .map_err(|error| CreditError::Trust(error.to_string()))?;
+        let posting = (cents > 0)
+            .then(|| serde_json::to_value(&movement))
+            .transpose()
+            .map_err(|error| CreditError::Trust(error.to_string()))?;
+        sqlx::query(
+            "INSERT INTO workspace_credit_movement
+            (id, project_id, kind, amount_micros, idempotency_key, trust_cents, trust_posting)
+            VALUES ($1,$2,'adjustment',$3,$4,$5,$6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .bind(delta)
+        .bind(&key)
+        .bind(cents)
+        .bind(posting)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(micros)
+}
+
+async fn lock_transfer_projects(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    firm: Uuid,
+    source: Uuid,
+    destination: Uuid,
+) -> Result<(), CreditError> {
+    let mut projects = [source, destination];
+    projects.sort_unstable();
+    for project in projects {
+        lock_project(tx, project).await?;
+        let found: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM project WHERE id=$1 AND firm_id=$2 FOR UPDATE")
+                .bind(project)
+                .bind(firm)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if found.is_none() {
+            return Err(CreditError::NotFound);
+        }
+    }
+    let eligible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project s JOIN project d ON d.id=$2
+         WHERE s.id=$1 AND NOT s.self_serve AND d.self_serve AND d.status='open'
+           AND s.jurisdiction_id=d.jurisdiction_id
+           AND EXISTS(SELECT 1 FROM person_project_role r
+              WHERE r.project_id=s.id AND r.is_client_dri AND r.person_id=d.client_dri_person_id)
+           AND NOT EXISTS(SELECT 1 FROM person_project_role r
+              WHERE r.project_id=s.id AND r.is_client_dri AND r.person_id<>d.client_dri_person_id)
+           AND NOT EXISTS(SELECT 1 FROM purchase p WHERE p.project_id=s.id
+              AND p.processing_fee_cents IS NOT NULL AND p.state='active'
+              AND p.person_id<>d.client_dri_person_id))",
+    )
+    .bind(source)
+    .bind(destination)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !eligible || !crate::personal_projects::has_credit_jurisdiction(tx, destination).await? {
+        return Err(CreditError::Invalid(
+            "transfer requires the client's personal Project and the same IOLTA jurisdiction",
+        ));
+    }
+    Ok(())
 }
 
 /// The Project's workspace funds in trust: its trust movements in the

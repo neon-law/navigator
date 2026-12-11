@@ -107,7 +107,7 @@ pub fn build_router(state: McpState) -> Router {
 #[derive(Clone)]
 pub struct PersonalCatalog;
 
-fn personal_tool(name: &str) -> bool {
+pub(crate) fn personal_tool(name: &str) -> bool {
     matches!(
         name,
         tools::formation::START
@@ -116,6 +116,10 @@ fn personal_tool(name: &str) -> bool {
             | "list_projects"
             | "list_templates"
             | "list_public_pages"
+            | "glossary_list"
+            | "glossary_show"
+            | "search_project_records"
+            | "read_project_document"
     )
 }
 
@@ -456,11 +460,9 @@ mod tests {
         .await;
     }
 
-    /// The withheld set is exactly `requires_confirmation`, computed
-    /// rather than restated — so a newly-gated tool is covered by this
-    /// test the day it is classified, with no edit here.
+    /// The wire catalog exposes only tools the MCP connection advertises.
     #[tokio::test]
-    async fn tools_list_is_exactly_the_unconfirmed_catalog() {
+    async fn tools_list_matches_the_advertised_catalog() {
         store::test_support::with_postgres(async {
             let router = build_router(state(&crate::test_fixtures::handle()));
             let (_, body) = call(
@@ -478,7 +480,7 @@ mod tests {
             let expected: Vec<String> = crate::tools::list_tools()
                 .iter()
                 .filter_map(|t| t["name"].as_str())
-                .filter(|n| !crate::tools::requires_confirmation(n))
+                .filter(|n| crate::tools::is_advertised(n))
                 .map(String::from)
                 .collect();
             assert_eq!(names, expected);

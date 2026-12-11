@@ -4,13 +4,15 @@ use std::sync::Arc;
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use store::assistant_chat;
 use store::assistant_turns::{AssistantTurnError, NewTurn, TurnKind};
+use store::persons::Role;
 use store::postgres::PostgresDb;
+use tracing::Instrument;
 use uuid::Uuid;
 use webapp::assistant_chat::PATH;
 
@@ -19,25 +21,40 @@ use crate::agent_router::{
 };
 use crate::{AppState, SessionData};
 
+mod billing;
+mod scripted;
+use billing::{MeteredRouter, Payer};
+
 const MAX_PROMPT: usize = 8_000;
 const MAX_STEPS: usize = 6;
 const UNCONFIGURED: &str = "Assistant is not configured in this environment";
 const COMPLETION_FAILED: &str = "The assistant couldn't answer this time. Please try again.";
 
-pub(crate) fn routes(state: &AppState) -> Router {
+#[derive(Clone)]
+struct ChatState {
+    router: Arc<dyn AgentRouter>,
+    mcp: mcp::McpState,
+}
+
+pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
     let router = state.assistant_chat_router.clone().unwrap_or_else(|| {
-        configured_router(|key| std::env::var(key).ok()).unwrap_or_else(|| Arc::new(NullRouter))
+        if scripted::captures_locally() {
+            Arc::new(scripted::Scripted)
+        } else {
+            configured_router(|key| std::env::var(key).ok()).unwrap_or_else(|| Arc::new(NullRouter))
+        }
     });
     crate::gated(
         state,
         Router::new()
             .route(PATH, post(create))
+            .route("/app/projects/{code}/workspace", get(matter_workspace))
             .route("/app/chat/{id}/turns", post(prompt))
             .route_layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
                 crate::csrf::require_csrf,
             ))
-            .with_state(router),
+            .with_state(ChatState { router, mcp }),
     )
 }
 
@@ -68,6 +85,16 @@ enum ChatError {
     Database(#[from] store::postgres::PostgresError),
     #[error(transparent)]
     Turn(#[from] store::assistant_turns::AssistantTurnError),
+    #[error(transparent)]
+    Firm(#[from] store::firms::FirmError),
+    #[error(transparent)]
+    Person(#[from] store::persons::PersonError),
+    #[error("Could not check Project participation")]
+    ProjectAccess,
+    #[error("Assistant Chat skill could not be loaded")]
+    Skill,
+    #[error("Assistant Chat billing could not be read")]
+    Billing,
 }
 
 impl IntoResponse for ChatError {
@@ -97,12 +124,74 @@ fn chat_id(raw: &str) -> Result<Uuid, ChatError> {
     Uuid::parse_str(raw).map_err(|_| ChatError::NotFound)
 }
 
-async fn create(Extension(session): Extension<SessionData>) -> Result<Redirect, ChatError> {
+#[derive(Deserialize)]
+struct CreateChat {
+    project_id: Option<Uuid>,
+}
+
+async fn create(
+    State(state): State<ChatState>,
+    Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
+    Form(input): Form<CreateChat>,
+) -> Result<Redirect, ChatError> {
     let person = owner(&session)?;
-    let chat = assistant_chat::create(&PostgresDb::application().await?, person)
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    if let Some(project) = input.project_id {
+        check_project(db, person, session.role, firm, project).await?;
+    }
+    let chat = assistant_chat::create_scoped(
+        &PostgresDb::application().await?,
+        person,
+        firm,
+        input.project_id,
+    )
+    .await
+    .map_err(AssistantTurnError::from)?;
+    Ok(Redirect::to(&chat_url(chat.id)))
+}
+
+async fn matter_workspace(
+    State(state): State<ChatState>,
+    Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
+    Path(code): Path<String>,
+) -> Result<Redirect, ChatError> {
+    let person = owner(&session)?;
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let project = store::projects::find_by_code(db, &code)
+        .await
+        .map_err(|_| ChatError::ProjectAccess)?
+        .filter(|project| project.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)?;
+    check_project(db, person, session.role, firm, project.id).await?;
+    let pg = db.postgres().await?;
+    let chat = assistant_chat::open_narrowed(&pg, person, firm, project.id)
         .await
         .map_err(AssistantTurnError::from)?;
     Ok(Redirect::to(&chat_url(chat.id)))
+}
+
+async fn check_project(
+    db: &store::application_store::ApplicationStore,
+    owner: Uuid,
+    role: Role,
+    firm: Uuid,
+    project: Uuid,
+) -> Result<store::projects::Project, ChatError> {
+    let visible = store::access::visible_projects(db, Some(owner), role)
+        .await
+        .map_err(|_| ChatError::ProjectAccess)?;
+    visible
+        .into_iter()
+        .find(|row| row.id == project && row.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)
 }
 
 #[derive(Deserialize)]
@@ -111,19 +200,59 @@ struct Prompt {
 }
 
 async fn prompt(
-    State(router): State<Arc<dyn AgentRouter>>,
+    State(state): State<ChatState>,
     Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
     Path(id): Path<String>,
-    Form(form): Form<Prompt>,
+    Form(input): Form<Prompt>,
 ) -> Result<Response, ChatError> {
     let person = owner(&session)?;
     let id = chat_id(&id)?;
     let pg = PostgresDb::application().await?;
-    let text = form.prompt.trim();
+    let text = input.prompt.trim();
     if text.is_empty() || text.chars().count() > MAX_PROMPT {
         // The page answers `422` with the message's error when it sees the flash.
         return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
     }
+
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let chat_owner = store::persons::find_by_id(db, person)
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    let chat = assistant_chat::get_for(&pg, person, id)
+        .await
+        .map_err(AssistantTurnError::from)?
+        .filter(|chat| chat.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)?;
+    let system = if let Some(project) = chat.project_id {
+        let project = check_project(db, person, chat_owner.role, firm, project).await?;
+        project_system(&project)?
+    } else {
+        String::new()
+    };
+    if chat_owner.role != Role::Client
+        && chat_owner.role != Role::Owner
+        && chat.project_id.is_none()
+        && store::firms::membership_for_person(db, person, firm)
+            .await?
+            .is_none()
+        && !store::access::visible_projects(db, Some(person), chat_owner.role)
+            .await
+            .map_err(|_| ChatError::ProjectAccess)?
+            .iter()
+            .any(|project| project.firm_id == Some(firm))
+    {
+        return Err(ChatError::NotFound);
+    }
+    let mut principal = mcp::Principal::new(chat_owner.email);
+    principal.person_id = Some(chat_owner.id);
+    principal.firm_id = Some(firm);
+    principal.assistant_chat = Some(mcp::principal::AssistantChatScope {
+        project_id: chat.project_id,
+    });
 
     let submitted = assistant_chat::start_exchange(
         &pg,
@@ -154,20 +283,71 @@ async fn prompt(
             _ => None,
         })
         .collect();
-    let answer = answer(router.as_ref(), person, history).await;
+    let payer = if chat_owner.role == Role::Client {
+        let project = store::personal_projects::credit_project(&pg, person, firm)
+            .await
+            .map_err(|_| ChatError::Billing)?;
+        Payer::Client(project)
+    } else {
+        Payer::Firm(person)
+    };
+    let meter = MeteredRouter::new(state.router.as_ref(), db, &pg, payer, firm, &system);
+    let answer = answer(&state, &principal, person, chat_owner.role, history, &meter).await;
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
     Ok(Redirect::to(&chat_url(id)).into_response())
 }
 
-async fn answer(router: &dyn AgentRouter, person: Uuid, history: Vec<Turn>) -> Vec<NewTurn> {
+fn project_system(project: &store::projects::Project) -> Result<String, ChatError> {
+    let ids: Vec<_> = store::matter_workspace::WORKSPACE_SKILLS
+        .iter()
+        .filter(|(brand, _)| *brand == project.brand)
+        .flat_map(|(_, skills)| skills.iter().map(|id| gateway::SkillId::new(*id)))
+        .collect();
+    gateway::resolve_workspace(&ids).map_err(|_| ChatError::Skill)?;
+    let skills = gateway::render_system_context(&ids);
+    Ok(format!(
+        "This chat is narrowed to one Project. Ground answers in the Project records you can read.          Cite the record you used. Ask the Person to confirm legal decisions and Deadlines with their lawyer.          Never advise contacting a person protected by a court order.
+
+{skills}"
+    ))
+}
+
+async fn answer(
+    state: &ChatState,
+    principal: &mcp::Principal,
+    person: Uuid,
+    role: Role,
+    history: Vec<Turn>,
+    meter: &MeteredRouter<'_>,
+) -> Vec<NewTurn> {
     let history_len = history.len();
-    let tools = [
-        mcp::tools::glossary_list::descriptor(),
-        mcp::tools::glossary_show::descriptor(),
-    ];
-    let outcome = run_tool_loop(router, history, &tools, MAX_STEPS, glossary).await;
+    let tools = mcp::tools::assistant_catalog_for(role);
+    let started = std::time::Instant::now();
+    let span = tracing::info_span!(
+        "assistant_chat.turn",
+        assistant_chat.payer = meter.payer.kind(),
+        assistant_chat.model = tracing::field::Empty,
+        assistant_chat.location = tracing::field::Empty,
+        assistant_chat.latency_ms = tracing::field::Empty,
+        assistant_chat.input_tokens = tracing::field::Empty,
+        assistant_chat.output_tokens = tracing::field::Empty,
+        assistant_chat.cache_write_tokens = tracing::field::Empty,
+        assistant_chat.cache_read_tokens = tracing::field::Empty,
+        assistant_chat.cost_micros = tracing::field::Empty,
+        assistant_chat.tool_names = tracing::field::Empty,
+    );
+    let outcome = run_tool_loop(
+        meter,
+        history,
+        &tools,
+        MAX_STEPS,
+        |name, arguments, offered| dispatch_tool(&state.mcp, principal, name, arguments, offered),
+    )
+    .instrument(span.clone())
+    .await;
+    meter.record_totals(&span, started.elapsed());
     let (text, usage, mut turns) = match outcome {
         Ok(outcome) => {
             let mut usage = outcome.call_usage.into_iter();
@@ -218,13 +398,32 @@ async fn answer(router: &dyn AgentRouter, person: Uuid, history: Vec<Turn>) -> V
     turns
 }
 
-async fn glossary(name: String, arguments: Value) -> Value {
-    let result = match name.as_str() {
-        "glossary_list" => mcp::tools::glossary_list::call(&arguments).await,
-        "glossary_show" => mcp::tools::glossary_show::call(&arguments).await,
-        _ => return json!({"error": "Tool unavailable"}),
+async fn dispatch_tool(
+    state: &mcp::McpState,
+    principal: &mcp::Principal,
+    name: String,
+    arguments: Value,
+    offered: bool,
+) -> Value {
+    use mcp::tools::ToolError;
+
+    let message = match mcp::tools::dispatch_single(
+        state,
+        Some(principal),
+        &name,
+        &arguments,
+        offered,
+        false,
+    )
+    .await
+    {
+        Ok(value) => return value,
+        Err(ToolError::Forbidden(_)) => "forbidden: This tool is outside the chat's access.",
+        Err(ToolError::NotFound(_)) => "not found: The requested record is unavailable.",
+        Err(ToolError::InvalidArguments(_)) => "invalid arguments: Check the tool description.",
+        Err(_) => "The tool could not complete this request.",
     };
-    result.unwrap_or_else(|_| json!({"error": "No matching glossary entry"}))
+    json!({"isError": true, "content": [{"type": "text", "text": message}]})
 }
 
 fn turn(

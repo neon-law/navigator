@@ -52,6 +52,7 @@ pub mod courts;
 pub mod credentials;
 pub mod credit_top_ups;
 /// The Deadline mirror onto a Project's shared Google Calendar.
+pub mod daily_chat_allowance;
 pub mod deadline_calendar;
 pub mod delegations;
 pub mod deployment;

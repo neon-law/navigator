@@ -8771,6 +8771,8 @@ pub fn documented_operations() -> Vec<(String, String)> {
 /// of reaching into `store::` on its own — an exemption opts a tool out
 /// of that pressure, so it needs a reason a reader can disagree with.
 pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
+    ("search_project_records", "Searches only within the private Assistant Chat context, which is available through the chat turn route."),
+    ("read_project_document", "Reads a citation within the private Assistant Chat context, which is available through the chat turn route."),
     ("start_formation", "Opens a Project formation through the same intake engine as the website start form. The web form is outside /app/api."),
     ("resume_formation", "Reads the signed-in respondent's next formation question through the intake engine. The corresponding web page is outside /app/api."),
     ("answer_formation", "Records the signed-in respondent's answer through the intake engine. The corresponding web form is outside /app/api."),

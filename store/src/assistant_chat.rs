@@ -10,6 +10,8 @@ use crate::postgres::PostgresDb;
 pub struct AssistantChat {
     pub id: Uuid,
     pub person_id: Uuid,
+    pub firm_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
     pub title: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -21,6 +23,8 @@ impl FromRow<'_, PgRow> for AssistantChat {
         Ok(Self {
             id: row.try_get("id")?,
             person_id: row.try_get("person_id")?,
+            firm_id: row.try_get("firm_id")?,
+            project_id: row.try_get("project_id")?,
             title: row.try_get("title")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
@@ -30,27 +34,85 @@ impl FromRow<'_, PgRow> for AssistantChat {
 }
 
 /// Create a chat with a fixed expiry measured in elapsed hours.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn create(pg: &PostgresDb, person_id: Uuid) -> Result<AssistantChat, sqlx::Error> {
+    insert(pg.pool(), person_id, None, None).await
+}
+
+/// Open a chat bound to one Firm and optionally one of its Projects.
+pub async fn create_scoped(
+    pg: &PostgresDb,
+    person_id: Uuid,
+    firm_id: Uuid,
+    project_id: Option<Uuid>,
+) -> Result<AssistantChat, sqlx::Error> {
+    insert(pg.pool(), person_id, Some(firm_id), project_id).await
+}
+
+async fn insert<'a>(
+    executor: impl sqlx::PgExecutor<'a>,
+    person_id: Uuid,
+    firm_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+) -> Result<AssistantChat, sqlx::Error> {
     sqlx::query_as(
-        "INSERT INTO assistant_chat (id, person_id, created_at, updated_at, expires_at)
-         VALUES ($1, $2, statement_timestamp(), statement_timestamp(),
+        "INSERT INTO assistant_chat (id, person_id, firm_id, project_id, created_at, updated_at, expires_at)
+         VALUES ($1, $2, $3, $4, statement_timestamp(), statement_timestamp(),
                  statement_timestamp() + INTERVAL '720 hours')
-         RETURNING id, person_id, title, created_at, updated_at, expires_at",
+         RETURNING id, person_id, firm_id, project_id, title, created_at, updated_at, expires_at",
     )
     .bind(Uuid::now_v7())
     .bind(person_id)
-    .fetch_one(pg.pool())
+    .bind(firm_id)
+    .bind(project_id)
+    .fetch_one(executor)
     .await
 }
 
+/// Open or reuse the Person's active chat for a Project.
+pub async fn open_narrowed(
+    pg: &PostgresDb,
+    person: Uuid,
+    firm: Uuid,
+    project: Uuid,
+) -> Result<AssistantChat, sqlx::Error> {
+    let mut tx = pg.pool().begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("assistant_chat:{person}:{project}"))
+        .execute(&mut *tx)
+        .await?;
+    let existing = sqlx::query_as(
+        "SELECT id, person_id, firm_id, project_id, title, created_at, updated_at, expires_at FROM assistant_chat
+         WHERE person_id=$1 AND firm_id=$2 AND project_id=$3 AND expires_at>statement_timestamp()
+         ORDER BY updated_at DESC, id DESC LIMIT 1",
+    )
+    .bind(person)
+    .bind(firm)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let chat = match existing {
+        Some(chat) => chat,
+        None => insert(&mut *tx, person, Some(firm), Some(project)).await?,
+    };
+    tx.commit().await?;
+    Ok(chat)
+}
+
 /// List a Person's unexpired chats in descending activity order.
-pub async fn list_for(pg: &PostgresDb, person_id: Uuid) -> Result<Vec<AssistantChat>, sqlx::Error> {
+pub async fn list_for(
+    pg: &PostgresDb,
+    person_id: Uuid,
+    firm_id: Option<Uuid>,
+) -> Result<Vec<AssistantChat>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, person_id, title, created_at, updated_at, expires_at FROM assistant_chat
-         WHERE person_id = $1 AND expires_at > statement_timestamp()
+        "SELECT id, person_id, firm_id, project_id, title, created_at, updated_at, expires_at FROM assistant_chat
+         WHERE person_id = $1 AND (firm_id = $2 OR firm_id IS NULL)
+           AND expires_at > statement_timestamp()
          ORDER BY updated_at DESC, id DESC",
     )
     .bind(person_id)
+    .bind(firm_id)
     .fetch_all(pg.pool())
     .await
 }
@@ -62,7 +124,7 @@ pub async fn get_for(
     chat_id: Uuid,
 ) -> Result<Option<AssistantChat>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, person_id, title, created_at, updated_at, expires_at FROM assistant_chat
+        "SELECT id, person_id, firm_id, project_id, title, created_at, updated_at, expires_at FROM assistant_chat
          WHERE person_id = $1 AND id = $2 AND expires_at > statement_timestamp()",
     )
     .bind(person_id)
@@ -268,7 +330,8 @@ pub async fn delete_for(
 /// The caller supplies a fixed UTC cutoff for durable retries.
 pub async fn purge_expired(pg: &PostgresDb, cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error> {
     Ok(
-        sqlx::query("DELETE FROM assistant_chat WHERE expires_at <= $1")
+        sqlx::query("DELETE FROM assistant_chat c WHERE expires_at <= $1
+         AND NOT EXISTS (SELECT 1 FROM asset a WHERE a.project_id=c.project_id AND a.legal_hold_at IS NOT NULL)")
             .bind(cutoff)
             .execute(pg.pool())
             .await?

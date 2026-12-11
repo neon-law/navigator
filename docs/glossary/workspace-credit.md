@@ -1,11 +1,12 @@
 ---
 title: "Workspace Credit"
-description: "A Project's prepaid balance for Matter Workspace usage, held in trust and debited at Google's price."
+description: "Prepaid Assistant Chat credit held in trust on a Project and debited at provider cost."
 ---
 
-**Workspace Credit** is a [Project](project.md)'s prepaid balance for [Matter Workspace](matter-workspace.md) usage, in
-integer USD micros. [Credit Top-Ups](credit-top-up.md) add to it. Each completion debits it at exactly the cost recorded
-as [Matter Workspace Usage](matter-workspace-usage.md), with no markup. It never goes below zero.
+**Workspace Credit** is a [Project](project.md)'s prepaid balance, in integer USD micros. A client's personal Project
+holds the one balance for [Assistant Chat](assistant-chat.md) at each [Firm](firm.md). The client can see it and open a
+[Credit Top-Up](credit-top-up.md) from Profile. Each completion debits its provider cost in USD micros without markup.
+The balance never goes below zero.
 
 The balance is the sum of append-only movements: `top_up`, `reservation`, `release`, `debit`, `refund`, and
 `adjustment`. Each carries an idempotency key, so a replay changes nothing. Before a completion, its worst-case cost is
@@ -14,10 +15,11 @@ and two reservations for one Project never interleave. Settlement debits the act
 reservation nobody settles expires after 15 minutes and a sweep releases it.
 
 Workspace Credit is client money held in trust as an advance for costs, in the [IOLTA Account](iolta-account.md) of the
-matter's state. Its trust movements carry the `matter_workspace` phase. After every movement, those funds equal the
-settled balance rounded down to the cent, which is also the balance the client sees. A top-up deposits its whole amount.
-A debit draws from trust, and a refund returns to the client, exactly the cents by which the rounded-down balance falls.
-A reservation moves nothing in trust.
+Project's state. A personal Project defaults to the Firm's Nevada IOLTA Account. Its credit movements carry their trust
+postings on the same ledger rows, so they can post before a retainer Notation exists. The trust movements carry the
+`matter_workspace` phase. After every movement, those funds equal the settled balance rounded down to the cent, which is
+also the balance the client sees. A top-up deposits its whole amount. A debit draws from trust, and a refund returns to
+the client, exactly the cents by which the rounded-down balance falls. A reservation moves nothing in trust.
 
 Closing the Project settles the credit. The balance pays the Project's outstanding invoices first, oldest first, each
 recorded as a client-visible payment. The rest is refunded to the client in whole cents. Each step is keyed, so
