@@ -145,7 +145,9 @@ struct Filters {
     category: Option<String>,
     task_project: Option<String>,
     kind: Option<String>,
-    page: Option<usize>,
+    /// The Deadlines list's `page[offset]`.
+    #[serde(rename = "page[offset]")]
+    offset: Option<u64>,
     range: Option<u64>,
     assignee: Option<String>,
     mode: Option<String>,
@@ -1612,7 +1614,7 @@ pub(super) mod tests {
     fn due_by_includes_the_cutoff_and_filters_before_pagination() {
         let mut view = sample_agenda();
         view.filters = serde_json::from_value(serde_json::json!({
-            "due_by": view.today, "page": 2
+            "due_by": view.today, "page[offset]": 25
         }))
         .unwrap();
         let template = view.entries[0].clone();
@@ -1764,7 +1766,7 @@ pub(super) mod tests {
             title: format!("Synthetic deadline {i}"),
             ..original_entries[0].clone()
         }));
-        view.filters.page = Some(usize::MAX);
+        view.filters.offset = Some(u64::MAX);
         let last_page = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         assert!(last_page.contains("Page 2 of 2") && last_page.contains("Synthetic deadline 25"));
         assert!(!last_page.contains("Review fixture motion"));

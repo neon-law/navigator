@@ -1,6 +1,7 @@
 //! The workbench's firm-internal notes and logged correspondence.
 //!
-//! The Communications tab groups notes and correspondence from the same firm-visible thread.
+//! The Communications tab lists notes and correspondence from the same firm-visible thread as a mail client's
+//! inbox does: one line each, newest first, a page at a time; a line opens the whole entry in a reading dialog.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -22,8 +23,7 @@ pub struct CommunicationRow {
     /// The author's name when a persons row is on file.
     pub author_name: Option<String>,
     pub subject: Option<String>,
-    /// The body, truncated to an index entry — the full text stays in the
-    /// store.
+    /// The body, cut at [`READER_CHARS`] — the full text stays in the store.
     pub body: String,
     /// RFC 3339, as the store normalises it.
     pub occurred_at: String,
@@ -116,17 +116,42 @@ pub(crate) fn communication_views(
     (notes, correspondence)
 }
 
-/// The tab is an index, not a reader: bodies past this cut end on an
-/// ellipsis and the full text stays in the store.
+/// The reading dialog shows a body up to this many characters; a longer one ends on an ellipsis and the full
+/// text stays in the store. Only one page of entries crosses to the browser.
+pub const READER_CHARS: usize = 20_000;
+
 #[cfg(feature = "server")]
 fn excerpt_body(body: &str) -> String {
-    const EXCERPT_CHARS: usize = 2_000;
-    if body.chars().count() <= EXCERPT_CHARS {
+    if body.chars().count() <= READER_CHARS {
         return body.to_string();
     }
-    let mut excerpt: String = body.chars().take(EXCERPT_CHARS).collect();
+    let mut excerpt: String = body.chars().take(READER_CHARS).collect();
     excerpt.push('…');
     excerpt
+}
+
+/// Entries on one page of the Communications list.
+pub const PER_PAGE: u64 = 25;
+
+/// Every note and piece of correspondence newest first, cut to the page `requested_offset` lands on:
+/// `(that page's entries, the snapped offset, how many entries there are in all)`.
+#[must_use]
+pub fn feed_page(
+    notes: &[CommunicationRow],
+    correspondence: &[CommunicationRow],
+    requested_offset: u64,
+) -> (Vec<CommunicationRow>, u64, u64) {
+    let mut feed: Vec<&CommunicationRow> = notes.iter().chain(correspondence).collect();
+    feed.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+    let total = u64::try_from(feed.len()).unwrap_or(u64::MAX);
+    let (offset, _, _) = crate::components::pagination::position(requested_offset, PER_PAGE, total);
+    let page = feed
+        .into_iter()
+        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(PER_PAGE).unwrap_or(usize::MAX))
+        .cloned()
+        .collect();
+    (page, offset, total)
 }
 
 /// The notes section on the Communications tab: the Project's firm-internal notes,
@@ -187,7 +212,7 @@ fn kind_icon(channel: &str) -> &'static str {
     }
 }
 
-/// `2026-10-30T09:00:00Z` as the feed prints it (`Oct 30, 2026`); anything else as stored.
+/// `2026-10-30T09:00:00Z` as the reading dialog prints it (`Oct 30, 2026`); anything else as stored.
 fn when(occurred_at: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(occurred_at).map_or_else(
         |_| occurred_at.to_string(),
@@ -195,15 +220,48 @@ fn when(occurred_at: &str) -> String {
     )
 }
 
-/// The Communications tab (`matterComms`): the note composer, then one feed of every note, email, call and meeting
-/// on the matter, newest first. Notes are firm-internal and never reach a client view.
+/// The list's date column, as a mail client prints it ([`crate::inbox::mail_date`]).
+fn list_date(occurred_at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(occurred_at).map_or_else(
+        |_| occurred_at.to_string(),
+        |at| crate::inbox::mail_date(at.to_utc(), chrono::Utc::now()),
+    )
+}
+
+/// Who an entry is from, as the list's first column names it.
+fn who(message: &CommunicationRow) -> String {
+    let author = || {
+        message
+            .author_name
+            .clone()
+            .unwrap_or_else(|| "Navigator".to_string())
+    };
+    if message.channel == "note" {
+        author()
+    } else {
+        message
+            .counterparty
+            .clone()
+            .or_else(|| message.author_name.clone())
+            .unwrap_or_else(author)
+    }
+}
+
+/// The Communications tab (`matterComms`): the note composer, then every note, email, call and meeting on the matter
+/// as an inbox — one line each, newest first, a page at a time. A line opens the whole entry in a reading dialog that
+/// is the same size for every entry and scrolls inside. Notes are firm-internal and never reach a client view.
 pub fn communications_tab(view: &LawyerDetailView) -> Element {
-    let mut feed: Vec<&CommunicationRow> = view
-        .notes
-        .iter()
-        .chain(view.correspondence.iter())
-        .collect();
-    feed.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+    let (current, total_pages) = {
+        let (_, current, total_pages) = crate::components::pagination::position(
+            view.communications_offset,
+            PER_PAGE,
+            view.communications_total,
+        );
+        (
+            u32::try_from(current).unwrap_or(u32::MAX),
+            u32::try_from(total_pages).unwrap_or(u32::MAX),
+        )
+    };
     rsx! {
         section { class: "lawyer-detail__section detail-communications",
             div { class: "filters",
@@ -225,50 +283,135 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                         button { class: "nav-btn nav-btn--primary", r#type: "submit", "Add note" }
                     }
                 }
-                if feed.is_empty() {
+                if view.communications.is_empty() {
                     div { class: "empty",
                         "No communications logged yet. Email logged on this project lands here with or without a call."
                     }
-                }
-                ul { class: "feed", style: "padding-top:6px",
-                    for message in feed {
-                        li { class: "detail-communication",
-                            span { class: "ic", {crate::redesign::ic(kind_icon(&message.channel))} }
-                            div {
-                                if message.channel == "note" {
-                                    b { "{message.author_name.clone().unwrap_or_else(|| \"Navigator\".to_string())}" }
-                                    " added a note"
-                                    if let Some(subject) = message.subject.as_ref() { ": {subject}" }
-                                } else {
-                                    b { "{message.counterparty.clone().or_else(|| message.author_name.clone()).unwrap_or_else(|| \"Navigator\".to_string())}" }
-                                    if let Some(subject) = message.subject.as_ref() { " · {subject}" }
-                                }
-                                if let Some(url) = &message.meeting_url {
-                                    div {
-                                        a { href: "{url}", rel: "noreferrer", "Open private meeting in Notion" }
-                                        " · Source last edited {message.body}"
-                                    }
-                                    if message.summary_shared {
-                                        p { "Summary shared with client" }
-                                    } else {
-                                        form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
-                                            input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
-                                            input { r#type: "hidden", name: "meeting", value: "{message.id}" }
-                                            label { class: "nav-field", "Client summary"
-                                                textarea { class: "nav-input", name: "summary", required: true }
-                                            }
-                                            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
-                                        }
-                                    }
-                                } else {
-                                    p { class: "detail-communication__body", style: "margin:4px 0 0", "{message.body}" }
-                                }
-                                for (id, name) in &message.documents {
-                                    div { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" } }
-                                }
-                                div { class: "meta", "{kind_label(message)} · {when(&message.occurred_at)}" }
+                } else {
+                    table { class: "table inbox-table", "aria-label": "Communications",
+                        thead {
+                            tr {
+                                th { scope: "col", "From" }
+                                th { scope: "col", "Subject" }
+                                th { scope: "col", class: "inbox-table__date", "Date" }
                             }
                         }
+                        tbody {
+                            for message in &view.communications {
+                                {communication_line(message)}
+                            }
+                        }
+                    }
+                }
+            }
+            for message in &view.communications {
+                {communication_dialog(view, message)}
+            }
+            if view.communications_total > 0 {
+                crate::components::Pagination {
+                    current,
+                    total: total_pages,
+                    page_size: u32::try_from(PER_PAGE).unwrap_or(u32::MAX),
+                    base_path: format!("/app/projects/{}/communications", view.code),
+                }
+            }
+        }
+    }
+}
+
+/// One entry as one line: who, then its subject and the start of its body ellipsized, then the date. The subject
+/// is a button that opens the entry's reading dialog through the browser's own dialog command, so it works before
+/// the page hydrates.
+fn communication_line(message: &CommunicationRow) -> Element {
+    let dialog_id = format!("communication-{}", message.id);
+    let subject = message
+        .subject
+        .clone()
+        .unwrap_or_else(|| kind_label(message));
+    let snippet: String = message
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    rsx! {
+        tr { class: "inbox-table__row", id: "communication-row-{message.id}",
+            td { class: "inbox-table__sender",
+                span { class: "inbox-channel-icon", "aria-hidden": "true", {crate::redesign::ic(kind_icon(&message.channel))} }
+                b { "{who(message)}" }
+            }
+            td { class: "inbox-table__subject",
+                button {
+                    class: "nav-row-open",
+                    r#type: "button",
+                    "command": "show-modal",
+                    "commandfor": "{dialog_id}",
+                    "aria-haspopup": "dialog",
+                    "{subject}"
+                }
+                if message.meeting_url.is_none() && !snippet.is_empty() {
+                    span { class: "inbox-table__preview muted", " — {snippet}" }
+                }
+            }
+            td { class: "inbox-table__date muted",
+                time { datetime: "{message.occurred_at}", title: "{kind_label(message)} · {when(&message.occurred_at)}",
+                    "{list_date(&message.occurred_at)}"
+                }
+            }
+        }
+    }
+}
+
+/// The reading dialog for one entry: the same size as every other, its content scrolling inside.
+fn communication_dialog(view: &LawyerDetailView, message: &CommunicationRow) -> Element {
+    let dialog_id = format!("communication-{}", message.id);
+    rsx! {
+        dialog { id: "{dialog_id}", class: "inbox-pane", "closedby": "any", "aria-labelledby": "{dialog_id}-title",
+            div { class: "inbox-pane__body",
+                div { class: "inbox-pane__header",
+                    h2 { id: "{dialog_id}-title", class: "inbox-pane__title", "{kind_label(message)}" }
+                    button {
+                        class: "nav-btn nav-btn--secondary inbox-compose__close",
+                        r#type: "button",
+                        "command": "close",
+                        "commandfor": "{dialog_id}",
+                        "aria-label": "Close",
+                        span { "aria-hidden": "true", "×" }
+                    }
+                }
+                div { class: "inbox-pane__thread detail-communication",
+                    div {
+                        if message.channel == "note" {
+                            b { "{who(message)}" }
+                            " added a note"
+                            if let Some(subject) = message.subject.as_ref() { ": {subject}" }
+                        } else {
+                            b { "{who(message)}" }
+                            if let Some(subject) = message.subject.as_ref() { " · {subject}" }
+                        }
+                        div { class: "meta", "{kind_label(message)} · {when(&message.occurred_at)}" }
+                    }
+                    if let Some(url) = &message.meeting_url {
+                        div {
+                            a { href: "{url}", rel: "noreferrer", "Open private meeting in Notion" }
+                            " · Source last edited {message.body}"
+                        }
+                        if message.summary_shared {
+                            p { "Summary shared with client" }
+                        } else {
+                            form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
+                                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                input { r#type: "hidden", name: "meeting", value: "{message.id}" }
+                                label { class: "nav-field", "Client summary"
+                                    textarea { class: "nav-input", name: "summary", required: true }
+                                }
+                                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
+                            }
+                        }
+                    } else {
+                        p { class: "detail-communication__body inbox-message__body", style: "margin:0", "{message.body}" }
+                    }
+                    for (id, name) in &message.documents {
+                        div { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" } }
                     }
                 }
             }
@@ -278,8 +421,17 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{communications_tab, notes_tab, CommunicationRow};
+    use super::{communications_tab, feed_page, notes_tab, CommunicationRow, PER_PAGE};
     use crate::lawyer_project_detail::LawyerDetailView;
+
+    /// The view as the loader hands it to the Communications tab: the requested page of the feed.
+    fn paged(mut view: LawyerDetailView, offset: u64) -> LawyerDetailView {
+        let (page, offset, total) = feed_page(&view.notes, &view.correspondence, offset);
+        view.communications = page;
+        view.communications_offset = offset;
+        view.communications_total = total;
+        view
+    }
 
     fn note_row(subject: &str) -> CommunicationRow {
         CommunicationRow {
@@ -340,7 +492,7 @@ mod tests {
             }],
             ..LawyerDetailView::default()
         };
-        let html = dioxus_ssr::render_element(communications_tab(&view));
+        let html = dioxus_ssr::render_element(communications_tab(&paged(view, 0)));
         assert!(html.contains("Order.pdf</a>"), "{html}");
         assert!(html.contains("Email received · Oct 30, 2026"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
@@ -350,7 +502,7 @@ mod tests {
     #[test]
     fn meeting_sharing_requires_a_separate_summary_on_the_lawyer_tab() {
         let mut view = LawyerDetailView {
-            correspondence: vec![CommunicationRow {
+            communications: vec![CommunicationRow {
                 id: "communication-id".into(),
                 subject: Some("Private subject".into()),
                 meeting_url: Some("https://notion.example/meeting".into()),
@@ -363,7 +515,7 @@ mod tests {
         assert!(html.contains("Open private meeting in Notion"));
         assert!(html.contains("Share summary with client"));
         assert!(!html.contains(">Private subject</textarea>"));
-        view.correspondence[0].summary_shared = true;
+        view.communications[0].summary_shared = true;
         let html = dioxus_ssr::render_element(communications_tab(&view));
         assert!(html.contains("Summary shared with client"));
         assert!(!html.contains("Share summary with client"));
@@ -412,7 +564,7 @@ mod tests {
             correspondence: vec![email],
             ..LawyerDetailView::default()
         };
-        let html = dioxus_ssr::render_element(communications_tab(&view));
+        let html = dioxus_ssr::render_element(communications_tab(&paged(view, 0)));
         let sent = html.find("Email sent · Nov 2, 2026").expect("the email");
         let note = html
             .find("Note · internal · Oct 30, 2026")
@@ -426,6 +578,66 @@ mod tests {
             html.contains("<b>counsel@example.com</b> · Proposed schedule"),
             "{html}"
         );
+    }
+
+    /// Each entry is one line whose subject opens a reading dialog; the body reads in full only inside it.
+    #[test]
+    fn each_entry_is_one_line_that_opens_its_reading_dialog() {
+        let mut email = note_row("ignored");
+        email.id = "e1".into();
+        email.channel = "email_inbound".into();
+        email.counterparty = Some("counsel@example.com".into());
+        email.subject = Some("Proposed schedule".into());
+        email.body = "First line.\n\nSecond paragraph.".into();
+        let view = LawyerDetailView {
+            correspondence: vec![email],
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&paged(view, 0)));
+        assert!(
+            html.contains(r#"command="show-modal" commandfor="communication-e1""#),
+            "{html}"
+        );
+        assert!(html.contains(" — First line. Second paragraph."), "{html}");
+        assert!(
+            html.contains(r#"<dialog id="communication-e1" class="inbox-pane""#),
+            "{html}"
+        );
+        assert!(html.contains("First line.\n\nSecond paragraph."), "{html}");
+    }
+
+    /// The list pages through the shared pager, newest first, keeping its own address.
+    #[test]
+    fn a_long_feed_pages_with_the_shared_pager() {
+        let notes: Vec<CommunicationRow> = (0..PER_PAGE + 3)
+            .map(|day| {
+                let mut note = note_row(&format!("Note {day}"));
+                note.id = format!("n{day}");
+                note.occurred_at = format!("2026-10-01T{:02}:{:02}:00Z", day / 60, day % 60);
+                note
+            })
+            .collect();
+        let view = LawyerDetailView {
+            code: "acme".into(),
+            notes,
+            ..LawyerDetailView::default()
+        };
+        let first = dioxus_ssr::render_element(communications_tab(&paged(view.clone(), 0)));
+        assert!(first.contains("Page 1 of 2"), "{first}");
+        assert!(
+            first.contains(r#"href="/app/projects/acme/communications?page%5Boffset%5D=25""#),
+            "{first}"
+        );
+        assert!(
+            first.contains("Note 27") && !first.contains(">Note 0<"),
+            "{first}"
+        );
+        let second = dioxus_ssr::render_element(communications_tab(&paged(view, 25)));
+        assert!(
+            second.contains("Page 2 of 2") && second.contains("Note 0"),
+            "{second}"
+        );
+        assert!(!second.contains("Note 27"), "{second}");
     }
 
     #[test]

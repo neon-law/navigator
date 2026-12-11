@@ -77,6 +77,13 @@ pub struct MatterQuery {
     /// Billing's "Record expense" for one receipt filed in Costs: the drawer opens filled from it.
     #[serde(default)]
     pub receipt: Option<uuid::Uuid>,
+    /// The Communications list's `page[offset]`.
+    #[serde(
+        default,
+        rename = "page[offset]",
+        deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+    )]
+    pub offset: Option<u64>,
 }
 
 pub use crate::sections::page::MatterTab;
@@ -333,6 +340,15 @@ pub struct LawyerDetailView {
     /// emails without a call (LAW-230); this is that log's surface.
     #[serde(default)]
     pub correspondence: Vec<CommunicationRow>,
+    /// One page of the Communications list: notes and correspondence together, newest first.
+    #[serde(default)]
+    pub communications: Vec<CommunicationRow>,
+    /// The Communications list's `page[offset]`, snapped to the page shown.
+    #[serde(default)]
+    pub communications_offset: u64,
+    /// Every note and piece of correspondence on the matter, for the list's page count.
+    #[serde(default)]
+    pub communications_total: u64,
     /// Unread Inbox conversations assigned to this matter — the summary
     /// grid's correspondence tile, deep-linking the existing per-project
     /// inbox. Firm-wide as the Inbox keeps its read-state (there is no
@@ -1101,7 +1117,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // The Communications tab reads the
     // firm-visible thread once; the projection splits notes from
     // correspondence so the render never matches channel discriminators.
-    let (notes, correspondence) = if matches!(
+    let (mut notes, mut correspondence) = if matches!(
         active_tab,
         MatterTab::Communications | MatterTab::Notes | MatterTab::Timeline
     ) {
@@ -1140,6 +1156,20 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .await
         .map_err(server_error)?;
     }
+    let (communications, communications_offset, communications_total) =
+        if active_tab == MatterTab::Communications {
+            let page = crate::lawyer_project_communications::feed_page(
+                &notes,
+                &correspondence,
+                query.offset.unwrap_or(0),
+            );
+            // Only the page crosses to the browser.
+            notes.clear();
+            correspondence.clear();
+            page
+        } else {
+            (Vec::new(), 0, 0)
+        };
     // The summary grid's correspondence tile: unread Inbox conversations on
     // this matter, a read-only count over the Inbox's own read-state. The
     // reader's participation is already resolved by the `matter_viewer` seam
@@ -1260,6 +1290,9 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         past_deadlines: deadline_groups.past,
         notes,
         correspondence,
+        communications,
+        communications_offset,
+        communications_total,
         unread_inbox,
         tasks,
         pending_handoffs,
