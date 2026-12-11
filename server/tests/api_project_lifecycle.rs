@@ -358,6 +358,54 @@ async fn postgres_status_requires_participation_and_verified_execution() {
 }
 
 #[tokio::test]
+async fn firm_document_inventory_preserves_the_client_lens_and_requires_firm_participation() {
+    let Some(fx) = Fixture::new(None).await else {
+        return;
+    };
+    fx.participate().await;
+    sqlx::query(
+        "INSERT INTO person_project_role(person_id,project_id,participation)
+         VALUES ($1,$2,'client')",
+    )
+    .bind(fx.client)
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    let response = fx
+        .upload(serde_json::json!({
+            "filename": "internal.pdf",
+            "kind": "pleading",
+            "content_base64": "JVBERi0xLjA=",
+            "content_type": "application/pdf",
+        }))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let ordinary = format!("/app/api/projects/{}/documents", fx.project);
+    let firm_only = format!("{ordinary}?firm_inventory=true");
+    let response = fx
+        .get(&firm_only, Some(Role::Lawyer), Some(fx.lawyer))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["documents"][0]["filename"],
+        "internal.pdf"
+    );
+
+    let response = fx.get(&ordinary, Some(Role::Client), Some(fx.client)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json(response).await, serde_json::json!([]));
+    for (role, person) in [(Role::Client, fx.client), (Role::Owner, fx.owner)] {
+        assert_eq!(
+            fx.get(&firm_only, Some(role), Some(person)).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
 async fn lawyer_verifies_the_exported_dropbox_retainer_on_its_project() {
     let Some(fx) = Fixture::new(None).await else {
         return;

@@ -1787,6 +1787,26 @@ impl DocumentClient {
         serde_json::from_str(&text).context("parse document inventory response")
     }
 
+    /// The full live inventory is required to check for superseded revisions.
+    pub(crate) async fn list_firm_documents(&self) -> Result<Vec<LiveDocumentSummary>> {
+        #[derive(Deserialize)]
+        struct FirmInventory {
+            documents: Vec<LiveDocumentSummary>,
+        }
+
+        let text = self
+            .door(
+                reqwest::Method::GET,
+                "documents?firm_inventory=true",
+                None,
+                "list Firm documents",
+            )
+            .await?;
+        let inventory: FirmInventory =
+            serde_json::from_str(&text).context("read the Firm document inventory")?;
+        Ok(inventory.documents)
+    }
+
     /// `GET /app/api/projects/{id}/service` — every Service on the Project.
     pub async fn list_service(&self) -> Result<Vec<model::project_service::ProjectService>> {
         let text = self
