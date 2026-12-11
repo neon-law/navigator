@@ -568,9 +568,11 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The client workspace's GET pages admit every authenticated tier, and nothing deeper or posted (five new
     // decision tests).
     // The handoff preview requires an interactive Lawyer-tier session with matter content access.
+    // The hearing board requires the lawyer tier. The hearing page admits interactive sessions;
+    // its handler checks Project participation before rendering a lens.
     assert_eq!(
         test_names.len(),
-        771,
+        773,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

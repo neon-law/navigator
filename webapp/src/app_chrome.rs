@@ -512,6 +512,7 @@ mod tests {
                 "Contacts",
                 "Documents",
                 "Billing",
+                "Hearings",
                 "Reports",
                 "Notations",
                 "Profile",

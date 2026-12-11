@@ -149,18 +149,18 @@ fn board_body(board: &Board) -> Element {
         .collect();
     rsx! {
         form { action: HEARINGS_PATH, method: "get", class: "filters",
-            label { "From" input { name: "from", r#type: "date", value: "{from}" } }
-            label { "Through" input { name: "through", r#type: "date", value: "{through}" } }
-            label { "Lawyer" input { name: "lawyer", value: "{lawyer}", placeholder: "Person ID" } }
-            label { "State" input { name: "state", value: "{state}" } }
-            label { "Mode" select { name: "mode",
+            label { "From" input { class: "nav-input", name: "from", r#type: "date", value: "{from}" } }
+            label { "Through" input { class: "nav-input", name: "through", r#type: "date", value: "{through}" } }
+            label { "Lawyer" input { class: "nav-input", name: "lawyer", value: "{lawyer}", placeholder: "Person ID" } }
+            label { "State" input { class: "nav-input", name: "state", value: "{state}" } }
+            label { "Mode" select { class: "nav-select", name: "mode",
                 option { value: "", "All modes" }
                 for (mode, value) in MODES {
                     option { value, selected: filter.mode == Some(mode), {mode.label()} }
                 }
             } }
-            label { input { name: "needs_coverage", r#type: "checkbox", value: "true", checked: filter.needs_coverage } "Needs coverage" }
-            button { r#type: "submit", "Apply" }
+            label { input { class: "nav-checkbox", name: "needs_coverage", r#type: "checkbox", value: "true", checked: filter.needs_coverage } "Needs coverage" }
+            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Apply" }
         }
         if !board.unreadable_calendars.is_empty() {
             p { role: "status", "Some Project Calendars could not be read. Calendar-only hearings may be missing." }
