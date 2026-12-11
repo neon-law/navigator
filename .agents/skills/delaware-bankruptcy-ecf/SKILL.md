@@ -26,6 +26,15 @@ Information](https://www.deb.uscourts.gov/nextgen-information), [Claims Informat
 Training][tr], and the FRBP at [Cornell LII][frbp] (2024 restyle). A judge's chambers procedures can override; read the
 assigned judge's on the [court site][deb]. If a screen or rule differs, follow the court and update this skill.
 
+## Registration
+
+The attorney requests Delaware Bankruptcy filing access for their PACER account. Start at the court's
+[NextGen][deb-nextgen] page and use the shared `efiling-systems` steps. Wait for the court's approval. Confirm
+eligibility, local counsel, permitted paper filings, and fees under the court's rules and the procedure below. Direct
+questions without a published approval time to the clerk.
+
+[deb-nextgen]: <https://www.deb.uscourts.gov/nextgen-information>
+
 ## 1. Settle where it goes
 
 - **Court:** U.S. Bankruptcy Court, District of Delaware, 824 N. Market St., Wilmington (Administrative Procedures).

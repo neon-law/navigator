@@ -386,7 +386,7 @@ pub fn description_for_code(code: &str) -> &'static str {
             "Markdown must be valid UTF-8, free of control characters and the U+FFFD replacement character, and use only the allowed non-ASCII typography"
         }
         "S107" => {
-            "A court-filing Agent Skill declares its court, e-filing system, vendor, and pleading paper"
+            "Court-filing Agent Skills declare their metadata and entry guides describe registration"
         }
         "S104" => "A file's declared `kind:` must agree with its notation/event structure",
         "N101" => "Notation template must declare a non-empty `title`",
