@@ -10,13 +10,16 @@
 //!   downloaded by hand and links it to the same transaction, instead of
 //!   leaving it an unrelated upload.
 //! - `list` prints the transactions recorded on the Project.
+//! - `files <pdf>…` prints each staged PDF's name, page count, SHA-256, and
+//!   byte size, for the read-back after a lawyer uploads to a portal's file
+//!   list.
 //!
 //! A notification-only email — one that names the transaction but not its
 //! status — records `unknown`, never `accepted`. Every write goes through the
 //! portal API and prints the row the store read back.
 
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -665,6 +668,49 @@ pub async fn list(host: Option<&str>, project: Option<&str>) -> ExitCode {
     )
 }
 
+/// `navigator project efiling files` — print each staged PDF's name, page
+/// count, SHA-256, and byte size, for the read-back after the lawyer uploads
+/// to a portal whose file list shows them. Local only; touches nothing.
+#[must_use]
+pub fn files(files: &[PathBuf]) -> ExitCode {
+    let mut failed = false;
+    for file in files {
+        match file_row(file) {
+            Ok(row) => println!("{row}"),
+            Err(error) => {
+                failed = true;
+                eprintln!("navigator project efiling files: {error:#}");
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// One read-back row for a local PDF, or the error that keeps it from being
+/// compared with a portal's file list.
+fn file_row(file: &Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .with_context(|| format!("open {}", file.display()))?
+        .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", file.display()))?;
+    pdf::validate_pdf(&bytes)?;
+    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
+        .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+    Ok(format!(
+        "{} · {} page(s) · SHA-256 {} · {} bytes",
+        file.display(),
+        pages.len(),
+        model::documents::sha256_hex(&bytes),
+        bytes.len()
+    ))
+}
+
 #[derive(serde::Serialize)]
 pub struct FeeMatch {
     pub envelope: String,
@@ -944,6 +990,27 @@ mod tests {
         let raw = b"From: Filing Service <filing@example.test>\r\nSubject: Filing Accepted\r\n\r\n\
                     Envelope Number: TEST-4242\r\nTransaction Number: TEST-7423\r\n";
         assert_eq!(super::parse_email(raw).unwrap().transaction_id, "TEST-7423");
+    }
+
+    #[test]
+    fn a_read_back_row_names_the_file_its_pages_hash_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_declaration-of-client.pdf");
+        crate::projects::packet::fixtures::Pdf::new()
+            .page(&[(72.0, 72.0, "DECLARATION OF CLIENT")])
+            .write(&path);
+        let row = file_row(&path).unwrap();
+        assert!(
+            row.contains("2026.12.09_declaration-of-client.pdf"),
+            "{row}"
+        );
+        assert!(row.contains("1 page(s)"), "{row}");
+        assert!(row.contains("SHA-256 "), "{row}");
+        assert!(row.contains(" bytes"), "{row}");
+        assert!(file_row(&dir.path().join("missing.pdf"))
+            .unwrap_err()
+            .to_string()
+            .contains("missing.pdf"));
     }
 
     #[test]

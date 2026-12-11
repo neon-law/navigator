@@ -3114,6 +3114,13 @@ pub enum EfilingCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Print each staged PDF's name, page count, SHA-256, and byte size, for
+    /// the read-back after a lawyer uploads them to a portal's file list.
+    Files {
+        /// The staged PDFs, in the order they were uploaded.
+        #[arg(required = true)]
+        pdfs: Vec<std::path::PathBuf>,
+    },
     /// List the e-filing transactions recorded on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -4332,6 +4339,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            EfilingCmd::Files { pdfs } => projects::efiling::files(&pdfs),
             EfilingCmd::List { host, project } => {
                 projects::efiling::list(host.host.as_deref(), project.as_deref()).await
             }
