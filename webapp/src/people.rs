@@ -467,8 +467,10 @@ fn people_search_form(view: &PeopleView, is_filtered: bool) -> Element {
             for (name, value) in view.filters().into_iter().filter(|(name, _)| *name != "filter[search]") {
                 input { r#type: "hidden", name: "{name}", value: "{value}" }
             }
-            input { class: "field search-in", r#type: "search", name: "filter[search]", value: "{view.search}",
-                placeholder: "Name or email", "aria-label": "Search people" }
+            div { class: "search-in",
+                input { class: "nav-input", r#type: "search", name: "filter[search]", value: "{view.search}",
+                    placeholder: "Name or email", "aria-label": "Search people" }
+            }
             button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Search" }
             if is_filtered {
                 a { class: "nav-link", href: "{clear_href}", "Clear search" }
