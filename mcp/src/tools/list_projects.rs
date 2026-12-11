@@ -122,13 +122,11 @@ pub(super) async fn for_chat(
     db: &store::application_store::ApplicationStore,
     actor: super::Identity,
     firm: uuid::Uuid,
+    project_id: Option<uuid::Uuid>,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
     super::decode_args::<Option<Args>>(arguments)?;
-    let mut projects = store::access::visible_projects(db, Some(actor.person_id), actor.role)
-        .await
-        .map_err(ToolError::Database)?;
-    store::access::filter_workspace_projects(&mut projects, Some(firm));
+    let projects = super::chat_records::projects(db, actor, firm, project_id).await?;
     project_list(
         db,
         &ReadScope::Membership {

@@ -21,6 +21,7 @@ use crate::server::McpState;
 mod add_matter_note;
 pub mod answer_notation;
 pub mod bulk_import;
+mod chat_records;
 pub mod close_project;
 pub mod create_notation;
 pub mod create_person;
@@ -88,14 +89,15 @@ pub fn list_tools() -> Vec<Value> {
         search_legal_aid::descriptor(),
     ];
     tools.extend(formation::descriptors());
+    tools.extend(chat_records::descriptors());
     tools
 }
 
 /// The tool descriptors a model client is *offered* — every catalog
 /// entry that runs without a licensed human approving it first.
 ///
-/// This is deliberately narrower than [`list_tools`], and the gap is not
-/// an accident: it is exactly [`requires_confirmation`]. A tool that
+/// The connection withholds tools fenced to Assistant Chat and tools
+/// that [require confirmation][requires_confirmation]. A tool that
 /// emails a client, or that creates or answers a Notation, is a
 /// supervised act, and the MCP connection cannot collect that approval —
 /// the protocol has no `input-required` state to pause in. So the act is
@@ -118,7 +120,7 @@ pub fn advertised_catalog() -> Vec<Value> {
         .filter(|d| {
             d.get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|n| !requires_confirmation(n))
+                .is_some_and(|n| !requires_confirmation(n) && !chat_record_tool(n))
         })
         .collect()
 }
@@ -149,9 +151,12 @@ pub fn assistant_catalog() -> Vec<Value> {
         .collect()
 }
 
+fn chat_record_tool(name: &str) -> bool {
+    matches!(name, chat_records::SEARCH | chat_records::READ)
+}
+
 fn assistant_tool(role: Role, name: &str) -> bool {
-    firm_tool(name)
-        && (ASSISTANT_TOOLS.contains(&name) || name == "list_projects")
+    (matches!(name, "glossary_list" | "glossary_show" | "list_projects") || chat_record_tool(name))
         && (role != Role::Client || crate::server::personal_tool(name))
 }
 
@@ -174,7 +179,7 @@ pub fn assistant_catalog_for(role: Role) -> Vec<Value> {
 /// [`is_known_tool`] too.
 #[must_use]
 pub fn is_advertised(tool_name: &str) -> bool {
-    is_known_tool(tool_name) && !requires_confirmation(tool_name)
+    is_known_tool(tool_name) && !requires_confirmation(tool_name) && !chat_record_tool(tool_name)
 }
 
 /// The refusal text for a gated tool a caller named anyway. Used by
@@ -218,6 +223,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "project_skill_show",
     "search_case_law",
     "search_legal_aid",
+    chat_records::SEARCH,
+    chat_records::READ,
 ];
 
 /// Whether a tool mutates state — writes a row, sends an email, commits
@@ -311,12 +318,7 @@ pub async fn call_tool(
 pub fn firm_tool(name: &str) -> bool {
     matches!(
         name,
-        "list_projects"
-            | "create_project"
-            | "create_person"
-            | "add_matter_note"
-            | "glossary_list"
-            | "glossary_show"
+        "list_projects" | "create_project" | "create_person" | "add_matter_note"
     )
 }
 
@@ -338,13 +340,14 @@ pub async fn dispatch_single(
     };
     let confirmation_required = requires_confirmation(name);
     let personal = matches!(name, formation::START | formation::ANSWER);
-    let chat_scope = principal.filter(|principal| principal.assistant_chat);
+    let chat_scope = principal.filter(|principal| principal.assistant_chat.is_some());
     let authorized = known
         && within_scope
-        && (principal.and_then(|p| p.firm_id).is_none() || firm_tool(name))
-        && chat_scope.is_none_or(|chat| {
-            chat.firm_id.is_some() && actor.is_some_and(|i| assistant_tool(i.role, name))
-        })
+        && (!chat_record_tool(name) || chat_scope.is_some())
+        && chat_scope.map_or_else(
+            || principal.and_then(|p| p.firm_id).is_none() || firm_tool(name),
+            |chat| chat.firm_id.is_some() && actor.is_some_and(|i| assistant_tool(i.role, name)),
+        )
         && actor.is_some_and(|i| personal || !is_side_effecting(name) || i.role.is_lawyer_tier())
         && (!confirmation_required || confirmed);
     let result = match caller {
@@ -421,17 +424,26 @@ async fn dispatch_tool(
     arguments: &Value,
 ) -> Result<Value, ToolError> {
     if let Some((principal, firm)) = principal.and_then(|p| p.firm_id.map(|firm| (p, firm))) {
-        if matches!(name, "glossary_list" | "glossary_show") {
-            return dispatch_person_tool(state, Some(principal), caller, name, arguments).await;
-        }
-        if principal.assistant_chat && name == "list_projects" {
-            return list_projects::for_chat(
-                &state.application_store,
-                caller.answer_identity()?,
-                firm,
-                arguments,
-            )
-            .await;
+        if let Some(chat) = principal.assistant_chat {
+            let actor = caller.answer_identity()?;
+            let db = &state.application_store;
+            return match name {
+                "glossary_list" | "glossary_show" => {
+                    dispatch_person_tool(state, Some(principal), caller, name, arguments).await
+                }
+                "list_projects" => {
+                    list_projects::for_chat(db, actor, firm, chat.project_id, arguments).await
+                }
+                chat_records::SEARCH => {
+                    chat_records::search(db, actor, firm, chat.project_id, arguments).await
+                }
+                chat_records::READ => {
+                    chat_records::read(state, actor, firm, chat.project_id, arguments).await
+                }
+                _ => Err(ToolError::Forbidden(
+                    "Tool is outside the chat's scope.".into(),
+                )),
+            };
         }
         return dispatch_firm_tool(
             &state.application_store,
@@ -1083,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn advertised_catalog_withholds_exactly_the_confirmation_gated_tools() {
+    fn advertised_catalog_withholds_confirmation_gated_and_chat_only_tools() {
         let catalog = super::advertised_catalog();
         let advertised: Vec<&str> = catalog.iter().filter_map(|t| t["name"].as_str()).collect();
 
@@ -1103,18 +1115,21 @@ mod tests {
             );
         }
 
-        // Every other catalog entry is still offered — the filter withholds
-        // the supervised acts and nothing else.
+        for chat_only in [super::chat_records::SEARCH, super::chat_records::READ] {
+            assert!(!super::requires_confirmation(chat_only));
+            assert!(!advertised.contains(&chat_only));
+        }
+
         let tools = list_tools();
         let whole: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for name in &whole {
             assert_eq!(
                 advertised.contains(name),
-                !super::requires_confirmation(name),
-                "`{name}` advertised state disagrees with requires_confirmation"
+                !super::requires_confirmation(name) && !super::chat_record_tool(name),
+                "`{name}` advertised state disagrees with its availability"
             );
         }
-        assert_eq!(advertised.len(), whole.len() - 4);
+        assert_eq!(advertised.len(), whole.len() - 6);
     }
 
     #[test]

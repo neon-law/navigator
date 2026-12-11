@@ -32,6 +32,7 @@ pub struct ChatView {
     pub turns: Vec<ChatTurn>,
     pub csrf: String,
     pub invalid_prompt: bool,
+    pub read_only: bool,
     pub disclaimer: String,
     pub retention: String,
 }
@@ -75,7 +76,12 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
-    let chats = store::assistant_chat::list_for(&pg, person)
+    let db = store::application_store::ApplicationStore::from(pg.clone());
+    let brand = crate::app_chrome::request_brand().await;
+    let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
+        .await
+        .map_err(server_error)?;
+    let chats = store::assistant_chat::list_for(&pg, person, firm)
         .await
         .map_err(server_error)?;
     let mut view = ChatView {
@@ -90,12 +96,10 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     };
     if let Some(raw) = selected {
         let chat = match raw.parse::<uuid::Uuid>() {
-            Ok(id) => store::assistant_chat::get_for(&pg, person, id)
-                .await
-                .map_err(server_error)?,
+            Ok(id) => chats.iter().find(|chat| chat.id == id),
             Err(_) => None,
         };
-        let turns = match &chat {
+        let turns = match chat {
             Some(chat) => store::assistant_chat::turns(&pg, person, chat.id)
                 .await
                 .map_err(server_error)?,
@@ -108,7 +112,8 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
                 ..view
             });
         };
-        view.active = Some(label(&chat));
+        view.active = Some(label(chat));
+        view.read_only = chat.firm_id.is_none();
         view.turns = turns
             .into_iter()
             .filter_map(|entry| match entry.kind {
@@ -223,19 +228,23 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
                 }
             }
         }
-        form { method: "post", action: "{action}", class: "assistant-chat__composer",
-            input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-            label { r#for: "assistant-chat-prompt", "Message" }
-            if view.invalid_prompt {
-                p { role: "alert", id: "assistant-chat-prompt-error", "Enter a message of 1–8,000 characters." }
+        if view.read_only {
+            p { "Start a new chat to continue." }
+        } else {
+            form { method: "post", action: "{action}", class: "assistant-chat__composer",
+                input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
+                label { r#for: "assistant-chat-prompt", "Message" }
+                if view.invalid_prompt {
+                    p { role: "alert", id: "assistant-chat-prompt-error", "Enter a message of 1–8,000 characters." }
+                }
+                textarea { class: "nav-input", id: "assistant-chat-prompt", name: "prompt",
+                    required: true, rows: 4,
+                    aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
+                }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send" }
+                p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
+                p { class: "assistant-chat__note", "{view.disclaimer}" }
             }
-            textarea { class: "nav-input", id: "assistant-chat-prompt", name: "prompt",
-                required: true, rows: 4,
-                aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
-            }
-            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send" }
-            p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
-            p { class: "assistant-chat__note", "{view.disclaimer}" }
         }
     }
 }

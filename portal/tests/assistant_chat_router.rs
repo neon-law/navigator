@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -60,11 +61,16 @@ async fn client_chat_audits_the_owner_and_refuses_a_tool_outside_its_catalog() {
 }
 
 #[tokio::test]
-async fn chat_project_list_stays_at_the_serving_firm() {
+async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation() {
+    use store::participation::DriRequest;
+    use store::projects::DriSide;
+    use store::test_support::seed_project_on_firm;
+
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let owner_id = person(&pg, Role::Client).await;
-        let owner = session(owner_id, Role::Client);
+        let client = session(person(&pg, Role::Client).await, Role::Client);
+        let clerk = session(person(&pg, Role::Clerk).await, Role::Clerk);
+        let lawyer = person(&pg, Role::Lawyer).await;
         let (router, sessions) = router(Arc::new(ProjectList)).await;
         let db = ApplicationStore::uninitialized();
         let firm = store::firms::firm_id_for_brand_key(&db, "neon")
@@ -72,34 +78,69 @@ async fn chat_project_list_stays_at_the_serving_firm() {
             .unwrap()
             .unwrap();
         let (foreign, _) = store::test_support::seed_firm_with_new_brand(&db, "foreign-chat").await;
-        let local_project =
-            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Local").await;
-        let foreign_project =
-            store::test_support::seed_project_on_firm(&db, Some(foreign), "Synthetic Foreign")
-                .await;
-        for project_id in [local_project.id, foreign_project.id] {
+        let local = seed_project_on_firm(&db, Some(firm), "Synthetic Local")
+            .await
+            .id;
+        let second = seed_project_on_firm(&db, Some(firm), "Synthetic Second")
+            .await
+            .id;
+        let unrelated = seed_project_on_firm(&db, Some(firm), "Synthetic Unrelated")
+            .await
+            .id;
+        let foreign = seed_project_on_firm(&db, Some(foreign), "Synthetic Foreign")
+            .await
+            .id;
+        for (person_id, project_id, dri) in [
+            (client.person_id.unwrap(), local, DriRequest::Unchanged),
+            (client.person_id.unwrap(), second, DriRequest::Unchanged),
+            (client.person_id.unwrap(), foreign, DriRequest::Unchanged),
+            (clerk.person_id.unwrap(), local, DriRequest::Unchanged),
+            (lawyer, local, DriRequest::Designate(DriSide::Lawyer)),
+        ] {
             store::participation::add_participant(
                 &db,
                 &store::participation::AddParticipantCommand {
                     project_id,
-                    person_id: owner_id,
-                    dri: store::participation::DriRequest::Unchanged,
+                    person_id,
+                    dri,
                     actor: store::participation::DriActor::System,
                 },
             )
             .await
             .unwrap();
         }
-        let href = new_chat(&router, &sessions, &owner).await;
-        let response = send(
-            &router,
-            &sessions,
-            &owner,
-            &format!("{href}/turns"),
-            Some(prompt_form(&owner, "Synthetic")),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        for (owner, scope, question) in [
+            (&client, None, "List+both"),
+            (&client, Some(local), "List+one"),
+            (&clerk, None, "List+one"),
+        ] {
+            let mut body = format!("_csrf={}", owner.csrf_token);
+            if let Some(project) = scope {
+                write!(body, "&project_id={project}").unwrap();
+            }
+            let created = send(&router, &sessions, owner, "/app/chat", Some(body)).await;
+            assert_eq!(created.status(), StatusCode::SEE_OTHER);
+            let response = send(
+                &router,
+                &sessions,
+                owner,
+                &format!("{}/turns", location(&created)),
+                Some(prompt_form(owner, question)),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        }
+        for project in [unrelated, foreign] {
+            let forbidden = send(
+                &router,
+                &sessions,
+                &client,
+                "/app/chat",
+                Some(format!("_csrf={}&project_id={project}", client.csrf_token)),
+            )
+            .await;
+            assert_eq!(forbidden.status(), StatusCode::NOT_FOUND);
+        }
     })
     .await;
 }
@@ -112,8 +153,17 @@ impl AgentRouter for ProjectList {
         assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
         if let Some(Turn::Result { content, .. }) = history.last() {
             let projects = content["structuredContent"]["projects"].as_array().unwrap();
-            assert_eq!(projects.len(), 1);
-            assert_eq!(projects[0]["name"], "Synthetic Local");
+            let names = projects
+                .iter()
+                .map(|project| project["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            let expected: &[&str] = match &history[0] {
+                Turn::User(prompt) if prompt == "List both" => {
+                    &["Synthetic Local", "Synthetic Second"]
+                }
+                _ => &["Synthetic Local"],
+            };
+            assert_eq!(names, expected);
             return Ok(Step::Done("I found your Project.".into()));
         }
         Ok(Step::Call(RoutedCall::named("list_projects", json!({}))))

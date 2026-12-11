@@ -93,8 +93,10 @@ erDiagram
     assistant_chat {
         datetime created_at
         datetime expires_at
+        uuid firm_id
         uuid id
         uuid person_id
+        uuid project_id
         string title
         datetime updated_at
     }
@@ -2776,7 +2778,9 @@ erDiagram
     person }o--|| archive_receipt : references
     person }o--|| asset : references
     project }o--|| asset : references
+    firm }o--|| assistant_chat : references
     person }o--|| assistant_chat : references
+    project }o--|| assistant_chat : references
     assistant_chat }o--|| assistant_turn : references
     person }o--|| assistant_turn : references
     notation }o--|| attestation : references

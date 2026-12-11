@@ -480,7 +480,10 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
     fill_people_and_files(&mut view, &db, &projects).await?;
 
     if view.preview.is_none() {
-        view.chats = store::assistant_chat::list_for(&pg, person)
+        let firm = store::firms::firm_id_for_brand_key(&db, &scope.brand)
+            .await
+            .map_err(server_error)?;
+        view.chats = store::assistant_chat::list_for(&pg, person, firm)
             .await
             .map_err(server_error)?
             .into_iter()

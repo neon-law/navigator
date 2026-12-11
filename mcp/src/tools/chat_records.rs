@@ -1,0 +1,276 @@
+//! Read Project records through the Assistant Chat owner's participation.
+use serde::Deserialize;
+use serde_json::{json, Value};
+use store::application_store::ApplicationStore;
+use store::assets::Asset;
+use store::persons::Role;
+use store::projects::Project;
+use uuid::Uuid;
+
+use super::{Identity, ToolError};
+
+pub(super) const SEARCH: &str = "search_project_records";
+pub(super) const READ: &str = "read_project_document";
+
+pub(super) fn descriptors() -> [Value; 2] {
+    [
+        json!({
+            "name": SEARCH,
+            "description": "Search visible matter notes, document names and descriptions, or Deadlines across this chat's Projects.",
+            "inputSchema": {"type": "object", "additionalProperties": false,
+                "required": ["kind", "query"], "properties": {
+                    "kind": {"enum": ["notes", "documents", "deadlines"]},
+                    "query": {"type": "string", "maxLength": 200, "description": "Case-insensitive phrase. An empty phrase lists records."},
+                    "project_id": {"type": "string", "format": "uuid"}
+                }
+            }
+        }),
+        json!({
+            "name": READ,
+            "description": "Read an excerpt from a visible text document or PDF found with search_project_records.",
+            "inputSchema": {"type": "object", "additionalProperties": false,
+                "required": ["project_id", "document_id"], "properties": {
+                    "project_id": {"type": "string", "format": "uuid"},
+                    "document_id": {"type": "string", "format": "uuid"}
+                }
+            }
+        }),
+    ]
+}
+
+pub(super) async fn projects(
+    db: &ApplicationStore,
+    actor: Identity,
+    firm: Uuid,
+    narrowed: Option<Uuid>,
+) -> Result<Vec<Project>, ToolError> {
+    let mut projects = store::access::visible_projects(db, Some(actor.person_id), actor.role)
+        .await
+        .map_err(ToolError::Database)?;
+    projects.retain(|project| {
+        project.firm_id == Some(firm) && narrowed.is_none_or(|id| project.id == id)
+    });
+    Ok(projects)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Notes,
+    Documents,
+    Deadlines,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    project_id: Option<Uuid>,
+    kind: Kind,
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    project_id: Uuid,
+    document_id: Uuid,
+}
+
+const RESULT_LIMIT: usize = 12;
+const DOCUMENT_LIMIT: usize = 12_000;
+
+pub(super) async fn search(
+    db: &ApplicationStore,
+    actor: Identity,
+    firm: Uuid,
+    narrowed: Option<Uuid>,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let args: SearchArgs = super::decode_args(arguments)?;
+    if args.query.chars().count() > 200 {
+        return Err(ToolError::InvalidArguments(
+            "Search phrase is too long.".into(),
+        ));
+    }
+    let query = args.query.trim().to_lowercase();
+    let mut projects = projects(db, actor, firm, narrowed).await?;
+    if let Some(project) = args.project_id {
+        projects.retain(|row| row.id == project);
+    }
+    let mut records = Vec::new();
+    for project in projects {
+        let remaining = RESULT_LIMIT - records.len();
+        let project_records = match args.kind {
+            Kind::Notes => notes(db, actor.role, project.id, &query, remaining).await?,
+            Kind::Documents => documents(db, actor.role, project.id)
+                .await?
+                .into_iter()
+                .filter(|row| {
+                    matches_query(
+                        &query,
+                        &[row.filename.as_deref(), row.description.as_deref()],
+                    )
+                })
+                .take(remaining)
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "title": row.filename,
+                        "description": row.description,
+                    })
+                })
+                .collect(),
+            Kind::Deadlines => deadlines(db, actor.role, project.id, &query, remaining).await?,
+        };
+        records.extend(project_records.into_iter().map(
+            |record| json!({"project_id": project.id, "project": project.name, "record": record}),
+        ));
+        if records.len() == RESULT_LIMIT {
+            break;
+        }
+    }
+    Ok(result(json!({"records": records})))
+}
+
+fn matches_query(query: &str, fields: &[Option<&str>]) -> bool {
+    query.is_empty()
+        || fields
+            .iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(query))
+}
+
+async fn notes(
+    db: &ApplicationStore,
+    role: Role,
+    project: Uuid,
+    query: &str,
+    remaining: usize,
+) -> Result<Vec<Value>, ToolError> {
+    use store::communications;
+    let rows = if role.is_lawyer_tier() {
+        communications::for_project(db, project).await
+    } else {
+        communications::for_project_client_visible(db, project).await
+    }
+    .map_err(|error| ToolError::Database(error.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .filter(|row| row.channel == communications::channel::NOTE)
+        .filter(|row| matches_query(query, &[row.subject.as_deref(), Some(&row.body)]))
+        .take(remaining)
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "title": row.subject,
+                "excerpt": row.body.chars().take(2_000).collect::<String>(),
+            })
+        })
+        .collect())
+}
+
+async fn deadlines(
+    db: &ApplicationStore,
+    role: Role,
+    project: Uuid,
+    query: &str,
+    remaining: usize,
+) -> Result<Vec<Value>, ToolError> {
+    let rows = store::project_deadlines::list(db, project)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| role != Role::Client || row.client_lead_days.is_some())
+        .filter(|row| matches_query(query, &[row.title.as_deref()]))
+        .take(remaining)
+        .map(|row| {
+            json!({
+                "id": row.id, "title": row.title, "due_at": row.due_at, "status": row.status,
+            })
+        })
+        .collect())
+}
+
+async fn documents(
+    db: &ApplicationStore,
+    role: Role,
+    project: Uuid,
+) -> Result<Vec<Asset>, ToolError> {
+    let rows = store::assets::for_project(db, project)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    let mut slugs = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            role.is_lawyer_tier() || row.visibility == store::documents::visibility::CLIENT
+        })
+        .filter(|row| {
+            row.slug
+                .as_ref()
+                .is_none_or(|slug| slugs.insert(slug.clone()))
+        })
+        .collect())
+}
+
+pub(super) async fn read(
+    state: &crate::McpState,
+    actor: Identity,
+    firm: Uuid,
+    narrowed: Option<Uuid>,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let args: ReadArgs = super::decode_args(arguments)?;
+    let unavailable = || ToolError::NotFound("visible document".into());
+    let db = &state.application_store;
+    if !projects(db, actor, firm, narrowed)
+        .await?
+        .iter()
+        .any(|row| row.id == args.project_id)
+    {
+        return Err(unavailable());
+    }
+    let doc = documents(db, actor.role, args.project_id)
+        .await?
+        .into_iter()
+        .find(|row| row.id == args.document_id)
+        .ok_or_else(unavailable)?;
+    let storage = state.storage.as_ref().ok_or_else(unavailable)?;
+    let object = storage
+        .get(&doc.storage_key)
+        .await
+        .map_err(|_| unavailable())?;
+    let text = if doc.content_type == "application/pdf" {
+        tokio::task::spawn_blocking(move || {
+            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&object.bytes))
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    } else if doc.content_type.starts_with("text/") || doc.content_type == "message/rfc822" {
+        String::from_utf8_lossy(&object.bytes).into_owned()
+    } else {
+        String::new()
+    };
+    if text.trim().is_empty() {
+        return Err(ToolError::NotFound("readable document text".into()));
+    }
+    let end = text
+        .char_indices()
+        .nth(DOCUMENT_LIMIT)
+        .map(|(index, _)| index);
+    Ok(result(json!({
+        "id": doc.id, "title": doc.filename, "text": &text[..end.unwrap_or(text.len())],
+        "truncated": end.is_some(),
+    })))
+}
+
+fn result(data: Value) -> Value {
+    let mut response = json!({"content": [{"type": "text", "text": data.to_string()}]});
+    response["structuredContent"] = data;
+    response
+}

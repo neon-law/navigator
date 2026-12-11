@@ -79,6 +79,8 @@ enum ChatError {
     Firm(#[from] store::firms::FirmError),
     #[error(transparent)]
     Person(#[from] store::persons::PersonError),
+    #[error("Could not check Project participation")]
+    ProjectAccess,
 }
 
 impl IntoResponse for ChatError {
@@ -108,12 +110,54 @@ fn chat_id(raw: &str) -> Result<Uuid, ChatError> {
     Uuid::parse_str(raw).map_err(|_| ChatError::NotFound)
 }
 
-async fn create(Extension(session): Extension<SessionData>) -> Result<Redirect, ChatError> {
+#[derive(Deserialize)]
+struct CreateChat {
+    project_id: Option<Uuid>,
+}
+
+async fn create(
+    State(state): State<ChatState>,
+    Extension(session): Extension<SessionData>,
+    Extension(brand): Extension<views::brand::BrandKey>,
+    Form(input): Form<CreateChat>,
+) -> Result<Redirect, ChatError> {
     let person = owner(&session)?;
-    let chat = assistant_chat::create(&PostgresDb::application().await?, person)
-        .await
-        .map_err(AssistantTurnError::from)?;
+    let db = &state.mcp.application_store;
+    let firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await?
+        .ok_or(ChatError::NotFound)?;
+    if let Some(project) = input.project_id {
+        check_project(db, person, session.role, firm, project).await?;
+    }
+    let chat = assistant_chat::create_scoped(
+        &PostgresDb::application().await?,
+        person,
+        firm,
+        input.project_id,
+    )
+    .await
+    .map_err(AssistantTurnError::from)?;
     Ok(Redirect::to(&chat_url(chat.id)))
+}
+
+async fn check_project(
+    db: &store::application_store::ApplicationStore,
+    owner: Uuid,
+    role: Role,
+    firm: Uuid,
+    project: Uuid,
+) -> Result<(), ChatError> {
+    let visible = store::access::visible_projects(db, Some(owner), role)
+        .await
+        .map_err(|_| ChatError::ProjectAccess)?;
+    if visible
+        .iter()
+        .any(|row| row.id == project && row.firm_id == Some(firm))
+    {
+        Ok(())
+    } else {
+        Err(ChatError::NotFound)
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,12 +170,12 @@ async fn prompt(
     Extension(session): Extension<SessionData>,
     Extension(brand): Extension<views::brand::BrandKey>,
     Path(id): Path<String>,
-    Form(form): Form<Prompt>,
+    Form(input): Form<Prompt>,
 ) -> Result<Response, ChatError> {
     let person = owner(&session)?;
     let id = chat_id(&id)?;
     let pg = PostgresDb::application().await?;
-    let text = form.prompt.trim();
+    let text = input.prompt.trim();
     if text.is_empty() || text.chars().count() > MAX_PROMPT {
         // The page answers `422` with the message's error when it sees the flash.
         return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
@@ -144,10 +188,20 @@ async fn prompt(
     let chat_owner = store::persons::find_by_id(db, person)
         .await?
         .ok_or(ChatError::NotFound)?;
+    let chat = assistant_chat::get_for(&pg, person, id)
+        .await
+        .map_err(AssistantTurnError::from)?
+        .filter(|chat| chat.firm_id == Some(firm))
+        .ok_or(ChatError::NotFound)?;
+    if let Some(project) = chat.project_id {
+        check_project(db, person, chat_owner.role, firm, project).await?;
+    }
     let mut principal = mcp::Principal::new(chat_owner.email);
     principal.person_id = Some(chat_owner.id);
     principal.firm_id = Some(firm);
-    principal.assistant_chat = true;
+    principal.assistant_chat = Some(mcp::principal::AssistantChatScope {
+        project_id: chat.project_id,
+    });
 
     let submitted = assistant_chat::start_exchange(
         &pg,

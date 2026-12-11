@@ -6773,6 +6773,7 @@ dependencies = [
  "http-body-util",
  "import",
  "model",
+ "pdf-extract",
  "reqwest 0.13.5",
  "rules",
  "serde",
