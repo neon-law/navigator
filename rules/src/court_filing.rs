@@ -59,6 +59,7 @@ pub const EFILING_SYSTEMS: &[(&str, &str)] = &[
     ("court-portal", "a filing portal the court runs for itself"),
     ("email", "email to the Clerk's published address"),
     ("none", "no electronic filing: counter, mail, or fax"),
+    ("unknown", "not yet confirmed from the court's own page"),
 ];
 
 /// Who built the system a filer signs in to.
@@ -71,6 +72,7 @@ pub const VENDORS: &[&str] = &[
     "nys-ucs",
     "us-courts",
     "court",
+    "other",
     "none",
     "unknown",
 ];

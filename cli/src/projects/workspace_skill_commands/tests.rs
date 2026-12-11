@@ -167,3 +167,53 @@ fn sync_keeps_local_edits_and_promotes_release_content_in_place() {
         .any(|line| line.contains("complete move of demo")));
     assert!(Ledger::load(root).unwrap().0.is_empty());
 }
+
+const KERN: &str = "---\nname: kern-county-ca-efiling\ndescription: File in Kern.\nmetadata:\n  kind: court-filing\n  \
+jurisdiction: CA\n  county: Kern\n  vendor: tyler\n  efiling-system: california-efsp\n---\n";
+const ALBANY: &str =
+    "---\nname: albany-county-ny-filing\ndescription: File in Albany.\nmetadata:\n  \
+kind: court-filing\n  jurisdiction: NY\n  county: Albany\n  vendor: nys-ucs\n---\n";
+
+#[test]
+fn list_filters_court_skills_by_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/kern-county-ca-efiling/SKILL.md",
+        KERN,
+    );
+    write(
+        root.path(),
+        ".agents/skills/albany-county-ny-filing/SKILL.md",
+        ALBANY,
+    );
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    let rows = inventory(root.path(), home.path()).unwrap();
+    let names = |filters: &[(&str, &str)]| {
+        let filters: Vec<(String, String)> = filters
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        rows.iter()
+            .filter(|row| matches(row, &filters))
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&[("vendor", "Tyler")]), ["kern-county-ca-efiling"]);
+    assert_eq!(names(&[("county", "albany")]), ["albany-county-ny-filing"]);
+    assert_eq!(
+        names(&[("kind", "court-filing"), ("jurisdiction", "ca")]),
+        ["kern-county-ca-efiling"]
+    );
+    assert_eq!(names(&[]).len(), 3);
+    let json = serde_json::to_value(&rows).unwrap();
+    assert_eq!(json[1]["metadata"]["county"], "Kern");
+    assert!(json[0].get("metadata").is_some());
+    assert!(json[2].get("metadata").is_none());
+    assert_eq!(
+        parse_filter("efiling-system=nyscef").unwrap(),
+        ("efiling-system".to_string(), "nyscef".to_string())
+    );
+    assert!(parse_filter("vendor").is_err());
+}
