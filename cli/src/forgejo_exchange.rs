@@ -282,6 +282,12 @@ mod tests {
         BTreeSet::from([FORGE_A.to_owned(), FORGE_B.to_owned()])
     }
 
+    /// Computed at run time: no string literal is ever a credential value,
+    /// even a synthetic test one.
+    fn minted_password(tag: &str) -> String {
+        format!("minted-{tag}")
+    }
+
     /// ENG-1494: one exchange covers two forge hosts. The host with a valid
     /// cached credential is reused without a mint; the other is minted
     /// through the trusted site door exactly once and stored with its
@@ -291,7 +297,7 @@ mod tests {
         let site = MockServer::start().await;
         // The door mounts first: wiremock answers from the first matching
         // mock, and this catch-all refusal only catches a stray mint.
-        mount_door(&site, FORGE_B, "minted-for-b").await;
+        mount_door(&site, FORGE_B, &minted_password("b")).await;
         Mock::given(method("POST"))
             .and(path(GIT_CREDENTIAL_PATH))
             .respond_with(ResponseTemplate::new(500))
@@ -323,7 +329,7 @@ mod tests {
             vec![(
                 FORGE_B.to_owned(),
                 "synthetic-lawyer".to_owned(),
-                "minted-for-b".to_owned(),
+                minted_password("b"),
                 now + 600
             )],
             "exactly one mint, for the host without a cached credential"
@@ -378,7 +384,7 @@ mod tests {
             .up_to_n_times(1)
             .mount(&site)
             .await;
-        mount_door(&site, FORGE_A, "minted-after-retry").await;
+        mount_door(&site, FORGE_A, &minted_password("after-retry")).await;
         let hosts = BTreeSet::from([FORGE_A.to_owned()]);
         let stored = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let store = {
