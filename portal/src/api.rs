@@ -5706,10 +5706,12 @@ async fn rename_project_code(
             })),
         )
             .into_response()),
-        Err(store::project_code_rename::RenameCodeError::UnknownFollowUp)
-        | Err(store::project_code_rename::RenameCodeError::RepositoryUrlChanged) => Err(
-            ApiError::Db("project code rename follow-up was not writable".into()),
-        ),
+        Err(
+            store::project_code_rename::RenameCodeError::UnknownFollowUp
+            | store::project_code_rename::RenameCodeError::RepositoryUrlChanged,
+        ) => Err(ApiError::Db(
+            "project code rename follow-up was not writable".into(),
+        )),
         Err(store::project_code_rename::RenameCodeError::Db(message)) => Err(ApiError::Db(message)),
     }
 }

@@ -420,10 +420,14 @@ fn job_from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectCodeRename, Rename
     })
 }
 
+// `map_err` hands over the owned error. The body only reads it.
+#[allow(clippy::needless_pass_by_value)]
 fn db(error: sqlx::Error) -> RenameCodeError {
     RenameCodeError::Db(error.to_string())
 }
 
+// `map_err` hands over the owned error. The body only reads it.
+#[allow(clippy::needless_pass_by_value)]
 fn rename_write(error: sqlx::Error) -> RenameCodeError {
     if let sqlx::Error::Database(ref database) = error {
         if database.constraint() == Some("project_code_rename_pending") {

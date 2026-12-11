@@ -4,6 +4,7 @@
 //! updates `project.name` in the checkout's `navigator.yaml` when that file
 //! names the code that just changed.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -103,7 +104,6 @@ fn write_renamed_manifest(path: &PathBuf, new_code: &str) -> Result<()> {
     }
     let dir = path.parent().context("find the manifest directory")?;
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-    use std::io::Write;
     staged
         .as_file()
         .set_permissions(std::fs::metadata(path)?.permissions())?;

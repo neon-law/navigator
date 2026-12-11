@@ -788,56 +788,7 @@ async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() 
         .await
         .unwrap();
     assert!(!taken_in_firm);
-    let (entity_type, jurisdiction): (Uuid, Uuid) =
-        sqlx::query_as("SELECT entity_type_id, jurisdiction_id FROM entity WHERE id=$1")
-            .bind(input.entity_id)
-            .fetch_one(pg.pool())
-            .await
-            .unwrap();
-    let entity = Uuid::new_v4();
-    let second_firm = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Other Synthetic Entity',$2,$3)",
-    )
-    .bind(entity)
-    .bind(entity_type)
-    .bind(jurisdiction)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,'Other Synthetic Firm','other-firm','active',$2)",
-    )
-    .bind(second_firm)
-    .bind(entity)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Other Synthetic Brand', 'other-synthetic-brand', $1)",
-    )
-    .bind(second_firm)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, 'other-synthetic-brand')")
-        .bind(second_firm)
-        .execute(pg.pool())
-        .await
-        .unwrap();
-    let elsewhere = records::create_on(
-        &pg,
-        &NewProject {
-            code: "elsewhere-project".into(),
-            name: "Elsewhere Synthetic Project".into(),
-            firm_id: Some(second_firm),
-            entity_id: entity,
-            brand: "other-synthetic-brand".into(),
-            ..input
-        },
-    )
-    .await
-    .unwrap();
+    let elsewhere = project_under_another_firm(&pg, input).await;
     assert!(matches!(
         rename_on(&pg, elsewhere.id, "renamed-project").await,
         Err(RenameCodeError::CodeTaken)
@@ -877,4 +828,60 @@ async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() 
         .execute(pg.pool())
         .await;
     assert!(blocked.is_err());
+}
+
+async fn project_under_another_firm(
+    pg: &PostgresDb,
+    input: NewProject,
+) -> crate::projects::Project {
+    let (entity_type, jurisdiction): (Uuid, Uuid) =
+        sqlx::query_as("SELECT entity_type_id, jurisdiction_id FROM entity WHERE id=$1")
+            .bind(input.entity_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    let entity = Uuid::new_v4();
+    let second_firm = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Other Synthetic Entity',$2,$3)",
+    )
+    .bind(entity)
+    .bind(entity_type)
+    .bind(jurisdiction)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,'Other Synthetic Firm','other-firm','active',$2)",
+    )
+    .bind(second_firm)
+    .bind(entity)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Other Synthetic Brand', 'other-synthetic-brand', $1)",
+    )
+    .bind(second_firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, 'other-synthetic-brand')")
+        .bind(second_firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    super::projects::create_on(
+        pg,
+        &NewProject {
+            code: "elsewhere-project".into(),
+            name: "Elsewhere Synthetic Project".into(),
+            firm_id: Some(second_firm),
+            entity_id: entity,
+            brand: "other-synthetic-brand".into(),
+            ..input
+        },
+    )
+    .await
+    .unwrap()
 }
