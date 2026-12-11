@@ -34,6 +34,8 @@ pub(crate) use receipt_body::{email_pdf, image_pdf};
 mod signature;
 mod source;
 
+use crate::projects::pointer_land::Delivery;
+
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1";
 const GOOGLE_TOKEN_API: &str = "https://oauth2.googleapis.com/token";
 const MAX_SEARCH_RESULTS: u8 = 25;
@@ -3785,7 +3787,7 @@ async fn parse_gmail_message(
         project.code,
     )?;
     let sent = message.label_ids.iter().any(|label| label == "SENT");
-    let filed = upload_and_file_eml(
+    let (filed, delivery) = upload_and_file_eml(
         &client,
         &source,
         &parsed,
@@ -3801,7 +3803,37 @@ async fn parse_gmail_message(
     )
     .await?;
     print_parse_summary(&filed, parsed.attachments.len());
+    if let Some(id) = raw.thread_id.filter(|id| is_gmail_id(id)) {
+        if delivery == Some(Delivery::Verified) {
+            match gmail.thread(&id).await {
+                Ok(thread) if safe_to_archive(delivery, &thread, &id, message_id) => {
+                    println!("{}", json!({"safe_to_archive_gmail_thread": id}));
+                }
+                _ => eprintln!(
+                    "warning: confirm the Gmail thread's remaining messages before archiving"
+                ),
+            }
+        } else if land {
+            eprintln!("warning: delivery was not verified by this run. Review the deployment before archiving");
+        }
+    }
     Ok(())
+}
+
+fn safe_to_archive(
+    delivery: Option<Delivery>,
+    thread: &MailThread,
+    expected_thread: &str,
+    filed_message: &str,
+) -> bool {
+    delivery == Some(Delivery::Verified)
+        && thread.id == expected_thread
+        && thread
+            .messages
+            .iter()
+            .filter(|message| !message.label_ids.iter().any(|label| label == "DRAFT"))
+            .map(|message| message.id.as_str())
+            .eq([filed_message])
 }
 
 async fn parse_local_file(
@@ -3888,7 +3920,7 @@ async fn parse_eml_file(
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
     let sent = source::saved_message_was_sent(path, &bytes)?;
     let client = crate::remote::DocumentClient::connect(host, project_code).await?;
-    let filed = upload_and_file_eml(
+    let (filed, _) = upload_and_file_eml(
         &client,
         &source,
         &parsed,
@@ -3941,7 +3973,7 @@ async fn upload_and_file_eml(
     parsed: &ParsedEmlFile,
     bytes: &[u8],
     filing: EmlFiling<'_>,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, Option<Delivery>)> {
     let EmlFiling {
         land,
         kind,
@@ -4017,6 +4049,7 @@ async fn upload_and_file_eml(
         request["gmail_sent"] = json!(true);
     }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
+    let mut delivery = None;
     if let Some(root) = source.checkout {
         let mut selected = Vec::new();
         for (slug, mut pointer) in std::iter::once((source_slug, source_pointer)).chain(attachments)
@@ -4035,13 +4068,13 @@ async fn upload_and_file_eml(
             selected.push(path);
         }
         if land {
-            crate::projects::pointer_land::land(root, &selected).await?;
+            delivery = Some(crate::projects::pointer_land::land(root, &selected).await?);
             print_filing_receipt(&filed, evidence.source.as_deref(), &selected);
         } else {
             println!("Pointers are staged; use --land or project repository push to land them.");
         }
     }
-    Ok(filed)
+    Ok((filed, delivery))
 }
 
 fn print_filing_receipt(filed: &serde_json::Value, source: Option<&str>, pointers: &[PathBuf]) {
@@ -7320,6 +7353,43 @@ SYNTHETIC-DOCX-BYTES\r\n\
         assert_eq!(body["source_ref"], "eml:signing-1@example.test");
         assert_eq!(body["from"], "Client <client@example.test>");
         assert_eq!(body["text_body"], "Can I sign electronically?");
+    }
+
+    #[test]
+    fn archive_requires_verified_delivery_of_the_only_non_draft_message() {
+        let mut thread: MailThread = serde_json::from_value(json!({
+            "id": "thread-01",
+            "messages": [{"id": "filing-01"}, {"id": "draft-01", "labelIds": ["DRAFT"]}]
+        }))
+        .unwrap();
+        assert!(safe_to_archive(
+            Some(Delivery::Verified),
+            &thread,
+            "thread-01",
+            "filing-01"
+        ));
+        assert!(!safe_to_archive(
+            Some(Delivery::AlreadyPresent),
+            &thread,
+            "thread-01",
+            "filing-01"
+        ));
+        assert!(!safe_to_archive(None, &thread, "thread-01", "filing-01"));
+        assert!(!safe_to_archive(
+            Some(Delivery::Verified),
+            &thread,
+            "thread-02",
+            "filing-01"
+        ));
+        thread
+            .messages
+            .push(serde_json::from_value(json!({"id": "reply-02"})).unwrap());
+        assert!(!safe_to_archive(
+            Some(Delivery::Verified),
+            &thread,
+            "thread-01",
+            "filing-01"
+        ));
     }
 
     #[test]

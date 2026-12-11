@@ -50,10 +50,16 @@ fn selected_pointers(root: &Path, paths: &[PathBuf]) -> Result<Vec<SelectedPoint
         .collect())
 }
 
-pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Verified,
+    AlreadyPresent,
+}
+
+pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
     if paths.is_empty() {
         println!("No generated pointers to land.");
-        return Ok(());
+        return Ok(Delivery::AlreadyPresent);
     }
     let root = require_checkout(root)?;
     let pointers = selected_pointers(&root, paths)?;
@@ -73,7 +79,8 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
         revision_bytes(&root, &pointer.relative).is_some_and(|bytes| bytes == pointer.bytes)
     }) {
         println!("All generated pointers are already on origin/main.");
-        return finish_checkout(&root);
+        finish_checkout(&root)?;
+        return Ok(Delivery::AlreadyPresent);
     }
     let scratch = tempfile::tempdir().context("prepare isolated Project landing worktree")?;
     let checkout = scratch.path().join("checkout");
@@ -112,7 +119,8 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
                 ],
             )?;
             verify_published_pointers(&root, &pointers)?;
-            finish_checkout(&root)
+            finish_checkout(&root)?;
+            Ok(Delivery::Verified)
         }
         (Err(error), _) => Err(error.context("Pointer files remain in the source checkout")),
         (Ok(()), Err(error)) => {

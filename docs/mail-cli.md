@@ -359,6 +359,13 @@ Use `--body-as receipt` to render the body as a dated Receipt Document. Chrome o
 MIME images in a private profile. Set `CHROME_BINARY` to the executable when Chrome or Chromium is installed elsewhere.
 Inline logos used by the body stay in the original and the PDF. Pass `--receipt <yaml>` to set the expense details.
 
+With a Gmail message, `mail parse --land` reports a thread ready to archive only after verifying delivery of the filed
+pointers and reading back that there are no other non-draft messages in the thread. If the pointers are already on
+`main`, check the deployment separately before archiving.
+
+The Project's pinned release must recognize the `Emails` document folder. The command names an incompatible pin before
+uploading bytes or writing pointers.
+
 ## Save a message's .eml copy
 
 `navigator mail save <gmail-web-url-or-id>` fetches the message with `format=raw` — the complete RFC 822 copy — and
