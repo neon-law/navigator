@@ -3829,7 +3829,7 @@ async fn parse_gmail_message(
     if let Some(id) = raw.thread_id.filter(|id| is_gmail_id(id)) {
         if delivery == Some(Delivery::Verified) {
             match gmail.thread(&id).await {
-                Ok(thread) if safe_to_archive(delivery, &thread, &id, message_id) => {
+                Ok(thread) if safe_to_archive(delivery.as_ref(), &thread, &id, message_id) => {
                     println!("{}", json!({"safe_to_archive_gmail_thread": id}));
                 }
                 _ => eprintln!(
@@ -3844,12 +3844,12 @@ async fn parse_gmail_message(
 }
 
 fn safe_to_archive(
-    delivery: Option<Delivery>,
+    delivery: Option<&Delivery>,
     thread: &MailThread,
     expected_thread: &str,
     filed_message: &str,
 ) -> bool {
-    delivery == Some(Delivery::Verified)
+    delivery == Some(&Delivery::Verified)
         && thread.id == expected_thread
         && thread
             .messages
@@ -7436,20 +7436,20 @@ SYNTHETIC-DOCX-BYTES\r\n\
         }))
         .unwrap();
         assert!(safe_to_archive(
-            Some(Delivery::Verified),
+            Some(&Delivery::Verified),
             &thread,
             "thread-01",
             "filing-01"
         ));
         assert!(!safe_to_archive(
-            Some(Delivery::AlreadyPresent),
+            Some(&Delivery::AlreadyPresent),
             &thread,
             "thread-01",
             "filing-01"
         ));
         assert!(!safe_to_archive(None, &thread, "thread-01", "filing-01"));
         assert!(!safe_to_archive(
-            Some(Delivery::Verified),
+            Some(&Delivery::Verified),
             &thread,
             "thread-02",
             "filing-01"
@@ -7458,7 +7458,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .messages
             .push(serde_json::from_value(json!({"id": "reply-02"})).unwrap());
         assert!(!safe_to_archive(
-            Some(Delivery::Verified),
+            Some(&Delivery::Verified),
             &thread,
             "thread-01",
             "filing-01"
