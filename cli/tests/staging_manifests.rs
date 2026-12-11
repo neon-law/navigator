@@ -1415,6 +1415,14 @@ fn the_runner_controller_kustomization_ships_the_standing_org_scoped_controller(
         deployment["spec"]["strategy"]["type"].as_str(),
         Some("Recreate")
     );
+    let security = &deployment["spec"]["template"]["spec"]["securityContext"];
+    assert_eq!(security["runAsNonRoot"].as_bool(), Some(true));
+    assert_eq!(
+        security["runAsUser"].as_u64(),
+        Some(65532),
+        "GKE needs the numeric UID of the operator image's nonroot user"
+    );
+    assert_eq!(security["runAsGroup"].as_u64(), Some(65532));
     let args: Vec<&str> = container(deployment, "controller")["args"]
         .as_sequence()
         .expect("controller args")
