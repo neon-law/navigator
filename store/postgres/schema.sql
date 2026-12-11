@@ -8344,6 +8344,11 @@ ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_firm FOREIGN KEY (firm_
 ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_project_firm FOREIGN KEY (project_id, firm_id) REFERENCES project(id, firm_id) ON DELETE CASCADE;
 ALTER TABLE assistant_chat ADD CONSTRAINT assistant_chat_project_scope CHECK (project_id IS NULL OR firm_id IS NOT NULL);
 
+-- Migration: 20261211121000_personal_workspace_credit_trust.sql
+-- A personal Project's Workspace Credit movement can carry its own trust posting.
+ALTER TABLE workspace_credit_movement ADD COLUMN trust_posting JSONB;
+ALTER TABLE workspace_credit_movement ADD CONSTRAINT workspace_credit_movement_personal_trust CHECK (trust_posting IS NULL OR trust_cents > 0);
+
 -- Migration: 20261211150000_filing_record.sql
 -- The filing record of the paper a Deadline or Task tracks: its e-filing system, the court's filing code, and the
 -- court-filing Agent Skill. Rust validates the vocabulary, so registering a system needs no migration.

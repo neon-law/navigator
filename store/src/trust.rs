@@ -693,6 +693,9 @@ pub async fn movements_for_project(
     for notation in notations {
         movements.extend(movements_for(application_store, notation.id).await?);
     }
+    movements.extend(
+        crate::workspace_credit::personal_trust_movements(application_store, project_id).await?,
+    );
     Ok(movements)
 }
 

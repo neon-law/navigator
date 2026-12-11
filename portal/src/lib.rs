@@ -2494,6 +2494,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // chain below.
     let sandbox = legal_sandbox::routes(&state);
     let workspace = matter_workspace::routes(&state);
+    let profile_credit = credit_top_ups::profile_routes(&state);
     let firm_context_store = state.application_store.clone();
     let mut router = mount_brand_assets(router, brand_bundle.as_ref())
         .route("/site-brand.json", get(site_brand::site_brand))
@@ -2517,6 +2518,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(seed_token_auth)
         .merge(sandbox)
         .merge(workspace)
+        .merge(profile_credit)
         .merge(assistant_chat);
     if let Some(oauth) = oauth_routes {
         router = router.merge(oauth);
