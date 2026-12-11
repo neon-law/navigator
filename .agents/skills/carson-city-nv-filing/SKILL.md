@@ -3,6 +3,14 @@ name: carson-city-nv-filing
 description: >
   File in the First Judicial District Court for Carson City, Nevada: the clerk, the filing route, and whether a remote
   appearance is allowed. Use when a Carson City district-court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  court: "First Judicial District Court, Carson City"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the First Judicial District Court, Carson City

@@ -4,6 +4,15 @@ description: >
   File in Asotin County Superior Court, Washington: the county clerk, the filing route (none published (joint local rule
   with Garfield)), and whether a remote appearance is allowed. Use when an Asotin County superior-court paper is ready,
   a deadline depends on that court, or the lawyer asks where to file an Asotin County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Asotin
+  court: Asotin County Superior Court
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: washington_superior
 ---
 
 # File in Asotin County Superior Court

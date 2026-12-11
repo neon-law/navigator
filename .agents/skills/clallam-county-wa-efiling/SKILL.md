@@ -4,6 +4,15 @@ description: >
   File in Clallam County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when a Clallam County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a Clallam County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Clallam
+  court: Clallam County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Clallam County Superior Court

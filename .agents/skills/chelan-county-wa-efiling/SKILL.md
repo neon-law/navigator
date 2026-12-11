@@ -4,6 +4,15 @@ description: >
   File in Chelan County Superior Court, Washington: the county clerk, the filing route (TrueFiling, optional), and
   whether a remote appearance is allowed. Use when a Chelan County superior-court paper is ready, a deadline depends on
   that court, or the lawyer asks where to file a Chelan County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Chelan
+  court: Chelan County Superior Court
+  efiling-system: truefiling
+  vendor: imagesoft
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Chelan County Superior Court

@@ -4,6 +4,15 @@ description: >
   File in the Sixth Judicial District Court for Humboldt County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when a Humboldt County district-court paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Humboldt
+  court: "Sixth Judicial District Court, Humboldt County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Sixth Judicial District Court, Humboldt County

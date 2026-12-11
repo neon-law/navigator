@@ -4,6 +4,15 @@ description: >
   File in Supreme Court, St. Lawrence County, New York: the County Clerk, the NYSCEF or paper route, and whether a
   remote appearance is allowed. Use when a St. Lawrence County Supreme Court paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NY
+  county: St Lawrence
+  court: "Supreme Court, St. Lawrence County, New York"
+  efiling-system: nyscef
+  vendor: nys-ucs
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File in Supreme Court, St. Lawrence County

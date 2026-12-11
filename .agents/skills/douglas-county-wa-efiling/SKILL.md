@@ -4,6 +4,15 @@ description: >
   File in Douglas County Superior Court, Washington: the county clerk, the filing route (TrueFiling), and whether a
   remote appearance is allowed. Use when a Douglas County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Douglas County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Douglas
+  court: Douglas County Superior Court
+  efiling-system: truefiling
+  vendor: imagesoft
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Douglas County Superior Court

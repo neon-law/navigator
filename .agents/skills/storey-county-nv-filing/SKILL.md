@@ -3,6 +3,15 @@ name: storey-county-nv-filing
 description: >
   File in the First Judicial District Court for Storey County, Nevada: the clerk, the filing route, and whether a remote
   appearance is allowed. Use when a Storey County district-court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Storey
+  court: "First Judicial District Court, Storey County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the First Judicial District Court, Storey County

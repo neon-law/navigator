@@ -4,6 +4,15 @@ description: >
   File in the Superior Court of California, County of Shasta: the clerk, the electronic-filing route, and whether a
   civil remote appearance is allowed. Use when a Shasta County, California paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Shasta
+  court: "Superior Court of California, County of Shasta"
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Superior Court of California, County of Shasta

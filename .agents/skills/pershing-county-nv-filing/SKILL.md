@@ -4,6 +4,15 @@ description: >
   File in the Eleventh Judicial District Court for Pershing County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when a Pershing County district-court paper is ready or the lawyer asks where to
   file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Pershing
+  court: "Eleventh Judicial District Court, Pershing County"
+  efiling-system: eflex
+  vendor: tybera
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Eleventh Judicial District Court, Pershing County

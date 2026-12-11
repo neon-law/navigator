@@ -3,6 +3,15 @@ name: elko-county-nv-filing
 description: >
   File in the Fourth Judicial District Court for Elko County, Nevada: the clerk, the filing route, and whether a remote
   appearance is allowed. Use when an Elko County district-court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Elko
+  court: "Fourth Judicial District Court, Elko County"
+  efiling-system: eflex
+  vendor: tybera
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Fourth Judicial District Court, Elko County

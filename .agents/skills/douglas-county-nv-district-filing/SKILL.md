@@ -4,6 +4,15 @@ description: >
   File in the Ninth Judicial District Court for Douglas County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when a Douglas County district-court paper is ready or the lawyer asks where to file
   it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Douglas
+  court: "Ninth Judicial District Court, Douglas County"
+  efiling-system: court-portal
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Ninth Judicial District Court, Douglas County

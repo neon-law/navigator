@@ -8,6 +8,14 @@ description: >
   the docket and omnibus agendas, and recording response deadlines and hearings in Navigator. Use whenever a Delaware
   bankruptcy paper is ready to file, a claim objection or CM/ECF notice arrives in a Delaware case, or the lawyer asks
   "where do I file this" for a Delaware Chapter 11.
+metadata:
+  kind: court-filing
+  jurisdiction: US
+  court: United States Bankruptcy Court for the District of Delaware
+  efiling-system: cm-ecf
+  vendor: us-courts
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File into a Delaware Chapter 11 case as a creditor's counsel

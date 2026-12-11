@@ -4,6 +4,15 @@ description: >
   File in the Seventh Judicial District Court for Eureka County, Nevada: the clerk, the filing route, and whether a
   remote appearance is allowed. Use when an Eureka County district-court paper is ready or the lawyer asks where to file
   it.
+metadata:
+  kind: court-filing
+  jurisdiction: NV
+  county: Eureka
+  court: "Seventh Judicial District Court, Eureka County"
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in the Seventh Judicial District Court, Eureka County
