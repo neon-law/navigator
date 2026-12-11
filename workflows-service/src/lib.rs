@@ -32,6 +32,7 @@ pub mod journal;
 pub mod nightly_project_update;
 pub(crate) mod notation_logic;
 pub mod notation_reset;
+mod project_change_slack;
 
 pub mod notation_transport;
 pub mod project_slack;

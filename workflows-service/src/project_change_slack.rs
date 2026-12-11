@@ -1,0 +1,702 @@
+//! Post each Task and Deadline change to the Project's private Slack channel (LAW-698).
+//!
+//! The database writes an audit row for every Task and Deadline change, whatever surface made it, and a change made on
+//! a mirrored Project Calendar event is reconciled back into its Deadline or Task. A DBOS sweep reads those rows each
+//! minute and starts one notice workflow per row, keyed by the row's id, so a change is posted once. The post runs
+//! after the change has committed, so it never blocks or rolls the change back. A Project with no recorded channel, or
+//! whose Firm has not connected Slack, posts nothing; the notice workflow's recorded outcome says why.
+
+use std::{fmt::Write, sync::Arc, time::Duration};
+
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use chrono_tz::Tz;
+use dbos::{StepOptions, WorkflowRef, DBOS};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use store::application_store::ApplicationStore;
+use store::postgres::PostgresDb;
+use store::project_changes::{self, ChangedItem, ProjectChange};
+use store::project_deadlines::DueOn;
+use store::{persons, projects};
+use uuid::Uuid;
+use workflows::dbos_engine::ScheduleStarter;
+
+use crate::deadline_slack::slack_timed;
+use crate::firm_slack::{post_once, ProjectSlackBots};
+use crate::nightly_project_update::slack::slack_plain_text;
+use crate::project_slack::LaneError;
+
+/// How far back each sweep reads. A change older than this when the worker first sees it is not posted.
+const LOOKBACK: chrono::TimeDelta = chrono::TimeDelta::minutes(30);
+
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+enum NoticeError {
+    #[error("the Project change notice could not be delivered")]
+    Delivery,
+    #[error("Project changes could not be read")]
+    Read,
+}
+
+/// Which change a notice names. Changes outside this list (a Task started, a reassignment) post nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    TaskCreated,
+    TaskCompleted,
+    TaskReopened,
+    TaskCancelled,
+    TaskRescheduled,
+    DeadlineCreated,
+    DeadlineUpdated,
+    DeadlineRescheduled,
+    DeadlineCompleted,
+    DeadlineCancelled,
+    DeadlineReopened,
+}
+
+impl Change {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::TaskCreated => "Task created",
+            Self::TaskCompleted => "Task completed",
+            Self::TaskReopened => "Task reopened",
+            Self::TaskCancelled => "Task cancelled",
+            Self::TaskRescheduled => "Task rescheduled",
+            Self::DeadlineCreated => "Deadline created",
+            Self::DeadlineUpdated => "Deadline updated",
+            Self::DeadlineRescheduled => "Deadline rescheduled",
+            Self::DeadlineCompleted => "Deadline completed",
+            Self::DeadlineCancelled => "Deadline cancelled",
+            Self::DeadlineReopened => "Deadline reopened",
+        }
+    }
+}
+
+fn text<'a>(state: &'a Value, key: &str) -> Option<&'a str> {
+    state.get(key).and_then(Value::as_str)
+}
+
+fn changed(before: &Value, after: &Value, keys: &[&str]) -> bool {
+    keys.iter().any(|key| before.get(key) != after.get(key))
+}
+
+fn classify(change: &ProjectChange) -> Option<Change> {
+    let after = &change.after;
+    match change.item {
+        ChangedItem::Task => {
+            let before = change.before.as_ref();
+            match change.event_kind.as_deref()? {
+                "created" => Some(Change::TaskCreated),
+                "deleted" => Some(Change::TaskCancelled),
+                "state_changed" => {
+                    if text(after, "state") == Some("done") {
+                        Some(Change::TaskCompleted)
+                    } else if before.and_then(|state| text(state, "state")) == Some("done") {
+                        Some(Change::TaskReopened)
+                    } else {
+                        None
+                    }
+                }
+                "details_changed" => before
+                    .is_some_and(|before| changed(before, after, &["due_on", "due_at"]))
+                    .then_some(Change::TaskRescheduled),
+                _ => None,
+            }
+        }
+        ChangedItem::Deadline => {
+            let Some(before) = change.before.as_ref() else {
+                return Some(Change::DeadlineCreated);
+            };
+            if changed(before, after, &["status"]) {
+                return Some(match text(after, "status") {
+                    Some(store::project_deadlines::STATUS_COMPLETE) => Change::DeadlineCompleted,
+                    Some(store::project_deadlines::STATUS_CANCELLED) => Change::DeadlineCancelled,
+                    _ => Change::DeadlineReopened,
+                });
+            }
+            Some(if changed(before, after, &["due_at", "due_on"]) {
+                Change::DeadlineRescheduled
+            } else {
+                Change::DeadlineUpdated
+            })
+        }
+    }
+}
+
+/// The due date or start time as the notice shows it, always naming its time zone.
+fn when(change: &ProjectChange, zone: Tz) -> Option<String> {
+    let after = &change.after;
+    let instant = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+    let timed = |at: DateTime<FixedOffset>| slack_timed(at.with_timezone(&zone).fixed_offset());
+    match change.item {
+        ChangedItem::Deadline => {
+            if let Some(on) = after
+                .get("due_on")
+                .filter(|on| !on.is_null())
+                .and_then(|on| serde_json::from_value::<DueOn>(on.clone()).ok())
+            {
+                return Some(match (on.cutoff, on.instant()) {
+                    (Some(_), Ok(at)) => slack_timed(at),
+                    _ => format!("{} ({})", on.display_date(), on.timezone),
+                });
+            }
+            text(after, "due_at").and_then(instant).map(timed)
+        }
+        ChangedItem::Task => {
+            if let Some(at) = text(after, "due_at").and_then(instant) {
+                return Some(timed(at));
+            }
+            text(after, "due_on")
+                .and_then(|on| on.parse::<NaiveDate>().ok())
+                .map(|on| format!("{} ({zone})", on.format("%A, %-d %b %Y")))
+        }
+    }
+}
+
+fn assignee_id(change: &ProjectChange) -> Option<Uuid> {
+    let key = match change.item {
+        ChangedItem::Task => "assignee_id",
+        ChangedItem::Deadline => "owner_person_id",
+    };
+    // A cancelled Task drops its assignee; name who held it.
+    [Some(&change.after), change.before.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|state| text(state, key)?.parse().ok())
+}
+
+/// The record's address: its matter's Tasks or Deadlines page with the item's drawer open.
+fn record_link(origin: Option<&str>, code: &str, item: ChangedItem, id: Uuid) -> String {
+    let kind = item.as_str();
+    let path = format!("/app/projects/{code}/{kind}s?item={kind}:{id}#{kind}-{id}");
+    match origin {
+        Some(origin) => format!("{}{path}", origin.trim_end_matches('/')),
+        None => path,
+    }
+}
+
+fn message(
+    change: Change,
+    title: &str,
+    when: Option<&str>,
+    assignee: Option<&str>,
+    from_google: bool,
+    link: &str,
+) -> String {
+    let mut post = format!("*{}* — {}", change.label(), slack_plain_text(title));
+    if from_google {
+        post.push_str(" _(changed on the Project Calendar)_");
+    }
+    let mut details = Vec::new();
+    if let Some(when) = when {
+        details.push(format!("When: {when}"));
+    }
+    if let Some(assignee) = assignee {
+        details.push(format!("Assigned: {}", slack_plain_text(assignee)));
+    }
+    if !details.is_empty() {
+        let _ = write!(post, "\n{}", details.join(" · "));
+    }
+    let _ = write!(post, "\n<{link}|Open in Navigator>");
+    post
+}
+
+/// What one notice workflow did, recorded as its DBOS output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Posted,
+    /// The change is not one the channel hears of.
+    NotNoticed,
+    /// The Project has no recorded private channel.
+    NoChannel,
+    /// The Project's Firm has not connected Slack.
+    SlackNotConnected,
+    /// The change, its record, or its Project no longer exists.
+    Gone,
+}
+
+/// Identifiers only, so nothing a lawyer wrote is journaled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Notice {
+    item: ChangedItem,
+    event_id: Uuid,
+}
+
+impl Notice {
+    fn key(&self) -> String {
+        format!("ProjectChangeNotice:{}", self.event_id)
+    }
+}
+
+#[derive(Clone)]
+struct Delivery {
+    store: ApplicationStore,
+    bots: Arc<dyn ProjectSlackBots>,
+    portal_origin: Option<String>,
+}
+
+impl Delivery {
+    async fn send(&self, pg: &PostgresDb, notice: &Notice) -> Result<Outcome, NoticeError> {
+        let Some(change) = project_changes::find(pg, notice.item, notice.event_id)
+            .await
+            .map_err(|_| NoticeError::Delivery)?
+        else {
+            return Ok(Outcome::Gone);
+        };
+        let Some(kind) = classify(&change) else {
+            return Ok(Outcome::NotNoticed);
+        };
+        let Some(project) = projects::find_by_id(&self.store, change.project_id)
+            .await
+            .map_err(|_| NoticeError::Delivery)?
+        else {
+            return Ok(Outcome::Gone);
+        };
+        let Some(channel) = project
+            .internal_slack_channel_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            tracing::info!(project_id = %project.id, event_id = %change.event_id,
+                "Project has no private Slack channel; the change notice was not posted");
+            return Ok(Outcome::NoChannel);
+        };
+        let slack = match self.bots.for_project(&self.store, project.id).await {
+            Ok(slack) => slack,
+            Err(LaneError::Refused(_)) => return Ok(Outcome::SlackNotConnected),
+            Err(LaneError::ProjectGone(_)) => return Ok(Outcome::Gone),
+            Err(_) => return Err(NoticeError::Delivery),
+        };
+        let zone = projects::calendar_timezone(&self.store, &project)
+            .await
+            .unwrap_or(chrono_tz::America::New_York);
+        let assignee = match assignee_id(&change) {
+            Some(id) => persons::find_by_id(&self.store, id)
+                .await
+                .map_err(|_| NoticeError::Delivery)?
+                .map(|person| person.name),
+            None => None,
+        };
+        let post = message(
+            kind,
+            text(&change.after, "title")
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("(untitled)"),
+            when(&change, zone).as_deref(),
+            assignee.as_deref(),
+            change.source.as_deref() == Some("google"),
+            &record_link(
+                self.portal_origin.as_deref(),
+                &project.code,
+                change.item,
+                change.item_id,
+            ),
+        );
+        post_once(slack.as_ref(), channel, &notice.key(), &post)
+            .await
+            .map_err(|_| NoticeError::Delivery)?;
+        Ok(Outcome::Posted)
+    }
+}
+
+async fn candidates(pg: &PostgresDb, now: DateTime<Utc>) -> Result<Vec<Notice>, NoticeError> {
+    Ok(project_changes::since(pg, now - LOOKBACK)
+        .await
+        .map_err(|_| NoticeError::Read)?
+        .iter()
+        .filter(|change| classify(change).is_some())
+        .map(|change| Notice {
+            item: change.item,
+            event_id: change.event_id,
+        })
+        .collect())
+}
+
+pub(crate) fn register(
+    dbos: &DBOS,
+    store: ApplicationStore,
+    bots: Arc<dyn ProjectSlackBots>,
+    portal_origin: Option<String>,
+) -> dbos::Result<ScheduleStarter> {
+    let delivery = Delivery {
+        store,
+        bots,
+        portal_origin,
+    };
+    let notice = dbos.register_workflow("ProjectChangeNotice", move |request: Notice| {
+        let delivery = delivery.clone();
+        async move {
+            dbos::step_with(
+                "post-project-change",
+                StepOptions {
+                    max_attempts: 3,
+                    ..StepOptions::default()
+                },
+                move || {
+                    let delivery = delivery.clone();
+                    let request = request.clone();
+                    async move {
+                        let pg = PostgresDb::application()
+                            .await
+                            .map_err(|_| dbos::Error::Application(NoticeError::Delivery))?;
+                        delivery
+                            .send(&pg, &request)
+                            .await
+                            .map_err(dbos::Error::Application)
+                    }
+                },
+            )
+            .await
+        }
+    })?;
+    let sweep = dbos.register_workflow("ProjectChangeSweep", move |slot: DateTime<Utc>| {
+        let notice = notice.clone();
+        async move {
+            let notices = dbos::step("select-project-changes", move || async move {
+                let pg = PostgresDb::application()
+                    .await
+                    .map_err(|_| dbos::Error::Application(NoticeError::Read))?;
+                candidates(&pg, slot)
+                    .await
+                    .map_err(dbos::Error::Application)
+            })
+            .await?;
+            for request in notices {
+                let id = request.key();
+                if notice
+                    .run_with(
+                        request,
+                        dbos::RunOptions {
+                            workflow_id: Some(&id),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(workflow_id = %id, "Project change notice failed");
+                }
+            }
+            dbos::Result::<_, NoticeError>::Ok(())
+        }
+    })?;
+    Ok(Box::new(move |stop| tokio::spawn(schedule(sweep, stop))))
+}
+
+async fn schedule(
+    sweep: WorkflowRef<DateTime<Utc>, (), NoticeError>,
+    stop: dbos::CancellationToken,
+) {
+    let mut ticks = tokio::time::interval(Duration::from_mins(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            _ = ticks.tick() => {}
+        }
+        let minute = Utc::now().timestamp().div_euclid(60) * 60;
+        let Some(slot) = DateTime::from_timestamp(minute, 0) else {
+            continue;
+        };
+        let id = format!("ProjectChangeSweep:{minute}");
+        if let Err(error) = sweep
+            .start_with(
+                slot,
+                dbos::StartOptions {
+                    workflow_id: Some(&id),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            tracing::warn!(workflow_id = %id, %error, "Project change sweep could not start");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn change(
+        item: ChangedItem,
+        kind: Option<&str>,
+        before: Option<Value>,
+        after: Value,
+    ) -> ProjectChange {
+        ProjectChange {
+            event_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            item,
+            item_id: Uuid::nil(),
+            event_kind: kind.map(str::to_owned),
+            source: None,
+            before,
+            after,
+            occurred_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn task_changes_post_on_create_complete_reopen_cancel_and_reschedule_only() {
+        let task = |kind, before: Option<Value>, after| {
+            classify(&change(ChangedItem::Task, Some(kind), before, after))
+        };
+        let todo = json!({"state": "todo", "due_on": "2026-12-14"});
+        let doing = json!({"state": "in_progress", "due_on": "2026-12-14"});
+        let done = json!({"state": "done", "due_on": "2026-12-14"});
+        assert_eq!(
+            task("created", None, todo.clone()),
+            Some(Change::TaskCreated)
+        );
+        assert_eq!(
+            task("state_changed", Some(todo.clone()), doing.clone()),
+            None
+        );
+        assert_eq!(
+            task("state_changed", Some(doing.clone()), done.clone()),
+            Some(Change::TaskCompleted)
+        );
+        assert_eq!(
+            task("state_changed", Some(done.clone()), todo.clone()),
+            Some(Change::TaskReopened)
+        );
+        assert_eq!(
+            task("deleted", Some(todo.clone()), todo.clone()),
+            Some(Change::TaskCancelled)
+        );
+        assert_eq!(
+            task("assignee_changed", Some(todo.clone()), todo.clone()),
+            None
+        );
+        assert_eq!(
+            task(
+                "details_changed",
+                Some(todo.clone()),
+                json!({"state": "todo", "due_on": "2026-12-14", "title": "x"})
+            ),
+            None
+        );
+        assert_eq!(
+            task(
+                "details_changed",
+                Some(todo),
+                json!({"state": "todo", "due_on": "2026-12-15"})
+            ),
+            Some(Change::TaskRescheduled)
+        );
+    }
+
+    #[test]
+    fn deadline_changes_name_status_moves_before_other_edits() {
+        let deadline = |before: Option<Value>, after| {
+            classify(&change(ChangedItem::Deadline, None, before, after))
+        };
+        let open =
+            json!({"status": "open", "due_at": "2026-12-14T17:00:00-08:00", "title": "File"});
+        assert_eq!(deadline(None, open.clone()), Some(Change::DeadlineCreated));
+        for (status, expected) in [
+            ("complete", Change::DeadlineCompleted),
+            ("cancelled", Change::DeadlineCancelled),
+        ] {
+            let mut after = open.clone();
+            after["status"] = json!(status);
+            assert_eq!(deadline(Some(open.clone()), after.clone()), Some(expected));
+            assert_eq!(
+                deadline(Some(after), open.clone()),
+                Some(Change::DeadlineReopened)
+            );
+        }
+        let mut moved = open.clone();
+        moved["due_at"] = json!("2026-12-15T17:00:00-08:00");
+        assert_eq!(
+            deadline(Some(open.clone()), moved),
+            Some(Change::DeadlineRescheduled)
+        );
+        let mut retitled = open.clone();
+        retitled["title"] = json!("File reply");
+        assert_eq!(
+            deadline(Some(open), retitled),
+            Some(Change::DeadlineUpdated)
+        );
+    }
+
+    #[test]
+    fn every_date_names_its_time_zone() {
+        let zone = chrono_tz::America::Los_Angeles;
+        let timed = change(
+            ChangedItem::Task,
+            Some("created"),
+            None,
+            json!({"due_at": "2026-12-15T01:00:00+00:00", "due_on": "2026-12-14"}),
+        );
+        let shown = when(&timed, zone).unwrap();
+        assert!(
+            shown.starts_with("Mon, Dec 14 2026 at 5:00 PM -08:00"),
+            "{shown}"
+        );
+        let all_day = change(
+            ChangedItem::Task,
+            Some("created"),
+            None,
+            json!({"due_on": "2026-12-14"}),
+        );
+        assert_eq!(
+            when(&all_day, zone).unwrap(),
+            "Monday, 14 Dec 2026 (America/Los_Angeles)"
+        );
+        let civil = change(
+            ChangedItem::Deadline,
+            None,
+            None,
+            json!({"due_at": "2026-12-15T08:00:00+00:00",
+                   "due_on": {"date": "2026-12-14", "timezone": "America/Chicago"}}),
+        );
+        assert_eq!(
+            when(&civil, zone).unwrap(),
+            "Monday, 14 Dec 2026 (America/Chicago)"
+        );
+        let undated = change(ChangedItem::Task, Some("created"), None, json!({}));
+        assert_eq!(when(&undated, zone), None);
+    }
+
+    #[test]
+    fn a_notice_escapes_what_a_lawyer_typed_and_links_the_record() {
+        let id = Uuid::nil();
+        let link = record_link(
+            Some("https://example.test/"),
+            "sample-estate",
+            ChangedItem::Deadline,
+            id,
+        );
+        assert_eq!(
+            link,
+            format!("https://example.test/app/projects/sample-estate/deadlines?item=deadline:{id}#deadline-{id}")
+        );
+        let post = message(
+            Change::DeadlineRescheduled,
+            "Reply <!channel>",
+            Some("Monday, 14 Dec 2026 (America/Chicago)"),
+            Some("Ada <Lawyer>"),
+            true,
+            &link,
+        );
+        assert_eq!(
+            post,
+            format!(
+                "*Deadline rescheduled* — Reply &lt;!channel&gt; _(changed on the Project Calendar)_\n\
+                 When: Monday, 14 Dec 2026 (America/Chicago) · Assigned: Ada &lt;Lawyer&gt;\n<{link}|Open in Navigator>"
+            )
+        );
+        assert_eq!(
+            message(Change::TaskCreated, "Call", None, None, false, "/x"),
+            "*Task created* — Call\n</x|Open in Navigator>"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_change_posts_once_to_its_project_channel_and_a_project_without_one_posts_nothing()
+    {
+        use crate::firm_slack::SharedSlackBot;
+        use store::tasks::{self, NewProjectTask, TaskState};
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let with_channel =
+                seed_project_on_firm(&db, Some(firm_id), "Change notice fixture").await;
+            let without_channel =
+                seed_project_on_firm(&db, Some(firm_id), "Change notice silent fixture").await;
+            projects::set_internal_slack_channel_id(&db, with_channel.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let pg = PostgresDb::application().await.unwrap();
+            let started = Utc::now();
+            for project in [&with_channel, &without_channel] {
+                let task = tasks::create(
+                    &pg,
+                    project.id,
+                    lawyer_id,
+                    &NewProjectTask {
+                        title: "Call the clerk".into(),
+                        body: None,
+                        assignee_id: None,
+                        due_on: NaiveDate::from_ymd_opt(2026, 12, 14),
+                    },
+                )
+                .await
+                .unwrap();
+                tasks::transition(&pg, task.id, lawyer_id, TaskState::InProgress)
+                    .await
+                    .unwrap();
+                tasks::transition(&pg, task.id, lawyer_id, TaskState::Done)
+                    .await
+                    .unwrap();
+                store::project_deadlines::create(
+                    &db,
+                    &store::project_deadlines::NewDeadline {
+                        project_id: project.id,
+                        title: Some("Hearing on motion".into()),
+                        description: None,
+                        due_at: "2026-12-16T09:30:00-08:00".into(),
+                        due_on: None,
+                        hearing: None,
+                        effort_minutes: None,
+                        authority_kind: "court_order".into(),
+                        authority: "Scheduling order".into(),
+                        source: "lawyer".into(),
+                        source_document_id: None,
+                        owner_person_id: Some(lawyer_id),
+                        calendar_role: "hearing".into(),
+                        category: Some("hearing".into()),
+                        internal_lead_days: None,
+                        client_lead_days: None,
+                        replay_key: None,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+
+            let slack = Arc::new(workflows::CapturingSlackBot::new());
+            let delivery = Delivery {
+                store: db,
+                bots: Arc::new(SharedSlackBot(slack.clone())),
+                portal_origin: Some("https://example.test".into()),
+            };
+            let notices = candidates(&pg, started + LOOKBACK).await.unwrap();
+            let mut outcomes = Vec::new();
+            for notice in notices.iter().chain(&notices) {
+                outcomes.push(delivery.send(&pg, notice).await.unwrap());
+            }
+            let posted = slack.posted_messages();
+            assert_eq!(posted.len(), 3, "{posted:#?}");
+            assert!(posted.iter().all(|(channel, _)| channel == "CPRIVATE"));
+            assert!(posted[0]
+                .1
+                .starts_with("*Task created* — Call the clerk\nWhen: Monday, 14 Dec 2026 ("));
+            assert!(posted[1].1.starts_with("*Task completed* — Call the clerk"));
+            assert!(posted[2]
+                .1
+                .starts_with("*Deadline created* — Hearing on motion\nWhen: "));
+            assert!(posted[2].1.contains(" · Assigned: "));
+            let code = &with_channel.code;
+            assert!(posted[0].1.contains(&format!(
+                "https://example.test/app/projects/{code}/tasks?item=task:"
+            )));
+            assert!(posted[2].1.contains(&format!(
+                "https://example.test/app/projects/{code}/deadlines?item=deadline:"
+            )));
+            assert_eq!(
+                outcomes
+                    .iter()
+                    .filter(|outcome| **outcome == Outcome::NoChannel)
+                    .count(),
+                6
+            );
+        })
+        .await;
+    }
+}

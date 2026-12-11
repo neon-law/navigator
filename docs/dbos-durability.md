@@ -119,6 +119,13 @@ channel can enable its own report in [Firm Integrations](third-party-integration
 
 The Linear backlog digest reads open work and posts to its configured Slack channel.
 
+## Project change notices
+
+Each minute `ProjectChangeSweep` reads the last 30 minutes of Task and Deadline audit rows and starts one
+`ProjectChangeNotice` per row, keyed by the row's id, so a change posts to its Project's private channel once. The
+journal carries identifiers only; the delivery step reads the change again. See [Firm
+Integrations](third-party-integrations.md#firm-owned-integration-credentials).
+
 ## Project Calendar membership
 
 DBOS reconciles Project Calendar membership every six hours. Calendar and booking provisioning run on their own cadence
