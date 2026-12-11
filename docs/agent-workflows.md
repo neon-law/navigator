@@ -46,6 +46,10 @@ Before changing files:
 If the decision is architectural, legal-copy, or client-facing, use the relevant council in
 [`agent-decision-councils.md`](agent-decision-councils.md) after reading the facts.
 
+Run [the confidentiality check](public-contributor-safety.md#check-before-sharing) before committing, every push, and
+every PR text, comment, or attachment publication. Use both the deterministic check and the local LLM review. Keep issue
+and PR drafts local until both checks pass.
+
 When a dirty tree is ready to land:
 
 1. Survey `git status --porcelain`, `git diff`, `git diff --staged`, and untracked files.
@@ -387,16 +391,14 @@ surface. Only firm-owned or synthetic data may ship. Non-firm email addresses mu
 `.example`, `.invalid`, or `.test` domain. Phone numbers may not ship. Client or matter data, legal files, and
 production identifiers belong in Navigator-managed systems, never Git or external planning surfaces.
 
-The gate scans `store/seeds`, `templates`, and `server/content`; source and test fixtures remain human-reviewed. It is a
-test, not a command — `cli/tests/no_client_data.rs` runs the scan over the real tree, so the required workspace test job
-enforces it:
+The required CI check scans the tracked tree with [the snapshot audit and PII scanner](public-contributor-safety.md).
+The focused seed and content test also checks `store/seeds`, `templates`, and `server/content`:
 
 ```bash
 cargo nextest run -p cli -E 'binary(no_client_data)'
 ```
 
-A failure names every scanned leak as `path:line NCD-EMAIL/NCD-PHONE "value"`. The test is a guard for its scan scope,
-not permission to place sensitive material in a path it does not inspect.
+A failure reports the file, line, and finding category.
 
 ### Legal workflow authoring
 

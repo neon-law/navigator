@@ -27,6 +27,12 @@ is the authoritative member list.
 Target macOS for development and the CLI, and Linux/amd64 for deployed services. Add no Windows paths, jobs, or release
 archives.
 
+## Confidentiality before publication
+
+Use [the confidentiality check](docs/public-contributor-safety.md#check-before-sharing) before committing code or other
+files, pushing a branch, or creating or editing a Linear issue, PR, comment, or attachment. Use the authenticated local
+Pre-Filing PII Check where specified, and review forms it cannot inspect. Stop on findings or incomplete coverage.
+
 ## Current contracts
 
 Treat applicable [Covenants](docs/glossary/covenant.md) as constraints on every change. Preserve stronger compatible

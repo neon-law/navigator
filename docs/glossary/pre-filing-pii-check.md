@@ -19,10 +19,15 @@ as the first line of its output — a partially covered scan is never clean, and
 list read, unknown code, or ambiguous code refuses the whole check. No incomplete check ever counts as clean. The draft
 never leaves the machine. Findings name categories and replacement placeholders, not the matched private values.
 
-`--range <revision range>` (for example `origin/main..HEAD`), `--pr-title` and `--pr-body-file` add a branch's commit
-messages, the lines it adds, and the pull request title and body to the same scan, so a push or PR carries no private
-identifier. Each finding names its source (`commit abcd1234 message`, `diff path`, `PR title`, `PR body`) and line. A
-range git cannot resolve refuses the check; it never reads as clean.
+`--staged` checks staged paths and added text. `--range <revision range>` (for example `origin/main..HEAD`) checks every
+outgoing commit's message, paths, and added text, including text removed again before the branch tip. `--pr-title` and
+`--pr-body-file` check the exact pull request draft. Findings identify the source and line without repeating a flagged
+path. An unreadable Git input refuses the check.
+
+`--git-private-terms-only` uses resolved or explicit private terms for Git content so generic patterns do not flag every
+synthetic fixture or hash. Draft files and PR fields retain generic checks. The [publication
+workflow](../public-contributor-safety.md#check-before-sharing) pairs this with snapshot and PII scanning and review of
+binary files.
 
 `--project <Project code>` limits a scan to explicitly selected Projects. Without `--all-projects` or `--project`,
 `--term` and generic-pattern scanning work offline. A clean scan is coverage for the identifiers and patterns checked;
