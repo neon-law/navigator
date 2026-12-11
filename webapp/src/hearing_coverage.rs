@@ -274,13 +274,13 @@ fn objectives_form(forms: &HearingForms) -> Element {
             input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
             for index in 1..=3 {
                 label { "Objective {index}"
-                    input { name: "objective{index}", maxlength: "240",
+                    input { class: "nav-input", name: "objective{index}", maxlength: "240",
                         value: forms.objectives.get(index - 1).map_or("", String::as_str),
                         required: index == 1,
                     }
                 }
             }
-            button { r#type: "submit", "Save objectives" }
+            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save objectives" }
         }
     }
 }
@@ -290,18 +290,18 @@ fn report_form(forms: &HearingForms) -> Element {
         form { method: "post", action: "{forms.action}",
             input { r#type: "hidden", name: "action", value: "report" }
             input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
-            label { input { r#type: "checkbox", name: "appeared", value: "true", required: true } "I appeared at this hearing" }
+            label { input { class: "nav-checkbox", r#type: "checkbox", name: "appeared", value: "true", required: true } "I appeared at this hearing" }
             label { "Appearance mode"
-                select { name: "mode", required: true,
+                select { class: "nav-select", name: "mode", required: true,
                     option { value: "", "Choose a mode" }
                     option { value: "in_person", "In person" }
                     option { value: "remote", "Remote" }
                 }
             }
-            label { "Who appeared and how" textarea { name: "appearances", maxlength: "500", required: true } }
+            label { "Who appeared and how" textarea { class: "nav-input", name: "appearances", maxlength: "500", required: true } }
             for (index, objective) in forms.objectives.iter().enumerate() {
                 label { "{objective}"
-                    select { name: format!("result{}", index + 1), required: true,
+                    select { class: "nav-select", name: format!("result{}", index + 1), required: true,
                         option { value: "", "Choose an outcome" }
                         option { value: "met", "Met" }
                         option { value: "partly_met", "Partly met" }
@@ -309,11 +309,11 @@ fn report_form(forms: &HearingForms) -> Element {
                     }
                 }
             }
-            label { "What the court ordered" textarea { name: "order", maxlength: "4000", required: true } }
+            label { "What the court ordered" textarea { class: "nav-input", name: "order", maxlength: "4000", required: true } }
             label { "Next date stated in court"
-                input { name: "next_at", placeholder: "YYYY-MM-DDTHH:MM:SS±HH:MM" }
+                input { class: "nav-input", name: "next_at", placeholder: "YYYY-MM-DDTHH:MM:SS±HH:MM" }
             }
-            button { r#type: "submit", "File outcome report" }
+            button { class: "nav-btn nav-btn--primary", r#type: "submit", "File outcome report" }
         }
     }
 }
