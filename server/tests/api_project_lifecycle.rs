@@ -491,6 +491,35 @@ async fn handoff_preview_matches_recipient_access_and_flags_selected_work_produc
         .await
         .unwrap()
         .is_empty());
+
+    let response = fx
+        .post(
+            &base,
+            fx.lawyer,
+            serde_json::json!({ "recipient_person_id": fx.client }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json(response).await;
+    let delivered = created["manifest"]["files"].as_array().unwrap();
+    assert_eq!(delivered.len(), files.len());
+    for key in ["asset_id", "path", "sha256"] {
+        assert_eq!(delivered[0][key], files[0][key]);
+    }
+    let handoff_id = created["handoff"]["id"].as_str().unwrap();
+    let saved = format!("{base}/{handoff_id}");
+    assert_eq!(
+        fx.get(&saved, Some(Role::Owner), Some(fx.owner))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fx.get(&saved, Some(Role::Lawyer), Some(fx.lawyer))
+            .await
+            .status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]

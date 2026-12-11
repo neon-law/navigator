@@ -226,15 +226,11 @@ async fn handoff_inventory(
     recipient_person_id: Uuid,
 ) -> Result<(Uuid, ProjectLens, Vec<Asset>), HandoffError> {
     let (actor_id, actor_role) = actor;
-    if !crate::access::can_see_project_as_lawyer(
-        application_store,
-        Some(actor_id),
-        actor_role,
-        project_id,
-    )
-    .await
-    .map_err(store_error)?
-    {
+    let actor_lens =
+        crate::access::matter_lens(application_store, Some(actor_id), actor_role, project_id)
+            .await
+            .map_err(store_error)?;
+    if actor_lens != Some(ProjectLens::Lawyer) {
         return Err(HandoffError::ProjectNotFound);
     }
     let project = crate::projects::find_by_id(application_store, project_id)

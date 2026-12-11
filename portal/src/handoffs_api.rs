@@ -136,15 +136,18 @@ async fn readable(
         Ok(handoff) => handoff,
         Err(error) => return refused(&error).map(Err),
     };
-    let lawyer = store::access::can_see_project_as_lawyer(
+    if session.person_id == Some(handoff.recipient_person_id) {
+        return Ok(Ok(handoff));
+    }
+    let lens = store::access::matter_lens(
         &state.application_store,
         session.person_id,
         session.role,
         project_id,
     )
     .await
-    .unwrap_or(false);
-    if lawyer || session.person_id == Some(handoff.recipient_person_id) {
+    .map_err(ApiError::Db)?;
+    if lens == Some(store::access::ProjectLens::Lawyer) {
         Ok(Ok(handoff))
     } else {
         Err(ApiError::NotFound)
