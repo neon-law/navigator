@@ -74,24 +74,28 @@ pub fn is_named_by_court_paper_rules(relative: &Path) -> bool {
             .ok()
             .and_then(|rest| rest.components().nth(1))
             .is_some_and(|sub| {
-                ["Drafts", "Exhibits", "File-Ready"]
+                ["Drafts", "Pre-Filing", "Exhibits", "File-Ready"]
                     .contains(&sub.as_os_str().to_string_lossy().as_ref())
             })
     })
 }
 
-/// Whether a file name is an editor's lock or temporary file, never a
-/// document: Word's `~$` owner file, a `~…tmp` save file, a `.tmp`, an
-/// unfinished browser download, and the folder metadata Windows writes.
+/// Whether `relative` (below `documents/`) is a Filing Packet's own file —
+/// its `packet.yaml` or `packet.html` beside a Court Paper Folder's
+/// subfolders. Working state, never a document to upload or point at.
 #[must_use]
-pub fn is_temporary_file(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    name.starts_with("~$")
-        || name.starts_with('.')
-        || [".tmp", ".crdownload", ".part", ".partial", ".download"]
-            .iter()
-            .any(|suffix| lower.ends_with(suffix))
-        || ["thumbs.db", "desktop.ini"].contains(&lower.as_str())
+pub fn is_packet_file(relative: &Path) -> bool {
+    let Some(name) = relative.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if ![super::packet::MANIFEST, super::packet::view::PAGE].contains(&name) {
+        return false;
+    }
+    COURT_PAPER_FOLDERS.iter().any(|folder| {
+        relative
+            .strip_prefix(folder.as_str())
+            .is_ok_and(|rest| rest.components().count() == 2)
+    })
 }
 
 fn check_filing(filing: &Path) -> std::io::Result<Vec<Finding>> {
@@ -354,7 +358,7 @@ fn paper_findings(
 fn documents_in(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(sorted_entries(dir)?
         .into_iter()
-        .filter(|path| path.is_file() && !is_temporary_file(&file_name(path)))
+        .filter(|path| path.is_file() && !model::editor_files::is_editor_artifact(&file_name(path)))
         .collect())
 }
 
@@ -496,6 +500,21 @@ mod tests {
 
     /// A Court Paper Folder in the shape the rules ask for finds nothing.
     #[test]
+    fn a_packet_manifest_and_page_are_not_documents() {
+        for name in ["packet.yaml", "packet.html"] {
+            assert!(is_packet_file(Path::new(&format!(
+                "{MOTIONS}/Motion/{name}"
+            ))));
+            assert!(!is_packet_file(Path::new(&format!(
+                "{MOTIONS}/Motion/Drafts/{name}"
+            ))));
+        }
+        assert!(!is_packet_file(Path::new(&format!(
+            "{MOTIONS}/Motion/memo.md"
+        ))));
+    }
+
+    #[test]
     fn a_well_formed_filing_folder_is_clean() {
         let root = tempfile::tempdir().unwrap();
         let filing = format!("{MOTIONS}/Sample Motion");
@@ -628,21 +647,5 @@ mod tests {
         assert!(!is_named_by_court_paper_rules(Path::new(
             "Work Product/Research (Work Product)/Topic/Drafts/x.docx"
         )));
-    }
-
-    #[test]
-    fn lock_and_temporary_files_are_not_documents() {
-        for name in [
-            "~$motion.docx",
-            "~WRL0001.tmp",
-            "upload.tmp",
-            "exhibit.pdf.crdownload",
-            "Thumbs.db",
-            "desktop.ini",
-            ".~lock.motion.docx#",
-        ] {
-            assert!(is_temporary_file(name), "{name}");
-        }
-        assert!(!is_temporary_file("2026.12.01_motion.docx"));
     }
 }

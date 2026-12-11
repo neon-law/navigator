@@ -1,0 +1,276 @@
+//! `navigator project packet view <folder> [--open]`: one static page that
+//! shows the whole packet. The left third lists every paper by stage with
+//! its pages, signature, and open blanks; the right two thirds show the
+//! selected PDF; a Serve tab shows the recipient-by-paper matrix.
+//!
+//! The page is written beside the papers as `packet.html`, under the
+//! Git-ignored `documents/`, and loads each PDF by its relative path, so it
+//! works from the file system with no server.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+
+use super::check::{check_paper, Report, Severity};
+use super::profile::Profile;
+use super::{filed_papers, scan, serve, Manifest, Paper, Stage};
+
+/// The page's file name inside a Court Paper Folder.
+pub const PAGE: &str = "packet.html";
+
+/// One listed paper.
+struct Entry<'a> {
+    paper: &'a Paper,
+    report: Option<Report>,
+}
+
+/// The packet page for `folder`.
+#[allow(clippy::too_many_lines)] // One self-contained page: markup, style, and script.
+pub fn render(folder: &Path) -> Result<String> {
+    let manifest = Manifest::read(folder)?;
+    let profile = Profile::named(manifest.court.as_deref())?;
+    let papers = scan(folder)?;
+    let entries: Vec<Entry<'_>> = papers
+        .iter()
+        .map(|paper| Entry {
+            paper,
+            report: paper
+                .is_pdf()
+                .then(|| check_paper(paper, &manifest, &profile)),
+        })
+        .collect();
+    let filed = filed_papers(&papers);
+    let matrix = serve::matrix(&manifest, &filed).ok();
+    let title = folder.file_name().map_or_else(
+        || "Filing packet".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+
+    let mut html = String::new();
+    let _ = write!(
+        html,
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>
+:root {{ color-scheme: light dark; --rule: #8884; --muted: #888; --open: #c0392b; --ok: #1e8449; }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; height: 100vh; display: flex; flex-direction: column; }}
+header {{ padding: 10px 16px; border-bottom: 1px solid var(--rule); display: flex; gap: 16px; align-items: baseline; }}
+header h1 {{ font-size: 16px; margin: 0; }}
+header .meta {{ color: var(--muted); }}
+nav button {{ font: inherit; background: none; border: 0; padding: 4px 8px; cursor: pointer; border-bottom: 2px solid transparent; }}
+nav button[aria-selected="true"] {{ border-bottom-color: currentColor; font-weight: 600; }}
+main {{ flex: 1; display: flex; min-height: 0; }}
+#list {{ width: 33.3%; overflow: auto; border-right: 1px solid var(--rule); }}
+#viewer {{ flex: 1; display: flex; }}
+#viewer iframe {{ flex: 1; border: 0; }}
+#viewer .empty {{ margin: auto; color: var(--muted); }}
+h2 {{ font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 16px 4px; }}
+ul {{ list-style: none; margin: 0; padding: 0; }}
+li button {{ all: unset; display: block; width: 100%; padding: 6px 16px; cursor: pointer; }}
+li button:hover, li button[aria-current="true"] {{ background: #8882; }}
+.name {{ display: block; word-break: break-all; }}
+.facts {{ color: var(--muted); font-size: 12px; }}
+.open {{ color: var(--open); }} .ok {{ color: var(--ok); }}
+.findings {{ font-size: 12px; margin: 2px 0 0; padding-left: 14px; list-style: disc; }}
+#serve {{ padding: 16px; overflow: auto; flex: 1; }}
+table {{ border-collapse: collapse; }}
+th, td {{ border: 1px solid var(--rule); padding: 4px 8px; vertical-align: top; text-align: left; white-space: pre-line; }}
+[hidden] {{ display: none !important; }}
+</style></head><body>
+<header><h1>{title}</h1><span class="meta">{court}{case}</span>
+<nav><button id="tab-papers" aria-selected="true">Papers</button><button id="tab-serve" aria-selected="false">Serve</button></nav></header>
+<main id="papers"><section id="list">"#,
+        title = escape(&title),
+        court = escape(&profile.name),
+        case = manifest
+            .case_number()
+            .map(|case| format!(" · Case No. {}", escape(case)))
+            .unwrap_or_default(),
+    );
+    let mut first_pdf: Option<String> = None;
+    for stage in Stage::ALL {
+        let listed: Vec<&Entry<'_>> = entries
+            .iter()
+            .filter(|entry| entry.paper.stage == stage)
+            .collect();
+        if listed.is_empty() {
+            continue;
+        }
+        let _ = write!(html, "<h2>{}</h2><ul>", stage.folder());
+        for entry in listed {
+            let href = format!("{}/{}", stage.folder(), entry.paper.file_name());
+            if entry.paper.is_pdf() && stage.is_filed() && first_pdf.is_none() {
+                first_pdf = Some(href.clone());
+            }
+            let _ = write!(
+                html,
+                r#"<li><button data-src="{}" data-pdf="{}"><span class="name">{}</span>"#,
+                escape(&href),
+                entry.paper.is_pdf(),
+                escape(&entry.paper.file_name())
+            );
+            if let Some(report) = &entry.report {
+                let signature = match report.signed {
+                    Some(true) => r#" · <span class="ok">signed</span>"#,
+                    Some(false) => r#" · <span class="open">unsigned</span>"#,
+                    None => "",
+                };
+                let open = report.open();
+                let verdict = if !stage.is_filed() {
+                    String::new()
+                } else if open == 0 {
+                    r#" · <span class="ok">ready</span>"#.to_string()
+                } else {
+                    format!(r#" · <span class="open">{open} open</span>"#)
+                };
+                let _ = write!(
+                    html,
+                    r#"<span class="facts">{} page(s){signature}{verdict}</span>"#,
+                    report.pages
+                );
+                if stage.is_filed() && !report.findings.is_empty() {
+                    html.push_str(r#"<ul class="findings">"#);
+                    for finding in &report.findings {
+                        let class = if finding.severity == Severity::Open {
+                            "open"
+                        } else {
+                            "facts"
+                        };
+                        let _ = write!(
+                            html,
+                            r#"<li class="{class}">{}</li>"#,
+                            escape(&finding.message)
+                        );
+                    }
+                    html.push_str("</ul>");
+                }
+            } else {
+                html.push_str(r#"<span class="facts">Word document</span>"#);
+            }
+            html.push_str("</button></li>");
+        }
+        html.push_str("</ul>");
+    }
+    let _ = write!(
+        html,
+        r#"</section><section id="viewer">{}</section></main><section id="serve" hidden>"#,
+        first_pdf.as_ref().map_or_else(
+            || r#"<p class="empty">No PDF to show</p>"#.to_string(),
+            |src| format!(
+                r#"<iframe src="{}" title="Selected paper"></iframe>"#,
+                escape(src)
+            )
+        )
+    );
+    match &matrix {
+        Some(matrix) if !matrix.rows.is_empty() => {
+            html.push_str("<table><thead><tr><th>Recipient</th>");
+            for paper in &matrix.papers {
+                let _ = write!(html, "<th>{}</th>", escape(paper));
+            }
+            html.push_str("</tr></thead><tbody>");
+            for row in &matrix.rows {
+                let _ = write!(html, "<tr><th>{}</th>", escape(&row.recipient));
+                for cell in &row.cells {
+                    let text = cell
+                        .iter()
+                        .map(|delivery| {
+                            format!("{}: {}", delivery.method.as_str(), delivery.address)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let _ = write!(html, "<td>{}</td>", escape(&text));
+                }
+                html.push_str("</tr>");
+            }
+            html.push_str("</tbody></table>");
+            for conflict in &matrix.conflicts {
+                let _ = write!(html, r#"<p class="open">{}</p>"#, escape(conflict));
+            }
+        }
+        _ => {
+            let _ = write!(
+                html,
+                "<p>No recipients in <code>{}</code>.</p>",
+                super::MANIFEST
+            );
+        }
+    }
+    html.push_str(
+        r##"</section>
+<script>
+const viewer = document.getElementById("viewer");
+for (const button of document.querySelectorAll("#list button[data-src]")) {
+  button.addEventListener("click", () => {
+    for (const other of document.querySelectorAll("#list button")) other.removeAttribute("aria-current");
+    button.setAttribute("aria-current", "true");
+    viewer.innerHTML = button.dataset.pdf === "true"
+      ? `<iframe src="${encodeURI(button.dataset.src)}" title="Selected paper"></iframe>`
+      : `<p class="empty">Open ${button.dataset.src} in Word</p>`;
+  });
+}
+const tabs = { papers: document.getElementById("tab-papers"), serve: document.getElementById("tab-serve") };
+for (const [name, tab] of Object.entries(tabs)) {
+  tab.addEventListener("click", () => {
+    document.getElementById("papers").hidden = name !== "papers";
+    document.getElementById("serve").hidden = name !== "serve";
+    for (const [other, button] of Object.entries(tabs)) button.setAttribute("aria-selected", other === name);
+  });
+}
+</script></body></html>
+"##,
+    );
+    Ok(html)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// `navigator project packet view <folder> [--open]`.
+#[must_use]
+pub fn run(folder: &Path, open: bool) -> ExitCode {
+    super::finish(
+        "view",
+        (|| {
+            let folder = super::resolve_folder(folder)?;
+            let page: PathBuf = folder.join(PAGE);
+            std::fs::write(&page, render(&folder)?)
+                .with_context(|| format!("write {}", page.display()))?;
+            println!("wrote {}", page.display());
+            if open {
+                std::process::Command::new("open")
+                    .arg(&page)
+                    .status()
+                    .context("open the packet page")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        })(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::packet;
+    use super::*;
+
+    #[test]
+    fn the_page_lists_the_five_papers_and_shows_the_first() {
+        let dir = packet();
+        let html = render(dir.path()).unwrap();
+        let filed = html.matches(r#"data-pdf="true""#).count();
+        assert_eq!(filed, 5, "five PDFs listed");
+        assert!(
+            html.contains(r#"<iframe src="Pre-Filing/2026.12.09_declaration-of-petitioner.pdf""#)
+        );
+        assert!(html.contains(r#"<span class="open">unsigned</span>"#));
+        assert!(html.contains("Opposing Counsel is listed at 2 addresses"));
+        assert!(!html.contains("~$"), "a lock file is never listed");
+    }
+}

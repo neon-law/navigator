@@ -1,0 +1,496 @@
+//! `navigator project packet check <folder>`: the e-filing preflight over
+//! every paper the packet files, under its court profile.
+//!
+//! A finding is either **open** (the paper is not ready, and the check
+//! fails) or **expected** (a blank the next step fills: the case number
+//! before the Clerk assigns it, or a hearing date, while the paper waits in
+//! `Pre-Filing/` for `packet promote`). The same check gates `promote`, so
+//! nothing reaches `File-Ready/` with an open finding.
+
+use std::io::Read as _;
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Result;
+use regex::Regex;
+use serde::Serialize;
+
+use super::inspect::{inspect, Inspection};
+use super::profile::{Profile, Signature};
+use super::{filed_papers, scan, Manifest, Paper, Stage};
+
+/// The most bytes read from one paper.
+const MAX_READ_BYTES: u64 = 200 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Open,
+    Expected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub message: String,
+}
+
+impl Finding {
+    fn open(message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Open,
+            message: message.into(),
+        }
+    }
+
+    fn expected(message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Expected,
+            message: message.into(),
+        }
+    }
+}
+
+/// One paper's preflight.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub file: String,
+    pub stage: &'static str,
+    pub title: String,
+    pub pages: usize,
+    /// Whether the paper carries its signature; `None` for an order, which
+    /// a judicial officer signs, and for a paper that could not be read.
+    pub signed: Option<bool>,
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|finding| finding.severity == Severity::Open)
+            .count()
+    }
+}
+
+/// Preflight every paper `folder` files.
+pub fn check_folder(folder: &Path) -> Result<(Profile, Vec<Report>)> {
+    let manifest = Manifest::read(folder)?;
+    let profile = Profile::named(manifest.court.as_deref())?;
+    let papers = scan(folder)?;
+    let reports = filed_papers(&papers)
+        .into_iter()
+        .map(|paper| check_paper(paper, &manifest, &profile))
+        .collect();
+    Ok((profile, reports))
+}
+
+/// Preflight one PDF paper.
+#[must_use]
+pub fn check_paper(paper: &Paper, manifest: &Manifest, profile: &Profile) -> Report {
+    let mut report = Report {
+        file: paper.file_name(),
+        stage: paper.stage.folder(),
+        title: paper.title.clone(),
+        pages: 0,
+        signed: None,
+        findings: Vec::new(),
+    };
+    let inspection = match read(&paper.path).and_then(|bytes| inspect(&bytes)) {
+        Ok(inspection) => inspection,
+        Err(error) => {
+            report.findings.push(Finding::open(format!("{error:#}")));
+            return report;
+        }
+    };
+    report.pages = inspection.pages.len();
+    report.findings = findings(paper, &inspection, manifest, profile, &mut report.signed);
+    report
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_READ_BYTES)
+        .read_to_end(&mut bytes)?;
+    pdf::validate_pdf(&bytes)?;
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_lines)] // one checklist, in the order a Clerk reads it
+fn findings(
+    paper: &Paper,
+    inspection: &Inspection,
+    manifest: &Manifest,
+    profile: &Profile,
+    signed: &mut Option<bool>,
+) -> Vec<Finding> {
+    let mut found = Vec::new();
+    let text = inspection.text();
+    if text.trim().is_empty() {
+        found.push(Finding::open(
+            "the PDF has no text layer, so nothing on it can be checked; render it from its Word source",
+        ));
+        return found;
+    }
+    let is_order = paper.is_order();
+    // A blank the next step fills is expected while the paper waits in
+    // Pre-Filing/; in File-Ready/ it is open.
+    let blank = |what: String| {
+        if paper.stage == Stage::PreFiling {
+            Finding::expected(format!(
+                "{what}: expected until `navigator project packet promote` fills it"
+            ))
+        } else {
+            Finding::open(format!("{what}: a File-Ready paper carries no blank"))
+        }
+    };
+
+    let first = inspection.pages.first();
+    let caption: Vec<&str> = first
+        .map(|page| page.top(0.6).map(|line| line.text.as_str()).collect())
+        .unwrap_or_default();
+    let case = Regex::new(r"(?i)(?:\bcase\s+(?:no\.?|number)|^\s*no\.)\s*:?\s*(?P<value>.*)$")
+        .expect("valid pattern");
+    for line in &caption {
+        let Some(value) = case
+            .captures(line)
+            .and_then(|captures| captures.name("value"))
+        else {
+            continue;
+        };
+        let value = value.as_str().trim();
+        if is_blank(value) {
+            found.push(blank(if manifest.case_number().is_some() {
+                "the case number is blank in the caption".to_string()
+            } else {
+                "the case number is blank, and none is assigned yet".to_string()
+            }));
+        } else if let Some(assigned) = manifest.case_number() {
+            if !value.contains(assigned) {
+                found.push(Finding::open(format!(
+                    "the caption names case `{value}`; the packet's case number is `{assigned}`"
+                )));
+            }
+        }
+        break;
+    }
+    let mut keys: Vec<&str> = manifest.dates.keys().map(String::as_str).collect();
+    for key in ["hearing", "presentation"] {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let dates: Vec<(&str, Regex)> = keys
+        .into_iter()
+        .map(|key| {
+            let pattern = Regex::new(&format!(
+                r"(?i)(?:\bdate\s+of\s+{0}|\b{0}\s+date)\s*:?\s*(?P<value>.*)$",
+                regex::escape(key)
+            ))
+            .expect("valid pattern");
+            (key, pattern)
+        })
+        .collect();
+    // A case-number or date line is the packet's own blank, read below; the
+    // generic placeholder rule reads every other line.
+    let lines: Vec<&str> = text.lines().collect();
+    for placeholder in rules::court_paper::placeholders(&text, is_order) {
+        let line = lines.get(placeholder.line - 1).copied().unwrap_or_default();
+        if placeholder.what.contains("/s/ DRAFT")
+            || case.is_match(line)
+            || dates.iter().any(|(_, pattern)| pattern.is_match(line))
+        {
+            continue;
+        }
+        found.push(Finding::open(format!(
+            "text line {}: {}",
+            placeholder.line, placeholder.what
+        )));
+    }
+    for (key, pattern) in &dates {
+        let blank_line = inspection
+            .pages
+            .iter()
+            .flat_map(|page| &page.lines)
+            .any(|line| {
+                pattern
+                    .captures(&line.text)
+                    .and_then(|captures| captures.name("value"))
+                    .is_some_and(|value| is_blank(value.as_str().trim()))
+            });
+        if blank_line {
+            found.push(blank(format!("the {key} date is blank")));
+        }
+    }
+
+    if !is_order {
+        let signature = Regex::new(r"(?im)^\s*/?s/\s*(?P<name>\S.*)$").expect("valid pattern");
+        let has_signature = signature
+            .captures_iter(&text)
+            .any(|captures| !captures["name"].trim().eq_ignore_ascii_case("draft"));
+        *signed = Some(has_signature);
+        if !has_signature {
+            found.push(Finding::open(
+                "unsigned: no `s/ Name` signature (an `/s/ DRAFT` line is not one)",
+            ));
+        } else if profile.signature == Signature::Gr30
+            && !text.to_ascii_uppercase().contains("WSBA")
+        {
+            found.push(Finding::open("the GR 30 signature block names no WSBA No."));
+        }
+    }
+
+    if profile.page_count_corner {
+        if let Some(page) = first {
+            let total = inspection.pages.len().to_string();
+            let token = Regex::new(&format!(r"\b{total}\b")).expect("valid pattern");
+            let in_corner = page
+                .top(0.15)
+                .filter(|line| line.x < page.width / 3.0)
+                .any(|line| token.is_match(&line.text));
+            if !in_corner {
+                found.push(Finding::open(format!(
+                    "the total page count ({total}) is not in the upper-left corner of page 1"
+                )));
+            }
+        }
+    }
+    if profile.black_and_white && !inspection.colour_pages.is_empty() {
+        found.push(Finding::open(format!(
+            "colour on page(s) {}; the Clerk rejects a colour filing",
+            list(inspection.colour_pages.iter())
+        )));
+    }
+    if let Some(minimum) = profile.min_dpi {
+        for image in inspection.images.iter().filter(|image| image.dpi < minimum) {
+            found.push(Finding::open(format!(
+                "an image on page {} is {} DPI; the court wants at least {minimum}",
+                image.page, image.dpi
+            )));
+        }
+    }
+    if profile.one_document_per_file {
+        let second_caption = inspection
+            .pages
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, page)| {
+                let top: Vec<String> = page
+                    .top(0.35)
+                    .map(|line| line.text.to_ascii_uppercase())
+                    .collect();
+                top.iter().any(|line| line.contains("COURT"))
+                    && top.iter().any(|line| case.is_match(line))
+            });
+        if let Some((index, _)) = second_caption {
+            found.push(Finding::open(format!(
+                "page {} opens another caption; file one paper per file",
+                index + 1
+            )));
+        }
+    }
+    if profile.proposed_order_labels && is_order {
+        if !caption
+            .iter()
+            .any(|line| line.to_ascii_uppercase().contains("PROPOSED"))
+        {
+            found.push(Finding::open(
+                "a filed order says PROPOSED in its caption; this caption does not",
+            ));
+        }
+        let unlabelled: Vec<usize> = inspection
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| {
+                !page
+                    .bottom(0.12)
+                    .any(|line| line.text.to_ascii_uppercase().contains("PROPOSED"))
+            })
+            .map(|(index, _)| index + 1)
+            .collect();
+        if !unlabelled.is_empty() {
+            found.push(Finding::open(format!(
+                "a filed order says PROPOSED in its footer; page(s) {} do not",
+                list(unlabelled.iter())
+            )));
+        }
+    }
+    found
+}
+
+/// Whether a caption value is still a blank: empty, underscores, or a
+/// bracketed placeholder.
+fn is_blank(value: &str) -> bool {
+    value.is_empty()
+        || value.chars().all(|c| c == '_' || c.is_whitespace())
+        || (value.starts_with('[') && value.ends_with(']'))
+}
+
+fn list<T: std::fmt::Display>(items: impl Iterator<Item = T>) -> String {
+    items
+        .map(|item| item.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `navigator project packet check <folder> [--json]`.
+#[must_use]
+pub fn run(folder: &Path, json: bool) -> ExitCode {
+    super::finish(
+        "check",
+        (|| {
+            let folder = super::resolve_folder(folder)?;
+            let (profile, reports) = check_folder(&folder)?;
+            let open: usize = reports.iter().map(Report::open).sum();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "court": profile.key,
+                        "papers": reports,
+                        "open": open,
+                    }))?
+                );
+            } else {
+                println!("court profile: {} ({})", profile.name, profile.key);
+                if reports.is_empty() {
+                    println!("no papers in Pre-Filing/ or File-Ready/");
+                }
+                for report in &reports {
+                    let verdict = if report.open() == 0 { "pass" } else { "open" };
+                    println!(
+                        "{verdict}  {}/{} · {} page(s)",
+                        report.stage, report.file, report.pages
+                    );
+                    for finding in &report.findings {
+                        let mark = match finding.severity {
+                            Severity::Open => "open",
+                            Severity::Expected => "expected",
+                        };
+                        println!("      {mark}: {}", finding.message);
+                    }
+                }
+                println!("{} paper(s), {open} open finding(s)", reports.len());
+            }
+            Ok(if open == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        })(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::{packet, Pdf};
+    use super::*;
+
+    #[test]
+    fn the_acceptance_packet_passes_file_ready_and_reports_pre_filing() {
+        let dir = packet();
+        let (_, reports) = check_folder(dir.path()).unwrap();
+        assert_eq!(reports.len(), 5);
+        let by_file = |file: &str| reports.iter().find(|report| report.file == file).unwrap();
+        for file in [
+            "2026.12.01_notice-of-appearance.pdf",
+            "2026.12.01_declaration-of-counsel.pdf",
+        ] {
+            assert_eq!(by_file(file).open(), 0, "{:?}", by_file(file).findings);
+        }
+        let unsigned = by_file("2026.12.09_declaration-of-petitioner.pdf");
+        assert_eq!(unsigned.signed, Some(false));
+        assert!(unsigned
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Open
+                && finding.message.contains("unsigned")));
+        let motion = by_file("2026.12.09_motion-to-modify.pdf");
+        assert_eq!(motion.open(), 0, "{:?}", motion.findings);
+        assert!(motion.findings.iter().any(|finding| {
+            finding.severity == Severity::Expected && finding.message.contains("case number")
+        }));
+    }
+
+    #[test]
+    fn the_clark_profile_reads_the_corner_colour_resolution_and_proposed_labels() {
+        let manifest = Manifest {
+            court: Some("wa-clark-superior".into()),
+            ..Manifest::default()
+        };
+        let profile = Profile::named(manifest.court.as_deref()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_order-on-motion.pdf");
+        Pdf::new()
+            .page(&[
+                (400.0, 60.0, "SUPERIOR COURT OF WASHINGTON"),
+                (72.0, 200.0, "ORDER ON MOTION"),
+            ])
+            .page(&[(72.0, 300.0, "IT IS ORDERED.")])
+            .colour()
+            .image(150)
+            .write(&path);
+        let report = check_paper(
+            &Paper {
+                path,
+                stage: Stage::FileReady,
+                title: "order-on-motion".into(),
+            },
+            &manifest,
+            &profile,
+        );
+        let messages: Vec<&str> = report
+            .findings
+            .iter()
+            .map(|finding| finding.message.as_str())
+            .collect();
+        for expected in [
+            "upper-left corner",
+            "colour on page(s) 1",
+            "150 DPI",
+            "PROPOSED in its caption",
+            "PROPOSED in its footer",
+        ] {
+            assert!(
+                messages.iter().any(|message| message.contains(expected)),
+                "{expected}: {messages:?}"
+            );
+        }
+        assert_eq!(report.signed, None, "an order is signed by the court");
+    }
+
+    #[test]
+    fn a_second_caption_is_a_second_paper() {
+        let profile = Profile::named(Some("wa-clark-superior")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_motion.pdf");
+        let caption: &[(f64, f64, &str)] = &[
+            (72.0, 40.0, "2"),
+            (72.0, 80.0, "SUPERIOR COURT OF WASHINGTON"),
+            (72.0, 120.0, "Case No. 00-0-00000-00"),
+            (72.0, 600.0, "s/ Pat Sample, WSBA No. 00000"),
+        ];
+        Pdf::new().page(caption).page(caption).write(&path);
+        let report = check_paper(
+            &Paper {
+                path,
+                stage: Stage::FileReady,
+                title: "motion".into(),
+            },
+            &Manifest::default(),
+            &profile,
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.message.contains("page 2 opens another caption")),
+            "{:?}",
+            report.findings
+        );
+    }
+}

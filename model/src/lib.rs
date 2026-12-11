@@ -16,6 +16,7 @@ pub mod deadline_schedule;
 pub mod document_pointers;
 pub mod documents;
 pub use documents::AttestedMethod;
+pub mod editor_files;
 pub mod efiling_transactions;
 pub mod entity_commands;
 pub mod estate_assets;

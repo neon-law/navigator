@@ -17,6 +17,7 @@ pub mod provenance;
 pub mod redline;
 mod render;
 pub mod service;
+pub mod stamp;
 
 pub use import::{
     apply_import, body_offset, diff_report, dry_run_import, plan_import, ImportError, ImportPlan,

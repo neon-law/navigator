@@ -1233,6 +1233,7 @@ fn repo_local_tooling(
 /// than by a second closed list of nested paths. [`repo_local_tooling`]
 /// reads every root the same way, and a root `scripts/` is its warning
 /// rather than an unlisted-root error.
+#[allow(clippy::too_many_lines)] // One rule per layout finding, read top to bottom.
 fn validate_layout_entry(
     root: &Path,
     is_file: bool,
@@ -1314,6 +1315,23 @@ fn validate_layout_entry(
             path,
             "`blobs/` holds only `*.yaml` document pointers; the bytes they name belong under the Git-ignored `documents/`",
         ));
+    }
+    // A pointer whose document is an editor's lock file or folder metadata
+    // names something that was never a document (LAW-697).
+    if first == POINTER_DIRECTORY && is_file {
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(crate::document_sync::strip_pointer_extension);
+        if let Some(artifact) = named.and_then(model::editor_files::classify) {
+            errors.push(Finding::at(
+                path,
+                format!(
+                    "this pointer names an editor or system file, and {}; remove the pointer and retire its live row with `navigator site document retire`",
+                    artifact.rule()
+                ),
+            ));
+        }
     }
     if let Some(component) = components
         .iter()
@@ -5425,6 +5443,24 @@ jobs:
             tracked_file_findings(root.path(), false),
             Vec::<String>::new()
         );
+    }
+
+    /// LAW-697: a committed pointer for an editor's lock file fails the gate.
+    #[test]
+    fn a_pointer_naming_an_editor_lock_file_fails() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        std::fs::create_dir_all(root.path().join("blobs/memos")).unwrap();
+        for name in ["~$a.docx.yaml", "a.docx.yaml"] {
+            std::fs::write(
+                root.path().join("blobs/memos").join(name),
+                pointer_yaml("internal"),
+            )
+            .unwrap();
+        }
+        let found = layout_findings(root.path());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("Office lock file"), "{found:?}");
     }
 
     /// One `visibility: client` pointer under `blobs/`, as YAML text.

@@ -1286,6 +1286,12 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: ServiceCmd,
     },
+    /// Check, promote, serve, and view a Filing Packet: one Court Paper
+    /// Folder and the `packet.yaml` beside its subfolders.
+    Packet {
+        #[command(subcommand)]
+        action: PacketCmd,
+    },
     /// Log a call as an internal-note Communication, or read the log.
     Communication {
         #[command(subcommand)]
@@ -1554,6 +1560,16 @@ pub enum ProjectsCmd {
         /// Reconcile only this path below documents/ or blobs/ (a file or directory).
         #[arg(long, value_name = "DOCUMENT_PATH")]
         only: Option<PathBuf>,
+        /// Download newer live revisions only, unasked. Never uploads,
+        /// deletes, or refiles; keeps local edits; moves each replaced local
+        /// copy to documents/.replaced/<stamp>/ and prints what changed.
+        #[arg(long, conflicts_with_all = ["yes", "yes_delete"])]
+        pull: bool,
+        /// Replace a document even while an editor holds its lock file
+        /// (`~$…`, `.~lock.…#`) beside it. Without it, an open document is
+        /// left as it is, because the editor would write its old text back.
+        #[arg(long)]
+        force_open: bool,
     },
     /// Show this Project's notation runs against each current workflow template.
     /// Reads `navigator.yaml` in the current checkout to choose the live matter.
@@ -3406,6 +3422,69 @@ pub struct HostOpt {
     pub host: Option<String>,
 }
 
+#[derive(Subcommand)]
+pub enum PacketCmd {
+    /// Run the e-filing preflight over every PDF in `Pre-Filing/` and
+    /// `File-Ready/` under the packet's court profile. An open finding fails;
+    /// an expected blank (a case number not yet assigned, a date waiting in
+    /// `Pre-Filing/`) is reported and passes. Court profiles: `generic`,
+    /// `wa-clark-superior`.
+    Check {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Print the reports as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stamp the case number and dates into each `Pre-Filing/` paper's Word
+    /// source, render it with `LibreOffice`, strip its metadata, and write it
+    /// to `File-Ready/` only when the check is clean. Records the values in
+    /// `packet.yaml`. Requires `LibreOffice` (`brew install --cask libreoffice`).
+    Promote {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The case number the Clerk assigned.
+        #[arg(long)]
+        case_number: Option<String>,
+        /// A named date, `name=YYYY-MM-DD`, such as `hearing=2027-01-15`;
+        /// repeat for each.
+        #[arg(long = "date", value_parser = projects::packet::promote::parse_date)]
+        dates: Vec<(String, chrono::NaiveDate)>,
+    },
+    /// Print the recipient-by-paper matrix, flag a recipient listed at two
+    /// addresses, and compose the declaration of service. Without
+    /// `--dry-run`, after service, record each delivery with `project
+    /// service add`.
+    Serve {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Print the plan and declaration; record nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// `YYYY-MM-DD`: the date service was made. Required to record.
+        #[arg(long)]
+        served_on: Option<chrono::NaiveDate>,
+        /// Write the declaration of service to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Write `packet.html` beside the papers: every paper by stage with its
+    /// pages, signature, and open blanks, the selected PDF, and a Serve tab.
+    View {
+        /// The Court Paper Folder. Defaults to the current directory.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Open the page in the default browser.
+        #[arg(long)]
+        open: bool,
+    },
+}
+
 /// Stack for the thread that runs the CLI. The dispatch below holds every
 /// subcommand's future in one frame, which once overflowed a 1 MiB main
 /// thread (deploy 26.10.7), so the CLI runs on a thread with headroom rather
@@ -3866,6 +3945,34 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+        },
+        ProjectsCmd::Packet { action } => match action {
+            PacketCmd::Check { folder, json } => projects::packet::check::run(&folder, json),
+            PacketCmd::Promote {
+                folder,
+                case_number,
+                dates,
+            } => projects::packet::promote::run(
+                &folder,
+                &projects::packet::promote::Values { case_number, dates },
+            ),
+            PacketCmd::Serve {
+                folder,
+                dry_run,
+                served_on,
+                out,
+                host,
+            } => {
+                projects::packet::serve::run(projects::packet::serve::Request {
+                    folder: &folder,
+                    dry_run,
+                    served_on,
+                    out: out.as_deref(),
+                    host: host.host.as_deref(),
+                })
+                .await
+            }
+            PacketCmd::View { folder, open } => projects::packet::view::run(&folder, open),
         },
         ProjectsCmd::Service { action } => match action {
             ServiceCmd::List { host, project } => {
@@ -4560,12 +4667,18 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             yes,
             yes_delete,
             only,
+            pull,
+            force_open,
         } => {
             document_sync::run_project_sync(
                 std::path::Path::new("."),
-                dry_run,
-                yes,
-                yes_delete,
+                document_sync::SyncRequest {
+                    dry_run,
+                    yes,
+                    yes_delete,
+                    pull,
+                    force_open,
+                },
                 only.as_deref(),
             )
             .await

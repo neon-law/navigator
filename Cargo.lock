@@ -6905,6 +6905,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "strum 0.28.0",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -13091,6 +13092,7 @@ name = "word"
 version = "26.12.11"
 dependencies = [
  "pulldown-cmark",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.11.3",

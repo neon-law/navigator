@@ -2705,6 +2705,19 @@ fn validate_streaming_upload_size(actual: usize) -> Result<()> {
     Ok(())
 }
 
+/// Refuse an editor's lock file, temporary save, or folder metadata before
+/// anything is read or sent: it is never a document.
+pub fn refuse_editor_artifact(file: &Path) -> Result<()> {
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match model::editor_files::classify(&name) {
+        Some(artifact) => Err(anyhow!("refusing {}: {}", file.display(), artifact.rule())),
+        None => Ok(()),
+    }
+}
+
 /// `navigator site document upload --project <code> --file … --kind …`
 /// — file a local document into a matter through the REST door
 /// (`POST /app/api/projects/{id}/documents`). `--kind` is required and must
@@ -2756,6 +2769,10 @@ pub(crate) async fn document_upload_landing(
     folder: Option<model::document_pointers::MatterFolder>,
     land: bool,
 ) -> ExitCode {
+    if let Err(error) = refuse_editor_artifact(file) {
+        eprintln!("navigator site document upload: {error}");
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = model::documents::validate_onboarding_envelope(
         kind,
         execution.signing,
@@ -7302,6 +7319,15 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_editor_lock_file_is_refused_before_upload() {
+        let error = super::refuse_editor_artifact(std::path::Path::new("documents/~$a.docx"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Office lock file"), "{error}");
+        assert!(super::refuse_editor_artifact(std::path::Path::new("documents/a.docx")).is_ok());
+    }
+
     use std::process::ExitCode;
     use std::sync::LazyLock;
 

@@ -661,14 +661,21 @@ async fn sync_authority_capture(
 /// Reconcile the complete caller-visible live document inventory into the
 /// current Project checkout, including documents whose pointer has never
 /// existed locally.
-pub async fn run_project_sync(
-    root: &Path,
-    dry_run: bool,
-    yes: bool,
-    yes_delete: bool,
-    only: Option<&Path>,
-) -> ExitCode {
-    match project_sync(root, dry_run, yes, yes_delete, only).await {
+/// What `navigator project sync` was asked to do.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // each flag is its own command-line switch
+pub struct SyncRequest {
+    pub dry_run: bool,
+    pub yes: bool,
+    pub yes_delete: bool,
+    /// `--pull`: download newer live revisions only.
+    pub pull: bool,
+    /// `--force-open`: overwrite a document an editor holds open.
+    pub force_open: bool,
+}
+
+pub async fn run_project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) -> ExitCode {
+    match project_sync(root, request, only).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("navigator: {error:#}");
@@ -1495,6 +1502,34 @@ enum Step {
     Refused,
     /// Reported only; neither side is touched.
     Unreconciled,
+    /// Held back, with the reason: an open document, or a write `--pull`
+    /// never makes.
+    Held(&'static str),
+}
+
+/// Why `plan` is held back in this mode; see [`crate::document_pull::held`].
+fn held_back(plan: &ProjectSyncPlan, pull: bool, force_open: bool) -> Option<&'static str> {
+    crate::document_pull::held(
+        plan.decision,
+        &plan.document_target,
+        plan.local.is_some(),
+        pull,
+        force_open,
+    )
+}
+
+/// The step a pull takes, unasked: it fetches, and writes pointers, only.
+fn pull_step(plan: &ProjectSyncPlan) -> Step {
+    match plan.decision {
+        Decision::Download | Decision::ReplaceLocal => Step::Fetch,
+        Decision::RewritePointer => Step::Pointer,
+        Decision::CouldNotReconcile(_) => Step::Unreconciled,
+        Decision::Nothing
+        | Decision::UploadNew
+        | Decision::Upload
+        | Decision::Conflict
+        | Decision::SoftDelete => Step::Nothing,
+    }
 }
 
 fn short(sha256: &str) -> &str {
@@ -1929,21 +1964,27 @@ async fn upload_local_revision(
 }
 
 /// How `project sync` is run: `--dry-run`, and who may say yes.
+#[allow(clippy::struct_excessive_bools)] // each flag is its own command-line switch
 pub struct SyncMode {
     pub dry_run: bool,
     pub approval: Approval,
     /// `--yes-delete`: the only flag that answers a deletion. `--yes` does not.
     pub yes_delete: bool,
     pub scope: DocumentScope,
+    /// `--pull`: download newer live revisions only; see [`crate::document_pull`].
+    pub pull: bool,
+    /// `--force-open`: replace a document even while an editor holds it open.
+    pub force_open: bool,
 }
 
-async fn project_sync(
-    root: &Path,
-    dry_run: bool,
-    yes: bool,
-    yes_delete: bool,
-    only: Option<&Path>,
-) -> Result<()> {
+async fn project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) -> Result<()> {
+    let SyncRequest {
+        dry_run,
+        yes,
+        yes_delete,
+        pull,
+        force_open,
+    } = request;
     let root = root.canonicalize().context("resolve checkout")?;
     let scope = DocumentScope::parse(&root, only)?;
     recover_interrupted_pull_scoped(&root, &scope)?;
@@ -1968,12 +2009,14 @@ async fn project_sync(
             approval,
             yes_delete,
             scope,
+            pull,
+            force_open,
         },
     )
     .await?;
-    // A run scoped to one document path leaves the Project's pages and
-    // caption alone.
-    if scoped {
+    // A run scoped to one document path, and a pull, leave the Project's
+    // pages and caption alone.
+    if scoped || pull {
         return Ok(());
     }
     let path = root.join(crate::projects::manifest::FILE);
@@ -2350,15 +2393,31 @@ fn report_dry_run_plans(
     authorities: &[AuthorityCopy],
     local: &LocalOnly,
     adopted: &BTreeSet<PathBuf>,
+    mode: &SyncMode,
 ) {
     let (mut added, mut updated, mut skipped) = (0usize, 0usize, 0usize);
     for plan in plans {
+        if let Some(reason) = held_back(plan, mode.pull, mode.force_open) {
+            println!("hold {}: {reason}", plan.label);
+            skipped += 1;
+            continue;
+        }
+        if mode.pull && plan.decision == Decision::ReplaceLocal {
+            println!(
+                "would replace {} with live revision {}; the local copy moves to {DOCUMENT_DIRECTORY}/{}/",
+                plan.label,
+                plan.live_revision,
+                crate::document_pull::REPLACED_DIRECTORY
+            );
+            updated += 1;
+            continue;
+        }
         println!("{}", dry_run_line(plan));
         if !plan.dropped_keys.is_empty() {
             println!("  {}", dropped_keys_note(plan));
         }
-        if let Some(note) =
-            folder_dry_run_note(plan).filter(|_| !adopted.contains(&plan.pointer_target))
+        if let Some(note) = folder_dry_run_note(plan)
+            .filter(|_| !mode.pull && !adopted.contains(&plan.pointer_target))
         {
             println!("{note}");
         }
@@ -2371,7 +2430,12 @@ fn report_dry_run_plans(
     for copy in authorities.iter().filter(|copy| copy.missing) {
         println!("would fetch {}", copy.label);
     }
-    if !local.new_files.is_empty() {
+    if mode.pull && !local.new_files.is_empty() {
+        println!(
+            "{} new local document(s) stay unuploaded; --pull never uploads",
+            local.new_files.len()
+        );
+    } else if !local.new_files.is_empty() {
         println!(
             "would ask once to upload {} new document(s):",
             local.new_files.len()
@@ -2492,7 +2556,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     let authorities = authority_copies(root, &mode.scope)?;
     let local = local_only_documents(root, &plans, &removed, &mode.scope)?;
     if mode.dry_run {
-        report_dry_run_plans(&plans, &authorities, &local, &adopted);
+        report_dry_run_plans(&plans, &authorities, &local, &adopted, &mode);
         return Ok(());
     }
 
@@ -2508,13 +2572,27 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
         raw_document_is_git_ignored(root, &copy.target)?;
     }
 
+    let (pull, force_open) = (mode.pull, mode.force_open);
     let mut asker = Asker::new(mode.approval);
     let mut tally = Tally::default();
     let mut steps = Vec::with_capacity(plans.len());
     for plan in &plans {
-        steps.push((plan, resolve_plan(plan, &mut asker, mode.yes_delete)?));
+        let step = if let Some(reason) = held_back(plan, pull, force_open) {
+            Step::Held(reason)
+        } else if pull {
+            pull_step(plan)
+        } else {
+            resolve_plan(plan, &mut asker, mode.yes_delete)?
+        };
+        steps.push((plan, step));
     }
     let upload_new = if local.new_files.is_empty() {
+        Resolution::Decline
+    } else if pull {
+        println!(
+            "{} new local document(s) stay unuploaded; --pull never uploads",
+            local.new_files.len()
+        );
         Resolution::Decline
     } else {
         let listing = local
@@ -2532,6 +2610,10 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     for (plan, step) in &steps {
         match (step, &plan.decision) {
             (Step::Nothing, _) => tally.skipped += 1,
+            (Step::Held(reason), _) => {
+                println!("hold {}: {reason}", plan.label);
+                tally.skipped += 1;
+            }
             (Step::Fetch, _) if !plan.pointer_target.exists() => tally.added += 1,
             (Step::Pointer | Step::Fetch, _) => tally.updated += 1,
             (Step::Declined, _) => tally.declined += 1,
@@ -2547,7 +2629,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             "{} new document(s): upload needs approval; run in a terminal or rerun with --yes",
             local.new_files.len()
         ));
-    } else if upload_new == Resolution::Decline && !local.new_files.is_empty() {
+    } else if upload_new == Resolution::Decline && !local.new_files.is_empty() && !pull {
         tally.declined += local.new_files.len();
     }
     local.report_unreconciled();
@@ -2562,10 +2644,13 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     // local copy cannot be retrieved. Finish the metadata write before staging
     // any copies so a slow download does not hold up the refile.
     for (plan, step) in &steps {
-        if matches!(
-            step,
-            Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined
-        ) {
+        // A pull writes nothing to the site, a refile included.
+        if pull
+            || matches!(
+                step,
+                Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined | Step::Held(_)
+            )
+        {
             continue;
         }
         let (target, note) = match folder_reconcile(plan) {
@@ -2611,6 +2696,20 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     let staging = tempfile::tempdir().context("create project sync staging area")?;
     let (staged, unreadable) = stage_project_sync(&fetches, &authorities, client, &staging).await?;
     tally.failures.extend(unreadable);
+    // A pull keeps each local copy it replaces, so the lawyer can compare.
+    let mut set_aside = Vec::new();
+    if pull {
+        let stamp = crate::document_pull::stamp_now();
+        for (plan, fetch) in &fetches {
+            let replaced = staged
+                .iter()
+                .any(|pull| pull.target == plan.document_target);
+            if *fetch && replaced && plan.local.is_some() && plan.document_target.is_file() {
+                let aside = crate::document_pull::set_aside(root, &plan.document_target, &stamp)?;
+                set_aside.push((plan.label.clone(), aside, plan.document_target.clone()));
+            }
+        }
+    }
     if !staged.is_empty() {
         let mut transaction = begin_pull_transaction(root, staging, staged)?;
         match publish_pull_transaction(root, &mut transaction) {
@@ -2620,6 +2719,15 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
                 return Err(error);
             }
             Err(PublicationFailure::AfterCommit(error)) => return Err(error),
+        }
+    }
+    if !set_aside.is_empty() {
+        println!("replaced {} local cop(ies):", set_aside.len());
+        for (label, previous, current) in &set_aside {
+            println!(
+                "{}",
+                crate::document_pull::diff_summary(label, previous, current)
+            );
         }
     }
 
@@ -3461,11 +3569,15 @@ fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
                 entry.path().display()
             ));
         }
-        // `.gitignore`, the `.DS_Store` a Finder window leaves in every
-        // matter folder it opens, and an editor's lock or temporary file
-        // (Word's `~$` owner file) are never documents.
+        // An editor's lock or temporary file (Word's `~$` owner file), the
+        // `.DS_Store` a Finder window leaves, and anything below a hidden
+        // folder such as `.replaced/` are never documents: they are not
+        // planned, counted, uploaded, or given a pointer.
         if !entry.file_type().is_file()
-            || crate::projects::court_paper::is_temporary_file(&entry.file_name().to_string_lossy())
+            || entry.path().strip_prefix(documents).is_ok_and(|relative| {
+                model::editor_files::path_has_editor_artifact(relative)
+                    || crate::projects::court_paper::is_packet_file(relative)
+            })
         {
             continue;
         }

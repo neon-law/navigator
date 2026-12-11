@@ -135,7 +135,11 @@ pub fn directory_files(dir: &Path) -> Result<Vec<PathBuf>> {
         std::fs::read_dir(dir).with_context(|| format!("read directory {}", dir.display()))?
     {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
+        // An editor's lock file or folder metadata beside the documents is
+        // never one of them.
+        if entry.file_type()?.is_file()
+            && !model::editor_files::is_editor_artifact(&entry.file_name().to_string_lossy())
+        {
             files.push(entry.path());
         }
     }
@@ -568,6 +572,8 @@ mod batch_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("z.png"), "z").unwrap();
         std::fs::write(dir.path().join("a.PDF"), "a").unwrap();
+        std::fs::write(dir.path().join("~$a.docx"), "lock").unwrap();
+        std::fs::write(dir.path().join(".DS_Store"), "").unwrap();
         std::fs::create_dir(dir.path().join("nested")).unwrap();
         std::fs::write(dir.path().join("nested/x.pdf"), "x").unwrap();
         std::os::unix::fs::symlink(dir.path().join("z.png"), dir.path().join("link.png")).unwrap();

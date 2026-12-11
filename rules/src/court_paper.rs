@@ -47,7 +47,8 @@ pub const CODES: [&str; 8] = [
 ];
 
 /// The subfolders a Court Paper Folder may hold.
-pub const FILING_SUBFOLDERS: [&str; 4] = ["Outlines", "Drafts", "Exhibits", "File-Ready"];
+pub const FILING_SUBFOLDERS: [&str; 5] =
+    ["Outlines", "Drafts", "Pre-Filing", "Exhibits", "File-Ready"];
 
 /// A draft's name: `YYYY.MM.DD_<kebab-title>-draft-v.N.docx`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1332,9 +1332,12 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
             continue;
         }
         let file_name = entry.file_name().to_string_lossy();
-        // `.gitignore`, and the `.DS_Store` a Finder window leaves in every
-        // matter folder it opens, are never documents.
-        if file_name.starts_with('.') {
+        // An editor's lock file, the `.DS_Store` a Finder window leaves, and
+        // anything below a hidden folder such as `.replaced/` are never
+        // documents.
+        if model::editor_files::path_has_editor_artifact(relative)
+            || super::court_paper::is_packet_file(relative)
+        {
             continue;
         }
         let location = slash_path(relative)?;
@@ -1417,7 +1420,7 @@ pub fn document_filename_finding(relative: &Path, path: &Path, file_name: &str) 
         .is_some_and(rules::c004::is_date_named_directory);
     if is_docket_filing
         || super::court_paper::is_named_by_court_paper_rules(relative)
-        || super::court_paper::is_temporary_file(file_name)
+        || model::editor_files::is_editor_artifact(file_name)
         || crate::document_sync::is_invoice_capture(relative)
         || crate::document_sync::is_authority_sidecar_path(path)
         || rules::c004::is_markdown_work_product(file_name)
