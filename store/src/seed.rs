@@ -5842,7 +5842,7 @@ records:
             )
             .await
             .expect("a dry run plans the reconciliation without linking");
-            assert_eq!(report.updated, 1);
+            assert_eq!((report.created, report.unchanged), (0, 1));
             assert!(
                 projects::participation_for_person(&application_store, person.id, project.id)
                     .await

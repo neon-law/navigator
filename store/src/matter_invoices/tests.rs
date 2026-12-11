@@ -1508,21 +1508,21 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
             Err(MatterInvoiceError::Conflict("refund"))
         ));
 
-        // A pending invoice takes no refund, and neither does a
+        // A draft invoice takes no refund, and neither does a
         // non-positive amount.
-        let pending = record(
+        let draft = record(
             project,
             None,
-            &manual(Source::Check, "chk_pending", Status::Pending, 1_000),
+            &manual(Source::Check, "chk_draft", Status::Draft, 1_000),
         )
         .await
         .unwrap();
         assert!(matches!(
             record_refund(
                 project,
-                pending.id,
+                draft.id,
                 None,
-                &stripe_refund(100, Source::Check, "re_pending", None)
+                &stripe_refund(100, Source::Check, "re_draft", None)
             )
             .await,
             Err(MatterInvoiceError::Invalid(_))
