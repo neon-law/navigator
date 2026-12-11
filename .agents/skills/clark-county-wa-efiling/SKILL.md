@@ -196,6 +196,10 @@ Not found in a primary source on 2026-12-10. Do not state these as rules; confir
 
 ## 4. Check the document before uploading
 
+Set `court: wa-clark-superior` in the filing's `packet.yaml` and run `navigator project packet check` on the Court Paper
+Folder. Its court profile applies the page-count corner, black and white, 300 DPI, one paper per file, the GR 30
+signature, and the PROPOSED labels below. Read each open finding before uploading; the list stays the reference.
+
 - Final: no brackets, placeholders, or draft marks. Meets every rule in §3.
 - **Total page count written or typed in the upper-left corner** of each pleading.
 - Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned.

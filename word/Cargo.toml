@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 pulldown-cmark = { workspace = true, default-features = false }
+# `stamp` finds a caption blank in a paragraph's joined run text.
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

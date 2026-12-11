@@ -1,0 +1,382 @@
+//! `navigator project packet serve <folder> [--dry-run] [--served-on …]`:
+//! which recipient receives which paper, by what method and at what
+//! address, before anything is served.
+//!
+//! The matrix is one row per recipient and one column per filed paper. A
+//! recipient the manifest lists at two addresses is flagged, so a second
+//! address is a decision rather than an oversight. The declaration of
+//! service is composed from the same rows. Without `--dry-run`, after
+//! service, each cell becomes one `navigator project service add` record.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{anyhow, bail, Result};
+use chrono::NaiveDate;
+use model::project_service::ServiceMethod;
+use serde::Serialize;
+
+use super::profile::Profile;
+use super::{filed_papers, scan, Manifest, Paper};
+
+/// One recipient's service of one paper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Delivery {
+    pub method: ServiceMethod,
+    pub address: String,
+}
+
+/// One recipient's row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    pub recipient: String,
+    pub counsel_for: Option<String>,
+    /// One cell per paper, in column order: every delivery of it.
+    pub cells: Vec<Vec<Delivery>>,
+}
+
+/// The recipient-by-paper matrix.
+#[derive(Debug, Clone, Serialize)]
+pub struct Matrix {
+    pub papers: Vec<String>,
+    #[serde(skip)]
+    pub paths: Vec<PathBuf>,
+    pub rows: Vec<Row>,
+    /// One line per recipient listed at more than one address.
+    pub conflicts: Vec<String>,
+}
+
+/// Build the matrix for `papers` from `manifest`.
+pub fn matrix(manifest: &Manifest, papers: &[&Paper]) -> Result<Matrix> {
+    let titles: Vec<&str> = papers.iter().map(|paper| paper.title.as_str()).collect();
+    let mut rows: Vec<Row> = Vec::new();
+    for recipient in &manifest.recipients {
+        for title in &recipient.papers {
+            if !titles.contains(&title.as_str()) {
+                bail!(
+                    "recipient `{}` names paper `{title}`, which the packet does not file; the papers are {}",
+                    recipient.name,
+                    titles.join(", ")
+                );
+            }
+        }
+        let index = if let Some(index) = rows.iter().position(|row| row.recipient == recipient.name)
+        {
+            index
+        } else {
+            rows.push(Row {
+                recipient: recipient.name.clone(),
+                counsel_for: None,
+                cells: vec![Vec::new(); papers.len()],
+            });
+            rows.len() - 1
+        };
+        let row = &mut rows[index];
+        if row.counsel_for.is_none() {
+            row.counsel_for.clone_from(&recipient.counsel_for);
+        }
+        for (column, title) in titles.iter().enumerate() {
+            if recipient.papers.is_empty() || recipient.papers.iter().any(|paper| paper == title) {
+                row.cells[column].push(Delivery {
+                    method: recipient.method,
+                    address: recipient.address.clone(),
+                });
+            }
+        }
+    }
+    let conflicts = manifest_conflicts(manifest);
+    Ok(Matrix {
+        papers: titles.iter().map(|title| (*title).to_string()).collect(),
+        paths: papers.iter().map(|paper| paper.path.clone()).collect(),
+        rows,
+        conflicts,
+    })
+}
+
+fn manifest_conflicts(manifest: &Manifest) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for recipient in &manifest.recipients {
+        if seen.contains(&recipient.name.as_str()) {
+            continue;
+        }
+        seen.push(&recipient.name);
+        let mut addresses: Vec<String> = manifest
+            .recipients
+            .iter()
+            .filter(|other| other.name == recipient.name)
+            .map(|other| format!("{} ({})", other.address, other.method.as_str()))
+            .collect();
+        addresses.dedup();
+        if addresses.len() > 1 {
+            conflicts.push(format!(
+                "{} is listed at {} addresses: {}; serve each on purpose, or remove the stale one",
+                recipient.name,
+                addresses.len(),
+                addresses.join("; ")
+            ));
+        }
+    }
+    conflicts
+}
+
+impl Matrix {
+    /// The matrix as a table: recipients down, papers across.
+    #[must_use]
+    pub fn table(&self) -> String {
+        let mut table = comfy_table::Table::new();
+        let mut header = vec!["Recipient".to_string()];
+        header.extend(self.papers.iter().cloned());
+        table.set_header(header);
+        for row in &self.rows {
+            let mut cells = vec![row.recipient.clone()];
+            cells.extend(row.cells.iter().map(|deliveries| {
+                deliveries
+                    .iter()
+                    .map(|delivery| format!("{}: {}", delivery.method.as_str(), delivery.address))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }));
+            table.add_row(cells);
+        }
+        table.to_string()
+    }
+
+    /// The declaration of service, in Markdown, made under `profile`'s law.
+    #[must_use]
+    pub fn declaration(
+        &self,
+        manifest: &Manifest,
+        profile: &Profile,
+        served_on: NaiveDate,
+    ) -> Option<String> {
+        let declarant = manifest.declarant.as_ref()?;
+        let date = served_on.format("%B %-d, %Y");
+        let mut out = String::new();
+        let _ = writeln!(out, "## DECLARATION OF SERVICE\n");
+        let _ = writeln!(
+            out,
+            "I, {}, declare: I am over the age of eighteen years and not a party to this action. My business \
+             address is {}. On {date}, I served the documents named below on each person listed, by the method \
+             and at the address stated:\n",
+            declarant.name, declarant.business_address
+        );
+        for row in &self.rows {
+            let counsel = row
+                .counsel_for
+                .as_deref()
+                .map(|party| format!(", counsel for {party}"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "- **{}**{counsel}:", row.recipient);
+            let mut by_delivery: Vec<(&Delivery, Vec<&str>)> = Vec::new();
+            for (column, deliveries) in row.cells.iter().enumerate() {
+                for delivery in deliveries {
+                    match by_delivery.iter_mut().find(|(known, _)| *known == delivery) {
+                        Some((_, papers)) => papers.push(&self.papers[column]),
+                        None => by_delivery.push((delivery, vec![&self.papers[column]])),
+                    }
+                }
+            }
+            for (delivery, papers) in by_delivery {
+                let _ = writeln!(
+                    out,
+                    "  - {} to {}: {}.",
+                    delivery.method.delivery_phrase(),
+                    delivery.address,
+                    papers
+                        .iter()
+                        .map(|title| title_case(title))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+            }
+        }
+        let _ = writeln!(
+            out,
+            "\nI declare under penalty of perjury under the laws of {} that the foregoing is true and correct. \
+             Executed on {date} at {}.\n",
+            profile.jurisdiction, declarant.executed_at
+        );
+        let _ = writeln!(out, "{}\n", declarant.name);
+        Some(out)
+    }
+}
+
+/// `motion-to-modify` as a paper's title: `Motion to Modify`.
+fn title_case(kebab: &str) -> String {
+    const SMALL: [&str; 9] = ["a", "an", "and", "for", "in", "of", "on", "the", "to"];
+    kebab
+        .split('-')
+        .enumerate()
+        .map(|(index, word)| {
+            if index > 0 && SMALL.contains(&word) {
+                word.to_string()
+            } else {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A paper's path below `documents/`, as `project service add --slug` takes it.
+fn slug_of(path: &Path) -> Result<String> {
+    let components: Vec<_> = path.components().collect();
+    let at = components
+        .iter()
+        .rposition(|component| component.as_os_str() == crate::document_sync::DOCUMENT_DIRECTORY)
+        .ok_or_else(|| anyhow!("{} is not below a checkout's documents/", path.display()))?;
+    let below: PathBuf = components[at + 1..].iter().collect();
+    crate::document_sync::slash_path(&below)
+}
+
+/// What `packet serve` was asked to do.
+pub struct Request<'a> {
+    pub folder: &'a Path,
+    pub dry_run: bool,
+    pub served_on: Option<NaiveDate>,
+    /// Write the declaration here instead of printing it.
+    pub out: Option<&'a Path>,
+    pub host: Option<&'a str>,
+}
+
+/// `navigator project packet serve`.
+pub async fn run(request: Request<'_>) -> ExitCode {
+    super::finish("serve", serve(request).await)
+}
+
+async fn serve(request: Request<'_>) -> Result<ExitCode> {
+    let folder = super::resolve_folder(request.folder)?;
+    let manifest = Manifest::read(&folder)?;
+    if manifest.recipients.is_empty() {
+        bail!(
+            "{} names no recipients",
+            folder.join(super::MANIFEST).display()
+        );
+    }
+    let profile = Profile::named(manifest.court.as_deref())?;
+    let papers = scan(&folder)?;
+    let matrix = matrix(&manifest, &filed_papers(&papers))?;
+    println!(
+        "{} recipient(s) x {} paper(s)",
+        matrix.rows.len(),
+        matrix.papers.len()
+    );
+    println!("{}", matrix.table());
+    for conflict in &matrix.conflicts {
+        println!("conflict: {conflict}");
+    }
+    let served_on = match (request.served_on, request.dry_run) {
+        (Some(date), _) => date,
+        (None, true) => chrono::Local::now().date_naive(),
+        (None, false) => bail!("pass --served-on YYYY-MM-DD: the date service was made"),
+    };
+    match matrix.declaration(&manifest, &profile, served_on) {
+        Some(declaration) => match request.out {
+            Some(out) => {
+                std::fs::write(out, &declaration)?;
+                println!("wrote the declaration of service to {}", out.display());
+            }
+            None => println!("\n{declaration}"),
+        },
+        None => println!(
+            "add `declarant:` to {} to compose the declaration of service",
+            super::MANIFEST
+        ),
+    }
+    if request.dry_run {
+        println!("dry run: no service was recorded");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !matrix.conflicts.is_empty() {
+        bail!(
+            "settle each address conflict in {} before recording service",
+            super::MANIFEST
+        );
+    }
+    let declarant = manifest.declarant.as_ref().ok_or_else(|| {
+        anyhow!(
+            "add `declarant:` to {}: a Service record names who served",
+            super::MANIFEST
+        )
+    })?;
+    let mut recorded = 0;
+    for row in &matrix.rows {
+        for (column, deliveries) in row.cells.iter().enumerate() {
+            for delivery in deliveries {
+                let new = crate::projects::service::NewService {
+                    slug: Some(slug_of(&matrix.paths[column])?),
+                    recipient: row.recipient.clone(),
+                    counsel_for: row.counsel_for.clone(),
+                    method: delivery.method.as_str().to_string(),
+                    served_on: served_on.format("%Y-%m-%d").to_string(),
+                    address: delivery.address.clone(),
+                    declarant: declarant.name.clone(),
+                    ..Default::default()
+                };
+                crate::projects::service::record(request.host, None, &new).await?;
+                recorded += 1;
+            }
+        }
+    }
+    println!("recorded {recorded} service record(s); run `navigator project sync` to write them to each pointer");
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::packet;
+    use super::*;
+
+    #[test]
+    fn the_acceptance_packet_is_a_two_by_five_matrix_with_one_conflict() {
+        let dir = packet();
+        let manifest = Manifest::read(dir.path()).unwrap();
+        let papers = scan(dir.path()).unwrap();
+        let matrix = matrix(&manifest, &filed_papers(&papers)).unwrap();
+        assert_eq!((matrix.rows.len(), matrix.papers.len()), (2, 5));
+        assert_eq!(matrix.conflicts.len(), 1);
+        assert!(matrix.conflicts[0].starts_with("Opposing Counsel is listed at 2 addresses"));
+        assert_eq!(
+            matrix.rows[0].cells[0].len(),
+            2,
+            "both addresses are served"
+        );
+        let declaration = matrix
+            .declaration(
+                &manifest,
+                &Profile::named(None).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+            )
+            .unwrap();
+        assert!(declaration.contains("**Opposing Counsel**, counsel for Respondent"));
+        assert!(declaration.contains("by electronic service to counsel@example.com: Declaration of Petitioner; Motion to Modify;"));
+        assert!(declaration.contains("Executed on December 10, 2026 at Sampleton."));
+    }
+
+    #[test]
+    fn a_recipient_naming_an_unknown_paper_is_refused() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.recipients[0].papers = vec!["no-such-paper".into()];
+        let papers = scan(dir.path()).unwrap();
+        assert!(matrix(&manifest, &filed_papers(&papers)).is_err());
+    }
+
+    #[test]
+    fn a_paper_is_served_by_its_path_below_documents() {
+        assert_eq!(
+            slug_of(Path::new(
+                "/c/documents/Work Product/Motions (Work Product)/M/File-Ready/a.pdf"
+            ))
+            .unwrap(),
+            "Work Product/Motions (Work Product)/M/File-Ready/a.pdf"
+        );
+        assert!(slug_of(Path::new("/tmp/a.pdf")).is_err());
+    }
+}

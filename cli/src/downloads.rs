@@ -148,7 +148,7 @@ impl Verdict {
 
     fn reason(&self) -> &str {
         match self {
-            Self::OfficeLock => "temporary Office lock file; leave it with the open document",
+            Self::OfficeLock => "an editor lock or system file; leave it with the open document",
             Self::Credential { reason } | Self::Receipt { reason } | Self::Unfiled { reason } => {
                 reason
             }
@@ -198,13 +198,7 @@ fn classify(filename: &str) -> Verdict {
             reason: format!("the filename names credentials (`{fragment}`)"),
         };
     }
-    if (lowered.starts_with("~$")
-        && matches!(
-            extension.as_str(),
-            "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx" | "pptm"
-        ))
-        || (lowered.starts_with(".~lock.") && lowered.ends_with('#'))
-    {
+    if model::editor_files::is_editor_artifact(filename) {
         return Verdict::OfficeLock;
     }
     if lowered.contains("receipt") {

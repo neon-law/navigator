@@ -36,6 +36,7 @@ uuid.workspace = true
 word.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 axum.workspace = true
 wiremock.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }

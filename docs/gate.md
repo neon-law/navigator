@@ -306,7 +306,7 @@ diagnostic-only.
 | `C002` | Error | Content page must declare a non-empty `description`. | No |
 | `C003` | Error | Blog post filename must be `YYYYMMDD_slug.md`. | No |
 | `C004` | Error | A document filename is `YYYY.MM.DD_name.ext`; shipped exemptions keep their own names. | No |
-| `C005` | Warning | A Court Paper Folder holds only `Outlines/`, `Drafts/`, `Exhibits/`, and `File-Ready/`. | No |
+| `C005` | Warning | A Court Paper Folder holds only its five subfolders, `Pre-Filing/` among them. | No |
 | `C006` | Error | A draft, Exhibit Set, or File-Ready paper is named by its folder's convention. | No |
 | `C007` | Error | `Drafts/` holds one current version of each paper. | No |
 | `C008` | Error | `File-Ready/` holds only PDFs. | No |

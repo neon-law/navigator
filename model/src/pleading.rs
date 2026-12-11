@@ -211,7 +211,7 @@ pub fn certificate(
         .map(|record| word::service::Served {
             recipient: record.recipient.clone(),
             counsel_for: record.counsel_for.clone(),
-            method: record.method.certificate_phrase().to_string(),
+            method: record.method.delivery_phrase().to_string(),
             served_on: court_date(record.served_on),
             address: record.address.clone(),
         })
