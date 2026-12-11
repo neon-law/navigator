@@ -171,6 +171,7 @@ fn map_add_error(e: store::participation::AddParticipantError) -> ToolError {
         // The tool links a person and never designates a DRI, so the command
         // carries `DriRequest::Unchanged` and this arm is unreachable in
         // practice — reported rather than swallowed if that ever changes.
+        denial @ E::UnapprovedStaffEmailDomain => ToolError::Conflict(denial.to_string()),
         E::Dri(e) => ToolError::InvalidArguments(e.to_string()),
         E::Db(e) => ToolError::Database(e.clone()),
     }
