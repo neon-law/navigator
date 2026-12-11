@@ -1186,3 +1186,100 @@ async fn workspace_sync_uses_the_verified_mirror_for_a_new_and_existing_checkout
         destinations
     );
 }
+
+#[tokio::test]
+async fn failed_project_provisioning_resumes_without_creating_a_second_project() {
+    let site = Site::start().await;
+    let host = site.server.uri();
+    let entity = uuid::Uuid::new_v4();
+    let surfaces = format!("/app/api/project-surfaces/{}", site.project);
+    let projects = "/app/api/projects";
+    site.server.reset().await;
+    site.answer("GET", projects, 200, json!([])).await;
+    site.answer(
+        "GET",
+        "/app/api/people",
+        200,
+        json!([{"id":uuid::Uuid::new_v4(),"name":"Synthetic Contact","email":"contact@example.test","role":"client"}]),
+    )
+    .await;
+    site.answer(
+        "GET",
+        "/app/api/entities",
+        200,
+        json!([{"id":entity,"name":"Synthetic Entity"}]),
+    )
+    .await;
+    site.answer(
+        "POST",
+        projects,
+        201,
+        json!({"id":site.project,"name":"Synthetic Project","code":"sample","status":"open","entity_id":entity}),
+    )
+    .await;
+    site.answer(
+        "POST",
+        &surfaces,
+        503,
+        json!({"error":"provisioning unavailable"}),
+    )
+    .await;
+    let create = [
+        "project",
+        "create",
+        "--name",
+        "Synthetic Project",
+        "--code",
+        "sample",
+        "--client-email",
+        "contact@example.test",
+        "--entity-name",
+        "Synthetic Entity",
+        "--dir",
+        "checkouts",
+        "--attest",
+        "--host",
+        &host,
+    ];
+    let initial = site.navigator(&create).await;
+    let opened = initial.succeeded();
+    assert!(opened.contains("The Project is open; setup is incomplete."));
+    assert!(opened.contains("navigator project setup sample"));
+    assert_eq!(asked(&site.server, &surfaces).await, 1);
+
+    site.server.reset().await;
+    let existing = json!([{"id":site.project,"code":"sample","status":"open"}]);
+    site.answer("GET", projects, 200, existing.clone()).await;
+    site.answer(
+        "POST",
+        &surfaces,
+        200,
+        json!({"code":"sample","documents_prefix":"projects/sample/documents","drive_status":"present",
+            "repository_status":"created","repository_url":"https://forge.example.test/example/sample"}),
+    )
+    .await;
+    let retry = site
+        .navigator(&["project", "setup", "sample", "--json", "--host", &host])
+        .await;
+    assert_eq!(retry.code, Some(1), "{}", retry.stderr);
+    let report: Value = serde_json::from_str(&retry.stdout).unwrap();
+    assert_eq!(
+        report["results"][0]["resources"]["forgejo"]["outcome"],
+        "created"
+    );
+    assert_eq!(
+        report["results"][0]["resources"]["workspace"]["outcome"],
+        "incomplete"
+    );
+    assert_eq!(asked(&site.server, &surfaces).await, 1);
+    assert_eq!(asked(&site.server, projects).await, 1);
+
+    site.server.reset().await;
+    site.answer("GET", projects, 200, existing).await;
+    let duplicate = site.navigator(&create).await;
+    assert_ne!(duplicate.code, Some(0));
+    assert!(duplicate.stderr.contains("already exists"));
+    let requests = site.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), projects);
+}

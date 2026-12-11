@@ -25,8 +25,9 @@ and maintained by sync. Never apply one Firm's rules, accounts, vendors, or skil
 | `<code>/.claude/rules/AGENTS.md` | A link to that Project's Firm's rules | `navigator sync` |
 
 Edit a generic skill in Navigator, a Firm skill in its rules repository, and a matter's rules in its Project repository.
-Navigator defaults take precedence when a Firm skill uses the same name. Edits made here are overwritten by the next
-`navigator sync`.
+For a Project, choose a same-named skill from its owning Firm's namespace in preference to the Navigator default. A
+shared workspace keeps the generic unqualified entry, with the Firm skill available under its slug. The generic
+`.agents/skills/<skill>/SKILL.md` remains available for reference. Only the resolved Firm's skills govern a Project.
 
 ## Always
 

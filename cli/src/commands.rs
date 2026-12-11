@@ -5,6 +5,7 @@
 //! a host other than the `navigator` binary (the menu-bar app) can link the
 //! same rules. `hudson` and `scorpio` reuse the shared helpers.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -5130,19 +5131,70 @@ pub fn include_authored_tree_entry(entry: &walkdir::DirEntry) -> bool {
         )
 }
 
+fn git_ignored_paths(root: &Path) -> std::io::Result<HashSet<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    // Internal gate callers can scan a plain directory. A Git marker, including
+    // a worktree pointer, requires successful ignore discovery.
+    match root.join(".git").symlink_metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    }
+
+    let output = projects::lifecycle::git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )
+    .map_err(std::io::Error::other)?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git could not list ignored content: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        .collect())
+}
+
+fn is_ignored_path(root: &Path, ignored: &HashSet<PathBuf>, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .is_ok_and(|relative| relative.ancestors().any(|path| ignored.contains(path)))
+}
+
+fn authored_tree<'a>(
+    dir: &Path,
+    root: &'a Path,
+    ignored: &'a HashSet<PathBuf>,
+) -> impl Iterator<Item = Result<walkdir::DirEntry, walkdir::Error>> + 'a {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(move |entry| {
+            include_authored_tree_entry(entry) && !is_ignored_path(root, ignored, entry.path())
+        })
+}
+
 /// Parse every `.yaml`/`.yml` file under `dir` as part of `validate`. Prints
 /// one line per parse error plus a `Parsed N …` summary, and returns the
 /// errors so the run can recapitulate them. Standalone YAML (k8s manifests,
 /// config, reference catalogs) is disjoint from the markdown the classified
 /// engine lints, so this is a second pass over the same tree rather than a
 /// second command.
-pub fn yaml_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn yaml_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<Vec<GateError>> {
     let mut files_scanned = 0usize;
     let mut errors: Vec<GateError> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(include_authored_tree_entry)
-    {
+    for entry in authored_tree(dir, dir, ignored) {
         let entry = entry.map_err(std::io::Error::other)?;
         if !entry.file_type().is_file() || !is_yaml_path(entry.path()) {
             continue;
@@ -5204,13 +5256,18 @@ pub fn document_pointer_path(
 
 /// Validate committed document pointers only when the walked root declares a
 /// Project. An unrelated tool may have its own `blobs/` YAML tree.
-pub fn document_pointer_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn document_pointer_pass(
+    dir: &Path,
+    ignored: &HashSet<PathBuf>,
+) -> std::io::Result<Vec<GateError>> {
     let mut errors = Vec::new();
     let mut files_scanned = 0usize;
     if is_project_repository(dir) {
         for entry in walkdir::WalkDir::new(dir.join(crate::document_sync::POINTER_DIRECTORY))
             .into_iter()
-            .filter_entry(|entry| entry.file_name() != ".git")
+            .filter_entry(|entry| {
+                entry.file_name() != ".git" && !is_ignored_path(dir, ignored, entry.path())
+            })
         {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -5296,13 +5353,10 @@ pub fn seed_model_for_path(
 /// Validate the direct `seeds/*.yaml` documents that an operator can submit
 /// through `navigator site import`. The store owns the parser; this pass only
 /// discovers the files and reports its refusal with the validation lint code.
-pub fn seed_document_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn seed_document_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<Vec<GateError>> {
     let mut files_scanned = 0usize;
     let mut errors: Vec<GateError> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(include_authored_tree_entry)
-    {
+    for entry in authored_tree(dir, dir, ignored) {
         let entry = entry.map_err(std::io::Error::other)?;
         let path = entry.path();
         if !entry.file_type().is_file() || !is_yaml_path(path) {
@@ -5341,13 +5395,10 @@ pub fn seed_document_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateErro
 /// other than [`views::locales::DEFAULT_LOCALE`] is an error, and a known page
 /// must deserialize as its typed catalog so a copy-only edit cannot land a
 /// document the brand crate cannot load.
-pub fn locale_document_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn locale_document_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<Vec<GateError>> {
     let mut files_scanned = 0usize;
     let mut errors: Vec<GateError> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(include_authored_tree_entry)
-    {
+    for entry in authored_tree(dir, dir, ignored) {
         let entry = entry.map_err(std::io::Error::other)?;
         let path = entry.path();
         if !entry.file_type().is_file() {
@@ -5607,12 +5658,9 @@ pub fn detect_mutable_tags(path: &std::path::Path, contents: &str) -> Vec<(usize
 /// Containerfiles, and workflow files alike; the `.git`, `target`, and
 /// `.worktrees`, `node_modules`, and `dist` trees are skipped, as in
 /// [`yaml_pass`].
-pub fn mutable_tag_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn mutable_tag_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<Vec<GateError>> {
     let mut findings: Vec<GateError> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(include_authored_tree_entry)
-    {
+    for entry in authored_tree(dir, dir, ignored) {
         let entry = entry.map_err(std::io::Error::other)?;
         let path = entry.path();
         if !entry.file_type().is_file() || !(is_yaml_path(path) || is_containerfile_path(path)) {
@@ -5637,14 +5685,21 @@ pub fn mutable_tag_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>
 /// mutable tags. Every finding any of them reports fails the gate, so the four
 /// lists concatenate into one.
 pub fn standalone_tree_passes(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
-    let mut errors = yaml_pass(dir)?;
-    errors.append(&mut seed_document_pass(dir)?);
-    errors.append(&mut locale_document_pass(dir)?);
-    errors.append(&mut document_pointer_pass(dir)?);
+    standalone_tree_passes_with_ignores(dir, &HashSet::new())
+}
+
+fn standalone_tree_passes_with_ignores(
+    dir: &Path,
+    ignored: &HashSet<PathBuf>,
+) -> std::io::Result<Vec<GateError>> {
+    let mut errors = yaml_pass(dir, ignored)?;
+    errors.append(&mut seed_document_pass(dir, ignored)?);
+    errors.append(&mut locale_document_pass(dir, ignored)?);
+    errors.append(&mut document_pointer_pass(dir, ignored)?);
     errors.append(&mut document_filename_pass(dir)?);
     errors.extend(project_manifest_pass(dir));
-    errors.append(&mut trademark_pass(dir)?);
-    errors.append(&mut mutable_tag_pass(dir)?);
+    errors.append(&mut trademark_pass(dir, ignored)?);
+    errors.append(&mut mutable_tag_pass(dir, ignored)?);
     errors.append(&mut snapshot_audit_pass(dir)?);
     Ok(errors)
 }
@@ -5782,7 +5837,7 @@ pub fn snapshot_audit_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateErr
 /// as an application and passes the clock-independent rules
 /// ([`model::trademark::gate_findings`]). Date and ID Manual findings stay
 /// with `navigator project trademark check`.
-pub fn trademark_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
+fn trademark_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<Vec<GateError>> {
     use model::trademark;
     let folder = dir.join(trademark::DIRECTORY);
     if !is_project_repository(dir) || !folder.is_dir() {
@@ -5793,6 +5848,7 @@ pub fn trademark_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> 
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
+                && !is_ignored_path(dir, ignored, path)
                 && path
                     .extension()
                     .is_some_and(|extension| extension == "yaml" || extension == "yml")
@@ -6142,7 +6198,16 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
     // walks; `document_pointer_pass` below validates the committed pointers
     // independently, and the repository layout check still rejects tracked
     // raw document bytes.
-    let markdown_filter = ProjectGateMarkdownFilter::new(dir);
+    let mut markdown_filter = ProjectGateMarkdownFilter::new(dir);
+    if project {
+        markdown_filter.ignored = match git_ignored_paths(dir) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("navigator project gate: {error}");
+                return ExitCode::from(2);
+            }
+        };
+    }
 
     let mut report = match fix_gate_markdown(dir, &markdown_filter, project, !ci) {
         Ok(report) => report,
@@ -6189,7 +6254,7 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
     // Standalone raw-tree passes over the same walk: YAML parse errors, seed
     // document shape, locale catalogs, and consumed mutable image/binary tags
     // (navigator#540).
-    match standalone_tree_passes(dir) {
+    match standalone_tree_passes_with_ignores(dir, &markdown_filter.ignored) {
         Ok(mut errors) => gate_errors.append(&mut errors),
         Err(error) => {
             eprintln!("navigator: {error}");
@@ -6316,6 +6381,7 @@ fn lint_gate_markdown(
 pub struct ProjectGateMarkdownFilter<'a> {
     pub root: &'a Path,
     pub default: rules::DefaultFileFilter,
+    ignored: HashSet<PathBuf>,
 }
 
 impl<'a> ProjectGateMarkdownFilter<'a> {
@@ -6324,6 +6390,7 @@ impl<'a> ProjectGateMarkdownFilter<'a> {
         Self {
             root,
             default: rules::DefaultFileFilter::default(),
+            ignored: HashSet::new(),
         }
     }
 
@@ -6345,12 +6412,14 @@ impl rules::FileFilter for ProjectGateMarkdownFilter<'_> {
     fn include_dir(&self, path: &Path) -> bool {
         !self.is_project_documents_path(path)
             && !self.is_draft_only(path)
+            && !is_ignored_path(self.root, &self.ignored, path)
             && self.default.include_dir(path)
     }
 
     fn include_file(&self, path: &Path) -> bool {
         !self.is_project_documents_path(path)
             && !self.is_draft_only(path)
+            && !is_ignored_path(self.root, &self.ignored, path)
             && self.default.include_file(path)
     }
 }
@@ -7732,7 +7801,7 @@ mod gate_helpers_tests {
         )
         .expect("write");
 
-        let findings = mutable_tag_pass(dir.path()).expect("walks");
+        let findings = mutable_tag_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(findings.len(), 1);
         assert!(findings[0].location.ends_with("k8s/deploy.yaml:1"));
         assert!(findings[0].message.contains("pin an explicit version"));
@@ -7745,7 +7814,7 @@ mod gate_helpers_tests {
         std::fs::write(dir.path().join("bad.yaml"), "key: [unclosed\n").expect("write");
         std::fs::write(dir.path().join("notes.txt"), "key: [unclosed\n").expect("write");
 
-        let errors = yaml_pass(dir.path()).expect("walks");
+        let errors = yaml_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(errors.len(), 1);
         assert!(
             errors[0].code.is_none(),
@@ -7781,7 +7850,7 @@ mod gate_helpers_tests {
         // A YAML file outside `seeds/` is nobody's seed document.
         std::fs::write(dir.path().join("Widget.yaml"), "records: []\n").expect("write");
 
-        let errors = seed_document_pass(dir.path()).expect("walks");
+        let errors = seed_document_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some("Y001"));
         assert!(
@@ -7822,7 +7891,7 @@ mod gate_helpers_tests {
         std::fs::write(fr.join("home.yaml"), "a: 1\n").expect("write");
         std::fs::write(en.join("no-such-page.yaml"), "a: 1\n").expect("write");
 
-        let errors = locale_document_pass(dir.path()).expect("walks");
+        let errors = locale_document_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(errors.len(), 2);
         // WalkDir yields entries in no defined order, so match the two
         // rejections as a set rather than assuming which came first.
@@ -7860,11 +7929,11 @@ mod gate_helpers_tests {
 
         // Without a `navigator.yaml` declaring a `project`, the tree is
         // ordinary source: nothing is validated, nothing is scanned.
-        let outside = document_pointer_pass(dir.path()).expect("walks");
+        let outside = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
         assert!(outside.is_empty());
 
         std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").expect("write");
-        let inside = document_pointer_pass(dir.path()).expect("walks");
+        let inside = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
         assert!(inside.is_empty());
         assert!(inside.iter().all(|e| e.code.as_deref() == Some("Y003")));
 
@@ -7874,7 +7943,7 @@ mod gate_helpers_tests {
             "kind: exhibit\nvisibility: everyone\ncurrent_version:\n  version: 1\n  asset_id: 11111111-2222-3333-4444-555555555555\n  created_at: 2026-01-15T00:00:00Z\n  sha256: aaaaaaaa\n  size_bytes: 1234\n",
         )
         .expect("write");
-        let errors = document_pointer_pass(dir.path()).expect("walks");
+        let errors = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some("Y003"));
         assert!(errors[0].location.contains("broken.pdf.yaml:1"));
@@ -8021,6 +8090,14 @@ mod gate_helpers_tests {
         assert_eq!(strip_frontmatter("---\nkind: letter\n---"), "");
         // An unterminated opener is not frontmatter: the whole text stays.
         assert_eq!(strip_frontmatter("---\nkind: letter"), "---\nkind: letter");
+    }
+
+    #[test]
+    fn ignore_discovery_fails_for_a_broken_worktree_marker() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join(".git"), "gitdir: missing-worktree-data\n")?;
+        assert!(git_ignored_paths(dir.path()).is_err());
+        Ok(())
     }
 
     #[test]

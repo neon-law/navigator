@@ -157,6 +157,24 @@ impl ForgejoForge {
         branch.state(archived)
     }
 
+    pub(super) async fn verify_firm_library(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Repository {
+            empty: bool,
+        }
+        let repository: Repository = self
+            .request(Method::GET, &format!("repos/{}", self.repository), None)
+            .await
+            .context("repository absent or unreadable with the current Forgejo credential")?;
+        ensure!(!repository.empty, "repository is empty");
+        let branch: super::archive::MainBranch = self
+            .get("branches/main")
+            .await
+            .context("repository is readable, but its main branch could not be verified")?;
+        branch.state(false)?;
+        Ok(())
+    }
+
     pub(super) async fn set_archived(&self) -> Result<()> {
         self.request::<serde_json::Value>(
             Method::PATCH,
@@ -836,6 +854,65 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn release_requires_a_readable_firm_library_main() {
+        let main = "0".repeat(40);
+        for (repository, branch, expected) in [
+            (
+                ResponseTemplate::new(404),
+                None,
+                Some("absent or unreadable"),
+            ),
+            (
+                ResponseTemplate::new(403),
+                None,
+                Some("absent or unreadable"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({"empty": true})),
+                None,
+                Some("is empty"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({"empty": false})),
+                Some(ResponseTemplate::new(404)),
+                Some("main branch could not be verified"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({"empty": false})),
+                Some(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"name": "main", "commit": {"id": main}})),
+                ),
+                None,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/library"))
+                .respond_with(repository)
+                .expect(1)
+                .mount(&server)
+                .await;
+            if let Some(branch) = branch {
+                Mock::given(method("GET"))
+                    .and(path("/api/v1/repos/example/library/branches/main"))
+                    .respond_with(branch)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+            let forge =
+                ForgejoForge::new(&server.uri(), "example/library", "fixture-only".into()).unwrap();
+            let result = forge.verify_firm_library().await;
+            if let Some(message) = expected {
+                assert!(result.unwrap_err().to_string().contains(message));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
 
     #[tokio::test]
     async fn fleet_hold_identifies_the_exact_waiting_head_and_missing_package() {

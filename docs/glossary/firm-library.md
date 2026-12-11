@@ -21,7 +21,10 @@ The repository holds:
 - `library.yaml` — a closed manifest. `retainer: <code>` names the [Template](template.md) every new matter of the Firm
   opens on: a Draft in the library, or a shared-catalog code. Its `kind` must open a matter. An unknown key is refused.
 
-`navigator sync` checks out the Firm Library separately when the Firm has a distinct rules repository.
+`navigator sync` checks out the Firm Library separately when the Firm has a distinct rules repository. A release preview
+checks the bound repository and its `main` branch using the existing Forgejo credential. It reports an empty repository,
+an unreadable location, or a missing branch before the release can proceed. Run `navigator site firm library --host
+<host>` to inspect the binding. A Firm administrator can check the repository and restore the release operator's access.
 
 The `navigator project gate --offline` command and local rendering read Clauses from the library checkout in the same
 Firm namespace as the Project's synced rules. A Project without a synced Firm link can resolve shared Clauses offline.

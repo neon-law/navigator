@@ -1911,3 +1911,50 @@ fn gate_autofix_leaves_a_letter_drafts_name_under_an_unrecognized_closing() {
         "the unrecognized closing's name line was rewritten"
     );
 }
+
+#[test]
+fn offline_project_gate_skips_ignored_sources_and_checks_tracked_ones() {
+    let dir = TempDir::new().unwrap();
+    scaffold(dir.path(), "example-project");
+
+    let ignore = dir.path().join(".gitignore");
+    let mut ignores = fs::read_to_string(&ignore).unwrap();
+    ignores.push_str("\n/tests/local-preview/\n");
+    fs::write(ignore, ignores).unwrap();
+    fs::write(
+        dir.path().join("AGENTS.override.md"),
+        "# Project\n\n# Firm\n",
+    )
+    .unwrap();
+    let generated = dir.path().join("tests/local-preview");
+    fs::create_dir_all(&generated).unwrap();
+    let tracked = generated.join("tracked.md");
+    fs::write(generated.join("local.yaml"), "local: [unterminated\n").unwrap();
+    fs::write(&tracked, "# Authored\n").unwrap();
+    assert!(std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["add", "-f", "tests/local-preview/tracked.md"])
+        .status()
+        .unwrap()
+        .success());
+
+    let offline_gate = || {
+        navigator()
+            .current_dir(dir.path())
+            .args(["project", "gate", "--offline"])
+            .assert()
+    };
+    offline_gate().success();
+
+    fs::write(tracked, "# Authored\n\n# Extra title\n").unwrap();
+    let failed = offline_gate().failure();
+    let output = failed.get_output();
+    let findings = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(findings.contains("tracked.md:3 M025"), "{findings}");
+    assert!(!findings.contains("AGENTS.override.md"), "{findings}");
+    assert!(!findings.contains("local.yaml"), "{findings}");
+}
