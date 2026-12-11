@@ -31,6 +31,18 @@ KIND quickstart, the content gate, the CLI release archives, and the release shi
 CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx image builds
 retain Blacksmith for their disk and memory requirements. The Marketplace is available.
 
+The Bazel cache workflow builds and tests `geotime` on Blacksmith. One job populates the repository cache and a second
+job starts on a fresh runner with uploads disabled and checks for remote hits. Blacksmith configures the cache on the
+runner. Use Cargo for workspace builds and releases. Bazel reads the workspace's `Cargo.lock`.
+
+Run the pilot locally with a Bazel version that matches `.bazelversion`.
+
+```bash
+bazel test --lockfile_mode=off --symlink_prefix=/ //geotime:all
+```
+
+[Blacksmith Bazel cache settings and metrics](https://docs.blacksmith.sh/blacksmith-caching/bazel-build-caching).
+
 **Confirm an App id against a live check run before trusting it.** A required status check registered under the wrong id
 still *reads* as present in the API while matching an App that never posts a check, so the gate silently enforces
 nothing:
