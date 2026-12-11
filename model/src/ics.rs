@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn events_read_title_start_status_and_invitees_from_folded_content() {
         let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:America/Los_Angeles\r\nEND:VTIMEZONE\r\n\
-            BEGIN:VEVENT\r\nUID:abc@google.com\r\nSUMMARY:sample-litigation: Settlement\\, call with\r\n  client\r\n\
+            BEGIN:VEVENT\r\nUID:abc@example.test\r\nSUMMARY:sample-litigation: Settlement\\, call with\r\n  client\r\n\
             DTSTART;TZID=America/Los_Angeles:20261212T100000\r\n\
             ORGANIZER:mailto:Owner@Example.test\r\nATTENDEE;CN=\"Client: Pat\";PARTSTAT=ACCEPTED:mailto:PAT@example.test\r\n\
             END:VEVENT\r\nBEGIN:VEVENT\r\nUID:gone\r\nDTSTART;VALUE=DATE:20261213\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
