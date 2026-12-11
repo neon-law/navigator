@@ -361,14 +361,10 @@ pub enum ScopeViolation {
     #[error("no live project carries code {0:?}")]
     UnknownProject(String),
     /// The record exists and is linked to a project other than the one this
-    /// session is scoped to.
+    /// session is scoped to. Person-keyed records are linked instead
+    /// (ENG-1446); this remains for the scopes that have no link to add.
     #[error("record is linked to a different project than this session's scope")]
     CrossProject,
-    /// The record exists but carries no project link at all, so a scoped
-    /// session cannot decide whether it may touch it. Refusing is the safe
-    /// default.
-    #[error("record carries no project link; a scoped session cannot claim it")]
-    Unlinked,
     /// A scoped session tried to create a new Entity. An Entity's project
     /// link (`project.entity_id`) is set when a project opens against it,
     /// never at Entity-creation, so there is no project-owned link for a
@@ -497,14 +493,23 @@ pub async fn reconcile_yaml(
 }
 
 /// `person_project_role` scope check for an existing person under a scoped
-/// session: allowed only when a row already links this person to the
-/// scoped project. Distinguishes "linked elsewhere" from "linked nowhere"
-/// in the error only — both are refused, per the issue's ambiguous-case
-/// default.
+/// session: a person already linked to the scoped project passes; a person
+/// not yet linked to it — linked elsewhere or to nothing — is claimed for
+/// the matter by adding the missing participation (ENG-1446). The label
+/// follows the person's tier, as a created person's does.
+///
+/// Linking never widens who may act: the session's authority over the
+/// scoped project was already established by `require_seed_admin_project`
+/// (security review S1), and the S5 reach guards (`require_seed_reach_person`,
+/// `require_seed_reach_entity`) still gate the seams they guard — linking
+/// decides nothing a reach guard refuses. `dry_run` plans the
+/// reconciliation and links nothing.
 async fn authorize_person_project_scope(
     application_store: &ApplicationStore,
     person_id: Uuid,
+    role: crate::persons::Role,
     project: &crate::projects::Project,
+    dry_run: bool,
 ) -> anyhow::Result<()> {
     if crate::projects::participation_for_person(application_store, person_id, project.id)
         .await?
@@ -512,13 +517,16 @@ async fn authorize_person_project_scope(
     {
         return Ok(());
     }
-    let elsewhere =
-        crate::projects::participations_for_person(application_store, person_id).await?;
-    Err(anyhow::Error::new(if elsewhere.is_empty() {
-        ScopeViolation::Unlinked
-    } else {
-        ScopeViolation::CrossProject
-    }))
+    if !dry_run {
+        crate::projects::add_participation(
+            application_store,
+            project.id,
+            person_id,
+            crate::projects::participation_for_role(role),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The rule a Person seed `role` follows (LAW-275). Omitted means `client`
@@ -689,7 +697,14 @@ async fn reconcile_people(
                     .into_iter()
                     .collect();
                 if let Some(project) = scope_project {
-                    authorize_person_project_scope(application_store, existing.id, project).await?;
+                    authorize_person_project_scope(
+                        application_store,
+                        existing.id,
+                        existing.role,
+                        project,
+                        actor.dry_run,
+                    )
+                    .await?;
                 }
                 let additions =
                     additional_phones(application_store, existing.id, &wanted_phones).await?;
@@ -717,7 +732,14 @@ async fn reconcile_people(
             }
             Some(existing) => {
                 if let Some(project) = scope_project {
-                    authorize_person_project_scope(application_store, existing.id, project).await?;
+                    authorize_person_project_scope(
+                        application_store,
+                        existing.id,
+                        existing.role,
+                        project,
+                        actor.dry_run,
+                    )
+                    .await?;
                 }
                 let mut changed_fields = person_changed_fields(&existing, &rec);
                 // The lookup ignores letter case, so a record can match a row
@@ -1229,7 +1251,14 @@ async fn reconcile_relationship_logs(
                 )
             })?;
         if let Some(project) = scope_project {
-            authorize_person_project_scope(application_store, person.id, project).await?;
+            authorize_person_project_scope(
+                application_store,
+                person.id,
+                person.role,
+                project,
+                actor.dry_run,
+            )
+            .await?;
         }
         let project_id = match (scope_project, rec.project) {
             (Some(scope), Some(named)) if named.code != scope.code => {
@@ -1485,7 +1514,14 @@ async fn reconcile_addresses(
                     )
                 })?;
             if let Some(scope) = scope_project {
-                authorize_person_project_scope(application_store, found.id, scope).await?;
+                authorize_person_project_scope(
+                    application_store,
+                    found.id,
+                    found.role,
+                    scope,
+                    actor.dry_run,
+                )
+                .await?;
             }
             require_seed_reach_person(application_store, actor, found.id).await?;
             new.person_id = Some(found.id);
@@ -5711,10 +5747,10 @@ records:
     }
 
     #[tokio::test]
-    async fn scoped_person_update_refuses_a_record_linked_to_a_different_project() {
+    async fn scoped_person_update_links_a_record_from_another_project() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
-            project_fixture(&application_store, "acme").await;
+            let project = project_fixture(&application_store, "acme").await;
             let other = project_fixture(&application_store, "widget-works").await;
             let person = persons::create(
                 &application_store,
@@ -5726,7 +5762,7 @@ records:
                 .await
                 .unwrap();
 
-            let error = reconcile_yaml(
+            let report = reconcile_yaml(
                 &application_store,
                 SeedModel::Person,
                 &person_yaml("elsewhere@example.com", "Renamed"),
@@ -5735,41 +5771,87 @@ records:
                 &scoped_actor("acme"),
             )
             .await
-            .expect_err("a record linked to another project must be refused");
-            assert!(downcasts_to::<ScopeViolation>(&error, |v| matches!(
-                v,
-                ScopeViolation::CrossProject
-            )));
+            .expect("a scoped session links the person it names (ENG-1446)");
+            assert_eq!((report.created, report.updated), (0, 1));
+            assert!(
+                projects::participation_for_person(&application_store, person.id, project.id)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "the record is linked to the scope's project"
+            );
         })
         .await;
     }
 
     #[tokio::test]
-    async fn scoped_person_update_refuses_an_unlinked_record() {
+    async fn scoped_person_update_links_a_record_with_no_project() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
-            project_fixture(&application_store, "acme").await;
-            persons::create(
+            let project = project_fixture(&application_store, "acme").await;
+            let person = persons::create(
                 &application_store,
                 &NewPerson::new("Unlinked", "unlinked@example.com"),
             )
             .await
             .unwrap();
 
-            let error = reconcile_yaml(
+            let report = reconcile_yaml(
                 &application_store,
                 SeedModel::Person,
                 &person_yaml("unlinked@example.com", "Renamed"),
                 "Firm",
-                true,
+                false,
                 &scoped_actor("acme"),
             )
             .await
-            .expect_err("a record with no project link is the ambiguous case and must be refused");
-            assert!(downcasts_to::<ScopeViolation>(&error, |v| matches!(
-                v,
-                ScopeViolation::Unlinked
-            )));
+            .expect("the record with no link is claimed for the scope (ENG-1446)");
+            assert_eq!((report.created, report.unchanged), (0, 1));
+            assert!(
+                projects::participation_for_person(&application_store, person.id, project.id)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "the record is linked to the scope's project"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn scoped_person_dry_run_links_nothing() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let project = project_fixture(&application_store, "acme").await;
+            let person = persons::create(
+                &application_store,
+                &NewPerson::new("Unlinked", "unlinked@example.com"),
+            )
+            .await
+            .unwrap();
+            let actor = ReconcileActor {
+                dry_run: true,
+                ..scoped_actor("acme")
+            };
+
+            let report = reconcile_yaml(
+                &application_store,
+                SeedModel::Person,
+                &person_yaml("unlinked@example.com", "Renamed"),
+                "Firm",
+                false,
+                &actor,
+            )
+            .await
+            .expect("a dry run plans the reconciliation without linking");
+            assert_eq!((report.created, report.unchanged), (0, 1));
+            assert!(
+                projects::participation_for_person(&application_store, person.id, project.id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a dry run adds no participation"
+            );
         })
         .await;
     }
