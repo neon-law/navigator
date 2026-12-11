@@ -341,7 +341,7 @@ fn communication_line(message: &CommunicationRow) -> Element {
             }
             td { class: "inbox-table__subject",
                 button {
-                    class: "inbox-table__open",
+                    class: "nav-row-open",
                     r#type: "button",
                     "command": "show-modal",
                     "commandfor": "{dialog_id}",

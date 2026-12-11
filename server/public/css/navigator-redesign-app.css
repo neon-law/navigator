@@ -249,8 +249,8 @@ a.ev, a.more { text-decoration: none; }
 .inbox-table__date { width: 6.5rem; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 .inbox-table__tag { margin-right: 6px; vertical-align: 1px; }
 .inbox-table__preview { font-weight: 400; }
-.inbox-table__open { all: unset; cursor: pointer; color: var(--ink); }
-.inbox-table__open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.nav-row-open { all: unset; cursor: pointer; color: var(--ink); }
+.nav-row-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 /* The reading modal: centred and the same size for every message; the message scrolls inside it. */
 dialog.inbox-pane {
