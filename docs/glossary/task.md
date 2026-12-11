@@ -17,9 +17,10 @@ Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task a
 complete` for assignment and progress. The commands use the signed-in Navigator site and print JSON.
 
 **Filing.** A Task that prepares a paper for the court may carry a `filing` record, the same one a
-[Deadline](deadline.md) carries: `efiling_system`, `filing_code`, and `court_skill`. The `efiling-systems` Agent Skill
-lists the allowed systems and how to register an account on each. Pass `--efiling-system`, `--filing-code`, and
-`--court-skill` to `task create` or `task update`; `--clear-filing` removes the record.
+[Deadline](deadline.md) carries: `efiling_system`, `filing_code`, and `court_skill`. The
+[`efiling-systems`](../../.agents/skills/efiling-systems/SKILL.md) Agent Skill lists the allowed systems and how to
+register an account on each. Pass `--efiling-system`, `--filing-code`, and `--court-skill` to `task create` or `task
+update`; `--clear-filing` removes the record.
 
 **State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`. The one
 step back is the check-off Undo: for five minutes, the person who marked a Task done may return it to the state it left,
