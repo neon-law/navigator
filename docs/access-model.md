@@ -47,6 +47,13 @@ thereafter (Owner-only, one transaction, from `/app/admin/firms/{id}/edit`), and
 not overload `person.role`. Owner remains the one system-wide super-owner tier; clients do not get a firm-membership
 row. `/app/owner` is Owner only. An Admin's people directory lists only rows in firms they belong to.
 
+## Approved email domain
+
+An Owner sets the approved domain with `navigator site firm approved-email-domain <firm-slug> example.com`. New Firm
+memberships and Clerk, Lawyer, Admin, and Owner participation grants on that Firm’s Projects require a Person’s primary
+email to match the approved domain exactly, case-insensitively. The setting applies across the Firm’s Brands. Existing
+grants and client participation are unaffected.
+
 ## Conflict screening
 
 Intake screens each known Firm independently. Its conflict report uses that Firm’s current matters, attributed

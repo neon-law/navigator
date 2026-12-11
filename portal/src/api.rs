@@ -13115,6 +13115,14 @@ impl IntoResponse for ApiError {
                 })),
             )
                 .into_response(),
+            Self::AddParticipant(store::participation::AddParticipantError::UnapprovedEmailDomain)
+            | Self::UpdateParticipant(store::participation::UpdateParticipantError::UnapprovedEmailDomain) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "unapproved_email_domain",
+                    "message": "Firm-side assignments require a primary email on the Firm’s approved domain.",
+                })),
+            ).into_response(),
             Self::AddParticipant(store::participation::AddParticipantError::Duplicate)
             | Self::UpdateParticipant(store::participation::UpdateParticipantError::Duplicate) => (
                 StatusCode::CONFLICT,

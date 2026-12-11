@@ -78,6 +78,8 @@ pub struct Firm {
     /// to its team. Clients use the Brand of the host where they sign in.
     /// `None` keeps the host's own Brand for everyone.
     pub portal_theme_brand_key: Option<String>,
+    /// The exact primary email domain required for new firm-side assignments, when configured.
+    pub approved_email_domain: Option<String>,
     pub inserted_at: String,
     pub updated_at: String,
 }
@@ -281,6 +283,10 @@ pub enum FirmError {
     /// The proposed Portal Theme Brand is not a Brand this Firm owns.
     #[error("firm {0} does not own brand {1}")]
     ThemeBrandNotOwned(Uuid, String),
+    #[error("Enter a valid email domain, such as example.com, without an @ sign.")]
+    InvalidApprovedEmailDomain,
+    #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
+    UnapprovedEmailDomain,
 }
 
 impl FirmError {
@@ -341,6 +347,8 @@ impl FirmError {
             | Self::DriveSettingsUnavailable
             | Self::InvalidDeadlineSchedulingPolicy
             | Self::InvalidDeadlineEffortDefaults
+            | Self::InvalidApprovedEmailDomain
+            | Self::UnapprovedEmailDomain
             | Self::InvalidCalendarOwner
             | Self::GmailCalendarOwner
             | Self::InvalidEsignProvider
@@ -414,6 +422,8 @@ pub struct FirmEdit {
     /// `Some(Some(key))` sets the [`Firm::portal_theme_brand_key`] to a Brand
     /// this Firm owns (`brand.firm_id`); `Some(None)` clears it.
     pub portal_theme_brand_key: Option<Option<String>>,
+    /// The exact primary email domain required for new firm-side assignments.
+    pub approved_email_domain: Option<String>,
 }
 
 /// Gate a Firm-scoped settings/membership/brand write through
