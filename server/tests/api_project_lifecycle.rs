@@ -753,7 +753,10 @@ async fn docusign_upload_files_and_activates_only_in_postgres() {
                 json(response).await["docusign_envelope_id"],
                 envelope.to_string()
             );
-            assert_eq!(fx.status().await["status"], "active");
+            // LAW-654: an upload files the executed copy with accurate
+            // metadata but never promotes the Project — verification is the
+            // lawyer's explicit `project onboarding verify` attestation.
+            assert_eq!(fx.status().await["status"], "pitch");
         } else {
             assert_eq!(
                 response.status(),

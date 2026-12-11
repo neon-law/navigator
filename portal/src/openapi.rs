@@ -3369,6 +3369,36 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/onboarding/verify": {
+          "post": {
+            "summary": "Attest a manually executed onboarding retainer",
+            "description": "Lawyer-tier, firm-side participation required. The signed-in lawyer attests that the Project's current onboarding revision was fully executed outside a provider workflow: by hand (`wet_ink`), as an emailed PDF (`emailed_pdf`), or through a Firm-only DocuSign countersignature (`docusign_countersign`, which requires the Firm's completed envelope id). A dry run (`apply: false`) validates without recording. Recording the attestation makes the Project's execution verified; a newer onboarding revision clears it until re-verified.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true,
+                "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": { "schema": { "type": "object", "required": ["asset_id", "method", "client_signed_on"], "properties": {
+                "asset_id": { "type": "string", "format": "uuid", "description": "The current onboarding revision the lawyer attests." },
+                "method": { "type": "string", "enum": ["wet_ink", "emailed_pdf", "docusign_countersign"], "description": "How the retainer was executed outside a provider workflow." },
+                "client_signed_on": { "type": "string", "format": "date", "description": "The client's own signing date; not in the future." },
+                "firm_signed_on": { "type": "string", "format": "date", "description": "The Firm's countersignature date; defaults to the client's date; not in the future." },
+                "envelope_id": { "type": "string", "format": "uuid", "description": "The Firm's DocuSign envelope id; required for `docusign_countersign`." },
+                "apply": { "type": "boolean", "default": false, "description": "Record the attestation. A dry run validates and reports without writing." }
+              } } } }
+            },
+            "responses": {
+              "200": { "description": "The attestation (recorded, or validated as a dry run)", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "Invalid method, dates, or missing envelope id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No Project or onboarding revision in firm-side participation scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "409": { "description": "The onboarding revision changed under the verification, or the Project is not open for verification", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "422": { "description": "The DocuSign countersign envelope is not completed or could not be validated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/status": {
           "get": {
             "summary": "Read live matter lifecycle and onboarding evidence",
