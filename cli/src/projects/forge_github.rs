@@ -687,6 +687,13 @@ impl super::release_review::ReleaseForge for GitHubForge {
             .context("GitHub main has no commit")
     }
 
+    async fn required_check_contexts(&self, base: &str) -> Result<Vec<String>> {
+        let rules = self.branch_rules(base).await?;
+        Ok(Self::required_contexts(&rules)
+            .filter_map(|check| check["context"].as_str().map(str::to_owned))
+            .collect())
+    }
+
     async fn verify_protection(&self, base: &str) -> Result<()> {
         let rules = self.branch_rules(base).await?;
         // A Project repository's thin caller of the shared gate workflow posts

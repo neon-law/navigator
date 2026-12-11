@@ -1377,3 +1377,69 @@ fn postgres_image_is_published_weekly_from_this_repository_and_pinned_back() {
         "the published image must link back to this repository"
     );
 }
+
+/// ENG-1449: the standing runner controller ships as its own Forgejo
+/// overlay, beside the queue observer — one owner of the in-flight runner
+/// set, org-scoped so every Project repository of the Firm's organization
+/// is served with no allowlist edit, launching into the isolated runner
+/// namespace it carries RBAC for.
+#[test]
+fn the_runner_controller_kustomization_ships_the_standing_org_scoped_controller() {
+    let overlay = "examples/deploy/k8s/gke/forgejo/runner-controller";
+    let Some(resources) = render(overlay) else {
+        return;
+    };
+    let deployment = resource(
+        &resources,
+        "Deployment",
+        "navigator-forgejo-runner-controller",
+    );
+    assert_eq!(
+        deployment["spec"]["replicas"].as_u64(),
+        Some(1),
+        "one owner of the in-flight runner set"
+    );
+    assert_eq!(
+        deployment["spec"]["strategy"]["type"].as_str(),
+        Some("Recreate")
+    );
+    let args: Vec<&str> = container(deployment, "controller")["args"]
+        .as_sequence()
+        .expect("controller args")
+        .iter()
+        .filter_map(|argument| argument.as_str())
+        .collect();
+    assert!(
+        args.contains(&"--owner=YOUR_FIRM_ORGANIZATION"),
+        "the controller serves the Firm's whole organization: {args:?}"
+    );
+    assert!(
+        args.contains(&"--runner-namespace=navigator-forgejo-runners"),
+        "runners launch into the isolated namespace: {args:?}"
+    );
+
+    // The kustomization carries no namespace transformer, so each
+    // resource keeps the namespace its manifest names: the controller
+    // watches the application namespace while its RBAC stays in the
+    // namespace the runners launch into.
+    for kind in ["Role", "RoleBinding"] {
+        assert_eq!(
+            resource(&resources, kind, "navigator-forgejo-runner-controller")["metadata"]
+                ["namespace"]
+                .as_str(),
+            Some("navigator-forgejo-runners"),
+            "{kind} must stay in the runner namespace"
+        );
+    }
+    let namespace = resource(&resources, "Namespace", "navigator-forgejo-runners");
+    assert_eq!(
+        namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"].as_str(),
+        Some("restricted"),
+        "runner pods run under the restricted security profile"
+    );
+    assert_eq!(
+        namespace["metadata"]["labels"]["navigator.neonlaw.org/runner-network-policy"].as_str(),
+        Some("enforced"),
+        "the runner namespace's egress isolation is recorded"
+    );
+}

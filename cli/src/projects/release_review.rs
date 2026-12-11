@@ -9,7 +9,7 @@ use super::{
     lifecycle::{git, git_text, github_origin, github_token},
     manifest, mirror, push, workspace, workspace_root, workspace_sessions, workspace_skills,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
@@ -81,6 +81,11 @@ pub(super) trait ReleaseForge: Forge {
     async fn mark_ready(&self, review: &ReviewRef) -> Result<()>;
 
     async fn verify_protection(&self, base: &str) -> Result<()>;
+
+    /// ENG-1492: the status-check contexts the base branch's protection
+    /// requires, so the preview can compare them with the gate workflow
+    /// main actually defines.
+    async fn required_check_contexts(&self, base: &str) -> Result<Vec<String>>;
     async fn main_revision(&self) -> Result<String>;
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
     async fn deployment_run(
@@ -91,6 +96,13 @@ pub(super) trait ReleaseForge: Forge {
 
     async fn pending_hold(&self, _review: &ReviewRef, _tag: &str) -> Option<Value> {
         None
+    }
+
+    /// ENG-1492: standing-runner readiness, read from the queue the standing
+    /// controller polls. The default is for forges that host no standing
+    /// runner — GitHub Actions has none to verify.
+    async fn standing_runner_queue(&self) -> Result<Value> {
+        bail!("this forge reports no standing runner queue")
     }
 }
 
@@ -1013,6 +1025,46 @@ async fn advance_review(
     head: &str,
     progress: &mut Progress,
 ) -> Result<()> {
+    planned_advance(
+        dir,
+        targets,
+        forge,
+        topic,
+        saved,
+        head,
+        progress,
+        |dir, head| {
+            let dir = dir.to_owned();
+            let head = head.to_owned();
+            async move { bump::preflight_report(&dir, &head).await }
+        },
+    )
+    .await
+}
+
+/// ENG-1490: an approved pointer advance, in the shape the synthetic
+/// filing-during-CI test drives. Everything checkable from the checkout and
+/// the forges lives here — signature, sole parent, the exact internal
+/// `blobs/` pointer delta, the release gate report, fast-forward-only
+/// publication, and the checkpoint move — with the preflight injected,
+/// because the production preflight shells out to this executable, which
+/// the Rust test harness cannot do.
+#[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
+#[allow(clippy::too_many_arguments)] // The ordered advance checks each need their own input.
+async fn planned_advance<F, Fut>(
+    dir: &Path,
+    targets: &Targets,
+    forge: &dyn ReleaseForge,
+    topic: &str,
+    saved: &ReviewRef,
+    head: &str,
+    progress: &mut Progress,
+    preflight: F,
+) -> Result<()>
+where
+    F: Fn(&Path, &str) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
     ensure!(
         progress.receipt.merge.is_none(),
         "the saved review already merged"
@@ -1029,20 +1081,10 @@ async fn advance_review(
             git_text(dir, &["rev-list", "--parents", "-n1", head])? == format!("{head} {old}"),
             "the approved pointer commit must have the saved review head as its sole parent"
         );
-        let before = bump::preflight_report(dir, old).await?;
+        let before = preflight(dir, old).await?;
         let missing = before["live_documents"]["repairs"]
             .as_array()
             .context("the saved review's live pointer delta is unavailable")?;
-        ensure!(
-            before["live_documents"]["errors"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-                && before["local_repairs"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-                && !missing.is_empty(),
-            "the saved review has changes beyond missing live pointers"
-        );
         let expected: std::collections::BTreeSet<_> = missing
             .iter()
             .map(|change| {
@@ -1056,6 +1098,16 @@ async fn advance_review(
                     .context("the repair is outside the pointer directory")
             })
             .collect::<Result<_>>()?;
+        ensure!(
+            before["live_documents"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+                && before["local_repairs"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && !missing.is_empty(),
+            "the saved review has changes beyond missing live pointers"
+        );
         let diff = git_text(dir, &["diff", "--no-renames", "--name-status", old, head])?;
         let actual: std::collections::BTreeSet<_> = diff
             .lines()
@@ -1068,7 +1120,7 @@ async fn advance_review(
             actual == expected,
             "approved pointer paths differ from the exact live delta"
         );
-        for path in actual {
+        for path in &actual {
             let blob = git_text(dir, &["show", &format!("{head}:{path}")])?;
             let pointer: model::document_pointers::DocumentPointer = serde_yaml::from_str(&blob)?;
             ensure!(
@@ -1076,11 +1128,19 @@ async fn advance_review(
                 "the repair includes a client-visible pointer"
             );
         }
-        bump::verify_prepared(dir, head).await?;
+        let report = preflight(dir, head).await?;
+        ensure!(
+            report["passed"] == true,
+            "release gate needs attention: {report}"
+        );
         progress.receipt.approved_advance = Some(head.to_owned());
         progress.save()?;
     } else {
-        bump::verify_prepared(dir, head).await?;
+        let report = preflight(dir, head).await?;
+        ensure!(
+            report["passed"] == true,
+            "release gate needs attention: {report}"
+        );
     }
     for url in &targets.destinations {
         let existing = remote_ref(dir, url, topic).await?;
@@ -3013,6 +3073,234 @@ mod tests {
             error.to_string().contains("differs from the recorded"),
             "{error:#}"
         );
+        Ok(())
+    }
+
+    /// An internal `blobs/` pointer, the shape a filed document carries.
+    const INTERNAL_POINTER: &str = "kind: agreement\nvisibility: internal\
+         \ncurrent_version:\n  version: 1\
+         \n  asset_id: 0198c0de-0000-7000-8000-000000000001\
+         \n  created_at: \"2026-12-10T12:00:00Z\"\
+         \n  sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\
+         \n  size_bytes: 1024\n";
+
+    /// The synthetic preflight: the gate passes and the filing that landed
+    /// during CI moved exactly `paths`.
+    fn synthetic_preflight(
+        paths: &[&str],
+    ) -> impl Fn(&Path, &str) -> std::future::Ready<Result<Value>> {
+        let paths: Vec<String> = paths.iter().copied().map(String::from).collect();
+        move |_: &Path, _: &str| {
+            let report = json!({
+                "passed": true,
+                "local_repairs": [],
+                "live_documents": {"errors": [], "repairs": paths.iter().map(|path| json!({
+                    "action": crate::projects::document_check::WRITE_POINTER,
+                    "path": path
+                })).collect::<Vec<_>>()}
+            });
+            std::future::ready(Ok(report))
+        }
+    }
+
+    /// ENG-1490: a filing that lands during CI — a live-pointer delta — is
+    /// approved onto the same signed review by adding exactly the internal
+    /// `blobs/` pointers, fast-forwarding every recorded forge without a
+    /// force-push, and preserving the prior review on the moved checkpoint;
+    /// a checkpointed advance resumes without re-deriving the delta, and a
+    /// tracked-file change or a client-visible pointer is refused.
+    #[allow(clippy::too_many_lines)] // The regression walks the whole ordered advance sequence.
+    #[tokio::test]
+    async fn an_approved_pointer_advance_moves_the_same_review_without_force() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: mirror.to_str().unwrap().into(),
+            destinations: vec![
+                mirror.to_str().unwrap().into(),
+                origin.to_str().unwrap().into(),
+            ],
+        };
+        let topic = "refs/heads/release/2.0.0";
+        git_text(&dir, &["push", origin.to_str().unwrap(), topic])?;
+        git_text(&dir, &["push", mirror.to_str().unwrap(), topic])?;
+        let saved = ReviewRef {
+            number: 1,
+            head_sha: head.clone(),
+            url: String::new(),
+        };
+
+        // The filing during CI: the approved commit adds exactly the internal
+        // pointer the preflight reports as the live delta.
+        git_text(&dir, &["switch", "release/2.0.0"])?;
+        git_text(&dir, &["restore", "--staged", "unrelated"])?;
+        std::fs::create_dir(dir.join("blobs"))?;
+        std::fs::write(dir.join("blobs/receipt-9.yaml"), INTERNAL_POINTER)?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "Approved pointer advance"])?;
+        let advanced = git_text(&dir, &["rev-parse", "HEAD"])?;
+
+        let server = MockServer::start().await;
+        // `merge_commit` reads the pull with the saved head; `is_draft` then
+        // re-reads it with the advanced head — once for the advance and once
+        // for the resumed checkpoint. The refusal cases stop at preflight.
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": head, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": advanced, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        // The refusal cases re-read the saved head before their preflight
+        // refusal, after both advanced-head reads are spent.
+        Mock::given(method("GET"))
+            .and(path("/repos/example/sample/pulls/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "number": 1, "html_url": "https://forge.example.test/pull/1",
+                "head": {"sha": head, "ref": topic, "repo": {"full_name": "example/sample"}},
+                "base": {"sha": "base", "ref": "main"},
+                "draft": false, "merged": false, "mergeable": false
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
+
+        let mut progress = Progress::default();
+        planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &advanced,
+            &mut progress,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await?;
+
+        // Every recorded forge fast-forwarded, never forced.
+        for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
+            assert_eq!(
+                git_text(&dir, &["ls-remote", "--refs", "--", url, topic])?
+                    .split('\t')
+                    .next()
+                    .unwrap(),
+                advanced
+            );
+        }
+        // The checkpoint moved onto the advanced head, preserving the prior
+        // review, with no merge recorded and no pending intent left over.
+        assert_eq!(progress.receipt.review.as_ref().unwrap().head_sha, advanced);
+        assert_eq!(
+            progress.receipt.prior_reviews.last().unwrap().head_sha,
+            head
+        );
+        assert_eq!(progress.receipt.approved_advance, None);
+        assert_eq!(progress.receipt.merge, None);
+
+        // Resuming the checkpointed advance re-verifies the gate and
+        // republishes the same head without re-deriving the live delta.
+        let mut resumed = Progress::default();
+        resumed.receipt.approved_advance = Some(advanced.clone());
+        resumed.receipt.review = Some(saved.clone());
+        resumed.receipt.head = Some(head.clone());
+        planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &advanced,
+            &mut resumed,
+            synthetic_preflight(&[]),
+        )
+        .await?;
+        assert_eq!(resumed.receipt.review.as_ref().unwrap().head_sha, advanced);
+        assert_eq!(resumed.receipt.approved_advance, None);
+
+        // A tracked-file change is not a pointer advance: the refusal rides
+        // on the saved head, where the diff check sees the tracked row.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            "version: '2.0.1'\nproject: sample\n",
+        )?;
+        git_text(&dir, &["commit", "-aqm", "Tracked change"])?;
+        let tracked = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let mut refused = Progress::default();
+        let error = planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &tracked,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("changes a tracked file"),
+            "{error:#}"
+        );
+
+        // A client-visible pointer is refused, exact delta or not: the same
+        // internal pointer rebuilt with client visibility, on the saved head.
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::create_dir_all(dir.join("blobs"))?;
+        std::fs::write(
+            dir.join("blobs/receipt-9.yaml"),
+            INTERNAL_POINTER.replace("internal", "client"),
+        )?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "Client-visible pointer"])?;
+        let visible = git_text(&dir, &["rev-parse", "HEAD"])?;
+        assert!(planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &visible,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("client-visible"));
+        git_text(&dir, &["switch", "-q", "release/2.0.0"])?;
+        for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
+            assert_eq!(
+                git_text(&dir, &["ls-remote", "--refs", "--", url, topic])?
+                    .split('\t')
+                    .next()
+                    .unwrap(),
+                advanced,
+                "refused advances never pushed"
+            );
+        }
         Ok(())
     }
 }
