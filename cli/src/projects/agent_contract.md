@@ -145,7 +145,9 @@ the gap in the private matter handoff.
 * `notes/` is git-ignored. Write call notes there for `navigator project communication create --body-file`.
 * `mail/` is git-ignored. Saved mail lives there: `navigator mail save <message-url>` writes a message's
   `YYYY.MM.DD_<subject>.eml` copy, and email bodies kept on disk for `navigator mail draft --body-file` belong there
-  too. The gate requires a matching pointer for each saved .eml and refuses tracked files under `mail/`.
+  too. Every document whose slug begins `mail/` (pointer `blobs/mail/…`) keeps its bytes here, beside `documents/`, and
+  `navigator project sync` pulls them here. The gate requires a matching pointer for each saved .eml and refuses tracked
+  files under `mail/`.
 * Handoff note: work that may outlast the session keeps its state in `notes/HANDOFF-<topic>.md.local`. The gate does
   not read it, and no matter fact leaves the repository. Follow `.agents/skills/working-notes/SKILL.md`.
   * Write it before a session ends with work in flight, near compaction, or when the lawyer asks. Rewrite it when the

@@ -40,8 +40,8 @@ where
 }
 
 /// The document slug a path names — the path below `blobs/` with its
-/// pointer extension stripped, or the path below `documents/` of the bytes it
-/// points at — the same rule `navigator project sync` derives a slug from, so
+/// pointer extension stripped, or the path below `documents/` (or the root
+/// `mail/`) of the bytes it points at — the same rule `navigator project sync` derives a slug from, so
 /// either the committed Blob or the pulled-down copy names the same document.
 pub fn slug_from_pointer(root: &Path, pointer: &Path) -> Result<String> {
     let absolute = if pointer.is_absolute() {
@@ -57,12 +57,13 @@ pub fn slug_from_pointer(root: &Path, pointer: &Path) -> Result<String> {
             .ok_or_else(|| anyhow!("{} names no `.yaml` pointer", pointer.display()));
     }
     let documents_dir = root.join(crate::document_sync::DOCUMENT_DIRECTORY);
-    let relative = absolute.strip_prefix(&documents_dir).map_err(|_| {
+    let relative = crate::document_layout::relative_of_bytes(root, &absolute).ok_or_else(|| {
         anyhow!(
-            "{} is not below {} or {}",
+            "{} is not below {}, {}, or {}",
             pointer.display(),
             blobs_dir.display(),
-            documents_dir.display()
+            documents_dir.display(),
+            root.join(crate::document_layout::MAIL_DIRECTORY).display()
         )
     })?;
     // A pointer left there by the legacy layout names its document by the

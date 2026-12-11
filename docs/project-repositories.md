@@ -428,6 +428,12 @@ do with each: retire the inline images and repeated bytes (the same 180-day soft
 is retried once; if the retry fails, the command stops and reports how many rows it already retired, and a later `--yes`
 continues with the rows still live. Run `navigator project sync` afterwards to write the new pointers.
 
+The bytes of every `mail/…` document sit in the checkout's git-ignored root `mail/`, beside `documents/`, with the saved
+`.eml` copies and drafts; their pointers stay under `blobs/mail/`. `navigator project sync` and `navigator project
+repository migrate-documents` move bytes an older checkout kept under `documents/mail/` there, leaving any file whose
+destination already holds different bytes; for one release `project gate` warns (rule `Y014`) while bytes remain under
+`documents/mail/`.
+
 A confirmed deletion calls `POST /app/api/projects/{id}/documents/{asset_id}/delete` with the commit that removed the
 pointer. The server stamps every revision of the slug chain with `deleted_at`, `purge_after` (180 days later), the
 deleting person, and that commit. Direct retirement records the deleting person without a source commit. A soft-deleted

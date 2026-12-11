@@ -378,8 +378,10 @@ records the Gmail message ID under the source mailbox.
 - **Authorization.** With piped or closed input, the CLI returns an error when the Keychain needs interaction.
   Run `navigator mail login` interactively when the stored grant is missing or revoked.
 
-`mail/` is git-ignored — saved mail is a matter fact, never Git — and the Project gate refuses it. Saving is a read of
-Gmail and a write to disk; it never sends, and it does not archive or label the message in Gmail.
+`mail/` is git-ignored — saved mail is a matter fact, never Git — and the Project gate refuses it. It is also where
+`navigator project sync` keeps the bytes of every document whose slug begins `mail/` (pointer under `blobs/mail/`), such
+as the attachments `navigator site mail file` stages. Saving is a read of Gmail and a write to disk; it never sends, and
+it does not archive or label the message in Gmail.
 
 ## Save a message's attachments
 

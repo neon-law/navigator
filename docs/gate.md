@@ -566,6 +566,10 @@ the root `.gitignore` ignores `/documents/`; run `navigator project repository s
 move by path: `git add blobs .gitignore` stages the Blobs and the root `.gitignore`, and `git add -u documents` stages
 the removal of the old tracked pointers.
 
+`Y014` also warns, for one release, while bytes sit under `documents/mail/`. Every `mail/…` document keeps its bytes in
+the git-ignored root `mail/`, beside `documents/`. `project sync` and `navigator project repository migrate-documents`
+move them there; a file whose destination already holds different bytes stays where it is and is reported.
+
 ### P-family — public source snapshot
 
 | Code | Severity | Rule | Autofix |
