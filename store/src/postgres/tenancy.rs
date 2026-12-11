@@ -425,9 +425,15 @@ pub async fn update_membership(
         actor_person_id,
         person_id,
         firm_id,
-        Some(membership),
+        MembershipChange::Set(membership),
     )
     .await
+}
+
+enum MembershipChange {
+    Set(firms::FirmMembership),
+    Demote,
+    DemoteOrConfirm,
 }
 
 pub(crate) async fn demote_admin(
@@ -436,7 +442,30 @@ pub(crate) async fn demote_admin(
     person_id: Uuid,
     firm_id: Uuid,
 ) -> Result<firms::PersonFirmRole, firms::FirmError> {
-    change_membership(actor_role, actor_person_id, person_id, firm_id, None).await
+    change_membership(
+        actor_role,
+        actor_person_id,
+        person_id,
+        firm_id,
+        MembershipChange::Demote,
+    )
+    .await
+}
+
+pub(crate) async fn demote_admin_or_confirm(
+    actor_role: crate::persons::Role,
+    actor_person_id: Option<Uuid>,
+    person_id: Uuid,
+    firm_id: Uuid,
+) -> Result<firms::PersonFirmRole, firms::FirmError> {
+    change_membership(
+        actor_role,
+        actor_person_id,
+        person_id,
+        firm_id,
+        MembershipChange::DemoteOrConfirm,
+    )
+    .await
 }
 
 async fn change_membership(
@@ -444,8 +473,10 @@ async fn change_membership(
     actor_person_id: Option<Uuid>,
     person_id: Uuid,
     firm_id: Uuid,
-    requested: Option<firms::FirmMembership>,
+    requested: MembershipChange,
 ) -> Result<firms::PersonFirmRole, firms::FirmError> {
+    use firms::FirmMembership::{Admin, Lawyer};
+
     let pg = db().await?;
     authorize_firm_management(pg.pool(), actor_role, actor_person_id, firm_id).await?;
     let mut tx = pg.pool().begin().await?;
@@ -461,14 +492,14 @@ async fn change_membership(
         .bind(person_id).bind(firm_id).fetch_optional(&mut *tx).await?
         .ok_or(firms::FirmError::NotAMember(person_id, firm_id))?;
     let current = membership_row(&row).map_err(firms::FirmError::Postgres)?;
-    if requested.is_none() && current.membership == firms::FirmMembership::Lawyer {
-        require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
-        return Ok(current);
-    }
-    let membership = match requested {
-        Some(membership) => membership,
-        None if current.membership == firms::FirmMembership::Admin => firms::FirmMembership::Lawyer,
-        None => return Err(firms::FirmError::NotAuthorized),
+    let membership = match (requested, current.membership) {
+        (MembershipChange::Set(membership), _) => membership,
+        (MembershipChange::Demote | MembershipChange::DemoteOrConfirm, Admin) => Lawyer,
+        (MembershipChange::DemoteOrConfirm, Lawyer) => {
+            require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+            return Ok(current);
+        }
+        _ => return Err(firms::FirmError::NotAuthorized),
     };
     if current.is_dri
         && status.as_deref() == Some("active")

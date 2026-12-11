@@ -816,8 +816,11 @@ async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
             .fetch_one(pg.pool())
             .await
             .unwrap();
-        let (_, sibling) = seed_sibling_brand(&fx).await;
-        let other_firm = sibling.firm_id.unwrap();
+        let (other_firm, other_dri) = store::test_support::seed_firm_with_new_brand(
+            &fx.application_store,
+            "synthetic-membership-brand",
+        )
+        .await;
         let find_person = |email: &'static str| {
             let pg = &pg;
             async move {
@@ -830,15 +833,19 @@ async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
         };
         let dri = find_person("seated-admin@example.com").await;
         let target = find_person("admin@example.com").await;
-        sqlx::query(
-            "INSERT INTO person_firm_role(firm_id, person_id, membership) VALUES ($1, $2, 'admin')",
+        store::firms::add_membership(
+            &fx.application_store,
+            &store::firms::NewPersonFirmRole {
+                person_id: target,
+                firm_id: other_firm,
+                membership: store::firms::FirmMembership::Admin,
+                is_dri: false,
+            },
         )
-        .bind(other_firm)
-        .bind(target)
-        .execute(pg.pool())
         .await
         .unwrap();
         let actor = bearer(dri, Role::Admin);
+        let outside = bearer(other_dri, Role::Admin);
         let path = format!("/app/api/firms/{firm}/members/demote");
         let demote = |auth: &str, person: Uuid| {
             fx.app.clone().oneshot(
@@ -855,6 +862,10 @@ async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
         };
         assert_eq!(
             demote(&fx.unassigned_owner, target).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            demote(&outside, target).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(

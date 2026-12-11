@@ -473,7 +473,13 @@ pub(crate) async fn demote_admin(
     if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
     }
-    match store::firms::demote_admin(session.role, session.person_id, body.person_id, firm_id).await
+    match store::firms::demote_admin_or_confirm(
+        session.role,
+        session.person_id,
+        body.person_id,
+        firm_id,
+    )
+    .await
     {
         Ok(membership) => Json(serde_json::json!({
             "person_id": membership.person_id,
