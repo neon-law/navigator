@@ -176,10 +176,13 @@ fn document_renderer_call_sites_are_covered_by_the_surface_contract() {
             "markdown::render_document(",
             &[
                 ("views/src/harvard_outline.rs", 2),
-                ("views/src/notation.rs", 1),
                 ("webapp/src/notation_outline.rs", 1),
                 ("workflows/src/email/layout.rs", 1),
             ][..],
+        ),
+        (
+            "markdown::render_document_with_signers(",
+            &[("views/src/notation.rs", 1)][..],
         ),
         (
             "harvard_outline::stage_html(",

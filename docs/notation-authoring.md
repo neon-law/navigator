@@ -572,8 +572,12 @@ body.
 **A [Counsel Signature](glossary/counsel-signature.md)** is `<!-- counsel-signature -->` in its own paragraph. A
 `--preview` draws it as italic `/s/ DRAFT` on a signature rule, the paragraph's bottom border, with `DRAFT` highlighted
 yellow, and the Word preview highlights each unanswered placeholder and open drafting marker as the PDF does. A final
-render signs it italic `/s/ <name>` from `matter.counsel.name`. A judge's lines on a proposed order are plain text with
-a rule, which no render marks. The `court-filing-drafts` skill carries the drafting practice.
+render underlines the italic `/s/ <name>` from `matter.counsel.name`. A judge's lines on a proposed order are plain text
+with a rule. The `court-filing-drafts` skill carries the drafting practice.
+
+A declared signer such as `manager` can use `from: entity_role` and `of: entity__company` on the `signers:` entry.
+Opening the Notation resolves that role on the Project's bound Entity and pins the name and email of its sole holder.
+The named Entity question confirms the bound Entity. The reviewer sees the source of the pinned signing identity.
 
 **Briefs** can use Markdown footnotes such as `[^record]` and a definition beginning with `[^record]:`. Each referenced
 definition prints once, even when the body cites it more than once.
@@ -584,6 +588,22 @@ is the citation and whose optional link title is `"authority"`. Use the same cit
 same authority. PDF entries use the pages of the rendered brief. Word exports editable fields, which update when Word
 repaginates the document. Select the fields and choose **Update Field** before printing if Word does not update them
 when opening the document.
+
+Set optional court-paper preferences under `matter.court_paper_style` in the Project's `navigator.yaml`.
+
+```yaml
+matter:
+  court_paper_style:
+    page_number_position: bottom_center
+    roman_front_matter: true
+    bold_exhibit_references: true
+```
+
+Omit each setting to keep the court frame's defaults. A `left` footer shows “Page N of M.” With `roman_front_matter`,
+the front matter through the last generated table uses lowercase Roman page numbers and the body begins on a fresh page
+numbered 1. The exhibit setting uses the Court Paper Folder citation grammar, including `Ex. A at 2` and `Exhibit F`.
+Court requirements take precedence. California trial filings keep consecutive Arabic page numbers even when the Project
+requests Roman front matter. See [rule 2.109](https://courts.ca.gov/cms/rules/index/two/rule2_109).
 
 Headings in a pleading are the calibration's one type size, set apart by weight, with the same space around them as
 between paragraphs, so the body under them stays on the rail. The 28-line frame is 672pt of 24pt lines starting one inch

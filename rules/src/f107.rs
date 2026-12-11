@@ -107,6 +107,8 @@ pub struct SignerRole {
     /// Questionnaire answer key overriding the default identity lookup for
     /// the signer's email (`person__<role>.email` when undeclared).
     pub email: Option<String>,
+    /// An Entity questionnaire state whose bound Project Entity supplies this signer.
+    pub entity_state: Option<String>,
 }
 
 /// The signer roles a template permits, in routing order.
@@ -128,6 +130,7 @@ impl SignerSet {
                     delivery: SignerDelivery::Embedded,
                     name: None,
                     email: None,
+                    entity_state: None,
                 },
                 SignerRole {
                     role: "firm".to_string(),
@@ -135,6 +138,7 @@ impl SignerSet {
                     delivery: SignerDelivery::Emailed,
                     name: None,
                     email: None,
+                    entity_state: None,
                 },
             ],
             explicit: false,
@@ -238,6 +242,7 @@ fn parse_signer_role(
                 delivery: SignerDelivery::Embedded,
                 name: None,
                 email: None,
+                entity_state: None,
             }),
             _ => Err(format!(
                 "declared signer `{role}` defaults to captive embedded signing, which \
@@ -298,6 +303,12 @@ fn parse_signer_role(
         entry.get(Value::from("email")),
         questionnaire_states,
     )?;
+    let entity_state = entity_role_binding(
+        entry,
+        &role,
+        name.is_some() || email.is_some(),
+        questionnaire_states,
+    )?;
     let routing_order = match entry.get(Value::from("routing_order")) {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -317,7 +328,36 @@ fn parse_signer_role(
         delivery,
         name,
         email,
+        entity_state,
     })
+}
+
+fn entity_role_binding(
+    entry: &serde_yaml::Mapping,
+    role: &str,
+    has_answer_binding: bool,
+    questionnaire_states: &std::collections::BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    let from = entry.get(Value::from("from"));
+    let of = entry.get(Value::from("of"));
+    if from.is_none() && of.is_none() {
+        return Ok(None);
+    }
+    if from.and_then(Value::as_str) != Some("entity_role") {
+        return Err(format!(
+            "signer `{role}` needs `from: entity_role` to use `of:`"
+        ));
+    }
+    if matches!(role, "client" | "firm") || has_answer_binding {
+        return Err(format!(
+            "signer `{role}` cannot combine entity_role with a reserved or questionnaire identity"
+        ));
+    }
+    let state = of
+        .and_then(Value::as_str)
+        .filter(|state| state.starts_with("entity__") && questionnaire_states.contains(*state))
+        .ok_or_else(|| format!("signer `{role}` must name a declared Entity state in `of:`"))?;
+    Ok(Some(state.to_owned()))
 }
 
 fn require_role_name(role: &str) -> Result<String, String> {
@@ -722,6 +762,21 @@ fn cross_check_signing_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_entity_role_signer_requires_the_declared_entity_state() {
+        let template = "---\nsigners:\n  - role: manager\n    delivery: emailed\n    from: entity_role\n    of: entity__company\nquestionnaire:\n  entity__company: {}\n---\n";
+        let signer_set = super::signer_set(template).unwrap();
+        assert_eq!(
+            signer_set.signers[0].entity_state.as_deref(),
+            Some("entity__company")
+        );
+        assert!(
+            super::signer_set(&template.replace("of: entity__company", "of: entity__missing"))
+                .is_err()
+        );
+        assert!(super::signer_set(&template.replace("role: manager", "role: firm")).is_err());
+    }
+
     use super::{signature_placeholders, signer_set, F107SignaturePlaceholders, SignerDelivery};
     use crate::{Rule, SourceFile};
     use std::path::PathBuf;

@@ -217,17 +217,39 @@ pub struct ExhibitCite {
 #[must_use]
 pub fn exhibit_cites(text: &str) -> Vec<ExhibitCite> {
     let mut cites = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    visit_exhibit_cites(text, |cite| cites.push(cite), |_| {});
+    cites
+}
+
+/// Byte ranges of whole exhibit references, including their opening and pin pages.
+#[must_use]
+pub fn exhibit_cite_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    visit_exhibit_cites(text, |_| {}, |range| ranges.push(range));
+    ranges
+}
+
+fn visit_exhibit_cites(
+    text: &str,
+    mut cite: impl FnMut(ExhibitCite),
+    mut span: impl FnMut(std::ops::Range<usize>),
+) {
+    let mut offset = 0;
+    for (index, with_newline) in text.split_inclusive('\n').enumerate() {
+        let line = with_newline.trim_end_matches(['\r', '\n']);
         let mut rest = line;
-        while let Some((plural, after)) = next_cite_opening(rest) {
+        while let Some((start, plural, after)) = next_cite_opening(rest) {
+            let start = offset + line.len() - rest.len() + start;
             let mut cursor = after;
+            let mut end = None;
             while let Some((label, tail)) = take_label(cursor) {
                 let (pages, tail) = take_pages(&label, tail);
-                cites.push(ExhibitCite {
+                cite(ExhibitCite {
                     line: index + 1,
                     label,
                     pages,
                 });
+                end = Some(offset + line.len() - tail.len());
                 cursor = tail;
                 if !plural {
                     break;
@@ -240,10 +262,13 @@ pub fn exhibit_cites(text: &str) -> Vec<ExhibitCite> {
                     None => break,
                 }
             }
+            if let Some(end) = end {
+                span(start..end);
+            }
             rest = cursor;
         }
+        offset += with_newline.len();
     }
-    cites
 }
 
 /// The exhibit labels and page counts an exhibit set's pages show: each
@@ -358,7 +383,7 @@ fn is_exempt_blank(lines: &[&str], index: usize) -> bool {
 
 /// The next cite opening in `text`: whether it is plural, and the text
 /// after it.
-fn next_cite_opening(text: &str) -> Option<(bool, &str)> {
+fn next_cite_opening(text: &str) -> Option<(usize, bool, &str)> {
     const OPENINGS: [(&str, bool); 6] = [
         ("Exhibits ", true),
         ("Exhibit ", false),
@@ -385,7 +410,6 @@ fn next_cite_opening(text: &str) -> Option<(bool, &str)> {
             None
         })
         .min_by_key(|(at, _, _)| *at)
-        .map(|(_, plural, after)| (plural, after))
 }
 
 /// An uppercase label of one to three letters at the start of `text`, ending

@@ -37,6 +37,7 @@ pub mod plan_benefit;
 pub mod plan_filing;
 pub mod pleading;
 pub mod project_deadlines;
+pub mod project_envelope_fields;
 pub mod project_references;
 pub mod project_service;
 pub mod project_surfaces;

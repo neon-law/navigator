@@ -76,6 +76,34 @@ fn render(body: &str) -> Vec<u8> {
 }
 
 #[test]
+fn california_pleading_only_indents_the_first_line_of_body_paragraphs() {
+    for title in ["MOTION", "DECLARATION", "COMPLAINT"] {
+        let mut source = caption(&SEVEN_COUNSEL);
+        let closing_fence = source.rfind("```").unwrap();
+        source.insert_str(closing_fence, "california: true\n");
+        writeln!(source, "# {title}\n\n## Allegations\n").unwrap();
+        writeln!(
+            source,
+            "Opening words {} Wrap tail.\n",
+            "sentence ".repeat(12)
+        )
+        .unwrap();
+        source.push_str("Second paragraph.\n\n1. List item.\n\n> Quoted line.\n");
+        let bytes = render(&source);
+        let start = left(&bytes, "Opening words", 1);
+        assert!((start - 144.0).abs() < 1.0, "{title}: {start}");
+        let first_line = top(&bytes, "Opening words", 1);
+        assert!((1..=12).any(|occurrence| {
+            top(&bytes, "sentence", occurrence) > first_line + 12.0
+                && (left(&bytes, "sentence", occurrence) - 108.0).abs() < 1.0
+        }));
+        assert!((left(&bytes, "Second paragraph", 1) - start).abs() < 1.0);
+        assert!((left(&bytes, "Allegations", 1) - 108.0).abs() < 1.0);
+        assert!(left(&bytes, "List item", 1) < start);
+    }
+}
+
+#[test]
 fn a_california_caption_continues_on_the_next_numbered_page() {
     let mut source = caption(&SEVEN_COUNSEL);
     let closing_fence = source.rfind("```").unwrap();
@@ -119,6 +147,24 @@ fn a_brief_keeps_footnotes_and_builds_its_tables_from_the_body() {
         page("Synthetic argument", 2)
     );
     assert!(pdf::locate(&bytes, "Unique footnote text", 2).is_err());
+}
+
+#[test]
+fn a_brief_can_number_front_matter_and_restart_the_body() {
+    let bytes = render(concat!(
+        "```caption\npage_number_position: left\nroman_front_matter: true\n```\n\n",
+        "# Motion\n\n<!-- table-of-contents -->\n\n<!-- table-of-authorities -->\n\n",
+        "<!-- pagebreak -->\n\n## Argument\n\nSubstantive example body.\n",
+    ));
+    let location = |text| pdf::locate(&bytes, text, 1).unwrap().rects[0];
+    let front = location("Page i");
+    let body = location("Page 1 of 1");
+    assert_eq!(front.page_index + 1, body.page_index);
+    assert_eq!(
+        location("Substantive example body").page_index,
+        body.page_index
+    );
+    assert!((body.rect.x * PAGE_W - 108.0).abs() < 1.0);
 }
 
 /// Top edge of a located quote, in points from the page top.

@@ -407,6 +407,40 @@ pub async fn prepare_pdf(
     filing: bool,
     onboarding: Option<&str>,
 ) -> ExitCode {
+    prepare_pdf_with_fields(
+        host,
+        project,
+        path,
+        signers,
+        anchors,
+        open,
+        filing,
+        onboarding,
+        PdfFieldOptions::default(),
+    )
+    .await
+}
+
+/// Extra field placements for an unsent Project PDF draft.
+#[derive(Default)]
+pub struct PdfFieldOptions<'a> {
+    pub spec: Option<&'a Path>,
+    pub dry_run: bool,
+}
+
+/// Prepare or preview a reviewed Project PDF with its signer-completed fields.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_pdf_with_fields(
+    host: Option<&str>,
+    project: &str,
+    path: &Path,
+    signers: &[String],
+    anchors: &[String],
+    open: bool,
+    filing: bool,
+    onboarding: Option<&str>,
+    options: PdfFieldOptions<'_>,
+) -> ExitCode {
     let result = async {
         let name = path
             .file_name()
@@ -414,7 +448,20 @@ pub async fn prepare_pdf(
             .ok_or_else(|| anyhow!("Give the reviewed PDF a filename"))?;
         let pdf = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
         let (spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
+        let fields = read_field_spec(options.spec, &spec, &packet)?;
+        if options.dry_run || options.spec.is_some() {
+            println!("{}", table(&packet.placements));
+            if !fields.is_empty() {
+                println!("{}", input_field_table(&fields));
+            }
+        }
+        if options.dry_run {
+            return Ok(());
+        }
         let mut request = draft_request(&spec, &packet, name);
+        if !fields.is_empty() {
+            request["fields"] = serde_json::json!(fields);
+        }
         if filing {
             request["filing"] = serde_json::json!(true);
         }
@@ -432,6 +479,52 @@ pub async fn prepare_pdf(
             ExitCode::FAILURE
         }
     }
+}
+
+fn read_field_spec(
+    path: Option<&Path>,
+    packet_spec: &Spec,
+    packet: &Packet,
+) -> Result<Vec<model::project_envelope_fields::SignerField>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    let contents =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let spec: model::project_envelope_fields::FieldSpec =
+        serde_yaml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
+    let pages = pdf::page_count(&packet.pdf).map_err(|error| anyhow!("{error}"))?;
+    model::project_envelope_fields::validate(&spec.fields, pages, |role| {
+        packet_spec.signers.iter().any(|signer| signer.role == role)
+    })
+    .map_err(anyhow::Error::msg)?;
+    Ok(spec.fields)
+}
+
+fn input_field_table(fields: &[model::project_envelope_fields::SignerField]) -> String {
+    let mut table = comfy_table::Table::new();
+    table.load_style(comfy_table::presets::ASCII_MARKDOWN);
+    table.set_header(["Signer", "Field", "Type", "Page", "X", "Y", "Width"]);
+    for field in fields {
+        for (choice, position) in field.placements() {
+            let label = choice.map_or_else(
+                || field.label.clone(),
+                |value| format!("{} ({value})", field.label),
+            );
+            table.add_row([
+                field.role.clone(),
+                label,
+                field.kind.label().to_owned(),
+                position.page.to_string(),
+                position.x.to_string(),
+                position.y.to_string(),
+                field
+                    .width
+                    .map_or_else(String::new, |width| width.to_string()),
+            ]);
+        }
+    }
+    table.to_string()
 }
 
 /// The retainer an engagement letter's PDF was generated from: named
@@ -616,6 +709,13 @@ async fn submit_draft(
         value["envelopeId"].as_str().unwrap_or_default(),
         value["status"].as_str().unwrap_or_default()
     );
+    if request.get("fields").is_some() {
+        match value["fieldsVerified"].as_bool() {
+            Some(true) => println!("DocuSign confirmed the field types and positions."),
+            Some(false) => eprintln!("DocuSign returned different field placements. Review the saved draft before sending."),
+            None => eprintln!("DocuSign field readback is unavailable. Review the saved draft before sending."),
+        }
+    }
     if let Some(url) = value["senderViewUrl"].as_str() {
         println!("review and send in DocuSign: {url}");
         if open {
@@ -637,6 +737,44 @@ async fn submit_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reviewed_pdf_dry_run_places_inputs_without_contacting_the_site() {
+        let server = wiremock::MockServer::start().await;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("synthetic.pdf");
+        let spec = temp.path().join("fields.yaml");
+        std::fs::write(
+            &path,
+            pdf::render("Synthetic page\n#pagebreak()\nSecond page").unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &spec,
+            concat!(
+                "fields:\n  - role: signer-1\n    kind: phone\n    label: callback\n",
+                "    position: {page: 2, x: 80, y: 140}\n",
+            ),
+        )
+        .unwrap();
+        let result = prepare_pdf_with_fields(
+            Some(&server.uri()),
+            "synthetic",
+            &path,
+            &["signer@example.invalid=1,90,140".to_owned()],
+            &[],
+            false,
+            false,
+            None,
+            PdfFieldOptions {
+                spec: Some(&spec),
+                dry_run: true,
+            },
+        )
+        .await;
+        assert_eq!(result, ExitCode::SUCCESS);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     #[test]
     fn a_reviewed_pdf_draft_keeps_the_bytes_and_binds_two_roles_without_sending() {

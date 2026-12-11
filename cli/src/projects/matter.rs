@@ -353,10 +353,14 @@ pub use model::pleading::filing_from;
 ///
 /// A message naming every missing manifest or frontmatter field.
 pub fn caption_for(file: &Path, contents: &str) -> Result<String, String> {
-    caption_for_export(file, contents, false)
+    caption_for_export(file, contents, false).map(|caption| caption.to_fence())
 }
 
-fn caption_for_export(file: &Path, contents: &str, final_export: bool) -> Result<String, String> {
+pub(crate) fn caption_for_export(
+    file: &Path,
+    contents: &str,
+    final_export: bool,
+) -> Result<word::paper::Caption, String> {
     let filing = filing_from(contents);
     let jurisdiction = jurisdiction_of(contents);
     let mut problems = filing.missing(&jurisdiction);
@@ -383,7 +387,7 @@ fn caption_for_export(file: &Path, contents: &str, final_export: bool) -> Result
                 model::pleading::require_court_labels(&matter, &filing)?;
             }
             let style = pleading_frame(file, contents)?.caption_style(&jurisdiction);
-            Ok(word::matter::compose(&matter, &filing, style).to_fence())
+            Ok(word::matter::compose(&matter, &filing, style))
         }
         _ => Err(format!(
             "this pleading cannot be captioned: {}",
@@ -437,7 +441,7 @@ pub fn signed_on(file: &Path) -> Result<Option<String>, String> {
 ///
 /// Names each pending assignment, or a missing caption field.
 pub fn caption_for_final(file: &Path, contents: &str) -> Result<String, String> {
-    caption_for_export(file, contents, true)
+    caption_for_export(file, contents, true).map(|caption| caption.to_fence())
 }
 
 /// [`caption_for`] for a preview. A preview captions exactly what a final
@@ -447,7 +451,7 @@ pub fn caption_for_final(file: &Path, contents: &str) -> Result<String, String> 
 ///
 /// The same message [`caption_for`] gives for any missing field.
 pub fn caption_for_preview(file: &Path, contents: &str) -> Result<String, String> {
-    caption_for_export(file, contents, false)
+    caption_for(file, contents)
 }
 
 #[cfg(test)]

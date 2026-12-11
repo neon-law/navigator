@@ -3,6 +3,26 @@
 use std::fmt::Write as _;
 use word::matter::{Filing, Matter};
 
+/// Emphasize exhibit citations in prose without changing code, links, or existing bold text.
+#[must_use]
+pub fn bold_exhibit_references(body: &str) -> String {
+    let mut marked = String::with_capacity(body.len());
+    let mut cursor = 0;
+    for prose in word::paper::plain_prose_spans(body) {
+        for cite in rules::court_paper::exhibit_cite_ranges(&body[prose.clone()]) {
+            let start = prose.start + cite.start;
+            let end = prose.start + cite.end;
+            marked.push_str(&body[cursor..start]);
+            marked.push_str("**");
+            marked.push_str(&body[start..end]);
+            marked.push_str("**");
+            cursor = end;
+        }
+    }
+    marked.push_str(&body[cursor..]);
+    marked
+}
+
 /// A notation's own caption fields, from its frontmatter.
 #[must_use]
 pub fn filing_from(contents: &str) -> Filing {
@@ -244,6 +264,19 @@ fn court_date(date: chrono::NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exhibit_emphasis_preserves_markdown_and_follows_cite_grammar() {
+        let body = "See Ex. A at 2–3 and Exhibits CD and F-2 to F-4.\n\n\
+                    Keep **Exhibit B**, `Ex. C`, and [Ex. D](https://example.invalid).\n\n\
+                    ```text\nEx. E\n```\n";
+        assert_eq!(
+            bold_exhibit_references(body),
+            "See **Ex. A at 2–3** and **Exhibits CD and F-2 to F-4**.\n\n\
+             Keep **Exhibit B**, `Ex. C`, and [Ex. D](https://example.invalid).\n\n\
+             ```text\nEx. E\n```\n"
+        );
+    }
 
     fn clark() -> Matter {
         Matter {

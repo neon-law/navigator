@@ -292,6 +292,9 @@ async fn open_preview_run(
     .await
     {
         Ok(outcome) => Ok(outcome),
+        Err(error @ workflows::NotationSessionError::EntityRoleSigner { .. }) => {
+            Err((StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response())
+        }
         Err(e) => {
             tracing::error!(error = %e, %project_id, "notation draft push: run failed to start");
             Err((StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response())

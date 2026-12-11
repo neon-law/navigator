@@ -361,14 +361,20 @@ async fn record_signature_draft(
     // embedded-signing recipient. Read off the notation so the single send
     // path serves both without a second route.
     let captive = notation_row.delivery != store::notations::DELIVERY_EMAILED;
+    let entity_signers = notation_row
+        .entity_role_signers()
+        .map_err(|_| WorkflowDriveError::Db("invalid Entity Role signer snapshot".into()))?;
     let manifest = assemble_signature_manifest(
         notation_id,
         &signature_fields,
         &answer_ctx,
-        client.as_ref(),
         captive,
         &set,
-        firm.as_ref(),
+        RecipientIdentities {
+            client: client.as_ref(),
+            firm: firm.as_ref(),
+            entity_signers: &entity_signers,
+        },
     )?;
     let id = if onboarding {
         provider
@@ -674,23 +680,37 @@ pub(crate) fn build_signature_manifest(
         notation_id,
         fields,
         ctx,
-        client,
         captive,
         &set,
-        firm.as_ref(),
+        RecipientIdentities {
+            client,
+            firm: firm.as_ref(),
+            entity_signers: &[],
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+struct RecipientIdentities<'a> {
+    client: Option<&'a store::persons::Person>,
+    firm: Option<&'a SignatureRecipient>,
+    entity_signers: &'a [store::notations::EntityRoleSigner],
 }
 
 fn assemble_signature_manifest(
     notation_id: Uuid,
     fields: &[crate::signature::SignatureField],
     ctx: &BTreeMap<String, String>,
-    client: Option<&store::persons::Person>,
     captive: bool,
     set: &rules::SignerSet,
-    firm: Option<&SignatureRecipient>,
+    identities: RecipientIdentities<'_>,
 ) -> Result<crate::signature::SignatureManifest, WorkflowDriveError> {
     use crate::signature::{SignatureManifest, SignatureRecipient};
+    let RecipientIdentities {
+        client,
+        firm,
+        entity_signers,
+    } = identities;
     if fields.is_empty() && !set.explicit {
         return Ok(SignatureManifest {
             recipients: firm.cloned().into_iter().collect(),
@@ -732,6 +752,18 @@ fn assemble_signature_manifest(
             "firm" => {
                 recipients.push(firm.cloned().ok_or(SignatureError::FirmSigner)?);
                 continue;
+            }
+            role if signer.entity_state.is_some() => {
+                let pinned = entity_signers
+                    .iter()
+                    .find(|entry| {
+                        entry.role == role
+                            && Some(entry.entity_state.as_str()) == signer.entity_state.as_deref()
+                    })
+                    .ok_or_else(|| WorkflowDriveError::UnresolvedSigner {
+                        role: role.to_string(),
+                    })?;
+                (pinned.name.clone(), pinned.email.clone(), None)
             }
             other => {
                 // The template's declared bindings win; the person-state
@@ -799,6 +831,52 @@ async fn persist_signature_request_id(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_entity_role_uses_one_frozen_identity_for_its_caption_and_recipient() {
+        let template = "---\nsigners:\n  - role: manager\n    delivery: emailed\n    from: entity_role\n    of: entity__company\nquestionnaire:\n  entity__company: {}\n---\n";
+        let set = rules::signer_set(template).unwrap();
+        let signer = store::notations::EntityRoleSigner {
+            role: "manager".into(),
+            entity_state: "entity__company".into(),
+            entity_id: uuid::Uuid::from_u128(1),
+            entity_name: "Example Holdings LLC".into(),
+            person_id: uuid::Uuid::from_u128(2),
+            name: "Synthetic Manager".into(),
+            email: "manager@example.invalid".into(),
+        };
+        let pins = [signer];
+        let (source, fields) = crate::signature_render::expand_signatures_for_recipients(
+            "{{manager.signature}}",
+            None,
+            &pins,
+        );
+        assert!(source.contains("#navigator-signature-caption[Synthetic Manager]"));
+        assert_eq!(fields[0].anchor, "nlsig-manager-signature-1");
+        let assemble = |pins: &[store::notations::EntityRoleSigner]| {
+            super::assemble_signature_manifest(
+                uuid::Uuid::from_u128(3),
+                &fields,
+                &std::collections::BTreeMap::from([
+                    ("person__manager.name".into(), "Synthetic Other".into()),
+                    (
+                        "person__manager.email".into(),
+                        "other@example.invalid".into(),
+                    ),
+                ]),
+                false,
+                &set,
+                super::RecipientIdentities {
+                    client: None,
+                    firm: None,
+                    entity_signers: pins,
+                },
+            )
+        };
+        let manifest = assemble(&pins).unwrap();
+        assert_eq!(manifest.recipients[0].email, "manager@example.invalid");
+        assert!(assemble(&[]).is_err());
+    }
+
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

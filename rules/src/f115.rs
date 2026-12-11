@@ -419,6 +419,9 @@ fn check_declared_signer_backing(
     }
     for signer in &set.signers {
         let role = signer.role.as_str();
+        if signer.entity_state.is_some() {
+            continue;
+        }
         if role == "firm" {
             // The firm countersigns from the configured signer, not a
             // questionnaire state.

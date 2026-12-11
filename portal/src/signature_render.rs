@@ -72,13 +72,19 @@ fn render_block(
     kind: SignatureFieldKind,
     anchor: &str,
     firm_legal_name: Option<&str>,
+    entity_signer_name: Option<&str>,
 ) -> String {
     let width = match kind {
         SignatureFieldKind::Initials => "1in",
         SignatureFieldKind::Date => "2in",
         SignatureFieldKind::Signature => "3in",
     };
-    let label = pdf::escape_typst_markup(&block_label(signer, kind, firm_legal_name));
+    let default_label = block_label(signer, kind, firm_legal_name);
+    let label = pdf::escape_typst_markup(if kind == SignatureFieldKind::Signature {
+        entity_signer_name.unwrap_or(&default_label)
+    } else {
+        &default_label
+    });
     let anchor = anchor.replace('_', "\\_");
     format!(
         "#box(stroke: (bottom: navigator-signature-stroke), width: {width}, height: 1.4em)\
@@ -107,6 +113,15 @@ pub(crate) fn expand_signatures_for_firm(
     body: &str,
     firm_legal_name: Option<&str>,
 ) -> (String, Vec<SignatureField>) {
+    expand_signatures_for_recipients(body, firm_legal_name, &[])
+}
+
+/// Render the exact display names that were bound when the Notation opened.
+pub(crate) fn expand_signatures_for_recipients(
+    body: &str,
+    firm_legal_name: Option<&str>,
+    entity_signers: &[store::notations::EntityRoleSigner],
+) -> (String, Vec<SignatureField>) {
     let placeholders = rules::f107::signature_placeholders(body);
     let mut out = String::with_capacity(body.len());
     let mut fields = Vec::new();
@@ -133,7 +148,17 @@ pub(crate) fn expand_signatures_for_firm(
             *c
         };
         let anchor = anchor_string(&signer, &ph.field, n);
-        out.push_str(&render_block(&signer, kind, &anchor, firm_legal_name));
+        let entity_signer_name = entity_signers
+            .iter()
+            .find(|entry| entry.role == signer)
+            .map(|entry| entry.name.as_str());
+        out.push_str(&render_block(
+            &signer,
+            kind,
+            &anchor,
+            firm_legal_name,
+            entity_signer_name,
+        ));
         fields.push(SignatureField {
             recipient_role: signer,
             kind,

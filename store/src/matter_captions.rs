@@ -165,6 +165,7 @@ mod tests {
             signed_on: None,
             in_re: String::new(),
             page_count: false,
+            court_paper_style: word::paper::CourtPaperStyle::default(),
             parties: vec![
                 Party {
                     name: "A CORP".into(),

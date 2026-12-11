@@ -54,6 +54,26 @@ use std::fmt::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+/// A half-inch first-line indent for California pleading prose.
+pub const CALIFORNIA_FIRST_LINE_TWIPS: u32 = 720;
+
+/// A Project's choice of where the footer prints page numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberPosition {
+    BottomCenter,
+    Left,
+}
+
+/// Optional rendering preferences from the Project's matter block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CourtPaperStyle {
+    pub page_number_position: Option<PageNumberPosition>,
+    pub roman_front_matter: bool,
+    pub bold_exhibit_references: bool,
+}
+
 /// Parse the document Markdown dialect used by the PDF and HTML renderers.
 #[must_use]
 pub fn document_events(markdown: &str) -> Parser<'_> {
@@ -70,6 +90,25 @@ pub fn filing_events(markdown: &str) -> Parser<'_> {
         markdown,
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES,
     )
+}
+
+/// Source ranges where adding strong emphasis preserves Markdown structure.
+pub fn plain_prose_spans(markdown: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut excluded: usize = 0;
+    filing_events(markdown)
+        .into_offset_iter()
+        .filter_map(move |(event, range)| match event {
+            Event::Start(Tag::Strong | Tag::CodeBlock(_) | Tag::Link { .. }) => {
+                excluded += 1;
+                None
+            }
+            Event::End(TagEnd::Strong | TagEnd::CodeBlock | TagEnd::Link) => {
+                excluded = excluded.saturating_sub(1);
+                None
+            }
+            Event::Text(_) if excluded == 0 => Some(range),
+            _ => None,
+        })
 }
 
 /// Footnote definitions, keyed by their Markdown label and stripped of the
@@ -189,6 +228,7 @@ pub struct Caption {
     pub page_count: bool,
     /// Divide the caption at the physical center of a California sheet.
     pub california: bool,
+    pub court_paper_style: CourtPaperStyle,
 }
 
 impl Caption {
@@ -220,6 +260,19 @@ impl Caption {
         if self.california {
             out.push_str("california: true\n");
         }
+        if let Some(position) = self.court_paper_style.page_number_position {
+            let position = match position {
+                PageNumberPosition::BottomCenter => "bottom_center",
+                PageNumberPosition::Left => "left",
+            };
+            let _ = writeln!(out, "page_number_position: {position}");
+        }
+        if self.court_paper_style.roman_front_matter {
+            out.push_str("roman_front_matter: true\n");
+        }
+        if self.court_paper_style.bold_exhibit_references {
+            out.push_str("bold_exhibit_references: true\n");
+        }
         out.push_str("```\n\n");
         out
     }
@@ -235,6 +288,59 @@ impl Paper {
             .and_then(|caption| caption.footer.as_deref())
             .or(self.title.as_deref())
             .filter(|title| !title.is_empty())
+    }
+
+    /// The declared footer position, or the court frame's existing position.
+    #[must_use]
+    pub fn page_number_position(&self) -> PageNumberPosition {
+        self.caption
+            .as_ref()
+            .map_or(PageNumberPosition::BottomCenter, |caption| {
+                caption.court_paper_style.page_number_position.unwrap_or(
+                    if caption.office.is_empty() {
+                        PageNumberPosition::BottomCenter
+                    } else {
+                        PageNumberPosition::Left
+                    },
+                )
+            })
+    }
+
+    /// Byte boundary after the last generated front-matter table.
+    #[must_use]
+    pub fn roman_front_matter_end(&self) -> Option<usize> {
+        let caption = self.caption.as_ref()?;
+        // CRC 2.109 requires consecutive Arabic page numbers for California trial filings.
+        if caption.california || !caption.court_paper_style.roman_front_matter {
+            return None;
+        }
+        let mut container_depth: usize = 0;
+        filing_events(&self.body)
+            .into_offset_iter()
+            .filter_map(|(event, range)| match event {
+                Event::Start(
+                    Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_) | Tag::FootnoteDefinition(_),
+                ) => {
+                    container_depth += 1;
+                    None
+                }
+                Event::End(
+                    TagEnd::BlockQuote(_)
+                    | TagEnd::List(_)
+                    | TagEnd::Table
+                    | TagEnd::FootnoteDefinition,
+                ) => {
+                    container_depth = container_depth.saturating_sub(1);
+                    None
+                }
+                Event::Html(html)
+                    if container_depth == 0 && BriefTable::from_comment(&html).is_some() =>
+                {
+                    Some(range.end)
+                }
+                _ => None,
+            })
+            .last()
     }
 }
 
@@ -652,6 +758,24 @@ fn parse_caption(block: &str) -> Result<Caption, PaperError> {
                 caption.california = value.trim().eq_ignore_ascii_case("true");
                 continue;
             }
+            "page_number_position" => {
+                caption.court_paper_style.page_number_position = Some(match value.trim() {
+                    "bottom_center" => PageNumberPosition::BottomCenter,
+                    "left" => PageNumberPosition::Left,
+                    _ => return Err(PaperError::MalformedLine { line: line_number }),
+                });
+                continue;
+            }
+            "roman_front_matter" => {
+                caption.court_paper_style.roman_front_matter =
+                    value.trim().eq_ignore_ascii_case("true");
+                continue;
+            }
+            "bold_exhibit_references" => {
+                caption.court_paper_style.bold_exhibit_references =
+                    value.trim().eq_ignore_ascii_case("true");
+                continue;
+            }
             _ => return Err(PaperError::UnknownField { line: line_number }),
         };
         target.push(plain_answer(value.trim()));
@@ -769,9 +893,20 @@ mod tests {
             office: vec!["SAMPLE LAW".into(), "1 Example Way".into()],
             page_count: true,
             california: true,
+            court_paper_style: CourtPaperStyle::default(),
         };
         let paper = parse(&format!("{}# Notice\n", caption.to_fence())).unwrap();
         assert_eq!(paper.caption, Some(caption));
+    }
+
+    #[test]
+    fn california_court_paper_keeps_consecutive_arabic_numbering() {
+        let paper = parse(concat!(
+            "```caption\ncalifornia: true\nroman_front_matter: true\n```\n\n",
+            "# Motion\n\n<!-- table-of-contents -->\n\n## Argument\n\nExample text.\n"
+        ))
+        .unwrap();
+        assert!(paper.roman_front_matter_end().is_none());
     }
 
     #[test]

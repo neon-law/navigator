@@ -40,11 +40,29 @@ use word::paper::{BriefTable, AUTHORITY_LINK_TITLE};
 /// caller wraps it in an [`crate::OutputFormat`] chrome preamble.
 #[must_use]
 pub fn to_typst(body: &str) -> String {
-    to_typst_with_footnotes(body, true)
+    convert_to_typst(body, true, false, None)
+}
+
+pub(crate) fn pleading_to_typst(paper: &word::paper::Paper) -> String {
+    let california = paper
+        .caption
+        .as_ref()
+        .is_some_and(|caption| caption.california);
+    convert_to_typst(
+        &paper.body,
+        true,
+        california,
+        paper.roman_front_matter_end(),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
-fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
+fn convert_to_typst(
+    body: &str,
+    with_footnotes: bool,
+    california: bool,
+    front_matter_end: Option<usize>,
+) -> String {
     let definitions = if with_footnotes {
         word::paper::footnote_definitions(body)
     } else {
@@ -71,13 +89,14 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
     // illegal inside one, so the sentinel is honored only at depth 0.
     let mut container_depth: usize = 0;
     let mut quote_depth: usize = 0;
+    let mut indented = false;
     let mut hang = Hang::default();
     // A `<!-- keep -->` group is open, and one has been used at all (which
     // is what makes the output carry the helper that lays it out).
     let mut keep_open = false;
     let mut keep_used = false;
 
-    for event in parser {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) => in_definition = true,
             Event::End(TagEnd::FootnoteDefinition) => {
@@ -116,7 +135,7 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                 } else if let Some(note) = definitions.get(label.as_ref()) {
                     let id = note_ids.len() + 1;
                     note_ids.insert(label.into_string(), id);
-                    let note = to_typst_with_footnotes(note, false);
+                    let note = convert_to_typst(note, false, false, None);
                     let _ = write!(out, "#[#footnote[{}] <navigator-note-{id}>]", note.trim());
                 } else {
                     out.push_str(&escape_text_marking_placeholders(&format!("[^{label}]")));
@@ -134,6 +153,16 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                     }
                     Tag::BlockQuote(_) => quote_depth += 1,
                     Tag::Paragraph if quote_depth > 0 => hang.begin(out.len()),
+                    Tag::Paragraph
+                        if california && container_depth == 0 && list_stack.is_empty() =>
+                    {
+                        let points = f64::from(word::paper::CALIFORNIA_FIRST_LINE_TWIPS) / 20.0;
+                        let _ = write!(
+                            out,
+                            "#par(first-line-indent: (amount: {points}pt, all: true))["
+                        );
+                        indented = true;
+                    }
                     _ => {}
                 }
                 start_tag(&mut out, &tag, &mut list_stack, stipulation);
@@ -144,7 +173,13 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                 }
                 match tag {
                     TagEnd::BlockQuote(_) => quote_depth = quote_depth.saturating_sub(1),
-                    TagEnd::Paragraph => hang.end(&mut out),
+                    TagEnd::Paragraph => {
+                        hang.end(&mut out);
+                        if indented {
+                            out.push(']');
+                            indented = false;
+                        }
+                    }
                     _ => {}
                 }
                 if stipulation
@@ -183,6 +218,9 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                         BriefTable::Contents => "#outline(title: none)\n\n",
                         BriefTable::Authorities => AUTHORITIES,
                     });
+                    if front_matter_end == Some(range.end) {
+                        out.push_str("#pagebreak(weak: true)\n#counter(page).update(1)\n#metadata(none)<navigator-pleading-body-start>\n");
+                    }
                 }
             }
             Event::Html(html) | Event::InlineHtml(html)
@@ -229,7 +267,12 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
             Event::Html(html) | Event::InlineHtml(html)
                 if container_depth == 0 && is_pagebreak_comment(&html) =>
             {
-                out.push_str("\n#pagebreak()\n\n");
+                if !front_matter_end
+                    .and_then(|end| body.get(end..range.start))
+                    .is_some_and(|between| between.trim().is_empty())
+                {
+                    out.push_str("\n#pagebreak()\n\n");
+                }
             }
             // A `<!-- keep -->` … `<!-- /keep -->` pair keeps the blocks
             // between them on one page (a request with its response, a
@@ -552,19 +595,18 @@ fn signing_line_typst(line: &word::paper::SigningLine, captioned: bool) -> Strin
     }
 }
 
-/// A counsel signature line: italic `/s/` and the name in a three-and-a-half
-/// inch box whose bottom stroke is the signature rule. A draft's `DRAFT` is
-/// washed yellow.
+/// A draft keeps its signature rule and highlighted label. A completed
+/// counsel signature underlines only the italic text.
 fn counsel_signature_typst(signature: &word::paper::CounselSignature) -> String {
     let name = escape_text(signature.name()).replace('/', "\\/");
-    let name = if *signature == word::paper::CounselSignature::Draft {
-        format!("#highlight(fill: rgb(\"{PLACEHOLDER_HIGHLIGHT}\"))[{name}]")
+    if *signature == word::paper::CounselSignature::Draft {
+        let name = format!("#highlight(fill: rgb(\"{PLACEHOLDER_HIGHLIGHT}\"))[{name}]");
+        format!(
+            "#box(width: 3.5in, inset: (bottom: 2pt), stroke: (bottom: 0.5pt + black))[#emph[\\/s\\/ {name}]]"
+        )
     } else {
-        name
-    };
-    format!(
-        "#box(width: 3.5in, inset: (bottom: 2pt), stroke: (bottom: 0.5pt + black))[#emph[\\/s\\/ {name}]]"
-    )
+        format!("#underline[#emph[\\/s\\/ {name}]]")
+    }
 }
 
 /// The wash behind an unanswered `{{placeholder}}`. A soft highlighter
@@ -934,7 +976,11 @@ mod tests {
         crate::render(&draft).expect("a draft signature compiles through Typst");
 
         let signed = to_typst(&word::paper::signed_counsel_signature("Pat Sample"));
-        assert!(signed.contains("[#emph[\\/s\\/ Pat Sample]]"), "{signed}");
+        assert!(
+            signed.contains("#underline[#emph[\\/s\\/ Pat Sample]]"),
+            "{signed}"
+        );
+        assert!(!signed.contains("#box"), "{signed}");
         assert!(!signed.contains("#highlight"), "{signed}");
         crate::render(&signed).expect("a signed signature compiles through Typst");
     }

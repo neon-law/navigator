@@ -1331,13 +1331,6 @@ pub async fn step_post(
     .await
     {
         Ok(n) => n,
-        Err(NotationSessionError::AlreadyComplete) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "questionnaire is already complete",
-            )
-                .into_response();
-        }
         // An off-list choice does not advance the walk: redirect back to the
         // same step, exactly as a reference pick naming no in-scope row
         // does. The radio group cannot produce this, so reaching it means a
@@ -1354,6 +1347,12 @@ pub async fn step_post(
         }
         Err(e @ NotationSessionError::QuestionMismatch { .. }) => {
             return (StatusCode::CONFLICT, e.to_string()).into_response();
+        }
+        Err(
+            error @ (NotationSessionError::AlreadyComplete
+            | NotationSessionError::EntityRoleSigner { .. }),
+        ) => {
+            return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response();
         }
         Err(e) => {
             tracing::error!(error = %e, %notation_id, "walker: answer_step failed");
@@ -2263,9 +2262,13 @@ async fn approval_document_payload(
             .unwrap_or_default();
         typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead)
     };
-    let (typst_source, fields) = crate::signature_render::expand_signatures_for_firm(
+    let entity_signers = notation
+        .entity_role_signers()
+        .map_err(|_| WorkflowDriveError::Db("invalid Entity Role signer snapshot".into()))?;
+    let (typst_source, fields) = crate::signature_render::expand_signatures_for_recipients(
         &source,
         labels.get("firm.legal_name").map(String::as_str),
+        &entity_signers,
     );
 
     if let Some(form_code) = template.form_code.as_deref() {
@@ -3388,7 +3391,7 @@ async fn assemble_document(
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
     require_matter_page_bindings(&template_body, &keys)?;
-    let drafting_decisions = if notation_row.state == "lawyer_review"
+    let mut drafting_decisions = if notation_row.state == "lawyer_review"
         && template_row.code == "master_services_agreement"
         && template_row.project_id.is_none()
         && template_row.firm_id.is_none()
@@ -3397,8 +3400,28 @@ async fn assemble_document(
     } else {
         Vec::new()
     };
+    let entity_signers = notation_row
+        .entity_role_signers()
+        .map_err(|_| WorkflowDriveError::Db("invalid Entity Role signer snapshot".into()))?;
+    if notation_row.state == "lawyer_review" {
+        drafting_decisions.extend(entity_signers.iter().map(|signer| {
+            webapp::intake_review::DraftingDecision {
+                label: format!("Signer from Entity Role ({})", signer.role),
+                value: Some(format!("{} · {}", signer.name, signer.entity_name)),
+            }
+        }));
+    }
+    let signer_names = entity_signers
+        .into_iter()
+        .map(|signer| (signer.role, signer.name))
+        .collect();
     Ok(AssembledDocument {
-        html: views::notation::render_filled_in_with_display(&template_body, &keys, &labels),
+        html: views::notation::render_filled_in_with_signers(
+            &template_body,
+            &keys,
+            &labels,
+            &signer_names,
+        ),
         governing_law_defaulted: labels
             .get(GOVERNING_LAW_DEFAULTED_MARKER)
             .map(String::as_str)

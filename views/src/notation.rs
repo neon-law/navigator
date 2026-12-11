@@ -101,11 +101,22 @@ pub fn render_filled_in_with_display(
     context: &BTreeMap<String, String>,
     display: &BTreeMap<String, String>,
 ) -> String {
+    render_filled_in_with_signers(body, context, display, &BTreeMap::new())
+}
+
+/// Render the answered draft and show the stored name at each bound signature.
+#[must_use]
+pub fn render_filled_in_with_signers(
+    body: &str,
+    context: &BTreeMap<String, String>,
+    display: &BTreeMap<String, String>,
+    signer_names: &BTreeMap<String, String>,
+) -> String {
     let filled =
         forms::notation::fill_with_display_transform(body, context, display, markdown_answer);
     format!(
         "<article class=\"notation\">{}</article>",
-        crate::markdown::render_document(&filled)
+        crate::markdown::render_document_with_signers(&filled, signer_names)
     )
 }
 
