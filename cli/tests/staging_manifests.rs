@@ -1378,13 +1378,14 @@ fn postgres_image_is_published_weekly_from_this_repository_and_pinned_back() {
     );
 }
 
-/// ENG-1449: the standing runner controller ships in the staging overlay —
-/// one owner of the in-flight runner set, org-scoped so every Project
-/// repository of the Firm's organization is served with no allowlist edit,
-/// launching into the isolated runner namespace it carries RBAC for.
+/// ENG-1449: the standing runner controller ships as its own Forgejo
+/// overlay, beside the queue observer — one owner of the in-flight runner
+/// set, org-scoped so every Project repository of the Firm's organization
+/// is served with no allowlist edit, launching into the isolated runner
+/// namespace it carries RBAC for.
 #[test]
-fn the_staging_overlay_ships_the_standing_forgejo_runner_controller() {
-    let overlay = "examples/deploy/k8s/gke/forgejo/staging";
+fn the_runner_controller_kustomization_ships_the_standing_org_scoped_controller() {
+    let overlay = "examples/deploy/k8s/gke/forgejo/runner-controller";
     let Some(resources) = render(overlay) else {
         return;
     };
@@ -1417,9 +1418,10 @@ fn the_staging_overlay_ships_the_standing_forgejo_runner_controller() {
         "runners launch into the isolated namespace: {args:?}"
     );
 
-    // The overlay's namespace transformer sets the application namespace;
-    // the controller's Role and RoleBinding must stay in the namespace the
-    // runners launch into.
+    // The kustomization carries no namespace transformer, so each
+    // resource keeps the namespace its manifest names: the controller
+    // watches the application namespace while its RBAC stays in the
+    // namespace the runners launch into.
     for kind in ["Role", "RoleBinding"] {
         assert_eq!(
             resource(&resources, kind, "navigator-forgejo-runner-controller")["metadata"]

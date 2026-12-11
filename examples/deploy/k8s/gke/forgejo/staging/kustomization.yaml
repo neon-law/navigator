@@ -4,12 +4,6 @@ namespace: navigator
 resources:
   - ../../../../../../k8s/forgejo
   - ../../../../../../k8s/forgejo/database
-  # The standing runner controller (ENG-1449): one owner of the in-flight
-  # runner set, org-scoped, so every Project repository of the Firm's
-  # organization is served with no allowlist edit. Its Role and RoleBinding
-  # must stay in the runner namespace, so the namespace transformer's value
-  # is restored below after it applies.
-  - ../runner-controller
 configMapGenerator:
   - name: navigator-forgejo-oidc
     literals:
@@ -43,19 +37,3 @@ patches:
         value:
           cloud.google.com/backend-config: '{"default": "navigator-forgejo"}'
           cloud.google.com/neg: '{"ingress": true}'
-  # The runner controller's RBAC lives in the runner namespace it launches
-  # into, not the application namespace the overlay sets.
-  - target:
-      kind: Role
-      name: navigator-forgejo-runner-controller
-    patch: |-
-      - op: replace
-        path: /metadata/namespace
-        value: navigator-forgejo-runners
-  - target:
-      kind: RoleBinding
-      name: navigator-forgejo-runner-controller
-    patch: |-
-      - op: replace
-        path: /metadata/namespace
-        value: navigator-forgejo-runners
