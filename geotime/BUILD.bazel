@@ -1,0 +1,32 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "geotime",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = [
+        "data/cities.tsv",
+        "data/countries.tsv",
+    ],
+    deps = [
+        "@cargo_deps//:chrono",
+        "@cargo_deps//:chrono-tz",
+    ],
+)
+
+rust_test(
+    name = "unit_tests",
+    size = "small",
+    crate = ":geotime",
+)
+
+rust_test(
+    name = "historical_offsets",
+    size = "small",
+    srcs = ["tests/historical_offsets.rs"],
+    compile_data = ["//:NOTICE"],
+    deps = [
+        ":geotime",
+        "@cargo_deps//:chrono",
+        "@cargo_deps//:chrono-tz",
+    ],
+)
