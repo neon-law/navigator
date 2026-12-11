@@ -100,6 +100,7 @@ pub mod cron_schedules;
 pub(crate) mod deadline_evidence;
 mod deadline_scheduling;
 pub(crate) mod deadlines_api;
+mod hearing_coverage;
 pub mod deployment_keys;
 #[cfg(debug_assertions)]
 mod dev_reload;
@@ -1230,6 +1231,7 @@ pub fn bootstrap_with_forgejo_oidc(
         },
     };
     crate::deadlines_api::install_mirror(api_state.clone());
+    let hearing_reader = Arc::new(crate::hearing_coverage::reader(api_state.clone()));
     let api = session_boundary(
         api::routes()
             .with_state(api_state)
@@ -2079,6 +2081,24 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let hearing_board = dioxus_app::csrf_page_router(
+        model::hearing_coverage::BOARD_PATH,
+        webapp::hearing_coverage::HearingBoard,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    )
+    .layer(axum::Extension(hearing_reader.clone()));
+    let hearing_page = dioxus_app::csrf_page_router(
+        model::hearing_coverage::SHOW_PATH,
+        webapp::hearing_coverage::HearingPage,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    )
+    .layer(axum::Extension(hearing_reader));
     let workspace_tasks = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Tasks.path(),
         webapp::workspace_agenda::WorkspaceTasks,
@@ -2627,6 +2647,8 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_home,
         workspace_calendar,
         workspace_deadlines,
+        hearing_board,
+        hearing_page,
         workspace_tasks,
         workspace_reports,
         billing_dashboard,

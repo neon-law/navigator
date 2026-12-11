@@ -12652,6 +12652,7 @@ dependencies = [
  "gloo-net 0.8.0",
  "hifitime",
  "hmac",
+ "model",
  "percent-encoding",
  "repos",
  "reqwest 0.13.5",

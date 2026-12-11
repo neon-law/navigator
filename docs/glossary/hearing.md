@@ -18,3 +18,12 @@ attendance mode, and request cutoff. Registration depends on the court’s provi
 The Firm Owner configures hearing buffers and the per-attorney daily limit with `navigator site firm hearing-policy`.
 The Deadline brief and dated agenda show each hearing's mode and the daily count. The configured limits apply to a
 proposed or revised slot before publication.
+
+Open **Hearings** in the lawyer workspace or run `navigator project deadline coverage --json` for upcoming court
+appearances on visible matters in the current Firm. The board defaults to 14 days in court-local time. It marks
+conflicts against the hearing buffer, pending Court date review, and court events on a Project Calendar without a linked
+Deadline. A calendar read failure leaves the recorded dates visible and identifies the missing coverage.
+
+Open a recorded Hearing from the board, the Project's Deadline list, or the Navigator calendar. The page shows the
+recorded attendance details, their sources, and prior appearances from the docket. Client access follows the Project's
+Brand and the Deadline's client visibility.

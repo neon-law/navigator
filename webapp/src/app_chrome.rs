@@ -113,6 +113,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             crate::workspace_documents::DOCUMENTS,
         ));
         destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
+        destinations.push(AppNavLink::new("Hearings", model::hearing_coverage::BOARD_PATH));
         destinations.push(AppNavLink::new(
             "Reports",
             crate::lawyer_dashboard::reports::PATH,

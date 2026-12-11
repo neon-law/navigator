@@ -23,6 +23,7 @@ pub mod deadline_brief;
 pub mod deadline_disposition;
 pub mod deadline_proposal;
 pub mod deadline_review;
+pub mod hearing_coverage;
 pub mod docket;
 pub mod doctor;
 pub mod document_check;

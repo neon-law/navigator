@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadlineRow {
     pub id: String,
+    #[serde(default)]
+    pub hearing_href: Option<String>,
     /// What is due; empty for a row recorded without a title.
     pub title: String,
     #[serde(default)]
@@ -181,6 +183,8 @@ pub fn deadline_groups(
                 due_at,
                 DeadlineRow {
                     id: row.id.to_string(),
+                    hearing_href: (row.is_court_hearing() && row.due_on.is_none())
+                        .then(|| model::hearing_coverage::hearing_href(row.id)),
                     title: row.title.clone().unwrap_or_default(),
                     description: row.description.clone().unwrap_or_default(),
                     filing: row.filing.as_ref().map_or_else(String::new, filing_label),
@@ -314,7 +318,9 @@ pub fn ProjectDeadlinesPanel(
                                     "data-deadline": "{row.id}",
                                     td { "{row.due}" }
                                     td {
-                                        if !row.title.is_empty() {
+                                        if let Some(href) = &row.hearing_href {
+                                            a { href, class: "project-deadlines__title", {if row.title.is_empty() { "Hearing" } else { &row.title }} }
+                                        } else if !row.title.is_empty() {
                                             strong { class: "project-deadlines__title", "{row.title} " }
                                         }
                                         span { class: "project-deadlines__chip project-deadlines__chip--role status-chip", "{row.role}" }
@@ -368,7 +374,9 @@ pub fn ProjectDeadlinesPanel(
                                         "data-deadline": "{row.id}",
                                         td { "{row.due}" }
                                         td {
-                                            if !row.title.is_empty() {
+                                            if let Some(href) = &row.hearing_href {
+                                                a { href, class: "project-deadlines__title", {if row.title.is_empty() { "Hearing" } else { &row.title }} }
+                                            } else if !row.title.is_empty() {
                                                 strong { class: "project-deadlines__title", "{row.title} " }
                                             }
                                             span { class: "project-deadlines__chip project-deadlines__chip--role status-chip", "{row.role}" }

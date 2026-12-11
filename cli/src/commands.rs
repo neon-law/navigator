@@ -2803,6 +2803,13 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// List upcoming hearings and coverage gaps across visible matters.
+    Coverage {
+        #[command(flatten)]
+        args: projects::hearing_coverage::CoverageArgs,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Brief the signed-in lawyer on deadlines across visible open matters.
     Brief {
         /// Include every host with a stored Navigator session.
@@ -3975,6 +3982,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     deadline,
                 )
                 .await
+            }
+            DeadlineCmd::Coverage { args, host } => {
+                match projects::hearing_coverage::run(args, host.host.as_deref()).await {
+                    Ok(exit) => exit,
+                    Err(error) => {
+                        eprintln!("navigator: {error:#}");
+                        std::process::ExitCode::FAILURE
+                    }
+                }
             }
             DeadlineCmd::Brief {
                 host,

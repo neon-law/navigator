@@ -35,6 +35,7 @@ serde = { workspace = true, features = ["derive"] }
 # the wasm bundle.
 serde_json = { workspace = true }
 forms = { workspace = true }
+model.workspace = true
 percent-encoding = { workspace = true }
 # Geometry types only (`Point`, `AngularLine`, `LineBody`, `Angle`): the map
 # consumes precomputed line-engine polylines and performs no astronomy itself.

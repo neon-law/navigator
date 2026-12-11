@@ -24,6 +24,7 @@ pub mod forge;
 pub mod forgejo_governance;
 pub mod forgejo_projection;
 pub mod glossary;
+pub mod hearing_coverage;
 pub mod ics;
 pub mod mail_attachments;
 pub mod mail_provider;

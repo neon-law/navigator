@@ -1,0 +1,239 @@
+//! The hearing coverage board and its per-Hearing Matter Page.
+
+use dioxus::prelude::*;
+use model::hearing_coverage::{Board, Flag, Mode, BOARD_PATH};
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "server")]
+pub struct Reader {
+    pub board: Box<dyn Fn(Viewer, model::hearing_coverage::Filter) -> Read<Board> + Send + Sync>,
+    pub page: Box<dyn Fn(Viewer, uuid::Uuid) -> Read<Option<Page>> + Send + Sync>,
+}
+
+#[cfg(feature = "server")]
+pub type Read<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send>>;
+
+#[cfg(feature = "server")]
+pub struct Viewer {
+    pub role: crate::people::ViewerRole,
+    pub person: Option<uuid::Uuid>,
+    pub brand: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub heading: String,
+    pub back: String,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub title: String,
+    pub facts: Vec<Fact>,
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fact {
+    pub label: String,
+    pub value: Option<String>,
+    pub source: Option<String>,
+    pub href: Option<String>,
+}
+
+#[cfg(feature = "server")]
+async fn context() -> Result<(std::sync::Arc<Reader>, Viewer), ServerFnError> {
+    use axum::Extension;
+    use dioxus_fullstack_core::FullstackContext;
+    let Extension(reader) =
+        FullstackContext::extract::<Extension<std::sync::Arc<Reader>>, _>().await?;
+    let Extension(role) =
+        FullstackContext::extract::<Extension<crate::people::ViewerRole>, _>().await?;
+    let Extension(brand) =
+        FullstackContext::extract::<Extension<views::brand::BrandKey>, _>().await?;
+    Ok((
+        reader,
+        Viewer {
+            role,
+            person: crate::admin_listing::injected_person_id().await,
+            brand: brand.as_str().to_owned(),
+        },
+    ))
+}
+
+#[server]
+async fn load_board() -> Result<Board, ServerFnError> {
+    use axum::extract::RawQuery;
+    use dioxus_fullstack_core::FullstackContext;
+    let (reader, viewer) = context().await?;
+    let RawQuery(raw) = FullstackContext::extract::<RawQuery, _>().await?;
+    let mut query = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        if !value.is_empty() {
+            let value = if key == "needs_coverage" {
+                serde_json::Value::Bool(value == "true")
+            } else {
+                serde_json::Value::String(value.into_owned())
+            };
+            query.insert(key.into_owned(), value);
+        }
+    }
+    let filter = serde_json::from_value(serde_json::Value::Object(query))
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    (reader.board)(viewer, filter)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn load_page() -> Result<Option<Page>, ServerFnError> {
+    use axum::extract::Path;
+    use dioxus_fullstack_core::FullstackContext;
+    let (reader, viewer) = context().await?;
+    let Path(id) = FullstackContext::extract::<Path<uuid::Uuid>, _>().await?;
+    let page = (reader.page)(viewer, id)
+        .await
+        .map_err(ServerFnError::new)?;
+    if page.is_none() {
+        FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
+    }
+    Ok(page)
+}
+
+#[component]
+pub fn HearingBoard() -> Element {
+    let data = use_server_future(load_board)?;
+    let data = data.read();
+    rsx! {
+        document::Title { "Hearings · Navigator" }
+        main { class: "workspace",
+            h1 { "Hearings" }
+            a { href: "/app/deadlines", "Deadlines" }
+            match data.as_ref() {
+                Some(Ok(board)) => board_body(board),
+                Some(Err(_)) => rsx! { p { role: "alert", "Hearings could not be loaded." } },
+                None => rsx! { p { "Loading hearings…" } }
+            }
+        }
+    }
+}
+
+const MODES: [(Mode, &str); 4] = [
+    (Mode::RemoteApproved, "remote_approved"),
+    (Mode::RemoteRequested, "remote_requested"),
+    (Mode::InPerson, "in_person"),
+    (Mode::Unknown, "unknown"),
+];
+
+fn board_body(board: &Board) -> Element {
+    let filter = &board.filter;
+    let from = filter.from.map(|date| date.to_string()).unwrap_or_default();
+    let through = filter
+        .through
+        .map(|date| date.to_string())
+        .unwrap_or_default();
+    let lawyer = filter.lawyer.map(|id| id.to_string()).unwrap_or_default();
+    let state = filter.state.as_deref().unwrap_or_default();
+    let days: std::collections::BTreeSet<_> = board
+        .rows
+        .iter()
+        .map(|row| row.starts_at.date_naive())
+        .collect();
+    rsx! {
+        form { action: BOARD_PATH, method: "get", class: "filters",
+            label { "From" input { name: "from", r#type: "date", value: "{from}" } }
+            label { "Through" input { name: "through", r#type: "date", value: "{through}" } }
+            label { "Lawyer" input { name: "lawyer", value: "{lawyer}", placeholder: "Person ID" } }
+            label { "State" input { name: "state", value: "{state}" } }
+            label { "Mode" select { name: "mode",
+                option { value: "", "All modes" }
+                for (mode, value) in MODES {
+                    option { value, selected: filter.mode == Some(mode), {mode.label()} }
+                }
+            } }
+            label { input { name: "needs_coverage", r#type: "checkbox", value: "true", checked: filter.needs_coverage } "Needs coverage" }
+            button { r#type: "submit", "Apply" }
+        }
+        if !board.unreadable_calendars.is_empty() {
+            p { role: "status", "Some Project Calendars could not be read. Calendar-only hearings may be missing." }
+        }
+        if board.rows.is_empty() { p { "No hearings in this date range." } }
+        for day in days {
+            section {
+                h2 { "{day.format(\"%A, %B %-d\")}" }
+                table {
+                    thead { tr { th { "Time" } th { "Matter and hearing" } th { "Court" } th { "Mode" } th { "Lawyers" } th { "Coverage" } th { "Readiness" } } }
+                    tbody {
+                        for row in board.rows.iter().filter(|row| row.starts_at.date_naive() == day) {
+                            tr {
+                                td { "{row.starts_at.format(\"%H:%M %:z\")}" if let Some(zone) = &row.zone { div { "{zone}" } } }
+                                td {
+                                    if let Some(href) = row.href() { a { href, "{row.project}" } }
+                                    else { "{row.project}" }
+                                    div { "{row.title}" }
+                                }
+                                td { {row.court.as_deref().unwrap_or("Unverified")} if let Some(judge) = &row.judicial_officer { div { "{judge}" } } }
+                                td { {row.mode.label()} if let Some(travel) = row.travel_minutes { div { "{travel} min travel" } } }
+                                td {
+                                    div { "Responsible: " {row.responsible_name.as_deref().unwrap_or("Unassigned")} }
+                                    div { "Covering: " {row.covering_name.as_deref().unwrap_or("—")} }
+                                }
+                                td { {row.coverage_status()}
+                                    for flag in &row.flags { div { {Flag::label(*flag)} } }
+                                }
+                                td {
+                                    for (item, status) in row.readiness() {
+                                        div { "{item}: {status}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn HearingPage() -> Element {
+    let data = use_server_future(load_page)?;
+    let data = data.read();
+    rsx! {
+        document::Title { "Hearing · Navigator" }
+        main { class: "workspace",
+            match data.as_ref() {
+                Some(Ok(Some(page))) => page_body(page),
+                Some(Ok(None)) => rsx! { h1 { "Hearing not found" } },
+                Some(Err(_)) => rsx! { h1 { "Hearing could not be loaded" } },
+                None => rsx! { p { "Loading hearing…" } }
+            }
+        }
+    }
+}
+
+fn page_body(page: &Page) -> Element {
+    rsx! {
+        a { href: "{page.back}", "Back" }
+        h1 { "{page.heading}" }
+        for section in &page.sections {
+            section {
+                h2 { "{section.title}" }
+                if let Some(prompt) = &section.prompt { p { "{prompt}" } }
+                dl {
+                    for fact in &section.facts {
+                        dt { "{fact.label}" }
+                        dd {
+                            if let Some(href) = &fact.href { a { href, {fact.value.as_deref().unwrap_or("Unverified")} } }
+                            else { {fact.value.as_deref().unwrap_or("Unverified")} }
+                            if fact.value.is_some() {
+                                small { " · " {fact.source.as_deref().unwrap_or("Unverified")} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
