@@ -4,6 +4,15 @@ description: >
   File in Grant County Superior Court, Washington: the county clerk, the filing route (Laserfiche portal), and whether a
   remote appearance is allowed. Use when a Grant County superior-court paper is ready, a deadline depends on that court,
   or the lawyer asks where to file a Grant County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Grant
+  court: Grant County Superior Court
+  efiling-system: court-portal
+  vendor: other
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Grant County Superior Court

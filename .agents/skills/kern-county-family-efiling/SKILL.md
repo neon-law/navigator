@@ -3,6 +3,15 @@ name: kern-county-family-efiling
 description: >-
   Prepare a filing in the Family Law Division of Kern County Superior Court, California. Use for an existing family
   case, including requests for order, responses and proof of service, and for filing a returned court copy in Navigator.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Kern
+  court: "Superior Court of California, County of Kern, Family Law"
+  efiling-system: california-efsp
+  vendor: journal-technologies
+  efiling-mandatory: unknown
+  pleading-paper: numbered_rail_trial
 ---
 
 # E-file in Kern County Family Law

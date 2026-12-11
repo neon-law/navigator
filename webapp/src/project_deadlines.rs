@@ -19,6 +19,9 @@ pub struct DeadlineRow {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// The e-filing system, filing code, and court-filing skill, joined; empty without a filing record.
+    #[serde(default)]
+    pub filing: String,
     #[serde(default)]
     pub visibility: String,
     /// The stored due instant with weekday and its original offset.
@@ -99,6 +102,20 @@ fn day_and_time(
     }
 }
 
+/// The filing record as one line: system, then filing code, then court skill.
+#[cfg(feature = "server")]
+fn filing_label(filing: &store::project_deadlines::FilingRecord) -> String {
+    [
+        Some(filing.efiling_system.as_str()),
+        filing.filing_code.as_deref(),
+        filing.court_skill.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
 /// The open and historical Project Deadlines visible through one lens.
 ///
 /// Client visibility is applied before status grouping so neither open nor
@@ -166,6 +183,7 @@ pub fn deadline_groups(
                     id: row.id.to_string(),
                     title: row.title.clone().unwrap_or_default(),
                     description: row.description.clone().unwrap_or_default(),
+                    filing: row.filing.as_ref().map_or_else(String::new, filing_label),
                     visibility: if row.client_lead_days.is_some() {
                         "Client"
                     } else {
@@ -302,6 +320,7 @@ pub fn ProjectDeadlinesPanel(
                                         span { class: "project-deadlines__chip project-deadlines__chip--role status-chip", "{row.role}" }
                                         span { class: "status-chip", "{row.visibility}" }
                                         if !row.description.is_empty() { p { "{row.description}" } }
+                                        if !row.filing.is_empty() { p { class: "project-deadlines__filing", "Filing: {row.filing}" } }
                                     }
                                     td {
                                         span { class: "project-deadlines__chip project-deadlines__chip--authority status-chip", "{row.authority_kind}" }
@@ -355,6 +374,7 @@ pub fn ProjectDeadlinesPanel(
                                             span { class: "project-deadlines__chip project-deadlines__chip--role status-chip", "{row.role}" }
                                         span { class: "status-chip", "{row.visibility}" }
                                         if !row.description.is_empty() { p { "{row.description}" } }
+                                        if !row.filing.is_empty() { p { class: "project-deadlines__filing", "Filing: {row.filing}" } }
                                         }
                                         td {
                                             span { class: "project-deadlines__chip project-deadlines__chip--authority status-chip", "{row.authority_kind}" }
@@ -577,6 +597,7 @@ mod tests {
                 updated_at: String::new(),
                 calendar_sequence: None,
                 calendar_review_pending: false,
+                filing: None,
             }
         }
 
@@ -602,6 +623,19 @@ mod tests {
             assert!(rows[0].overdue);
             assert_eq!(rows[0].due, "Thursday, 1 Oct 26 17:00 -07:00");
             assert_eq!(rows[0].authority_kind, "Court order");
+            assert!(rows[0].filing.is_empty());
+        }
+
+        #[test]
+        fn a_filing_record_reads_as_system_code_and_skill() {
+            let mut row = deadline("2026-10-24T17:00:00-07:00", "open", None);
+            row.filing = Some(store::project_deadlines::FilingRecord {
+                efiling_system: "efilenv".into(),
+                filing_code: Some("MOT".into()),
+                court_skill: Some("clark-county-nv-efiling".into()),
+            });
+            let rows = deadline_rows(&[row], now(), false);
+            assert_eq!(rows[0].filing, "efilenv · MOT · clark-county-nv-efiling");
         }
 
         #[test]

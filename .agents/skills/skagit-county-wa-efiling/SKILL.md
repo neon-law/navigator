@@ -4,6 +4,15 @@ description: >
   File in Skagit County Superior Court, Washington: the county clerk, the filing route (Granicus eSubmission), and
   whether a remote appearance is allowed. Use when a Skagit County superior-court paper is ready, a deadline depends on
   that court, or the lawyer asks where to file a Skagit County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Skagit
+  court: Skagit County Superior Court
+  efiling-system: court-portal
+  vendor: other
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Skagit County Superior Court

@@ -10,6 +10,14 @@ description: >
   recording OAH's dates as Navigator Deadlines. Use whenever a California special education due process document is
   ready to file, an OAH scheduling order or notice arrives, or the lawyer asks "where do I file this" in an IEP dispute
   against a California school district.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  court: "Office of Administrative Hearings, Special Education Division"
+  efiling-system: court-portal
+  vendor: court
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File in a California OAH special education due process case

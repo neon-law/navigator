@@ -4,6 +4,15 @@ description: >
   File in Lincoln County Superior Court, Washington: the county clerk, the filing route (clerk web form), and whether a
   remote appearance is allowed. Use when a Lincoln County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Lincoln County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Lincoln
+  court: Lincoln County Superior Court
+  efiling-system: court-portal
+  vendor: court
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Lincoln County Superior Court

@@ -4,6 +4,15 @@ description: >
   File in Whitman County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when a Whitman County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a Whitman County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Whitman
+  court: Whitman County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Whitman County Superior Court

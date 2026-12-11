@@ -4,6 +4,8 @@ description: >
   Prepare a notice of appearance, discovery request, continuance, or remote-appearance request in Reno, Sparks, Incline
   Village–Crystal Bay, Wadsworth, and New River Township justice courts. Use for choosing a filing channel, serving the
   prosecuting authority or parties, and recording receipts and court dates in Navigator.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a Nevada justice court

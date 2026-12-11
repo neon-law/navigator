@@ -2865,6 +2865,8 @@ pub enum DeadlineCmd {
         /// Estimated work, such as 30m, 4h, 3d, or 0. A day is eight hours.
         #[arg(long, value_parser = projects::deadline::effort_minutes)]
         effort: Option<i32>,
+        #[command(flatten)]
+        filing: projects::deadline::FilingOpts,
         /// `statute`, `court_rule`, `court_order`, `contract`, or `internal`.
         #[arg(long)]
         authority_kind: model::project_deadlines::AuthorityKind,
@@ -2945,6 +2947,11 @@ pub enum DeadlineCmd {
         /// Estimated work, such as 30m, 4h, 3d, or 0. A day is eight hours.
         #[arg(long, value_parser = projects::deadline::effort_minutes)]
         effort: Option<i32>,
+        #[command(flatten)]
+        filing: projects::deadline::FilingOpts,
+        /// Remove the filing record.
+        #[arg(long, conflicts_with = "efiling_system")]
+        clear_filing: bool,
         #[arg(long)]
         authority_kind: Option<String>,
         #[arg(long)]
@@ -3997,6 +4004,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 confirm,
                 prep_file,
                 effort,
+                filing,
                 authority_kind,
                 authority,
                 source,
@@ -4029,6 +4037,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                         prep_file,
                     },
                     effort,
+                    filing,
                     authority_kind.to_string(),
                     authority,
                     source,
@@ -4061,6 +4070,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 hearing_minutes,
                 hearing_location,
                 effort,
+                filing,
+                clear_filing,
                 authority_kind,
                 authority,
                 source,
@@ -4087,6 +4098,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     }),
                     projects::deadline::hearing_details(hearing_minutes, hearing_location),
                     effort,
+                    filing,
+                    clear_filing,
                     authority_kind,
                     authority,
                     source,

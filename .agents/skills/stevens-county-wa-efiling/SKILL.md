@@ -4,6 +4,15 @@ description: >
   File in Stevens County Superior Court, Washington: the county clerk, the filing route (eFileWA (unconfirmed)), and
   whether a remote appearance is allowed. Use when a Stevens County superior-court paper is ready, a deadline depends on
   that court, or the lawyer asks where to file a Stevens County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Stevens
+  court: Stevens County Superior Court
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Stevens County Superior Court

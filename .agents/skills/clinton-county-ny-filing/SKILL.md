@@ -3,6 +3,15 @@ name: clinton-county-ny-filing
 description: >
   File in Supreme Court, Clinton County, New York: the County Clerk, the NYSCEF or paper route, and whether a remote
   appearance is allowed. Use when a Clinton County Supreme Court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NY
+  county: Clinton
+  court: "Supreme Court, Clinton County, New York"
+  efiling-system: nyscef
+  vendor: nys-ucs
+  efiling-mandatory: attorneys
+  pleading-paper: no_rail_trial
 ---
 
 # File in Supreme Court, Clinton County

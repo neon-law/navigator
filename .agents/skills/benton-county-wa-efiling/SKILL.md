@@ -9,6 +9,15 @@ description: >
   docket read, and getting the stamped copy back into Navigator. Use whenever a Benton County, Washington superior-court
   document is ready to file or present ex parte, a deadline depends on that court's docket, or the lawyer asks "where do
   I file this" for a Tri-Cities (Kennewick, Richland, Prosser) matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Benton
+  court: Benton County Superior Court
+  efiling-system: truefiling
+  vendor: imagesoft
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File into a Benton County, Washington superior-court case

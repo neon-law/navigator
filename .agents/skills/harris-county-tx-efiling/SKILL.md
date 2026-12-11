@@ -9,6 +9,15 @@ description: >
   rule, reading the District Clerk's docket, and filing the stamped copy back into Navigator. Use whenever a Harris
   County district-court civil document is ready to file, a deadline depends on that court's docket, or the lawyer asks
   "where do I file this" for a Houston matter.
+metadata:
+  kind: court-filing
+  jurisdiction: TX
+  county: Harris
+  court: "Harris County District Courts, civil"
+  efiling-system: efiletexas
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File into an existing Harris County, Texas district-court civil case

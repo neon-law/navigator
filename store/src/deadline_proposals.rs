@@ -767,6 +767,7 @@ async fn follow_up_unknown_hearing(
             body: Some("Verify the court’s current instructions and record the confirmed appearance mode for lawyer review.".into()),
             assignee_id: assignee,
             due_on: local_date,
+            filing: None,
         },
         Some(&crate::task_handoffs::Handoff {
             responsible_role: "lawyer".into(),
@@ -835,6 +836,7 @@ mod hearing_tests {
                 internal_lead_days: None,
                 client_lead_days: None,
                 replay_key: None,
+                filing: None,
             }).await.unwrap();
             let mut tx = pg.pool().begin().await.unwrap();
             for _ in 0..2 {

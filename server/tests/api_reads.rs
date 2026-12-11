@@ -1204,6 +1204,7 @@ async fn check_two_brand_portal() {
                 body: None,
                 assignee_id: Some(assignee),
                 due_on: chrono::NaiveDate::from_ymd_opt(2020, 1, 2),
+                filing: None,
             },
         )
         .await

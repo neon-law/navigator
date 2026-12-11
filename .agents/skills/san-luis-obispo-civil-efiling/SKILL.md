@@ -3,6 +3,15 @@ name: san-luis-obispo-civil-efiling
 description: >-
   Prepare limited or unlimited civil filings in San Luis Obispo County Superior Court, California. Use to choose the
   electronic filing provider, obtain the correct motion date, handle service, and file the court copy in Navigator.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: San Luis Obispo
+  court: "Superior Court of California, County of San Luis Obispo, civil"
+  efiling-system: california-efsp
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # E-file in San Luis Obispo County civil court

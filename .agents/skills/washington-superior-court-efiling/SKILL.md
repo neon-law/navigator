@@ -8,6 +8,8 @@ description: >
   yet, when deciding which e-filing account to register, or when asked "can we e-file in <county>". Per-court steps live
   in the court's own skill (`clark-county-wa-efiling`, `benton-county-wa-efiling`); records are
   `washington-court-records`.
+metadata:
+  kind: filing-guide
 ---
 
 # Washington superior-court e-filing: which system, county by county

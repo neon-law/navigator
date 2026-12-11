@@ -4,6 +4,15 @@ description: >
   File in Pend Oreille County Superior Court, Washington: the county clerk, the filing route (Box upload), and whether a
   remote appearance is allowed. Use when a Pend Oreille County superior-court paper is ready, a deadline depends on that
   court, or the lawyer asks where to file a Pend Oreille County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Pend Oreille
+  court: Pend Oreille County Superior Court
+  efiling-system: court-portal
+  vendor: other
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Pend Oreille County Superior Court

@@ -334,6 +334,7 @@ async fn create(
                 body: None,
                 assignee_id: Some(actor),
                 due_on: Some(date),
+                filing: None,
             },
         )
         .await
@@ -375,6 +376,7 @@ async fn create(
                 internal_lead_days: None,
                 client_lead_days: None,
                 replay_key: None,
+                filing: None,
             },
         )
         .await

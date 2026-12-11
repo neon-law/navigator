@@ -4,6 +4,15 @@ description: >
   File in Whatcom County Superior Court, Washington: the county clerk, the filing route (e-filing for civil and probate
   since 2024-04-22), and whether a remote appearance is allowed. Use when a Whatcom County superior-court paper is
   ready, a deadline depends on that court, or the lawyer asks where to file a Whatcom County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Whatcom
+  court: Whatcom County Superior Court
+  efiling-system: unknown
+  vendor: unknown
+  efiling-mandatory: unknown
+  pleading-paper: washington_superior
 ---
 
 # File in Whatcom County Superior Court

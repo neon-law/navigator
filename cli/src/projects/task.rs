@@ -9,6 +9,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::deadline::FilingOpts;
 use super::{deadline_brief, manifest};
 use crate::{commands::parse_calendar_date, legal_plans, remote};
 
@@ -31,10 +32,12 @@ pub enum TaskCmd {
         /// Person UUID of a participant on the Project.
         #[arg(long)]
         assignee: Option<Uuid>,
+        #[command(flatten)]
+        filing: FilingOpts,
     },
-    /// Edit the title, details, or calendar due date of a Task.
+    /// Edit the title, details, calendar due date, or filing record of a Task.
     #[command(group(clap::ArgGroup::new("changes").required(true).multiple(true)
-        .args(["title", "body", "clear_body", "due_on"])))]
+        .args(["title", "body", "clear_body", "due_on", "efiling_system", "clear_filing"])))]
     Update {
         id: Uuid,
         #[arg(long)]
@@ -46,6 +49,11 @@ pub enum TaskCmd {
         /// The new calendar date (YYYY-MM-DD).
         #[arg(long, value_parser = parse_calendar_date)]
         due_on: Option<NaiveDate>,
+        #[command(flatten)]
+        filing: FilingOpts,
+        /// Remove the filing record.
+        #[arg(long, conflicts_with = "efiling_system")]
+        clear_filing: bool,
     },
     /// Remove a Task from working views and retain its audit history.
     Delete { id: Uuid },
@@ -139,8 +147,8 @@ pub(super) fn due_date(row: &Value) -> Option<NaiveDate> {
 }
 
 impl TaskCmd {
-    fn request(self) -> (Method, String, Option<Value>) {
-        match self {
+    fn request(self) -> Result<(Method, String, Option<Value>)> {
+        Ok(match self {
             Self::List(_) => (Method::GET, "tasks".into(), None),
             Self::Show { id } => (Method::GET, format!("tasks/{id}"), None),
             Self::Create {
@@ -148,21 +156,27 @@ impl TaskCmd {
                 due_on,
                 body,
                 assignee,
-            } => (
-                Method::POST,
-                "tasks".into(),
-                Some(
-                    json!({"title": title, "due_on": due_on, "body": body, "assignee_id": assignee}),
-                ),
-            ),
+                filing,
+            } => {
+                let mut task = json!({"title": title, "due_on": due_on, "body": body, "assignee_id": assignee});
+                if let Some(filing) = filing.field(false)? {
+                    task["filing"] = filing;
+                }
+                (Method::POST, "tasks".into(), Some(task))
+            }
             Self::Update {
                 id,
                 title,
                 body,
                 clear_body,
                 due_on,
+                filing,
+                clear_filing,
             } => {
                 let mut changes = serde_json::Map::new();
+                if let Some(filing) = filing.field(clear_filing)? {
+                    changes.insert("filing".into(), filing);
+                }
                 if let Some(title) = title {
                     changes.insert("title".into(), json!(title));
                 }
@@ -194,7 +208,7 @@ impl TaskCmd {
                 format!("tasks/{id}/transition"),
                 Some(json!({"state": "done"})),
             ),
-        }
+        })
     }
 }
 
@@ -228,7 +242,7 @@ pub(super) async fn execute(
     action: TaskCmd,
 ) -> Result<Value> {
     let (route, token, _) = legal_plans::project_route(host, project).await?;
-    let (method, path, body) = action.request();
+    let (method, path, body) = action.request()?;
     let url = format!("{route}/{path}");
     let client = remote::authenticated_client_builder(&route)?
         .timeout(Duration::from_secs(30))
@@ -404,4 +418,69 @@ async fn list(
         "complete": complete, "tasks": report.rows}),
         complete,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Harness {
+        #[command(subcommand)]
+        task: super::TaskCmd,
+    }
+
+    fn parse(args: &[&str]) -> Result<super::TaskCmd, clap::Error> {
+        Harness::try_parse_from(std::iter::once("task").chain(args.iter().copied()))
+            .map(|harness| harness.task)
+    }
+
+    #[test]
+    fn filing_flags_set_and_clear_the_filing_record() {
+        let create = parse(&[
+            "create",
+            "--title",
+            "File the motion",
+            "--due-on",
+            "2026-12-31",
+            "--efiling-system",
+            "efilenv",
+            "--filing-code",
+            "MOT",
+            "--court-skill",
+            "clark-county-nv-efiling",
+        ])
+        .unwrap();
+        let (_, _, body) = create.request().unwrap();
+        assert_eq!(
+            body.unwrap()["filing"],
+            json!({"efiling_system": "efilenv", "filing_code": "MOT", "court_skill": "clark-county-nv-efiling"})
+        );
+        let id = uuid::Uuid::nil().to_string();
+        let (_, _, body) = parse(&["update", &id, "--clear-filing"])
+            .unwrap()
+            .request()
+            .unwrap();
+        assert_eq!(body, Some(json!({"filing": null})));
+        assert!(parse(&["update", &id, "--efiling-system", "pacer"]).is_err());
+        assert!(parse(&["update", &id, "--filing-code", "MOT"]).is_err());
+        assert!(parse(&[
+            "update",
+            &id,
+            "--clear-filing",
+            "--efiling-system",
+            "efilenv"
+        ])
+        .is_err());
+        let bad_skill = parse(&[
+            "update",
+            &id,
+            "--efiling-system",
+            "efilenv",
+            "--court-skill",
+            "Clark",
+        ]);
+        assert!(bad_skill.unwrap().request().is_err());
+    }
 }

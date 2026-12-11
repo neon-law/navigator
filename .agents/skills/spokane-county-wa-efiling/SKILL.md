@@ -4,6 +4,15 @@ description: >
   File in Spokane County Superior Court, Washington: the county clerk, the filing route (TrueFiling, optional), and
   whether a remote appearance is allowed. Use when a Spokane County superior-court paper is ready, a deadline depends on
   that court, or the lawyer asks where to file a Spokane County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: Spokane
+  court: Spokane County Superior Court
+  efiling-system: truefiling
+  vendor: imagesoft
+  efiling-mandatory: optional
+  pleading-paper: washington_superior
 ---
 
 # File in Spokane County Superior Court

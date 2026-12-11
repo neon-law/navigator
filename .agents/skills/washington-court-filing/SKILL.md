@@ -4,6 +4,8 @@ description: >
   Washington superior-court filing agent for all 39 counties: the clerk, the filing route, and whether a remote
   appearance is allowed. Use for any Washington superior-court paper, including a county that has no fuller procedure
   skill yet.
+metadata:
+  kind: filing-guide
 ---
 
 # File in a Washington superior court

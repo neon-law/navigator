@@ -3,6 +3,15 @@ name: allegany-county-ny-filing
 description: >
   File in Supreme Court, Allegany County, New York: the County Clerk, the NYSCEF or paper route, and whether a remote
   appearance is allowed. Use when an Allegany County Supreme Court paper is ready or the lawyer asks where to file it.
+metadata:
+  kind: court-filing
+  jurisdiction: NY
+  county: Allegany
+  court: "Supreme Court, Allegany County, New York"
+  efiling-system: none
+  vendor: none
+  efiling-mandatory: none
+  pleading-paper: no_rail_trial
 ---
 
 # File in Supreme Court, Allegany County

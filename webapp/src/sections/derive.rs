@@ -700,6 +700,7 @@ mod tests {
             updated_at: String::new(),
             calendar_sequence: None,
             calendar_review_pending: false,
+            filing: None,
         }
     }
 

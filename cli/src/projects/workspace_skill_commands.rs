@@ -32,6 +32,22 @@ pub(crate) enum SkillCommand {
         dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Keep skills whose `metadata:` holds KEY=VALUE, case-insensitively;
+        /// repeat to require several (`--metadata vendor=tyler`).
+        #[arg(long = "metadata", value_name = "KEY=VALUE", value_parser = parse_filter)]
+        filters: Vec<(String, String)>,
+        /// Shorthand for `--metadata vendor=<VENDOR>`.
+        #[arg(long)]
+        vendor: Option<String>,
+        /// Shorthand for `--metadata county=<COUNTY>`.
+        #[arg(long)]
+        county: Option<String>,
+        /// Shorthand for `--metadata jurisdiction=<CODE>`.
+        #[arg(long)]
+        jurisdiction: Option<String>,
+        /// Shorthand for `--metadata efiling-system=<SYSTEM>`.
+        #[arg(long)]
+        efiling_system: Option<String>,
     },
     /// Submit a workspace-local Agent Skill for review in a managed layer.
     Move {
@@ -84,6 +100,10 @@ struct Row {
     layer: Layer,
     source_path: PathBuf,
     description: String,
+    /// The frontmatter's `metadata:` map; a court-filing skill's court,
+    /// county, vendor, and e-filing system.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metadata: BTreeMap<String, String>,
     flags: BTreeSet<&'static str>,
     #[serde(skip)]
     digest: Option<String>,
@@ -114,16 +134,33 @@ fn description(contents: &str) -> String {
     struct Header {
         description: String,
     }
-    let mut lines = contents.lines();
-    if lines.next() != Some("---") {
-        return String::new();
-    }
-    let header = lines
-        .take_while(|line| *line != "---")
-        .collect::<Vec<_>>()
-        .join("\n");
-    serde_yaml::from_str::<Header>(&header)
-        .map_or_else(|_| String::new(), |header| header.description.trim().into())
+    rules::frontmatter::extract(contents)
+        .and_then(|header| serde_yaml::from_str::<Header>(header).ok())
+        .map_or_else(String::new, |header| header.description.trim().into())
+}
+
+fn metadata(contents: &str) -> BTreeMap<String, String> {
+    rules::frontmatter::extract(contents)
+        .and_then(rules::court_filing::metadata)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn parse_filter(text: &str) -> Result<(String, String), String> {
+    let (key, value) = text
+        .split_once('=')
+        .ok_or_else(|| "expected KEY=VALUE, such as vendor=tyler".to_string())?;
+    Ok((key.trim().to_string(), value.trim().to_string()))
+}
+
+/// Whether every filter names a `metadata:` key the row holds with that value.
+fn matches(row: &Row, filters: &[(String, String)]) -> bool {
+    filters.iter().all(|(key, value)| {
+        row.metadata
+            .get(key)
+            .is_some_and(|held| held.eq_ignore_ascii_case(value))
+    })
 }
 
 fn rows_from(
@@ -143,6 +180,7 @@ fn rows_from(
             name,
             source_path: path,
             description: description(&contents),
+            metadata: metadata(&contents),
             flags: BTreeSet::new(),
             digest: Snapshot::read(&dir.canonicalize()?)
                 .ok()
@@ -190,6 +228,7 @@ fn inventory(root: &Path, home: &Path) -> Result<Vec<Row>> {
                 layer: Layer::Release,
                 source_path: PathBuf::from(format!("embedded:{SKILLS}/{name}/SKILL.md")),
                 description: description(contents),
+                metadata: metadata(contents),
                 flags: BTreeSet::from(["embedded"]),
                 digest: Some(Snapshot::single(contents).digest()),
                 modified: None,
@@ -251,7 +290,25 @@ fn flag_overlaps(rows: &mut [Row]) {
 
 pub(crate) async fn run(action: SkillCommand) -> ExitCode {
     let result = match action {
-        SkillCommand::List { dir, json } => list(dir.as_deref(), json),
+        SkillCommand::List {
+            dir,
+            json,
+            mut filters,
+            vendor,
+            county,
+            jurisdiction,
+            efiling_system,
+        } => {
+            for (key, value) in [
+                ("vendor", vendor),
+                ("county", county),
+                ("jurisdiction", jurisdiction),
+                ("efiling-system", efiling_system),
+            ] {
+                filters.extend(value.map(|value| (key.to_string(), value)));
+            }
+            list(dir.as_deref(), json, &filters)
+        }
         SkillCommand::Move {
             name,
             to,
@@ -288,17 +345,18 @@ fn workspace(dir: Option<&Path>) -> Result<PathBuf> {
     super::workspace_root::selected(dir.or(detected))
 }
 
-fn list(dir: Option<&Path>, json: bool) -> Result<()> {
+fn list(dir: Option<&Path>, json: bool, filters: &[(String, String)]) -> Result<()> {
     let root = workspace(dir)?;
     let home = std::env::home_dir().context("cannot locate user-level Agent Skills")?;
-    let rows = inventory(&root, &home)?;
+    let mut rows = inventory(&root, &home)?;
+    rows.retain(|row| matches(row, filters));
     if json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
     } else {
-        println!("NAME\tLAYER\tSOURCE\tDESCRIPTION\tFLAGS");
+        println!("NAME\tLAYER\tSOURCE\tDESCRIPTION\tFLAGS\tMETADATA");
         for row in rows {
             println!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 row.name,
                 row.layer.label(),
                 row.source_path.display(),
@@ -306,7 +364,12 @@ fn list(dir: Option<&Path>, json: bool) -> Result<()> {
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" "),
-                row.flags.into_iter().collect::<Vec<_>>().join(", ")
+                row.flags.into_iter().collect::<Vec<_>>().join(", "),
+                row.metadata
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
     }

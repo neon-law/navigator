@@ -38,6 +38,13 @@ show the title when a row has one. Clearing it returns the row to untitled.
 **Description.** `description` is an optional explanation of what is due. Empty input clears it. It follows the
 Deadline's visibility on the matter page and board.
 
+**Filing.** `filing` is an optional record of how the paper a Deadline tracks reaches the court: `efiling_system`, the
+system it goes through (`efilenv`, `nyscef`, `cm-ecf`, `serv-u`, `none`, and the rest); `filing_code`, the court's code
+for the paper, such as a motion code; and `court_skill`, the court-filing Agent Skill that documents the court. The
+[`efiling-systems`](../../.agents/skills/efiling-systems/SKILL.md) Agent Skill lists the allowed systems and how to
+register an account on each. On the CLI, pass `--efiling-system`, `--filing-code`, and `--court-skill`; `--clear-filing`
+removes the record.
+
 **Visibility.** `--visibility internal|client` on the CLI expresses the existing client lead rule. Creation defaults to
 internal. Choosing `internal` clears the client lead. Choosing `client` requires an explicit client lead and its
 internal lead. Updates preserve visibility unless a new choice is supplied. No second visibility field is stored.

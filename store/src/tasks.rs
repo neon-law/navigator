@@ -17,6 +17,7 @@ use sqlx::{Row, Transaction};
 use uuid::Uuid;
 
 use crate::postgres::PostgresDb;
+use crate::project_deadlines::FilingRecord;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectTaskError {
@@ -81,6 +82,9 @@ pub struct ProjectTask {
     pub state: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_id: Option<Uuid>,
+    /// The e-filing system, filing code, and court-filing skill of the paper this Task tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing: Option<FilingRecord>,
     pub inserted_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
 }
@@ -106,6 +110,8 @@ pub struct NewProjectTask {
     /// A participant on the same Project; refused otherwise.
     pub assignee_id: Option<Uuid>,
     pub due_on: Option<NaiveDate>,
+    #[serde(default)]
+    pub filing: Option<FilingRecord>,
 }
 
 /// The supplied details replace their current values. A blank body clears it.
@@ -115,6 +121,9 @@ pub struct TaskUpdate {
     pub title: Option<String>,
     pub body: Option<String>,
     pub due_on: Option<NaiveDate>,
+    /// `Some(None)` clears the filing record.
+    #[serde(skip)]
+    pub filing: Option<Option<FilingRecord>>,
 }
 
 fn parse_state(raw: &str) -> Result<TaskState, ProjectTaskError> {
@@ -137,6 +146,9 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
         due_at: row.try_get("due_at")?,
         state: parse_state(&row.try_get::<String, _>("state")?)?,
         deadline_id: row.try_get("deadline_id")?,
+        filing: row
+            .try_get::<Option<sqlx::types::Json<FilingRecord>>, _>("filing")?
+            .map(|json| json.0),
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -144,6 +156,15 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
 
 fn validate(input: &NewProjectTask) -> Result<(), ProjectTaskError> {
     validate_details(input.title.trim(), input.body.as_deref().map(str::trim))
+}
+
+/// A filing record, normalized; the API names the allowed systems before it gets here.
+fn checked_filing(filing: Option<&FilingRecord>) -> Result<Option<FilingRecord>, ProjectTaskError> {
+    filing
+        .cloned()
+        .map(FilingRecord::validate)
+        .transpose()
+        .map_err(|_| ProjectTaskError::Invalid("filing"))
 }
 
 fn validate_details(title: &str, body: Option<&str>) -> Result<(), ProjectTaskError> {
@@ -285,6 +306,7 @@ async fn insert_scheduled_task_on(
     due_at: Option<DateTime<Utc>>,
 ) -> Result<ProjectTask, ProjectTaskError> {
     validate(input)?;
+    let filing = checked_filing(input.filing.as_ref())?;
     let now = Utc::now();
     sqlx::query("SELECT id FROM project WHERE id=$1")
         .bind(project_id)
@@ -298,8 +320,8 @@ async fn insert_scheduled_task_on(
     }
     set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
-        "INSERT INTO project_task(id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at,handoff) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,'todo',$8,$8,$9)",
+        "INSERT INTO project_task(id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at,handoff,filing) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,'todo',$8,$8,$9,$10)",
     )
     .bind(id)
     .bind(project_id)
@@ -310,6 +332,7 @@ async fn insert_scheduled_task_on(
     .bind(due_at)
     .bind(now)
     .bind(handoff.map(sqlx::types::Json))
+    .bind(filing.map(sqlx::types::Json))
     .execute(&mut **tx)
     .await?;
     fetch_for_update(tx, id).await
@@ -540,6 +563,7 @@ pub async fn complete_from_google(
         title: None,
         body: Some(body),
         due_on: None,
+        filing: None,
     };
     let mut task = update_from_google(pg, project_id, id, &patch).await?;
     let actor = google_actor(pg, &task).await?;
@@ -581,15 +605,24 @@ async fn update_from(
     };
     let due_on = patch.due_on.or(before.due_on);
     validate_details(title, body)?;
-    if title == before.title && body == before.body.as_deref() && due_on == before.due_on {
+    let filing = match &patch.filing {
+        Some(filing) => checked_filing(filing.as_ref())?,
+        None => before.filing.clone(),
+    };
+    if title == before.title
+        && body == before.body.as_deref()
+        && due_on == before.due_on
+        && filing == before.filing
+    {
         return Ok(before);
     }
     set_audit_context(&mut tx, actor_id, "details_changed").await?;
-    sqlx::query("UPDATE project_task SET title=$2,body=$3,due_on=$4,due_at=CASE WHEN due_on=$4 THEN due_at END,updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE project_task SET title=$2,body=$3,due_on=$4,due_at=CASE WHEN due_on=$4 THEN due_at END,filing=$5,updated_at=now() WHERE id=$1")
         .bind(id)
         .bind(title)
         .bind(body)
         .bind(due_on)
+        .bind(filing.map(sqlx::types::Json))
         .execute(&mut *tx)
         .await?;
     let updated = fetch_for_update(&mut tx, id).await?;
@@ -636,7 +669,7 @@ pub async fn list_for_projects(
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
          FROM project_task WHERE project_id=ANY($1) AND deleted_at IS NULL \
          ORDER BY (state='done'), due_on NULLS LAST, id",
     )
@@ -690,7 +723,7 @@ pub(crate) async fn fetch_for_update(
 ) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
@@ -705,7 +738,7 @@ pub(crate) async fn fetch_for_update(
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -727,6 +760,7 @@ mod tests {
             body: None,
             assignee_id: None,
             due_on: None,
+            filing: None,
         }
     }
 
@@ -883,6 +917,7 @@ mod tests {
                 body: None,
                 assignee_id: assignee,
                 due_on: None,
+                filing: None,
             }
         }
 
@@ -930,6 +965,40 @@ mod tests {
             let events = list_events(&pg, receipt.id).await.unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].source.as_deref(), Some("forgejo"));
+        }
+
+        #[tokio::test]
+        async fn a_filing_record_reads_back_and_clears() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let mut input = task_input(None);
+            input.filing = Some(crate::project_deadlines::FilingRecord {
+                efiling_system: "nyscef".into(),
+                filing_code: Some(String::new()),
+                court_skill: Some("new-york-supreme-efiling".into()),
+            });
+            let created = create(&pg, seed.project_id, seed.assignee, &input)
+                .await
+                .unwrap();
+            let stored = find_by_id(&pg, created.id).await.unwrap().filing.unwrap();
+            assert_eq!(stored.efiling_system, "nyscef");
+            assert_eq!(stored.filing_code, None);
+            let cleared = update(
+                &pg,
+                seed.project_id,
+                created.id,
+                seed.assignee,
+                &TaskUpdate {
+                    filing: Some(None),
+                    ..TaskUpdate::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(cleared.filing, None);
         }
 
         #[tokio::test]

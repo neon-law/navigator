@@ -1595,6 +1595,7 @@ mod tests {
             internal_lead_days: Some(7),
             client_lead_days: None,
             replay_key: None,
+            filing: None,
         }
     }
 
@@ -1895,6 +1896,7 @@ mod tests {
                     body: None,
                     assignee_id: None,
                     due_on: "2099-11-04".parse().ok(),
+                    filing: None,
                 },
             )
             .await
@@ -3313,6 +3315,7 @@ mod tests {
             updated_at: "2026-10-30T00:00:00+00:00".into(),
             calendar_sequence: Some(0),
             calendar_review_pending: false,
+            filing: None,
         }
     }
 

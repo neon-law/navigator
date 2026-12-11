@@ -465,6 +465,7 @@ impl JjPushPipeline {
             body: Some(body.trim().into()),
             assignee_id: Some(assignee),
             due_on: Some(due_on),
+            filing: None,
         };
         store::tasks::create_push_time_task(
             &self.journal,

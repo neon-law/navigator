@@ -4,6 +4,15 @@ description: >
   File in San Juan County Superior Court, Washington: the county clerk, the filing route (eFileWA), and whether a remote
   appearance is allowed. Use when a San Juan County superior-court paper is ready, a deadline depends on that court, or
   the lawyer asks where to file a San Juan County matter.
+metadata:
+  kind: court-filing
+  jurisdiction: WA
+  county: San Juan
+  court: San Juan County Superior Court
+  efiling-system: efilewa
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: washington_superior
 ---
 
 # File in San Juan County Superior Court

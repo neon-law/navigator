@@ -8,6 +8,15 @@ description: >
   the midnight rule, printed courtesy copies, reserving hearing dates in the Court Reservation System, and filing the
   stamped copy back into Navigator. Use whenever a Los Angeles Superior Court civil document is ready to file, a
   deadline depends on that court's docket, or the lawyer asks "where do I file this" for a Los Angeles matter.
+metadata:
+  kind: court-filing
+  jurisdiction: CA
+  county: Los Angeles
+  court: "Superior Court of California, County of Los Angeles, unlimited civil"
+  efiling-system: california-efsp
+  vendor: tyler
+  efiling-mandatory: attorneys
+  pleading-paper: numbered_rail_trial
 ---
 
 # File into a Los Angeles Superior Court unlimited civil case
