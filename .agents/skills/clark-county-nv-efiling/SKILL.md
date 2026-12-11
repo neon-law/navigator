@@ -5,9 +5,11 @@ description: >
   eFileNV, family or civil division: notices of entry, notices of appearance, answers, motions, oppositions, and
   certificates of service. Covers which court and portal take the filing, the values each field wants, the
   attorney-in-the-loop browser run that fills the envelope up to Summary, filing the accepted, stamped copy back into
-  Navigator, and pulling down a file-stamped copy of something already on the docket. Use whenever a Clark County
+  Navigator, pulling down a file-stamped copy of something already on the docket, and reading a case's public docket
+  (current department, counsel of record, events) on the court's Odyssey Portal. Use whenever a Clark County
   district-court document is ready to file, the lawyer asks "where do I file this", "file it with the court", or "e-file
-  this", or asks "do we have the stamped copy", "pull down the docket", or "get the filed version".
+  this", asks "do we have the stamped copy", "pull down the docket", or "get the filed version", or needs to know who
+  represents a party or which department has the case.
 ---
 
 # File into an existing Clark County district-court case
@@ -201,6 +203,44 @@ Filings/` with the Tyler and court emails.
 5. Gate the change, then commit, push, and open the PR as the matter's `push-changes` skill says. Complete the
    Deadline the filing satisfied, if it is still open.
 
-What this does not yet cover: the full docket, including entries the Firm was never served with. Nothing here has been
-verified against the court's own public case-records portal. When the lawyer reads the docket there, add the steps to
-this section and do not guess the URL.
+For the full docket, including entries the Firm was never served with, read the court's public portal (§8).
+
+## 8. Read the public docket on the court's portal
+
+Use this before a filing or a letter to a party: to confirm the current department and judicial officer, who is
+counsel of record for each side, whether the case is closed, and what was filed after the order you are working from.
+
+1. **Portal**: the Eighth Judicial District Court Portal (Tyler Odyssey Portal),
+   `https://www.clarkcountycourts.us/portal`. It is public and needs no sign-in. Open it in a new tab of the lawyer's
+   Chrome and click **Smart Search**.
+2. **Search**: enter the full case number with its prefix and suffix as displayed (for example `D-YY-NNNNNN-D`), or a
+   name as `Last, First`. Clicking the box and typing may leave it unfocused; set the value with `find` ("search
+   criteria text input") and `form_input`, then zoom to confirm it took.
+3. **reCAPTCHA**: every search shows "I'm not a robot". The agent never completes it. Hand the tab to the lawyer to
+   tick the box and click **Submit**, and wait for their word.
+4. **Results**: click the case number link in the Cases table. Read the **Details** page with `get_page_text`. It holds:
+   - **Case Information**: Court (the current department, for example "Department M"), Judicial Officer, File Date,
+     Case Type, and Case Status.
+   - **Party**: each party, with an **Active Attorneys** list (Lead Attorney, Attorney, Retained) under the parties
+     that have counsel. Minors' and parties' dates of birth are masked.
+   - **Events and Hearings**: every filing with its document index number in brackets, and every hearing with its
+     judicial officer, time, result, and parties present.
+   - **Financial**: each party's assessments and payments.
+5. **Read it against the file**:
+   - **Department**: cases are reassigned by administrative order; the change appears as an "Administrative
+     Reassignment" event and in Case Information. Use the portal's current department in every caption, letter, and
+     filing, not the one printed on the decree or in older matter notes.
+   - **Counsel of record**: the Active Attorneys list can still name a lawyer after a "Withdrawal of Attorney" or
+     "Notice of Withdrawal of Counsel" event. Read the events for withdrawals, substitutions, and unbundled-attorney
+     withdrawals before deciding between a notice of appearance and a substitution, and before writing to an opposing
+     party directly. A party with no Active Attorneys and no later appearance event is treated as self-represented;
+     record the check before contacting them (NRPC 4.2).
+   - **Closed case**: a post-decree motion in a "Closed" case carries the reopen fee; check EDCR 5.221 and the Fees
+     panel.
+   - **Later orders**: list every order, stipulation and order, and notice of entry after the order the motion
+     modifies. Each may change the operative terms.
+6. **Record the search**: apply `record-search` (portal, search term, date and time, what it covers). The public view
+   omits sealed and confidential cases and records. Keep any screenshots and notes in the private Navigator Project,
+   never in Git.
+
+If a screen label differs from these, follow the screen and update this skill.
