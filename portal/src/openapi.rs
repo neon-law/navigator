@@ -3156,6 +3156,43 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/hearings/{deadline}/work": {
+          "post": {
+            "summary": "Save objectives or file a Hearing outcome report",
+            "description": "An authorized Project lawyer can preview a write with dry_run. A reported next date enters Court date review as unverified.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "oneOf": [
+                { "required": ["action", "lines"], "properties": {
+                  "action": { "const": "objectives" },
+                  "lines": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "maxLength": 240 } },
+                  "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false },
+                { "required": ["action", "report"], "properties": {
+                  "action": { "const": "report" },
+                  "report": { "type": "object", "required": ["mode", "appearances", "results", "order"], "properties": {
+                    "mode": { "type": "string", "enum": ["in_person", "remote"] },
+                    "appearances": { "type": "string", "maxLength": 500 },
+                    "results": { "type": "array", "items": { "type": "string", "enum": ["met", "partly_met", "not_met"] } },
+                    "order": { "type": "string", "maxLength": 4000 },
+                    "next_at": { "type": ["string", "null"], "format": "date-time" }
+                  }, "additionalProperties": false },
+                  "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false }
+              ]
+            } } } },
+            "responses": {
+              "200": { "description": "Resulting objectives and report" },
+              "400": { "description": "Invalid objective, report, or Hearing state" },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Caller is not authorized to perform this Hearing action" },
+              "404": { "description": "Hearing unavailable to the caller" }
+            }
+          }
+        },
         "/app/api/lawyer/deadline-projects": {
           "get": {
             "summary": "List Projects for the signed-in lawyer's Deadline reports",

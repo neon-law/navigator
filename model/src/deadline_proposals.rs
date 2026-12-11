@@ -10,6 +10,8 @@ use uuid::Uuid;
 pub enum Kind {
     SignedOrder,
     Calculated,
+    /// A date stated at a hearing, awaiting operative evidence.
+    Reported,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -148,6 +150,17 @@ impl Draft {
         if self.title.chars().count() > 200 || self.evidence.len() > 32 {
             return Err("proposal title or evidence is too long");
         }
+        if self.kind == Kind::Reported
+            && (self.due_at.is_none()
+                || self.due_on.is_some()
+                || self.cutoff.is_some()
+                || self.category != Some(Category::Hearing)
+                || self.calendar_role != Some(CalendarRole::Hearing)
+                || self.calculation.is_some()
+                || !self.evidence.is_empty())
+        {
+            return Err("a reported date must be an unverified timed hearing");
+        }
         for source in &self.evidence {
             source.validate()?;
         }
@@ -157,6 +170,9 @@ impl Draft {
     /// Required only at confirmation. A human supplies dates counted with court days or holidays.
     pub fn reviewed_due(&self) -> Result<Due, &'static str> {
         self.validate()?;
+        if self.kind == Kind::Reported {
+            return Err("cite the operative source before confirming a reported hearing date");
+        }
         if self.title.trim().is_empty() {
             return Err("a reviewed title is required");
         }
@@ -376,6 +392,24 @@ mod tests {
             assert!(pin.validate().is_err());
         }
     }
+    #[test]
+    fn a_reported_hearing_date_can_wait_for_review_but_cannot_publish() {
+        let draft: Draft = serde_json::from_value(json!({
+            "kind": "reported",
+            "title": "Synthetic reported date",
+            "timezone": "America/Chicago",
+            "due_at": "2030-01-10T11:00:00-06:00",
+            "calendar_role": "hearing",
+            "category": "hearing"
+        }))
+        .unwrap();
+        assert!(draft.validate().is_ok());
+        assert_eq!(
+            draft.reviewed_due(),
+            Err("cite the operative source before confirming a reported hearing date")
+        );
+    }
+
     #[test]
     fn calculated_dates_require_a_trigger_a_governing_source_and_consistent_local_date() {
         let evidence = |role| json!({"role":role,"id":Uuid::from_u128(1),"sha256_hex":"a".repeat(64),"page":2,"rects":[{"x":0.1,"y":0.2,"width":0.3,"height":0.2}]});

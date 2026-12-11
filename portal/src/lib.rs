@@ -112,6 +112,7 @@ pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
 pub(crate) mod handoffs_api;
 mod hearing_coverage;
+mod hearing_work;
 pub(crate) mod inbox_import_api;
 pub(crate) mod item_drawer;
 pub(crate) mod lawyer_mailbox;

@@ -711,6 +711,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             model::hearing_coverage::API_PATH,
             get(crate::hearing_coverage::get),
         ),
+        (
+            "POST",
+            "/app/api/projects/{id}/hearings/{deadline}/work",
+            post(crate::hearing_work::write),
+        ),
         // Own noun, same reason as `project-repositories`: this reads every
         // matter's lifecycle without granting a matter-content read.
         (
@@ -1854,6 +1859,10 @@ pub fn routes() -> Router<ApiState> {
         .route(
             crate::calendar_invite_preference::PATH,
             axum::routing::post(crate::calendar_invite_preference::save),
+        )
+        .route(
+            "/app/hearings/{id}/work",
+            axum::routing::post(crate::hearing_work::submit),
         )
         .merge(crate::calendar_items::routes())
 }

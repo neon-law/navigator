@@ -64,12 +64,36 @@ async fn latest(
 }
 
 // Serialize competing edits, publication, and the Deadline commands on this Project.
-async fn lock(conn: &mut PgConnection, project: Uuid) -> Result<(), Error> {
+pub(crate) async fn lock(conn: &mut PgConnection, project: Uuid) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(1312902739,hashtext($1::text))")
         .bind(project)
         .execute(conn)
         .await?;
     Ok(())
+}
+
+pub(crate) async fn stage_reported(
+    conn: &mut PgConnection,
+    project: Uuid,
+    at: chrono::DateTime<chrono::FixedOffset>,
+    zone: chrono_tz::Tz,
+) -> Result<Uuid, Error> {
+    let id = Uuid::now_v7();
+    let draft = Draft {
+        kind: model::deadline_proposals::Kind::Reported,
+        title: "Next hearing stated in court".into(),
+        timezone: zone,
+        due_on: None,
+        due_at: Some(at),
+        cutoff: None,
+        category: Some(model::project_deadlines::Category::Hearing),
+        calendar_role: Some(model::project_deadlines::CalendarRole::Hearing),
+        hearing: None,
+        calculation: None,
+        evidence: Vec::new(),
+    };
+    insert(conn, project, id, 1, None, &draft, &[]).await?;
+    Ok(id)
 }
 
 /// An omitted zone is frozen to the original revision on replay and to the reviewed draft on correction.

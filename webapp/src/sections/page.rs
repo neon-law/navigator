@@ -650,6 +650,28 @@ async fn build_page_context(
         return Ok(context);
     }
     let mut context = load_context(application_store, project, lens, address).await?;
+    if lens == PageLens::Lawyer
+        && page
+            .sections_for(rules::dashboard::Lens::Lawyer)
+            .is_some_and(|sections| sections.contains(&rules::dashboard::Section::ActivityLog))
+    {
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?;
+        let zone = store::projects::calendar_timezone(application_store, project)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?;
+        context.hearing_activity = store::hearing_work::activity(&pg, project.id)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?
+            .into_iter()
+            .map(|at| super::SectionRow {
+                label: at.with_timezone(&zone).format("%B %-d, %Y").to_string(),
+                detail: "Hearing outcome report filed".into(),
+                status: String::new(),
+            })
+            .collect();
+    }
     context.private_chart = private_chart_context(project.id, lens, preview).await;
     Ok(context)
 }

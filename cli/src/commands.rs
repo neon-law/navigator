@@ -2826,6 +2826,30 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Write up to three ordered Hearing objectives and print the result as JSON.
+    Objectives {
+        deadline: uuid::Uuid,
+        #[arg(long = "objective", required = true)]
+        lines: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// File the Hearing outcome from a private JSON file and print the result as JSON.
+    Report {
+        deadline: uuid::Uuid,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List upcoming hearings and coverage gaps across visible matters.
     Coverage {
         #[command(flatten)]
@@ -4100,6 +4124,38 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     host.host.as_deref(),
                     project.as_deref(),
                     deadline,
+                )
+                .await
+            }
+            DeadlineCmd::Objectives {
+                deadline,
+                lines,
+                project,
+                dry_run,
+                host,
+            } => {
+                projects::deadline::hearing_work::objectives(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    lines,
+                    dry_run,
+                )
+                .await
+            }
+            DeadlineCmd::Report {
+                deadline,
+                file,
+                project,
+                dry_run,
+                host,
+            } => {
+                projects::deadline::hearing_work::report(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    file,
+                    dry_run,
                 )
                 .await
             }
