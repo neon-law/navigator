@@ -789,7 +789,7 @@ pub(super) fn verify_release_remotes(
                 same_repository(url, primary)
                     || (allow_mirror_fetch && mirror.is_some_and(|mirror| same_repository(url, mirror)))
             }),
-        "local origin differs from the Project repository; set origin to the recorded URL before retrying"
+        "local origin differs from the recorded Project repository; set origin to its URL before retrying"
     );
     let push = configured_remote_urls(dir, "remote.origin.pushurl")?;
     let push = if push.is_empty() { &fetch } else { &push };

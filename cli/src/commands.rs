@@ -5134,6 +5134,14 @@ pub fn include_authored_tree_entry(entry: &walkdir::DirEntry) -> bool {
 fn git_ignored_paths(root: &Path) -> std::io::Result<HashSet<PathBuf>> {
     use std::os::unix::ffi::OsStrExt as _;
 
+    // Internal gate callers can scan a plain directory. A Git marker, including
+    // a worktree pointer, requires successful ignore discovery.
+    match root.join(".git").symlink_metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    }
+
     let output = projects::lifecycle::git(
         root,
         &[
@@ -8082,6 +8090,14 @@ mod gate_helpers_tests {
         assert_eq!(strip_frontmatter("---\nkind: letter\n---"), "");
         // An unterminated opener is not frontmatter: the whole text stays.
         assert_eq!(strip_frontmatter("---\nkind: letter"), "---\nkind: letter");
+    }
+
+    #[test]
+    fn ignore_discovery_fails_for_a_broken_worktree_marker() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join(".git"), "gitdir: missing-worktree-data\n")?;
+        assert!(git_ignored_paths(dir.path()).is_err());
+        Ok(())
     }
 
     #[test]
