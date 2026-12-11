@@ -6552,13 +6552,20 @@ fn canonical_document(base: &str) -> Value {
                document is left out unless a lawyer-lens caller sends `include_deleted=true`, which \
                adds `deleted_at`, `purge_after`, `deleted_by_person_id`, and `deleted_commit_sha` to \
                those rows; a client never sees one. Authorization: any \
-               authenticated session; out-of-scope matter → 404.",
+               authenticated session; out-of-scope matter → 404. With `firm_inventory=true`, the caller \
+               must have the Firm lens and the response wraps the complete active inventory in `documents`.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
-              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens." }
+              { "name": "include_deleted", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Include soft-deleted documents. Ignored for a client lens or Firm inventory." },
+              { "name": "firm_inventory", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "Require Firm access and return only active document revisions." }
             ],
             "responses": {
-              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } },
+              "200": { "description": "The matter's documents", "content": { "application/json": { "schema": { "oneOf": [
+                { "type": "array", "items": { "type": "object" } },
+                { "type": "object", "required": ["documents"], "properties": {
+                  "documents": { "type": "array", "items": { "type": "object" } }
+                } }
+              ] } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
