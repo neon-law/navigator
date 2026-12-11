@@ -67,6 +67,7 @@ fn surface_outcome(
     match status {
         model::project_surfaces::SurfaceStatus::Created => resource("created"),
         model::project_surfaces::SurfaceStatus::Adopted => resource("adopted"),
+        model::project_surfaces::SurfaceStatus::Reopened => resource("reopened"),
         // The detail says how a recorded resource was found: for Drive, that
         // the folder already set on the Project was adopted, not created.
         model::project_surfaces::SurfaceStatus::Present => match detail {

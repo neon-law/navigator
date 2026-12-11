@@ -46,6 +46,11 @@ pub enum SurfaceStatus {
     /// it did not create anything, so an operator reading the report can
     /// tell an adopted folder from a fresh one.
     Adopted,
+    /// The recorded repository existed but was archived on the forge; this
+    /// call reopened it (ENG-1498). Distinct from [`SurfaceStatus::Created`]
+    /// so an operator can tell a repository that came back from the ones
+    /// that never left.
+    Reopened,
     /// No Drive or forge service is configured for this deployment, so the
     /// surface was never attempted.
     Skipped,

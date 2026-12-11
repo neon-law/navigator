@@ -3476,6 +3476,17 @@ impl MirrorIssue {
                 "repository_not_private",
                 "Forgejo did not confirm private visibility for this mirror.",
             ),
+            // ENG-1434: a mirror the forge answers does not exist for is a
+            // different failure from one it refused or could not describe —
+            // the safe reconciliation is to re-provision the mirror, never
+            // to touch the origin.
+            ForgeError::ProjectRepositoryMissing { .. } => Self::new(
+                StatusCode::NOT_FOUND,
+                "missing",
+                "repository_not_found",
+                "The Project repository does not exist on this forge.",
+                "Confirm the repository was not renamed or closed by hand, then run navigator project surfaces reconcile to provision it again. Never restore the mirror from the origin while existence is uncertain.",
+            ),
             ForgeError::ForeignRepository { .. } => Self::identity(
                 "repository_identity_mismatch",
                 "Forgejo returned a repository with a different owner or name.",
@@ -13925,6 +13936,32 @@ mod tests {
         ));
         assert_eq!(invalid.code, "workload_identity_unusable");
         assert!(invalid.remedy.contains("binding"));
+    }
+
+    /// ENG-1434: a mirror the forge answers does not exist for is reported
+    /// as missing — distinct from denied (403) and from not-visible (the
+    /// anonymous `Ok(None)` path) — with a remedy that points at
+    /// re-provisioning, never at restoring from the origin.
+    #[test]
+    fn a_missing_mirror_is_reported_as_missing_not_denied_or_diverged() {
+        let missing =
+            super::MirrorIssue::from_forge(cloud::forge::ForgeError::ProjectRepositoryMissing {
+                name: "sample-matter".into(),
+            });
+        assert_eq!(missing.code, "repository_not_found");
+        assert_eq!(missing.status, "missing");
+        assert_eq!(missing.http_status, StatusCode::NOT_FOUND);
+        assert!(missing.remedy.contains("reconcile"));
+        assert!(missing.remedy.to_lowercase().contains("never"));
+
+        let denied = super::MirrorIssue::from_forge(cloud::forge::ForgeError::Api {
+            action: "finding repository",
+            status: 403,
+        });
+        assert_eq!(denied.code, "access_denied");
+        assert_eq!(denied.status, "unavailable");
+        assert_eq!(missing.code, "repository_not_found");
+        assert_ne!(missing.status, denied.status);
     }
 
     #[tokio::test]
