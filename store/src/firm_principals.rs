@@ -153,7 +153,8 @@ pub struct RatePerson {
 }
 
 /// Whether `actor` may set `person`'s rate: on a matter, as a principal of the matter's firm, for someone on that
-/// firm's side; firm-wide (`project` `None`), as a principal of a firm the person works for.
+/// firm's side, or as a Lawyer DRI of the matter, for its own lawyers and clerks; firm-wide (`project` `None`), as a
+/// principal of a firm the person works for.
 ///
 /// # Errors
 /// The read fails.
@@ -165,6 +166,9 @@ pub async fn may_set_rate(
     let pg = db().await?;
     let firms: Vec<Uuid> = match project {
         Some(project_id) => {
+            if lead_sets_matter_rate(&pg, actor, person, project_id).await? {
+                return Ok(true);
+            }
             sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1 AND firm_id IS NOT NULL")
                 .bind(project_id)
                 .fetch_all(pg.pool())
@@ -181,6 +185,27 @@ pub async fn may_set_rate(
         }
     }
     Ok(false)
+}
+
+/// A matter's lead attorney prices its own team: a Lawyer DRI sets the matter rate of anyone on the matter's firm
+/// side, clerks and lawyers alike, never the client or the other side.
+async fn lead_sets_matter_rate(
+    pg: &crate::postgres::PostgresDb,
+    actor: Uuid,
+    person: Uuid,
+    project_id: Uuid,
+) -> Result<bool, PrincipalError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM person_project_role lead JOIN person_project_role team \
+             ON team.project_id=lead.project_id \
+         WHERE lead.project_id=$1 AND lead.person_id=$2 AND lead.is_lawyer_dri \
+           AND team.person_id=$3 AND team.participation NOT IN ('client','counterparty') AND NOT team.is_client_dri)",
+    )
+    .bind(project_id)
+    .bind(actor)
+    .bind(person)
+    .fetch_one(pg.pool())
+    .await?)
 }
 
 /// Whether `actor` may type a rate on a single time entry on this matter: only a principal of its firm.
@@ -272,6 +297,38 @@ mod tests {
                 assert!(!may_price_entry(actor, matter).await.unwrap());
             }
             assert!(may_price_entry(lead, matter).await.unwrap());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_matters_lead_attorney_sets_its_clerks_and_lawyers_rates_there_only() {
+        crate::test_support::with_postgres(async {
+            let ([lead, partner, paralegal, contract, client, _], _, _, matter) = seeded().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id,project_id,participation,is_lawyer_dri) \
+                 VALUES ($1,$3,'lawyer',true), ($2,$3,'clerk',false)",
+            )
+            .bind(partner)
+            .bind(paralegal)
+            .bind(matter)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            for person in [partner, paralegal, contract] {
+                assert!(may_set_rate(partner, person, Some(matter)).await.unwrap());
+            }
+            assert!(!may_set_rate(partner, client, Some(matter)).await.unwrap());
+            assert!(
+                !may_set_rate(partner, paralegal, None).await.unwrap(),
+                "a lead attorney is no principal: firm-wide rates stay theirs"
+            );
+            assert!(
+                !may_set_rate(contract, paralegal, Some(matter)).await.unwrap(),
+                "a lawyer on the matter who is not its DRI"
+            );
+            assert!(!may_set_rate(partner, lead, Some(matter)).await.unwrap(), "not on the matter");
         })
         .await;
     }

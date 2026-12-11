@@ -209,6 +209,69 @@ pub async fn rates_for_person(
     .collect()
 }
 
+/// One person on a matter's firm side and the rate that prices their hour there on a date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatterRate {
+    pub person_id: Uuid,
+    pub name: String,
+    /// The matter participation: `lawyer`, `clerk`, and so on.
+    pub participation: String,
+    pub is_lawyer_dri: bool,
+    /// The resolved rate; `None` when neither a matter override nor a firm default is on file.
+    pub hourly_rate_cents: Option<i32>,
+    /// Whether the resolved rate is this matter's override rather than the firm default.
+    pub matter_override: bool,
+}
+
+/// Every lawyer and clerk on the matter's firm side with the rate that governs them there on `on`, the matter's Lawyer
+/// DRIs first: the matter's own rate card.
+///
+/// # Errors
+/// A database failure.
+pub async fn matter_rates(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    on: NaiveDate,
+) -> Result<Vec<MatterRate>, FeeStructureError> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String, bool, Option<i32>, bool)>(
+        "SELECT p.id, p.name, r.participation, r.is_lawyer_dri, x.hourly_rate_cents, COALESCE(x.project_id IS NOT NULL, false)
+         FROM person_project_role r JOIN person p ON p.id=r.person_id
+         LEFT JOIN LATERAL (
+             SELECT hourly_rate_cents, project_id FROM attorney_rate
+             WHERE person_id=p.id AND (project_id=r.project_id OR project_id IS NULL) AND effective_on<=$2
+             ORDER BY project_id NULLS LAST, effective_on DESC, inserted_at DESC LIMIT 1
+         ) AS x ON true
+         WHERE r.project_id=$1 AND r.participation NOT IN ('client','counterparty') AND NOT r.is_client_dri
+         ORDER BY r.is_lawyer_dri DESC, p.name, p.id",
+    )
+    .bind(project_id)
+    .bind(on)
+    .fetch_all(&pg.0)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                person_id,
+                name,
+                participation,
+                is_lawyer_dri,
+                hourly_rate_cents,
+                matter_override,
+            )| {
+                MatterRate {
+                    person_id,
+                    name,
+                    participation,
+                    is_lawyer_dri,
+                    hourly_rate_cents,
+                    matter_override,
+                }
+            },
+        )
+        .collect())
+}
+
 /// The firm-side people on these matters, the ones a rate can be set for: every participant who is not the client or
 /// the other side.
 ///
@@ -331,7 +394,7 @@ mod tests {
     // effective dating, and the update-rejecting trigger are database rules.
     mod database {
         use super::super::{
-            flat_fee_cents, resolve_hourly_rate_cents, set_flat_fee, set_hourly_rate,
+            flat_fee_cents, matter_rates, resolve_hourly_rate_cents, set_flat_fee, set_hourly_rate,
             FeeStructureError, NewAttorneyRate,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
@@ -467,6 +530,66 @@ mod tests {
                     .await
                     .unwrap(),
                 Some(25_000)
+            );
+        }
+
+        #[tokio::test]
+        async fn the_matter_rate_card_lists_its_lawyers_and_clerks_with_their_resolved_rates() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let on = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+            let mut people = Vec::new();
+            for (name, participation) in [("Clerk", "clerk"), ("Client", "client")] {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO person (id,name,email) VALUES ($1,$2,$3)")
+                    .bind(id)
+                    .bind(name)
+                    .bind(format!("{id}@example.com"))
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,$3)",
+                )
+                .bind(id)
+                .bind(seed.project_id)
+                .bind(participation)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                people.push(id);
+            }
+            set_hourly_rate(&pg, rate(seed.attorney, None, 25_000, on))
+                .await
+                .unwrap();
+            set_hourly_rate(&pg, rate(people[0], None, 9_000, on))
+                .await
+                .unwrap();
+            set_hourly_rate(&pg, rate(people[0], Some(seed.project_id), 12_000, on))
+                .await
+                .unwrap();
+            let card = matter_rates(&pg, seed.project_id, on).await.unwrap();
+            let rows: Vec<_> = card
+                .iter()
+                .map(|row| {
+                    (
+                        row.name.as_str(),
+                        row.participation.as_str(),
+                        row.hourly_rate_cents,
+                        row.matter_override,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("Clerk", "clerk", Some(12_000), true),
+                    ("Synthetic Rate Attorney", "lawyer", Some(25_000), false),
+                ],
+                "the client is never on the rate card"
             );
         }
 
