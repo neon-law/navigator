@@ -989,16 +989,15 @@ async fn deployment_for(
         }
     })
     .await;
-    match observed {
-        Ok(run) => Ok((run?, false)),
-        Err(_) => {
-            let saved_url = saved_deployment_url(progress);
-            let run = read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref()))
-                .await?
-                .filter(|run| run.commit == merge && run.conclusion.is_none())
-                .context("exact-commit deployment remains unverified")?;
-            Ok((run, true))
-        }
+    if let Ok(run) = observed {
+        Ok((run?, false))
+    } else {
+        let saved_url = saved_deployment_url(progress);
+        let run = read_with_backoff(|| forge.deployment_run(merge, saved_url.as_deref()))
+            .await?
+            .filter(|run| run.commit == merge && run.conclusion.is_none())
+            .context("exact-commit deployment remains unverified")?;
+        Ok((run, true))
     }
 }
 
@@ -1897,6 +1896,9 @@ mod tests {
     /// delivery — the flow proceeds straight to the mirror fast-forward
     /// instead of re-polling the topic's checks and exiting held.
     #[tokio::test]
+    // The merged-review narrative reads best linearly: signed topic, merge
+    // off-band, one resume, mirror fast-forward — no step repeats.
+    #[allow(clippy::too_many_lines)]
     async fn an_already_merged_review_lands_the_mirrors_instead_of_exiting_held() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("sample");
@@ -1959,7 +1961,7 @@ mod tests {
         // required check reads stale. expect(0) fails verification if the
         // flow asks for it anyway.
         Mock::given(method("GET"))
-            .and(path(&format!("{repo}/commits/{head}/status")))
+            .and(path(format!("{repo}/commits/{head}/status")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "sha":head,
                 "statuses":[{"id":1,"context":model::forgejo_governance::REQUIRED_CHECK_CONTEXT,"status":"failure"}]
@@ -2283,6 +2285,9 @@ mod tests {
     /// open one and one that declares `no_live_row` proceed. Unavailable
     /// live status holds the next review.
     #[tokio::test]
+    // The merged-review narrative reads best linearly: signed topic, merge
+    // off-band, one resume, mirror fast-forward — no step repeats.
+    #[allow(clippy::too_many_lines)]
     async fn a_closed_project_is_skipped_with_its_reason() {
         use crate::projects::test_login::site;
         let (server, _login) = site(json!([
