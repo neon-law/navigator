@@ -7464,3 +7464,11 @@ html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp {
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp__entries {
   justify-content: center;
 }
+
+/* A row of two cards otherwise keeps the three-column track and leaves the
+   last column empty. Fewer than three cards share the full column. */
+@media (min-width: 52rem) {
+  html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .commitment-benefit-grid:not(:has(> :nth-child(3))) {
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  }
+}
