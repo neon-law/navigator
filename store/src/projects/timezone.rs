@@ -19,6 +19,16 @@ fn jurisdiction_zone(label: &str) -> Option<Tz> {
 }
 
 fn court_zone(forum: &str, jurisdiction: Option<&str>) -> Option<Tz> {
+    // A docket can name the courtroom and county instead of using the court's registry label.
+    if jurisdiction.is_some_and(|label| {
+        let label = label.trim();
+        label.eq_ignore_ascii_case("NV") || label.eq_ignore_ascii_case("Nevada")
+    }) && forum.split(',').any(|part| {
+        let part = part.trim();
+        part.eq_ignore_ascii_case("Clark County") || part.eq_ignore_ascii_case("Washoe County")
+    }) {
+        return Some(America::Los_Angeles);
+    }
     let mut matches = crate::court_seeds::COURT_SEEDS.iter().filter(|court| {
         (court.key.eq_ignore_ascii_case(forum.trim())
             || court.name.eq_ignore_ascii_case(forum.trim()))
@@ -96,6 +106,13 @@ mod tests {
         assert_eq!(jurisdiction_zone("JPN"), Some(chrono_tz::Asia::Tokyo));
         assert_eq!(
             venue_zone([(Some("Eighth Judicial District Court"), Some("Nevada"))].into_iter()),
+            Some(America::Los_Angeles)
+        );
+        assert_eq!(
+            venue_zone(
+                [(Some("District Court, Family Division, Clark County, Nevada"), Some("Nevada"))]
+                    .into_iter()
+            ),
             Some(America::Los_Angeles)
         );
         assert_eq!(
