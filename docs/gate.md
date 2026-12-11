@@ -59,7 +59,9 @@ trimming trailing whitespace off a short line hands that line to `S102`, which c
 like a hard break. What remains is what a human has to resolve. `project gate` always writes those edits; `validate`
 writes them only with `--fix`.
 
-The walk covers authored content only. It descends into everything except the trees nobody authors: `.git/`, `target/`,
+The walk covers authored content only. In a Project repository, the content checks skip untracked paths that Git
+ignores, including generated Firm instructions. Tracked files still receive content checks. The local document checks
+continue to report findings on downloaded files. The walker skips generated directories named `.git/`, `target/`,
 `.worktrees/`, `node_modules/`, and `dist/`, plus — for the Markdown passes — every other hidden directory apart from
 the canonical `.agents/` skill catalog. The match is on a whole directory name, so `distributions/` and
 `node_modules_policy/` are authored trees and stay in the gate. No pass reads a build: a Project repository commits only
