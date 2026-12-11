@@ -80,14 +80,7 @@ const SEED_TREE: &str = "store/seeds";
 
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}:{} {} {:?}",
-            self.path.display(),
-            self.line,
-            self.code,
-            self.value
-        )
+        write!(f, "{}:{} {}", self.path.display(), self.line, self.code)
     }
 }
 
@@ -576,11 +569,14 @@ fn reports_a_client_email_with_its_file_and_line() {
     let findings = scan(work.path()).unwrap();
     let rendered = describe(&findings);
     assert_eq!(findings.len(), 1, "{rendered}");
-    assert!(rendered.contains("jane.doe@example.net"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "jane.doe@example.net"),
+        "{rendered}"
+    );
     assert!(rendered.contains("NCD-EMAIL"), "{rendered}");
     assert!(rendered.contains("people.yaml:2"), "{rendered}");
-    // The allowlisted firm address on line 1 must not be reported.
-    assert!(!rendered.contains("nick@neonlaw.com"), "{rendered}");
 }
 
 #[test]
@@ -592,9 +588,20 @@ fn flags_policy_banned_reserved_domains() {
         "- email: client@example.net\n- email: admin@foo.localhost\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
-    assert!(rendered.contains("client@example.net"), "{rendered}");
-    assert!(rendered.contains("admin@foo.localhost"), "{rendered}");
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "client@example.net"),
+        "{rendered}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "admin@foo.localhost"),
+        "{rendered}"
+    );
     assert!(rendered.contains("NCD-EMAIL"), "{rendered}");
 }
 
@@ -607,9 +614,15 @@ fn reports_a_domestic_phone_number() {
         "Call us at 702-555-0134.\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(rendered.contains("NCD-PHONE"), "{rendered}");
-    assert!(rendered.contains("702-555-0134"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "702-555-0134"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -621,9 +634,15 @@ fn reports_an_international_phone_number() {
         "Call us at +44 20 7946 0958.\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(rendered.contains("NCD-PHONE"), "{rendered}");
-    assert!(rendered.contains("+44 20 7946 0958"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "+44 20 7946 0958"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -635,9 +654,10 @@ fn reports_a_short_international_phone_number() {
         "Reach the island office at +683 1234.\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(rendered.contains("NCD-PHONE"), "{rendered}");
-    assert!(rendered.contains("+683 1234"), "{rendered}");
+    assert_eq!(findings[0].value, "+683 1234");
 }
 
 #[test]
@@ -650,9 +670,15 @@ fn reports_a_separatorless_e164_number() {
         "- phone: \"+14155550123\"\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(rendered.contains("NCD-PHONE"), "{rendered}");
-    assert!(rendered.contains("+14155550123"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "+14155550123"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -677,9 +703,15 @@ fn scans_template_fields_sidecars() {
         "Emergency contact: jane.doe@example.net\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(rendered.contains("example.fields:1"), "{rendered}");
-    assert!(rendered.contains("jane.doe@example.net"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "jane.doe@example.net"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -693,12 +725,18 @@ fn scans_compound_suffix_fields_toml_sidecars() {
         "emergency_contact = \"jane.doe@example.net\"\n",
     );
 
-    let rendered = describe(&scan(work.path()).unwrap());
+    let findings = scan(work.path()).unwrap();
+    let rendered = describe(&findings);
     assert!(
         rendered.contains("nv__trust_formation.fields.toml:1"),
         "{rendered}"
     );
-    assert!(rendered.contains("jane.doe@example.net"), "{rendered}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.value == "jane.doe@example.net"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -772,6 +810,15 @@ fn find_emails_extracts_address_and_lowercased_domain() {
 fn find_emails_ignores_non_addresses() {
     assert!(find_emails("a handle @nobody and foo@bar with no tld").is_empty());
     assert!(find_emails("no at sign here").is_empty());
+}
+
+#[test]
+fn the_ci_diagnostic_omits_the_contact_value() {
+    let contact = "synthetic-contact@example.net";
+    let findings = scan_content(Path::new("store/seeds/sample/Person.yaml"), contact);
+    let report = describe(&findings);
+    assert!(report.contains("Person.yaml:1 NCD-EMAIL"));
+    assert!(!report.contains(contact));
 }
 
 #[test]

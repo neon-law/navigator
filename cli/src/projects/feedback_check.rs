@@ -182,8 +182,12 @@ pub struct Sources {
     /// Draft title and body file; stdin when no other source is given.
     pub file: Option<PathBuf>,
     /// A Git revision range (`origin/main..HEAD`): commit messages and the
-    /// lines the range adds.
+    /// paths and text each commit adds.
     pub range: Option<String>,
+    /// Staged paths and added text.
+    pub staged: bool,
+    /// Use only known private terms for Git content. Draft text still gets the full scan.
+    pub git_private_terms_only: bool,
     /// The pull request title.
     pub pr_title: Option<String>,
     /// A file holding the pull request body.
@@ -195,6 +199,7 @@ impl Sources {
         let mut sections = Vec::new();
         if self.file.is_none()
             && self.range.is_none()
+            && !self.staged
             && self.pr_title.is_none()
             && self.pr_body_file.is_none()
         {
@@ -209,48 +214,105 @@ impl Sources {
         if let Some(path) = &self.pr_body_file {
             sections.push(("PR body".to_string(), std::fs::read_to_string(path)?));
         }
+        if self.staged {
+            sections.extend(change_sections(
+                Path::new("."),
+                "staged changes",
+                &["diff", "--cached"],
+                &[],
+            )?);
+        }
         if let Some(range) = &self.range {
-            sections.extend(range_sections(range)?);
+            sections.extend(range_sections(
+                Path::new("."),
+                range,
+                self.git_private_terms_only,
+            )?);
         }
         Ok(sections)
     }
 }
 
-fn git(args: &[&str]) -> anyhow::Result<String> {
-    let out = std::process::Command::new("git").args(args).output()?;
-    if !out.status.success() {
-        return Err(anyhow!("git {} failed", args.first().unwrap_or(&"")));
-    }
+fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "git {} failed",
+        args.first().unwrap_or(&"")
+    );
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// One section per commit message and per file's added lines in `range`.
-/// A range git cannot resolve is an error, never an empty clean scan.
-fn range_sections(range: &str) -> anyhow::Result<Vec<(String, String)>> {
+/// Read each outgoing commit independently. A later removal cannot hide text
+/// that GitHub will receive in an earlier commit.
+fn range_sections(
+    root: &Path,
+    range: &str,
+    private_terms_only: bool,
+) -> anyhow::Result<Vec<(String, String)>> {
     let Some((base, tip)) = range.split_once("..") else {
         return Err(anyhow!(
             "a range needs two revisions, like origin/main..HEAD"
         ));
     };
-    // Diff from the merge base, so commits that landed on the base since the
-    // branch forked are not read as this branch's lines.
-    let diff_range = format!("{base}...{}", tip.trim_start_matches('.'));
+    let resolve = |rev: &str| {
+        git(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )
+    };
+    let base = resolve(base)?;
+    let tip = resolve(tip.strip_prefix('.').unwrap_or(tip))?;
+    let outgoing = format!("{}..{}", base.trim(), tip.trim());
     let mut sections = Vec::new();
-    for sha in git(&["rev-list", "--reverse", range, "--"])?.lines() {
-        let message = without_attribution(&git(&["show", "-s", "--format=%B", sha])?);
-        sections.push((
-            format!("commit {} message", &sha[..sha.len().min(8)]),
-            message,
-        ));
+    for sha in git(root, &["rev-list", "--reverse", &outgoing, "--"])?.lines() {
+        let commit = format!("commit {}", &sha[..sha.len().min(8)]);
+        let message = git(root, &["show", "-s", "--format=%B", sha])?;
+        let message = if private_terms_only {
+            message
+        } else {
+            without_attribution(&message)
+        };
+        sections.push((format!("{commit} message"), message));
+        sections.extend(change_sections(
+            root,
+            &commit,
+            &["show", "--format=", "--diff-merges=first-parent"],
+            &[sha],
+        )?);
     }
-    sections.extend(added_lines_by_file(&git(&[
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "-U0",
-        &diff_range,
-        "--",
-    ])?));
+    Ok(sections)
+}
+
+fn change_sections(
+    root: &Path,
+    label: &str,
+    command: &[&str],
+    revisions: &[&str],
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut base = command.to_vec();
+    base.extend(["--no-color", "--no-ext-diff", "--no-textconv"]);
+    let mut paths = base.clone();
+    paths.extend(["--name-only", "--diff-filter=ACMRT", "-z"]);
+    paths.extend(revisions);
+    paths.push("--");
+    let mut sections = vec![(
+        format!("{label} paths"),
+        git(root, &paths)?.replace('\0', "\n"),
+    )];
+    let mut patch = base;
+    patch.extend(["--no-renames", "--patch", "-U0"]);
+    patch.extend(revisions);
+    patch.push("--");
+    sections.extend(added_lines_by_file(label, &git(root, &patch)?));
     Ok(sections)
 }
 
@@ -264,14 +326,20 @@ fn without_attribution(message: &str) -> String {
         .join("\n")
 }
 
-/// Group the added lines of a unified diff by file, labelled `diff <path>`.
-fn added_lines_by_file(diff: &str) -> Vec<(String, String)> {
+/// Group added lines by file order without echoing possibly private paths.
+fn added_lines_by_file(commit: &str, diff: &str) -> Vec<(String, String)> {
     let mut sections: Vec<(String, String)> = Vec::new();
+    let mut in_hunk = false;
     for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ ") {
-            let path = path.strip_prefix("b/").unwrap_or(path);
-            sections.push((format!("diff {path}"), String::new()));
-        } else if let Some(added) = line.strip_prefix('+') {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            sections.push((
+                format!("{commit} diff file {}", sections.len() + 1),
+                String::new(),
+            ));
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if let Some(added) = line.strip_prefix('+').filter(|_| in_hunk) {
             if let Some((_, text)) = sections.last_mut() {
                 text.push_str(added);
                 text.push('\n');
@@ -292,6 +360,13 @@ pub async fn run(
     all_projects: bool,
     host: Option<&str>,
 ) -> ExitCode {
+    if sources.git_private_terms_only
+        && ((!sources.staged && sources.range.is_none())
+            || (terms.is_empty() && projects.is_empty() && !all_projects))
+    {
+        eprintln!("navigator: private-term-only Git checks need staged changes or a range, and a Project scope or explicit terms");
+        return ExitCode::from(2);
+    }
     let Ok(sections) = sources.read() else {
         eprintln!("navigator: could not read the text to check");
         return ExitCode::from(2);
@@ -327,10 +402,16 @@ pub async fn run(
         }
     };
     let terms = crate::pii_audit::merge_terms(&resolved, terms);
+    let scanner = crate::feedback_scan::Scanner::new(&terms);
     let findings: Vec<(String, crate::feedback_scan::Finding)> = sections
         .iter()
         .flat_map(|(label, text)| {
-            crate::feedback_scan::scan(text, &terms)
+            scanner
+                .scan(
+                    text,
+                    !(sources.git_private_terms_only
+                        && (label.starts_with("commit ") || label.starts_with("staged changes"))),
+                )
                 .into_iter()
                 .map(move |finding| (label.clone(), finding))
         })
@@ -411,14 +492,53 @@ mod tests {
         let diff =
             "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1 +1,2 @@\n-old\n+new\n+more\n";
         assert_eq!(
-            added_lines_by_file(diff),
-            vec![("diff a.md".to_string(), "new\nmore\n".to_string())]
+            added_lines_by_file("commit abc", diff),
+            vec![(
+                "commit abc diff file 1".to_string(),
+                "new\nmore\n".to_string()
+            )]
         );
     }
 
     #[test]
+    fn a_removed_file_and_an_added_diff_header_shape_are_still_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = |args: &[&str]| git(dir.path(), args).unwrap();
+        command(&["init", "-q"]);
+        command(&["config", "user.name", "Synthetic Author"]);
+        command(&["config", "user.email", "author@example.com"]);
+        command(&["config", "commit.gpgsign", "false"]);
+        command(&["commit", "-qm", "base", "--allow-empty"]);
+        let base = command(&["rev-parse", "HEAD"]);
+        let name = "synthetic-confidential-filename.txt";
+        std::fs::write(dir.path().join(name), "++ synthetic confidential text\n").unwrap();
+        command(&["add", "--", name]);
+        let staged =
+            change_sections(dir.path(), "staged changes", &["diff", "--cached"], &[]).unwrap();
+        assert!(staged
+            .iter()
+            .any(|(label, text)| label.ends_with(" paths") && text.contains(name)));
+        assert!(staged
+            .iter()
+            .any(|(_, text)| text == "++ synthetic confidential text\n"));
+        command(&["commit", "-qm", "add document"]);
+        command(&["rm", "-q", "--", name]);
+        command(&["commit", "-qm", "remove document"]);
+
+        let sections = range_sections(dir.path(), &format!("{}..HEAD", base.trim()), true).unwrap();
+        assert!(sections
+            .iter()
+            .any(|(label, text)| label.ends_with(" paths") && text.contains(name)));
+        assert!(sections
+            .iter()
+            .any(|(label, text)| label.contains(" diff file ")
+                && text == "++ synthetic confidential text\n"));
+        assert!(sections.iter().all(|(label, _)| !label.contains(name)));
+    }
+
+    #[test]
     fn a_bare_revision_is_not_a_range() {
-        assert!(range_sections("HEAD").is_err());
+        assert!(range_sections(Path::new("."), "HEAD", false).is_err());
     }
 
     #[test]
@@ -430,7 +550,7 @@ mod tests {
 
     #[test]
     fn an_unresolvable_range_is_an_error_not_a_clean_scan() {
-        assert!(range_sections("no-such-ref-xyz..HEAD").is_err());
+        assert!(range_sections(Path::new("."), "no-such-ref-xyz..HEAD", false).is_err());
     }
 
     #[test]
@@ -862,7 +982,7 @@ mod tests {
             file: Some(file),
             pr_title: Some(title.to_string()),
             pr_body_file: Some(pr_body_file),
-            range: None,
+            ..Sources::default()
         }
     }
 
@@ -903,6 +1023,28 @@ mod tests {
         };
         assert_eq!(
             run(not_a_range, &terms, &[], false, None).await,
+            ExitCode::from(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn private_terms_only_keeps_generic_draft_checks_and_requires_terms() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut draft = drafted(dir.path(), "Reply to someone@example.com.\n", "Fix rule");
+        draft.range = Some("HEAD..HEAD".into());
+        draft.git_private_terms_only = true;
+        assert_eq!(
+            run(draft, &["invented marker".into()], &[], false, None).await,
+            ExitCode::FAILURE
+        );
+
+        let unchecked = Sources {
+            range: Some("HEAD..HEAD".into()),
+            git_private_terms_only: true,
+            ..Sources::default()
+        };
+        assert_eq!(
+            run(unchecked, &[], &[], false, None).await,
             ExitCode::from(2)
         );
     }

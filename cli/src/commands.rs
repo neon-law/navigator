@@ -1183,9 +1183,16 @@ pub enum ProjectsCmd {
         #[arg(long)]
         file: Option<PathBuf>,
         /// Also check a Git range (for example `origin/main..HEAD`): each
-        /// commit message and every line the range adds.
+        /// commit message and the paths and text each commit adds.
         #[arg(long)]
         range: Option<String>,
+        /// Also check staged paths and added text.
+        #[arg(long)]
+        staged: bool,
+        /// Use only resolved or explicit private terms for Git content. Draft
+        /// fields still get the generic identifier check.
+        #[arg(long)]
+        git_private_terms_only: bool,
         /// Also check this pull request title.
         #[arg(long)]
         pr_title: Option<String>,
@@ -3504,6 +3511,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::FeedbackCheck {
             file,
             range,
+            staged,
+            git_private_terms_only,
             pr_title,
             pr_body_file,
             terms,
@@ -3515,6 +3524,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::feedback_check::Sources {
                     file,
                     range,
+                    staged,
+                    git_private_terms_only,
                     pr_title,
                     pr_body_file,
                 },

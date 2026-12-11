@@ -13,10 +13,12 @@ Read [`docs/agent-workflows.md`](../../../docs/agent-workflows.md),
 - Keep current truth in the description and the decision trail in dated comments.
 - Use only abstract or synthetic examples. Linear never receives client data, legal files, real contact details, or
   production identifiers.
-- Before filing, run `navigator project feedback-check --all-projects` on the draft title and body. It resolves every
-  Project visible through the caller's firm-side participation, including attached Person and Entity identifiers,
-  through the site API; the draft stays local. Add `--term` for private names the store does not know. Refuse to file
-  when any read or the check fails. Show the checked text to the lawyer before filing.
+- Before filing, run `navigator project feedback-check --all-projects` on the exact title and body, including edits.
+  It resolves every Project visible through the caller's firm-side participation, including attached Person and Entity
+  identifiers, through the site API; the draft stays local. Add `--term` for private names the store does not know.
+  Refuse to file when any read or the check fails. Check comments before posting or editing them. Review links and
+  attachments under [the confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing). Show
+  the checked text to the lawyer before filing.
 
 Use `triage-projects` for portfolio reconciliation and `implement-issue` for one existing issue that needs code. Use
 `triage-issue` only for an explicit plan-only request.
