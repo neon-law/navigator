@@ -151,10 +151,13 @@ impl Draft {
             return Err("proposal title or evidence is too long");
         }
         if self.kind == Kind::Reported
-            && (self.due_at.is_none() || self.due_on.is_some() || self.cutoff.is_some()
+            && (self.due_at.is_none()
+                || self.due_on.is_some()
+                || self.cutoff.is_some()
                 || self.category != Some(Category::Hearing)
                 || self.calendar_role != Some(CalendarRole::Hearing)
-                || self.calculation.is_some() || !self.evidence.is_empty())
+                || self.calculation.is_some()
+                || !self.evidence.is_empty())
         {
             return Err("a reported date must be an unverified timed hearing");
         }
@@ -398,7 +401,8 @@ mod tests {
             "due_at": "2030-01-10T11:00:00-06:00",
             "calendar_role": "hearing",
             "category": "hearing"
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(draft.validate().is_ok());
         assert_eq!(
             draft.reviewed_due(),

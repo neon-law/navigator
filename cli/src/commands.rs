@@ -4115,15 +4115,37 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
-            DeadlineCmd::Objectives { deadline, lines, project, dry_run, host } => {
+            DeadlineCmd::Objectives {
+                deadline,
+                lines,
+                project,
+                dry_run,
+                host,
+            } => {
                 projects::deadline::hearing_work::objectives(
-                    host.host.as_deref(), project.as_deref(), deadline, lines, dry_run,
-                ).await
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    lines,
+                    dry_run,
+                )
+                .await
             }
-            DeadlineCmd::Report { deadline, file, project, dry_run, host } => {
+            DeadlineCmd::Report {
+                deadline,
+                file,
+                project,
+                dry_run,
+                host,
+            } => {
                 projects::deadline::hearing_work::report(
-                    host.host.as_deref(), project.as_deref(), deadline, file, dry_run,
-                ).await
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    file,
+                    dry_run,
+                )
+                .await
             }
             DeadlineCmd::Coverage { args, host } => {
                 match projects::hearing_coverage::run(args, host.host.as_deref()).await {
