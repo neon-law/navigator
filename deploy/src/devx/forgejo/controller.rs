@@ -983,7 +983,14 @@ fn validate_scope(repository: Option<&str>, owner: Option<&str>) -> Result<()> {
 
 /// `hudson ops forgejo runner-controller`.
 pub(in crate::devx) fn run(options: &Options) -> Result<()> {
-    let _telemetry = telemetry::init("navigator-forgejo-runner-controller");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let telemetry = {
+        let _entered = runtime.enter();
+        telemetry::init("navigator-forgejo-runner-controller")
+    };
     ensure!(
         options.max_runners > 0 && options.max_runners <= 32,
         "--max-runners must be between 1 and 32"
@@ -1009,9 +1016,6 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
     };
     // Validates the origin the same way `runner-once` does.
     RunnerApi::new(&options.url, "validate/origin", token.clone())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let forgejo = Forgejo::new(&options.url, token.clone())?;
     let repository_scope = options
         .repository
@@ -1049,7 +1053,9 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         runtime,
     };
     telemetry::register_forgejo_controller();
-    serve(&mut controller, options.once, options.interval)
+    let result = serve(&mut controller, options.once, options.interval);
+    telemetry.shutdown();
+    result
 }
 
 /// Tick until stopped; with `once`, one whole pass including its launches.
