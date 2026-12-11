@@ -26,6 +26,7 @@ pub mod document_reconcile;
 mod document_sanitize;
 pub mod document_sync;
 pub mod feedback_scan;
+pub mod forgejo_exchange;
 pub mod forgejo_release;
 pub mod github_setup;
 pub mod glossary;

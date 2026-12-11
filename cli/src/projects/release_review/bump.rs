@@ -225,7 +225,7 @@ fn checkout_forgejo_hosts(dir: &Path) -> Result<BTreeSet<String>> {
     Ok(hosts)
 }
 
-fn forgejo_host(remote: &str) -> Option<String> {
+pub(crate) fn forgejo_host(remote: &str) -> Option<String> {
     let root = ForgejoForge::remote_root(remote).ok()?;
     let url = url::Url::parse(&root).ok()?;
     let host = url.host_str()?;

@@ -353,6 +353,17 @@ enum GithubCmd {
 
 #[derive(Subcommand)]
 enum ForgejoCmd {
+    /// Exchange one Navigator sign-in for a short-lived Git credential on
+    /// every Forgejo origin the checkout's remotes name (ENG-1494).
+    Login {
+        /// Navigator site to sign in to. The current Project checkout's host,
+        /// or the sole stored site login, identifies it when omitted.
+        #[arg(long)]
+        host: Option<String>,
+        /// Forgejo origins to cover beyond the checkout's remotes.
+        #[arg(long)]
+        forge: Vec<String>,
+    },
     Release {
         #[command(subcommand)]
         action: ForgejoReleaseCmd,
@@ -455,6 +466,15 @@ fn run_github(action: GithubCmd) -> ExitCode {
 
 async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
     match action {
+        ForgejoCmd::Login { host, forge } => {
+            match crate::forgejo_exchange::run(host.as_deref(), &forge).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("navigator: forgejo login: {error:#}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         ForgejoCmd::Release {
             action: ForgejoReleaseCmd::Mirror { url, version, host },
         } => match crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await {

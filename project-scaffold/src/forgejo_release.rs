@@ -103,6 +103,10 @@ impl std::error::Error for OrganizationUnreadable {}
 
 pub const MIRROR_PATH: &str = "/app/api/forgejo/releases/mirror";
 
+/// The door that mints a person's own short-lived Forgejo Git credential.
+/// The operator exchange asks it once per forge host the work needs.
+pub const GIT_CREDENTIAL_PATH: &str = "/app/api/forgejo/git-credential";
+
 /// The Forgejo package registry and its dedicated public release organization.
 /// The Forgejo package registry and its dedicated public release organization.
 pub struct Registry<C> {
