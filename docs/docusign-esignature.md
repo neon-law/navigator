@@ -557,6 +557,31 @@ Repeat `--sign` for each position. Pages start at 1. Coordinates are points from
 embedded Navigator signature anchors, pass `--anchor <role>=<person-email>` once for each role. Add `--open` to open the
 held draft in DocuSign.
 
+Use `--field-spec fields.yaml --dry-run` to verify extra signer-completed placements without a site connection. Roles
+bound with `--anchor` use their declared names. Coordinate signers are named `signer-1`, `signer-2`, and so on in
+first-appearance order.
+
+```yaml
+fields:
+  - role: signer-1
+    kind: phone
+    label: callback
+    position: {page: 1, x: 72, y: 180}
+    width: 180
+    tooltip: Phone number for the signing record
+    required: true
+```
+
+The field types are `text`, `number`, `date`, `date_signed`, `phone`, `checkbox`, and `radio`. Date Signed comes from
+DocuSign. Phone fields use a validated editable Text tab because [DocuSign's Phone Number tab][recipient-tabs] is
+reserved for remote notaries. A radio group gives each choice a `value` and `position` under `choices`. A conditional
+field gives its radio group label and choice value under `when: {group: <label>, value: <choice>}`.
+
+[recipient-tabs]: <https://developers.docusign.com/docs/esign-rest-api/reference/envelopes/enveloperecipienttabs>
+
+Omit `--dry-run` to create the unsent draft. Navigator reads the tab positions back from the same DocuSign account and
+reports whether they match. A readback discrepancy leaves the draft available for review in DocuSign.
+
 Review the document, signers, and fields before sending from DocuSign. Read the envelope recorded on the Project with
 `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
 Certificate of Completion with that envelope ID on the same Project.

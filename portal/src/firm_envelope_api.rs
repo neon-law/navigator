@@ -447,6 +447,8 @@ pub(super) struct PacketDraft {
     document_base64: String,
     signers: Vec<PacketSigner>,
     tabs: Vec<PacketTab>,
+    #[serde(default)]
+    fields: Vec<model::project_envelope_fields::SignerField>,
 }
 
 #[derive(Deserialize)]
@@ -520,6 +522,9 @@ impl PacketDraft {
         if self.signers.is_empty() {
             return Err("Declare at least one signer".into());
         }
+        model::project_envelope_fields::validate(&self.fields, pages, |role| {
+            self.signers.iter().any(|signer| signer.role == role)
+        })?;
         let mut signers = Vec::new();
         for (index, signer) in self.signers.iter().enumerate() {
             if signer.name.trim().is_empty() || !signer.email.contains('@') {
@@ -556,6 +561,14 @@ impl PacketDraft {
                         "yPosition": tab.y.to_string(),
                         "tabLabel": tab.label,
                     }));
+                }
+            }
+            for field in self.fields.iter().filter(|field| field.role == signer.role) {
+                let placed = tabs
+                    .entry(field.kind.docusign_collection())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let Some(list) = placed.as_array_mut() {
+                    list.push(field.docusign());
                 }
             }
             if !tabs.contains_key("signHereTabs") && !tabs.contains_key("initialHereTabs") {
@@ -745,6 +758,14 @@ pub(super) async fn create_packet_draft(
             .map_err(internal)?;
         }
     }
+    let fields_verified = if input.fields.is_empty() {
+        None
+    } else {
+        provider
+            .verify_packet_placements(envelope_id, &body)
+            .await
+            .ok()
+    };
     let sender_view_url = provider.packet_sender_view(envelope_id, &return_url).await;
     let sender_view_url = match sender_view_url {
         Ok(url) => Some(url),
@@ -754,15 +775,15 @@ pub(super) async fn create_packet_draft(
         }
         Err(error) => return Err(ApiError::SignatureUnavailable(error)),
     };
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "envelopeId": envelope_id,
-            "status": "created",
-            "senderViewUrl": sender_view_url,
-        })),
-    )
-        .into_response())
+    let mut response = json!({
+        "envelopeId": envelope_id,
+        "status": "created",
+        "senderViewUrl": sender_view_url,
+    });
+    if !input.fields.is_empty() {
+        response["fieldsVerified"] = json!(fields_verified);
+    }
+    Ok((StatusCode::CREATED, Json(response)).into_response())
 }
 
 async fn packet_project(

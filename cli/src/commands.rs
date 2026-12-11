@@ -2109,6 +2109,12 @@ pub enum ProjectEnvelopeCmd {
         /// Bind an embedded nlsig role to a Person as ROLE=EMAIL. Repeat as needed.
         #[arg(long, value_name = "ROLE=EMAIL", conflicts_with = "sign")]
         anchor: Vec<String>,
+        /// YAML describing signer-completed fields in PDF points.
+        #[arg(long, value_name = "YAML")]
+        field_spec: Option<PathBuf>,
+        /// Validate and print the planned placements without contacting the site.
+        #[arg(long, conflicts_with = "open")]
+        dry_run: bool,
         /// Open the unsent envelope in `DocuSign` for review.
         #[arg(long)]
         open: bool,
@@ -3595,12 +3601,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 pdf,
                 sign,
                 anchor,
+                field_spec,
+                dry_run,
                 open,
                 filing,
                 onboarding,
                 host,
             } => {
-                projects::signature_packet::prepare_pdf(
+                projects::signature_packet::prepare_pdf_with_fields(
                     host.host.as_deref(),
                     &project_code,
                     &pdf,
@@ -3609,6 +3617,10 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     open,
                     filing,
                     onboarding.as_deref(),
+                    projects::signature_packet::PdfFieldOptions {
+                        spec: field_spec.as_deref(),
+                        dry_run,
+                    },
                 )
                 .await
             }

@@ -2166,6 +2166,93 @@ pub(crate) struct ConnectHealth {
     pub recent_failures: usize,
 }
 
+fn packet_placements_match(expected: &serde_json::Value, actual: &serde_json::Value) -> bool {
+    let (Some(expected), Some(actual)) = (expected.as_array(), actual.as_array()) else {
+        return false;
+    };
+    expected.len() == actual.len()
+        && expected.iter().all(|signer| {
+            let Some(recorded) = actual
+                .iter()
+                .find(|candidate| candidate["recipientId"] == signer["recipientId"])
+            else {
+                return false;
+            };
+            let (Some(planned), Some(placed)) =
+                (signer["tabs"].as_object(), recorded["tabs"].as_object())
+            else {
+                return false;
+            };
+            let count = |tabs: &serde_json::Map<String, serde_json::Value>| {
+                tabs.values()
+                    .filter_map(serde_json::Value::as_array)
+                    .map(Vec::len)
+                    .sum::<usize>()
+            };
+            if count(planned) != count(placed) {
+                return false;
+            }
+            planned.iter().all(|(kind, tabs)| {
+                let (Some(tabs), Some(found)) = (
+                    tabs.as_array(),
+                    placed.get(kind).and_then(serde_json::Value::as_array),
+                ) else {
+                    return false;
+                };
+                tabs.len() == found.len()
+                    && tabs.iter().all(|tab| {
+                        found
+                            .iter()
+                            .any(|observed| packet_tab_matches(kind, tab, observed))
+                    })
+            })
+        })
+}
+
+fn packet_tab_matches(
+    kind: &str,
+    expected: &serde_json::Value,
+    actual: &serde_json::Value,
+) -> bool {
+    let number =
+        |value: &serde_json::Value| value.as_u64().or_else(|| value.as_str()?.parse().ok());
+    let position = |left: &serde_json::Value, right: &serde_json::Value| {
+        ["pageNumber", "xPosition", "yPosition", "width"]
+            .iter()
+            .all(|field| {
+                left.get(*field)
+                    .is_none_or(|value| number(value) == number(&right[*field]))
+            })
+    };
+    if kind == "radioGroupTabs" {
+        let (Some(choices), Some(placed)) =
+            (expected["radios"].as_array(), actual["radios"].as_array())
+        else {
+            return false;
+        };
+        expected["groupName"] == actual["groupName"]
+            && choices.len() == placed.len()
+            && choices.iter().all(|choice| {
+                placed
+                    .iter()
+                    .any(|option| choice["value"] == option["value"] && position(choice, option))
+            })
+    } else {
+        [
+            "tabLabel",
+            "documentId",
+            "conditionalParentLabel",
+            "conditionalParentValue",
+        ]
+        .iter()
+        .all(|field| {
+            expected
+                .get(*field)
+                .is_none_or(|value| value == &actual[*field])
+        }) && position(expected, actual)
+    }
+}
+
 impl DocuSignSignatureProvider {
     /// Open DocuSign's sender view on envelope `id`.
     async fn sender_view(
@@ -2212,6 +2299,22 @@ impl DocuSignSignatureProvider {
         summary.envelope_id.parse().map_err(|_| {
             SignatureError::Provider("DocuSign returned an invalid envelope ID".into())
         })
+    }
+
+    /// Read the draft's tabs from the same authenticated provider account.
+    pub(crate) async fn verify_packet_placements(
+        &self,
+        envelope_id: Uuid,
+        body: &serde_json::Value,
+    ) -> Result<bool, SignatureError> {
+        let actual = self
+            .notation_envelope_json(
+                &SignatureRequestId(envelope_id.to_string()),
+                "/recipients?include_tabs=true",
+            )
+            .await?;
+        let expected = &body["recipients"]["signers"];
+        Ok(packet_placements_match(expected, &actual["signers"]))
     }
 
     pub(crate) async fn packet_sender_view(
@@ -2992,6 +3095,83 @@ mod tests {
         assert_eq!(fields[2].role.as_deref(), Some("firm"));
         assert_eq!(fields[2].page, Some(2));
         assert!(!serde_json::to_string(&fields).unwrap().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn docusign_packet_verifies_the_unsent_drafts_absolute_input_fields() {
+        use model::project_envelope_fields::FieldSpec;
+        use serde_json::json;
+        use wiremock::{
+            matchers::{body_partial_json, header, method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        let fields: FieldSpec = serde_json::from_value(json!({
+            "fields": [
+                {"role":"signer-1","kind":"text","label":"one","position":{"page":1,"x":30,"y":80},"width":100},
+                {"role":"signer-1","kind":"text","label":"two","position":{"page":1,"x":30,"y":110}},
+                {"role":"signer-1","kind":"text","label":"three","position":{"page":2,"x":30,"y":160},
+                 "when":{"group":"group_a","value":"accepted"}},
+                {"role":"signer-1","kind":"date_signed","label":"signed","position":{"page":2,"x":300,"y":450}},
+                {"role":"signer-1","kind":"phone","label":"callback","position":{"page":1,"x":30,"y":140}},
+                {"role":"signer-1","kind":"radio","label":"group_a","choices":[
+                    {"value":"accepted","position":{"page":2,"x":30,"y":90}},
+                    {"value":"declined","position":{"page":2,"x":30,"y":110}}
+                ]},
+                {"role":"signer-1","kind":"radio","label":"group_b","choices":[
+                    {"value":"first","position":{"page":2,"x":200,"y":80}},
+                    {"value":"second","position":{"page":2,"x":200,"y":110}}
+                ]}
+            ]
+        })).unwrap();
+        model::project_envelope_fields::validate(&fields.fields, 2, |role| role == "signer-1")
+            .unwrap();
+        let mut tabs = json!({"signHereTabs": [{
+            "tabLabel":"signature", "pageNumber":"2", "documentId":"1", "xPosition":"100", "yPosition":"450"
+        }]});
+        for field in fields.fields {
+            let collection = field.kind.docusign_collection();
+            if tabs[collection].is_null() {
+                tabs[collection] = json!([]);
+            }
+            tabs[collection]
+                .as_array_mut()
+                .unwrap()
+                .push(field.docusign());
+        }
+        let signers = json!([{"recipientId": "1", "tabs": tabs}]);
+        let body = json!({"status": "created", "recipients": {"signers": signers}});
+        let server = MockServer::start().await;
+        let provider = docusign(server.uri());
+        let envelope = uuid::Uuid::from_u128(1);
+        let collection = format!("/v2.1/accounts/{}/envelopes", provider.account_id());
+        Mock::given(method("POST"))
+            .and(path(collection.clone()))
+            .and(header("authorization", "Bearer TOKEN"))
+            .and(body_partial_json(body.clone()))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"envelopeId": envelope, "status":"created"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{collection}/{envelope}/recipients")))
+            .and(header("authorization", "Bearer TOKEN"))
+            .and(query_param("include_tabs", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"signers": signers})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let draft = provider.create_packet_draft(&body).await.unwrap();
+        assert!(provider
+            .verify_packet_placements(draft, &body)
+            .await
+            .unwrap());
+        let mut moved = signers.clone();
+        moved[0]["tabs"]["textTabs"][0]["xPosition"] = json!("31");
+        assert!(!super::packet_placements_match(&signers, &moved));
     }
 
     #[tokio::test]
