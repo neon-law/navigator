@@ -17,21 +17,14 @@ pub const APP_STYLESHEET_HREF: &str = concat!(
     env!("CARGO_PKG_VERSION")
 );
 
-/// One typeface for every signed-in page (Waleed, 2026-12-05): every section of the portal, on every brand, reads in
-/// the prototype's Inter. Pages built on the older `theme.css` take their type from the brand's font variables, which
-/// each brand's token sheet sets to its public typeface; this pins those variables to Inter on every element, so a
-/// brand's site keeps its own face while its portal does not. Monospace (matter codes, `.mono`) and symbol fonts are
-/// set directly, not through these variables, and keep their faces.
-pub const SIGNED_IN_TYPE: &str = concat!(
+/// The workspace font for the redesigned shell, its embedded pages, and standalone app errors.
+pub const WORKSPACE_TYPE: &str = concat!(
     "<style data-navigator-type>",
-    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:400;font-display:swap}",
-    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:500;font-display:swap}",
-    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:600;font-display:swap}",
-    "@font-face{font-family:\"Inter Prototype\";src:url(\"/public/fonts/inter/InterVariable.woff2\") format(\"woff2\");font-style:normal;font-weight:700;font-display:swap}",
-    "*{--nav-font-family:\"Inter Prototype\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Helvetica Neue\",sans-serif !important;",
-    "--font-body:var(--nav-font-family) !important;--brand-font-body:var(--nav-font-family) !important;",
-    "--brand-font-display:var(--nav-font-family) !important;--brand-font-ui:var(--nav-font-family) !important}",
-    "body{font-family:\"Inter Prototype\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Helvetica Neue\",sans-serif;font-optical-sizing:none}",
+    ":root{--font:\"GORP Serif\",Georgia,serif}",
+    "*{--nav-font-family:var(--font) !important;",
+    "--font-body:var(--font) !important;--brand-font-body:var(--font) !important;",
+    "--brand-font-display:var(--font) !important;--brand-font-ui:var(--font) !important}",
+    "body{font-family:var(--font)}",
     "</style>"
 );
 /// The shell's menus, popovers and mobile drawer. The release in the address lets a deploy replace the hour-long cached

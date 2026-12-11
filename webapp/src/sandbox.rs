@@ -256,7 +256,11 @@ fn transcript(turns: &[SandboxTurn]) -> Element {
 #[cfg(feature = "server")]
 #[must_use]
 pub fn page_html(view: &SandboxView) -> String {
-    dioxus_ssr::render_element(sandbox_body(view))
+    crate::error_pages::signed_in_document(
+        PAGE_TITLE,
+        views::brand::FIRM_BRAND.site_name,
+        &dioxus_ssr::render_element(sandbox_body(view)),
+    )
 }
 
 /// The loaded page. Split from the component so the tests render a fixed view

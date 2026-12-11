@@ -1013,7 +1013,8 @@ fn canonical_document(base: &str) -> Value {
             "x-mcp-tool": "show_person",
             "description":
               "JSON:API filtering, sorting, and pagination. `filter[name]` and \
-               `filter[email]` match a case-insensitive substring. `sort` takes `name` and \
+               `filter[email]` match a case-insensitive substring. `filter[search]` matches a \
+               case-insensitive substring in either field. `sort` takes `name` and \
                `email`, comma separated, `-` for descending; the default is `name`. \
                `page[size]` is 1 to 100 (default 50). Follow `links.next` / `links.prev`. \
                A cursor walk uses opaque `page[after]` / `page[before]` values valid only \
@@ -1023,6 +1024,7 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [
               { "name": "filter[name]", "in": "query", "schema": { "type": "string" } },
               { "name": "filter[email]", "in": "query", "schema": { "type": "string" } },
+              { "name": "filter[search]", "in": "query", "schema": { "type": "string" } },
               { "name": "sort", "in": "query", "schema": { "type": "string", "example": "-name,email" } },
               { "name": "page[size]", "in": "query",
                 "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },

@@ -1038,10 +1038,10 @@ pub struct DirectoryEntry {
     pub firm_names: Vec<String>,
 }
 
-/// What the people directory accepts: `filter[name]`, `filter[email]`, and
-/// `sort` on `name` / `email`, name order by default.
+/// The people directory filters by name, email, search term, or membership status.
+/// It sorts by name or email, with name order by default.
 pub const PEOPLE_DIRECTORY: crate::listing::ListSpec = crate::listing::ListSpec {
-    filters: &["name", "email", "status"],
+    filters: &["name", "email", "search", "status"],
     sorts: &["name", "email"],
     default_sort: &[("name", false)],
 };
