@@ -242,19 +242,28 @@ a.ev, a.more { text-decoration: none; }
 .inbox-table__row--unread .inbox-table__subject a { font-weight: 650; }
 .inbox-table__row--selected td { background: var(--surface-2); }
 .inbox-table__subject a { color: var(--ink); text-decoration: none; }
-.inbox-table__preview { max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.inbox-table__date { white-space: nowrap; }
+/* One line per conversation, as a mail client lists it: sender, chips, subject and snippet ellipsized, then the date. */
+.inbox-table { table-layout: fixed; width: 100%; }
+.inbox-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-table__sender { width: 13rem; }
+.inbox-table__date { width: 6.5rem; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.inbox-table__tag { margin-right: 6px; vertical-align: 1px; }
+.inbox-table__preview { font-weight: 400; }
+.inbox-table__open { all: unset; cursor: pointer; color: var(--ink); }
+.inbox-table__open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
-/* The reading pane is the prototype's drawer; the compose dialog its modal. */
+/* The reading modal: centred and the same size for every message; the message scrolls inside it. */
 dialog.inbox-pane {
-  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(520px, 100vw); height: 100%; max-height: none; max-width: none;
-  border: 0; padding: 0; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2);
+  position: fixed; inset: 0; margin: auto; width: min(760px, calc(100vw - 32px)); height: min(720px, calc(100dvh - 48px));
+  max-height: none; max-width: none; border: 0; border-radius: var(--radius); padding: 0;
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2);
 }
-/* Slides in without fading, so its links count as visible from the first frame. */
-@keyframes pane-in { from { transform: translateX(30px); } }
-dialog.inbox-pane[open] { display: flex; flex-direction: column; animation: pane-in .2s ease-out; }
+/* Rises without fading, so its links count as visible from the first frame. */
+@keyframes pane-in { from { transform: translateY(12px); } }
+dialog.inbox-pane[open] { display: flex; flex-direction: column; overflow: hidden; animation: pane-in .2s ease-out; }
 dialog.inbox-pane::backdrop, dialog.inbox-compose::backdrop { background: rgba(15, 23, 42, 0.32); }
-.inbox-pane__body { display: flex; flex-direction: column; min-height: 100%; }
+.inbox-pane__body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.inbox-pane__body > :last-child { flex: 1; min-height: 0; overflow-y: auto; }
 .inbox-pane__header { display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--rule); }
 .inbox-pane__title { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--ink-3); }
 .inbox-pane__header .inbox-compose__close { margin-left: auto; width: 32px; padding: 0; }
@@ -277,7 +286,7 @@ dialog.inbox-compose { border: 0; border-radius: var(--radius); padding: 0; widt
 .inbox-compose__title { margin: 0; font-size: 16px; font-weight: 650; }
 .inbox-compose__header .inbox-compose__close { margin-left: auto; width: 32px; padding: 0; }
 .inbox-compose .nav-card { border: 0; }
-@media (max-width: 720px) { .inbox-table__preview { max-width: 180px; } }
+@media (max-width: 720px) { .inbox-table__sender { width: 8rem; } .inbox-table__date { width: 4.5rem; } }
 .pm-back { text-decoration: none; }
 .pm-back svg { width: 14px; height: 14px; }
 .inbox-redesign .facts dd .inbox-channel-icon { margin-right: 4px; }
