@@ -70,14 +70,41 @@ pub fn bytes_relative(slug: &Path, folder: MatterFolder) -> PathBuf {
     }
 }
 
+/// The git-ignored root folder beside `documents/` that keeps the bytes of
+/// every `mail/…` slug, with the saved `.eml`, drafts, and sent copies.
+pub const MAIL_DIRECTORY: &str = "mail";
+
+/// Where the bytes at `relative`, a path in `documents/` terms, sit below the
+/// checkout: `mail/…` bytes in the root `mail/` folder, all others under
+/// `documents/`.
+#[must_use]
+pub fn bytes_path(root: &Path, relative: &Path) -> PathBuf {
+    if relative.starts_with(MAIL_DIRECTORY) {
+        root.join(relative)
+    } else {
+        root.join(DOCUMENT_DIRECTORY).join(relative)
+    }
+}
+
+/// The path in `documents/` terms of bytes at `path`: below `documents/`, or
+/// `mail/…` for bytes in the root `mail/` folder.
+#[must_use]
+pub fn relative_of_bytes<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    path.strip_prefix(root.join(DOCUMENT_DIRECTORY))
+        .ok()
+        .or_else(|| {
+            path.strip_prefix(root)
+                .ok()
+                .filter(|relative| relative.starts_with(MAIL_DIRECTORY))
+        })
+}
+
 /// The bytes path for the document `pointer` describes, below the checkout.
 #[must_use]
 pub fn document_path(root: &Path, slug: &Path, pointer: &DocumentPointer) -> PathBuf {
-    if let Some(path) = pointer.checkout_path.as_deref() {
-        root.join(DOCUMENT_DIRECTORY).join(path)
-    } else {
-        root.join(DOCUMENT_DIRECTORY)
-            .join(bytes_relative(slug, pointer.matter_folder()))
+    match pointer.checkout_path.as_deref() {
+        Some(path) => bytes_path(root, Path::new(path)),
+        None => bytes_path(root, &bytes_relative(slug, pointer.matter_folder())),
     }
 }
 
@@ -221,10 +248,68 @@ pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
             to: display(root, &target),
         });
     }
+    relocate_mail(root, &documents, dry_run, &mut relocation)?;
     if !dry_run {
         remove_emptied_directories(&documents)?;
     }
     Ok(relocation)
+}
+
+/// Move every file under `documents/mail/` to the root `mail/` folder, where
+/// the bytes of each `mail/…` slug sit. The same bytes already there make the
+/// old copy a leftover, removed; different bytes are left alone and reported.
+fn relocate_mail(
+    root: &Path,
+    documents: &Path,
+    dry_run: bool,
+    relocation: &mut Relocation,
+) -> Result<()> {
+    let legacy_mail = documents.join(MAIL_DIRECTORY);
+    if !legacy_mail.is_dir() {
+        return Ok(());
+    }
+    if !dry_run {
+        crate::document_sync::ensure_root_gitignore(root)?;
+        crate::document_sync::raw_document_is_git_ignored(
+            root,
+            &root.join(MAIL_DIRECTORY).join(".navigator-ignore-probe"),
+        )?;
+    }
+    for entry in walkdir::WalkDir::new(&legacy_mail)
+        .follow_links(false)
+        .sort_by_file_name()
+    {
+        let entry = entry.with_context(|| format!("walk {}", legacy_mail.display()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let legacy = entry.path();
+        let target = root.join(legacy.strip_prefix(documents)?);
+        if target.exists() {
+            let read = |path: &Path| {
+                std::fs::read(path).with_context(|| format!("read {}", path.display()))
+            };
+            if read(&target)? != read(legacy)? {
+                relocation.skipped.push(format!(
+                    "{}: {} already exists with different bytes",
+                    display(root, legacy),
+                    display(root, &target)
+                ));
+                continue;
+            }
+            if !dry_run {
+                std::fs::remove_file(legacy)
+                    .with_context(|| format!("remove {}", legacy.display()))?;
+            }
+        } else {
+            move_file(root, legacy, &target, dry_run)?;
+        }
+        relocation.moves.push(Move {
+            from: display(root, legacy),
+            to: display(root, &target),
+        });
+    }
+    Ok(())
 }
 
 /// `navigator project repository migrate-documents`: move a checkout to the
@@ -506,6 +591,20 @@ mod tests {
             slug_of_bytes(Path::new("pleadings/complaint.pdf")),
             (slug.to_path_buf(), None)
         );
+    }
+
+    #[test]
+    fn a_mail_slug_keeps_its_bytes_in_the_root_mail_folder() {
+        let root = Path::new("/matter");
+        let slug = Path::new("mail/message/notice.pdf");
+        let bytes = root.join("mail/message/notice.pdf");
+        assert_eq!(bytes_path(root, slug), bytes);
+        assert_eq!(relative_of_bytes(root, &bytes), Some(slug));
+        assert_eq!(
+            bytes_path(root, Path::new("Costs/receipt.pdf")),
+            root.join("documents/Costs/receipt.pdf")
+        );
+        assert_eq!(relative_of_bytes(root, &root.join("notes/call.md")), None);
     }
 
     #[test]

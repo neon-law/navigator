@@ -870,19 +870,64 @@ async fn project_sync_keeps_legacy_rooted_slugs_without_reuploading_them() {
     let (first, stdout, stderr) = fx.sync(&[]).await;
     assert!(first.status.success(), "{stdout}{stderr}");
     for (slug, _) in legacy {
-        assert_eq!(
-            fs::read(fx.root.path().join("documents").join(slug)).unwrap(),
-            FILED,
-            "{slug}"
-        );
+        // A `mail/…` slug keeps its bytes in the root `mail/`, beside `documents/`.
+        let bytes = if slug.starts_with("mail/") {
+            fx.root.path().join(slug)
+        } else {
+            fx.root.path().join("documents").join(slug)
+        };
+        assert_eq!(fs::read(bytes).unwrap(), FILED, "{slug}");
         assert!(fx.root.path().join(format!("blobs/{slug}.yaml")).is_file());
     }
+    assert!(!fx.root.path().join("documents/mail").exists());
 
     let preview = migrate_folders(fx.root.path(), &["--dry-run"]);
     assert!(preview.contains("0 file(s) moved"), "{preview}");
     let (repeat, stdout, stderr) = fx.sync(&[]).await;
     assert!(repeat.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("0 added, 0 updated, 5 skipped"), "{stdout}");
+    assert!(writes(&fx.server).await.is_empty(), "{stdout}");
+}
+
+/// Bytes an older checkout kept under `documents/mail/` move to the root
+/// `mail/`; a file there already with different bytes is never overwritten.
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_moves_mail_bytes_out_of_documents() {
+    let fx = checkout().await;
+    let root = fx.root.path();
+    let id = Uuid::now_v7();
+    let slug = "mail/message-one/attachment.pdf";
+    let mut row = live_document(id, FILED, slug);
+    row["kind"] = "letter".into();
+    mount_inventory(&fx.server, fx.project_id, vec![row]).await;
+    write(root, &format!("documents/{slug}"), FILED);
+    write(
+        root,
+        &format!("blobs/{slug}.yaml"),
+        serde_yaml::to_string(&committed_pointer(id, FILED, 1, None, "internal")).unwrap(),
+    );
+    write(root, "documents/mail/message-one/note.txt", b"older");
+    write(root, "mail/message-one/note.txt", b"newer");
+
+    let (first, stdout, stderr) = fx.sync(&[]).await;
+    assert!(first.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains(
+            "moved documents/mail/message-one/attachment.pdf -> mail/message-one/attachment.pdf"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(fs::read(root.join(slug)).unwrap(), FILED);
+    assert!(!root.join("documents").join(slug).exists());
+    assert_eq!(
+        fs::read(root.join("mail/message-one/note.txt")).unwrap(),
+        b"newer"
+    );
+    assert_eq!(
+        fs::read(root.join("documents/mail/message-one/note.txt")).unwrap(),
+        b"older"
+    );
+    assert!(stdout.contains("0 added"), "{stdout}");
     assert!(writes(&fx.server).await.is_empty(), "{stdout}");
 }
 

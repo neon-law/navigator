@@ -61,7 +61,7 @@ pub(crate) fn committed_slug_of_document_bytes(
     relative: &Path,
 ) -> Result<Option<LocatedDocument>> {
     let mut found = None;
-    let target = root.join(DOCUMENT_DIRECTORY).join(relative);
+    let target = crate::document_layout::bytes_path(root, relative);
     for pointer_path in crate::document_read::discover_pointers(root)? {
         let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
             continue;
@@ -699,13 +699,18 @@ impl DocumentScope {
                 .any(|part| !matches!(part, std::path::Component::Normal(_)))
         {
             return Err(anyhow!(
-                "--only must name a path below documents/ or blobs/ without traversal"
+                "--only must name a path below documents/, mail/, or blobs/ without traversal"
             ));
         }
         let relative = path
             .strip_prefix(DOCUMENT_DIRECTORY)
             .or_else(|_| path.strip_prefix(POINTER_DIRECTORY))
-            .map_err(|_| anyhow!("--only must name a path below documents/ or blobs/"))?;
+            .or_else(|error| {
+                path.starts_with(crate::document_layout::MAIL_DIRECTORY)
+                    .then_some(path)
+                    .ok_or(error)
+            })
+            .map_err(|_| anyhow!("--only must name a path below documents/, mail/, or blobs/"))?;
         if relative.as_os_str().is_empty() {
             return Ok(Self(None));
         }
@@ -1310,7 +1315,7 @@ fn project_sync_plans_scoped(
                 // reconciled the live row first. Find this identity's ignored local bytes.
                 for folder in model::document_pointers::MatterFolder::ALL {
                     let candidate = crate::document_layout::bytes_relative(&relative, folder);
-                    let path = root.join(DOCUMENT_DIRECTORY).join(&candidate);
+                    let path = crate::document_layout::bytes_path(root, &candidate);
                     if path == document_target || !path.try_exists()? {
                         continue;
                     }
@@ -1400,7 +1405,10 @@ fn project_sync_plans_scoped(
             );
         }
         plans.push(ProjectSyncPlan {
-            label: format!("documents/{}", slash_path(&relative)?),
+            label: slash_path(&crate::document_layout::bytes_path(
+                Path::new(""),
+                &relative,
+            ))?,
             slug: current.slug.clone(),
             pointer,
             committed,
@@ -1677,7 +1685,7 @@ fn local_only_documents(
         .collect();
     let live: std::collections::BTreeSet<_> = plans
         .iter()
-        .filter_map(|plan| plan.label.strip_prefix("documents/"))
+        .map(|plan| plan.label.strip_prefix("documents/").unwrap_or(&plan.label))
         .collect();
     let mut local = LocalOnly::default();
     for path in binaries {
@@ -1685,6 +1693,11 @@ fn local_only_documents(
         let relative = path
             .strip_prefix(&documents)
             .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+        // Bytes left under `documents/mail/` are the relocation's report, not
+        // new documents: every `mail/…` slug keeps its bytes in the root `mail/`.
+        if relative.starts_with(crate::document_layout::MAIL_DIRECTORY) {
+            continue;
+        }
         let (slug_path, _) = slug_of_document_bytes(root, relative)?;
         if !scope.includes(&slug_path) {
             continue;
@@ -1885,9 +1898,8 @@ async fn upload_local_revision(
 ) -> Result<()> {
     ensure_document_path_is_safe(root, path, false, true)?;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let relative = path
-        .strip_prefix(root.join(DOCUMENT_DIRECTORY))
-        .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+    let relative = crate::document_layout::relative_of_bytes(root, path)
+        .ok_or_else(|| anyhow!("{} is outside documents/ and mail/", path.display()))?;
     let (slug_path, dropped_into) = slug_of_document_bytes(root, relative)?;
     let slug = slash_path(&slug_path)?;
     let (pointer_path, has_existing_pointer) = pointer_path_for_source(root, path)?;
@@ -2184,7 +2196,7 @@ fn check_documents_ignored(root: &Path) -> Result<()> {
 
 /// Give a checkout with no root `.gitignore` the canonical one, and return
 /// its path; one the checkout already has is never rewritten.
-fn ensure_root_gitignore(root: &Path) -> Result<PathBuf> {
+pub(crate) fn ensure_root_gitignore(root: &Path) -> Result<PathBuf> {
     let ignore = root.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, crate::projects::repository::ROOT_GITIGNORE)
@@ -2735,8 +2747,9 @@ fn refusal(plan: &ProjectSyncPlan, decision: Decision) -> String {
 }
 
 /// The local path a Blob's own bytes belong at — `blobs/<slug>.yaml` maps to
-/// `documents/<slug>`. Refuses to resolve outside `<root>/documents/`, the
-/// same lexical guard `document get` uses in the other direction
+/// `documents/<slug>`, and `blobs/mail/<…>.yaml` to the root `mail/<…>`.
+/// Refuses to resolve outside that folder, the same lexical guard
+/// `document get` uses in the other direction
 /// (`document_read::refuse_destination_in_documents`).
 pub fn pull_target(root: &Path, pointer_relative: &Path) -> Result<PathBuf> {
     let slug = slug_for_pointer(pointer_relative).ok_or_else(|| {
@@ -2750,8 +2763,16 @@ pub fn pull_target(root: &Path, pointer_relative: &Path) -> Result<PathBuf> {
                 .join(", "),
         )
     })?;
-    let documents_dir = crate::document_read::lexical(root, Path::new(DOCUMENT_DIRECTORY));
-    let resolved = crate::document_read::lexical(&documents_dir, &slug);
+    let folder = if slug.starts_with(crate::document_layout::MAIL_DIRECTORY) {
+        crate::document_layout::MAIL_DIRECTORY
+    } else {
+        DOCUMENT_DIRECTORY
+    };
+    let documents_dir = crate::document_read::lexical(root, Path::new(folder));
+    let resolved = crate::document_read::lexical(
+        root,
+        &crate::document_layout::bytes_path(Path::new(""), &slug),
+    );
     if !resolved.starts_with(&documents_dir) {
         return Err(anyhow!(
             "refusing to write {} outside {}",
@@ -2838,16 +2859,23 @@ fn write_pull_transaction_state(transaction: &Path, state: &PullTransactionState
     result
 }
 
-/// A pull publishes a document's bytes under `documents/` and its Blob under
-/// `blobs/` together; nothing else in the checkout is ever a pull target.
+/// A pull publishes a document's bytes under `documents/` (or, for a `mail/…`
+/// slug, the root `mail/`) and its Blob under `blobs/` together; nothing else
+/// in the checkout is ever a pull target.
 fn ensure_pull_target_parent_is_safe(root: &Path, target: &Path) -> Result<()> {
     let documents = crate::document_read::lexical(root, Path::new(DOCUMENT_DIRECTORY));
     let blobs = crate::document_read::lexical(root, Path::new(POINTER_DIRECTORY));
-    if !target.starts_with(&documents) && !target.starts_with(&blobs) {
+    let mail =
+        crate::document_read::lexical(root, Path::new(crate::document_layout::MAIL_DIRECTORY));
+    if ![&documents, &blobs, &mail]
+        .iter()
+        .any(|folder| target.starts_with(folder))
+    {
         return Err(anyhow!(
-            "refusing to write {} outside {} and {}",
+            "refusing to write {} outside {}, {}, and {}",
             target.display(),
             documents.display(),
+            mail.display(),
             blobs.display()
         ));
     }
@@ -2980,6 +3008,12 @@ fn recover_interrupted_pull_scoped(root: &Path, scope: &DocumentScope) -> Result
                     .ok()
                     .map(Path::to_path_buf)
                     .or_else(|| slug_for_pointer(&target.target))
+                    .or_else(|| {
+                        target
+                            .target
+                            .starts_with(crate::document_layout::MAIL_DIRECTORY)
+                            .then(|| target.target.clone())
+                    })
                     .ok_or_else(|| {
                         anyhow!(
                             "interrupted publication has a target outside documents/ and blobs/"
@@ -3351,9 +3385,8 @@ fn prepare_pointer_parent(root: &Path, pointer_path: &Path) -> Result<()> {
 /// The Blob for the bytes at `path` below `documents/` — whichever spelling
 /// is on disk, and whether it exists yet.
 fn pointer_path_for_source(root: &Path, path: &Path) -> Result<(PathBuf, bool)> {
-    let below = path
-        .strip_prefix(root.join(DOCUMENT_DIRECTORY))
-        .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+    let below = crate::document_layout::relative_of_bytes(root, path)
+        .ok_or_else(|| anyhow!("{} is outside documents/ and mail/", path.display()))?;
     // Bytes in a matter folder name the slug below it (LAW-189).
     let (slug, _) = slug_of_document_bytes(root, below)?;
     let slug = slug.as_path();
@@ -4729,7 +4762,7 @@ mod tests {
             ("/documents/a.pdf", "without traversal"),
             (
                 "templates/a.md",
-                "must name a path below documents/ or blobs/",
+                "must name a path below documents/, mail/, or blobs/",
             ),
             ("documents/Work Product", "not the whole folder"),
         ] {
@@ -4738,6 +4771,9 @@ mod tests {
         }
         let everything = parse("blobs").unwrap();
         assert!(everything.includes(Path::new("cases/roe.html")));
+        assert!(parse("mail/message")
+            .unwrap()
+            .includes(Path::new("mail/message/notice.pdf")));
         for only in [
             "blobs/cases/roe.html.yaml",
             "blobs/cases",

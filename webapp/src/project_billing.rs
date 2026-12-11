@@ -344,10 +344,25 @@ pub struct FeeStructureView {
     /// The matter's current agreed flat fee, server-formatted. `None` when
     /// none is agreed — the matter bills hourly.
     pub flat_fee: Option<String>,
-    /// The firm's people whose rate on this matter the viewer may set; empty unless the viewer is a principal of the
-    /// matter's firm (Waleed, 2026-12-05). The viewer comes first.
+    /// The matter's lawyers and clerks with the rate that governs each today, its Lawyer DRIs first.
     #[serde(default)]
-    pub rate_people: Vec<(uuid::Uuid, String)>,
+    pub team: Vec<TeamRateRow>,
+    /// Whether the viewer edits the team's rates here: a Lawyer DRI of the matter or a principal of its firm.
+    #[serde(default)]
+    pub edit_team: bool,
+}
+
+/// One lawyer or clerk in the matter's editable rate list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRateRow {
+    pub person_id: uuid::Uuid,
+    pub name: String,
+    /// The matter role in words, such as `Lead lawyer` or `Clerk`.
+    pub role: String,
+    /// The governing rate in dollars, as the input shows it (`250.00`); empty when none is on file.
+    pub hourly_rate: String,
+    /// Where that rate comes from: `Matter rate`, `Firm default`, or `No rate`.
+    pub source: String,
 }
 
 /// One dated Attorney Rate visible from this matter's Fee structure section.
@@ -356,6 +371,76 @@ pub struct RateHistoryRow {
     pub scope: String,
     pub effective_on: String,
     pub hourly_rate: String,
+}
+
+/// The matter's rate list: every lawyer and clerk on it with the rate that governs them here. A Lawyer DRI of the
+/// matter or a principal of its firm edits it in place; one save adds a dated matter rate for each changed row.
+#[component]
+fn TeamRates(
+    code: String,
+    csrf: String,
+    today: String,
+    team: Vec<TeamRateRow>,
+    edit: bool,
+) -> Element {
+    if team.is_empty() {
+        return rsx! {
+            p { class: "nav-muted", "No lawyers or clerks are on this matter yet." }
+        };
+    }
+    let rows = rsx! {
+        for row in team.iter() {
+            tr {
+                th { scope: "row", "{row.name}" }
+                td { "{row.role}" }
+                td { "{row.source}" }
+                td {
+                    if edit {
+                        input { r#type: "hidden", name: "person", value: "{row.person_id}" }
+                        input { class: "nav-input", name: "hourly_rate", r#type: "number", min: "0", step: "0.01",
+                            value: "{row.hourly_rate}", aria_label: "Hourly rate for {row.name}" }
+                    } else if row.hourly_rate.is_empty() {
+                        "—"
+                    } else {
+                        "${row.hourly_rate}"
+                    }
+                }
+            }
+        }
+    };
+    let table = rsx! {
+        div { class: "nav-table-wrap",
+            table { class: "nav-table matter-billing-team-rates",
+                thead { tr {
+                    th { scope: "col", "Person" }
+                    th { scope: "col", "Role" }
+                    th { scope: "col", "Rate source" }
+                    th { scope: "col", "Hourly rate" }
+                } }
+                tbody { {rows} }
+            }
+        }
+    };
+    rsx! {
+        h4 { "Team rates" }
+        if edit {
+            form { class: "matter-billing-team-rates-form", method: "post", action: "/app/projects/{code}/rates",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                {table}
+                label { class: "nav-label", "Effective on"
+                    input { class: "nav-input", name: "effective_on", r#type: "date", value: "{today}", required: true }
+                }
+                button { class: "nav-btn", r#type: "submit", "Save rates" }
+            }
+        } else {
+            {table}
+            p { class: "nav-muted",
+                "Only the matter’s lead attorney or a principal of its firm changes these rates. "
+                a { href: crate::billing_pages::RATES_PATH, "See every rate" }
+                "."
+            }
+        }
+    }
 }
 
 /// The calling attorney's open Timer — the durable row, recovered from
@@ -992,31 +1077,7 @@ pub fn BillingTab(
                 p { class: "nav-muted",
                     "A matter override takes effect on its effective date. Otherwise, your firm-wide rate applies. New rates never change Time Entries already recorded."
                 }
-                if fees.rate_people.is_empty() {
-                    p { class: "nav-muted",
-                        "Only the firm’s principals set or change rates. "
-                        a { href: crate::billing_pages::RATES_PATH, "See every rate" }
-                        "."
-                    }
-                } else {
-                    form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/rates",
-                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                        label { class: "nav-label", "Whose rate"
-                            select { class: "nav-input", name: "person", required: true,
-                                for (id, name) in fees.rate_people.iter() {
-                                    option { value: "{id}", "{name}" }
-                                }
-                            }
-                        }
-                        label { class: "nav-label", "Hourly rate"
-                            input { class: "nav-input", name: "hourly_rate", r#type: "number", min: "0", step: "0.01", required: true }
-                        }
-                        label { class: "nav-label", "Effective on"
-                            input { class: "nav-input", name: "effective_on", r#type: "date", value: "{today}", required: true }
-                        }
-                        button { class: "nav-btn", r#type: "submit", "Add matter override" }
-                    }
-                }
+                TeamRates { code: code.clone(), csrf: csrf.clone(), today: today.clone(), team: fees.team.clone(), edit: fees.edit_team }
                 if !fees.rate_history.is_empty() {
                     h4 { "Rate history" }
                     div { class: "nav-table-wrap",
@@ -1853,25 +1914,21 @@ pub(crate) async fn read_billing(
         .await
         .ok()
         .flatten();
-    let rate_people = match (viewer_person_id, project.as_ref().and_then(|p| p.firm_id)) {
-        (Some(viewer), Some(firm_id))
-            if store::firm_principals::principal_firm_ids(viewer)
-                .await
-                .map_err(crate::lawyer_project_detail::server_error)?
-                .contains(&firm_id) =>
-        {
-            let mut people: Vec<(uuid::Uuid, String)> =
-                store::firm_principals::rate_people(firm_id)
-                    .await
-                    .map_err(crate::lawyer_project_detail::server_error)?
-                    .into_iter()
-                    .map(|person| (person.id, person.name))
-                    .collect();
-            people.sort_by_key(|(id, _)| *id != viewer);
-            people
-        }
-        _ => Vec::new(),
+    let card = store::attorney_rates::matter_rates(pg, project_id, today)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    let principal = match (viewer_person_id, project.as_ref().and_then(|p| p.firm_id)) {
+        (Some(viewer), Some(firm_id)) => store::firm_principals::principal_firm_ids(viewer)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?
+            .contains(&firm_id),
+        _ => false,
     };
+    let edit_team = principal
+        || card
+            .iter()
+            .any(|row| row.is_lawyer_dri && Some(row.person_id) == viewer_person_id);
+    let team = card.into_iter().map(team_rate_row).collect();
     let repository_url = project.and_then(|project| project.repository_url);
     let annotations = pending
         .into_iter()
@@ -1901,9 +1958,40 @@ pub(crate) async fn read_billing(
             hourly_rate,
             rate_history,
             flat_fee,
-            rate_people,
+            team,
+            edit_team,
         },
     })
+}
+
+/// One rate-card row as the matter's rate list shows it.
+#[cfg(feature = "server")]
+fn team_rate_row(row: store::attorney_rates::MatterRate) -> TeamRateRow {
+    let role = if row.is_lawyer_dri {
+        "Lead attorney".to_owned()
+    } else {
+        let words = row.participation.replace('_', " ");
+        let mut chars = words.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    };
+    let source = match (row.hourly_rate_cents, row.matter_override) {
+        (None, _) => "No rate",
+        (Some(_), true) => "Matter rate",
+        (Some(_), false) => "Firm default",
+    };
+    TeamRateRow {
+        person_id: row.person_id,
+        name: row.name,
+        role,
+        hourly_rate: row
+            .hourly_rate_cents
+            .map(|cents| format!("{}.{:02}", cents / 100, cents % 100))
+            .unwrap_or_default(),
+        source: source.to_owned(),
+    }
 }
 
 #[cfg(feature = "server")]
@@ -2555,7 +2643,8 @@ mod tests {
                     hourly_rate: hourly_rate.map(String::from),
                     rate_history: Vec::new(),
                     flat_fee: None,
-                    rate_people: Vec::new(),
+                    team: Vec::new(),
+                    edit_team: false,
                 },
                 invoices,
                 expenses: Vec::new(),
@@ -2983,7 +3072,8 @@ mod tests {
                     hourly_rate: Some("$325.00".to_string()),
                     rate_history: Vec::new(),
                     flat_fee: Some("$5,000.00".to_string()),
-                    rate_people: Vec::new(),
+                    team: Vec::new(),
+                    edit_team: false,
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -3037,7 +3127,23 @@ mod tests {
                         hourly_rate: "$100.00".to_string(),
                     }],
                     flat_fee: None,
-                    rate_people: vec![(uuid::Uuid::from_u128(7), "Waleed Amer".to_string())],
+                    team: vec![
+                        TeamRateRow {
+                            person_id: uuid::Uuid::from_u128(7),
+                            name: "Waleed Amer".to_string(),
+                            role: "Lead attorney".to_string(),
+                            hourly_rate: "300.00".to_string(),
+                            source: "Matter rate".to_string(),
+                        },
+                        TeamRateRow {
+                            person_id: uuid::Uuid::from_u128(8),
+                            name: "Casey Clerk".to_string(),
+                            role: "Clerk".to_string(),
+                            hourly_rate: String::new(),
+                            source: "No rate".to_string(),
+                        },
+                    ],
+                    edit_team: true,
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -3051,26 +3157,41 @@ mod tests {
         assert!(html.contains("Rate history"));
         assert!(html.contains("2026-11-01"));
         assert!(html.contains("/app/projects/acme/rates"));
-        assert!(html.contains("Whose rate"));
         assert!(
             html.contains(r#"value="2026-11-25""#),
             "the rate's date opens on today"
         );
-        assert!(html.contains("Waleed Amer"));
+        // One editable row per lawyer and clerk, each posting its person beside its rate.
+        assert_eq!(html.matches(r#"name="hourly_rate""#).count(), 2);
+        assert_eq!(html.matches(r#"name="person""#).count(), 2);
+        assert!(html.contains(r#"value="300.00""#));
+        assert!(html.contains("Hourly rate for Casey Clerk"));
+        assert!(html.contains("Lead attorney") && html.contains("No rate"));
+        assert!(html.contains("Save rates"));
     }
 
-    /// Only a principal of the matter's firm gets the rate form; everyone else is sent to Rates (Waleed, 2026-12-05).
+    /// Anyone else on the matter reads the team's rates without a form.
     #[test]
-    fn only_a_principal_gets_the_matter_rate_form() {
-        let html = ssr_billing_fees(
-            Vec::new(),
-            Vec::new(),
-            Some("$250.00"),
-            GenerateInvoiceView::default(),
-            false,
-        );
+    fn only_the_lead_attorney_or_a_principal_edits_the_team_rates() {
+        let html = dioxus_ssr::render_element(rsx! {
+            TeamRates {
+                code: "acme".to_string(),
+                csrf: "token".to_string(),
+                today: "2026-11-25".to_string(),
+                team: vec![TeamRateRow {
+                    person_id: uuid::Uuid::from_u128(7),
+                    name: "Waleed Amer".to_string(),
+                    role: "Lead attorney".to_string(),
+                    hourly_rate: "300.00".to_string(),
+                    source: "Matter rate".to_string(),
+                }],
+                edit: false,
+            }
+        });
         assert!(!html.contains("/app/projects/acme/rates"));
-        assert!(html.contains("Only the firm’s principals set or change rates."));
+        assert!(!html.contains("<input"));
+        assert!(html.contains("$300.00"));
+        assert!(html.contains("lead attorney or a principal"));
         assert!(html.contains(crate::billing_pages::RATES_PATH));
     }
 

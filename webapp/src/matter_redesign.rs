@@ -857,17 +857,25 @@ enum Kind {
     Docket,
     Deadline,
     Hearing,
+    Event,
     Activity,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Docket, Self::Deadline, Self::Hearing, Self::Activity];
+    const ALL: [Self; 5] = [
+        Self::Docket,
+        Self::Deadline,
+        Self::Hearing,
+        Self::Event,
+        Self::Activity,
+    ];
 
     const fn key(self) -> &'static str {
         match self {
             Self::Docket => "docket",
             Self::Deadline => "deadline",
             Self::Hearing => "hearing",
+            Self::Event => "event",
             Self::Activity => "activity",
         }
     }
@@ -877,6 +885,7 @@ impl Kind {
             Self::Docket => "Docket",
             Self::Deadline => "Deadlines",
             Self::Hearing => "Court dates",
+            Self::Event => "Calendar",
             Self::Activity => "Activity",
         }
     }
@@ -886,7 +895,8 @@ impl Kind {
             Self::Docket => "var(--t-docket)",
             Self::Deadline => "var(--t-deadline)",
             Self::Hearing => "var(--t-hearing)",
-            Self::Activity => "var(--t-meeting)",
+            Self::Event => "var(--t-meeting)",
+            Self::Activity => "var(--t-task)",
         }
     }
 }
@@ -917,6 +927,7 @@ fn timeline_items(view: &LawyerDetailView) -> (Vec<Item<'_>>, usize) {
         let kind = match event.status.as_str() {
             "Hearing" | "Trial" => Kind::Hearing,
             "Filed" | "Superseded" | "Source pending" => Kind::Docket,
+            crate::project_timeline::CALENDAR_EVENT => Kind::Event,
             _ => Kind::Activity,
         };
         items.push(Item {
@@ -1025,7 +1036,7 @@ fn render_timeline(
                 div { class: "card-head",
                     h2 { "Case timeline" }
                     span { class: "sub",
-                        "{items.len()} entries · docket, deadlines, court dates and matter activity, {description}"
+                        "{items.len()} entries · docket, deadlines, court dates, calendar events and matter activity, {description}"
                         if undated > 0 { " · {undated} undated not shown" }
                     }
                 }

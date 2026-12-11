@@ -310,6 +310,41 @@ pub async fn backup_events(
     u64::try_from(inserted).map_err(sync_db)
 }
 
+/// The Project Calendar's events as last backed up, for the matter Timeline: each resource's latest revision, without
+/// cancelled events or the events Navigator mirrors from a Deadline or Task, which the Timeline already shows.
+///
+/// # Errors
+/// The read fails.
+pub async fn recorded_events(
+    pg: &crate::postgres::PostgresDb,
+    project_id: Uuid,
+) -> Result<Vec<model::ics::IcsEvent>, sqlx::Error> {
+    let (revisions, mirrored): (Vec<String>, Vec<String>) = (
+        sqlx::query_scalar(
+            "SELECT DISTINCT ON (calendar_id, resource_href) ics FROM project_calendar_event_backup
+             WHERE project_id=$1 ORDER BY calendar_id, resource_href, backed_up_at DESC, etag DESC",
+        )
+        .bind(project_id)
+        .fetch_all(pg.pool())
+        .await?,
+        sqlx::query_scalar("SELECT event_id FROM project_calendar_event_link WHERE project_id=$1")
+            .bind(project_id)
+            .fetch_all(pg.pool())
+            .await?,
+    );
+    // Google's iCalendar UID for an event it created is the event id at `google.com`.
+    let mirror = |uid: &str| {
+        mirrored
+            .iter()
+            .any(|id| uid.split('@').next() == Some(id.as_str()))
+    };
+    Ok(revisions
+        .iter()
+        .flat_map(|ics| model::ics::events(ics))
+        .filter(|event| !event.cancelled && !mirror(&event.uid))
+        .collect())
+}
+
 /// Provider readback for one assigned Person, without persisting their
 /// delivery address or event details in DBOS.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -846,6 +881,40 @@ mod tests {
             assert_eq!(saved.len(), 2);
             assert!(saved[0].contains("SUMMARY:one\r\n"));
             assert!(saved[1].contains("SUMMARY:two\r\n"));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn the_timeline_reads_each_events_latest_revision_without_mirrors_or_cancellations() {
+        crate::test_support::with_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project, firm) = seed_calendar_project().await;
+            let event = |uid: &str, summary: &str, extra: &str| {
+                format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nDTSTART:20261212T170000Z\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n")
+            };
+            let rows = [
+                ("/a.ics", "1", event("a@example.test", "Mediation", ""), "2026-12-01T00:00:00Z"),
+                ("/a.ics", "2", event("a@example.test", "Mediation moved", ""), "2026-12-02T00:00:00Z"),
+                ("/m.ics", "1", event("mirror@example.test", "Deadline mirror", ""), "2026-12-01T00:00:00Z"),
+                ("/c.ics", "1", event("c@example.test", "Called off", "STATUS:CANCELLED\r\n"), "2026-12-01T00:00:00Z"),
+            ];
+            for (href, etag, ics, at) in rows {
+                sqlx::query(
+                    "INSERT INTO project_calendar_event_backup (project_id,firm_id,calendar_id,resource_href,etag,ics,backed_up_at) \
+                     VALUES ($1,$2,'cal',$3,$4,$5,$6::timestamptz)",
+                )
+                .bind(project).bind(firm).bind(href).bind(etag).bind(ics).bind(at)
+                .execute(pg.pool()).await.unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO project_calendar_event_link (project_id,calendar_id,event_id,item_kind,item_id) \
+                 VALUES ($1,'cal','mirror','deadline',$2)",
+            )
+            .bind(project).bind(uuid::Uuid::new_v4())
+            .execute(pg.pool()).await.unwrap();
+            let events = super::recorded_events(&pg, project).await.unwrap();
+            let titles: Vec<_> = events.iter().map(|event| event.summary.as_str()).collect();
+            assert_eq!(titles, ["Mediation moved"]);
         }).await;
     }
 

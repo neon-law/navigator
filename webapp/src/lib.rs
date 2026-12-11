@@ -43,6 +43,7 @@ pub mod clerk;
 pub mod cli_release;
 pub mod client_intake;
 pub mod client_preview;
+pub mod client_timeline;
 pub mod client_workspace;
 pub mod components;
 pub mod contact_page;

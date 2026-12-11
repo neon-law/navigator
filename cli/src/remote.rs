@@ -3729,9 +3729,12 @@ fn blob_relative(key: &str) -> String {
     format!("{}/{key}.yaml", crate::document_sync::POINTER_DIRECTORY)
 }
 
-/// The root-relative bytes for a local key.
+/// The root-relative bytes for a local key: below `documents/`, or in the
+/// root `mail/` for a `mail/…` key.
 fn bytes_relative(key: &str) -> String {
-    format!("{}/{key}", crate::document_sync::DOCUMENT_DIRECTORY)
+    crate::document_layout::bytes_path(Path::new(""), Path::new(key))
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// The root-relative bytes for a local key described by the pointer at
@@ -3745,11 +3748,7 @@ fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
             } else {
                 crate::document_layout::bytes_relative(Path::new(key), pointer.matter_folder())
             };
-            format!(
-                "{}/{}",
-                crate::document_sync::DOCUMENT_DIRECTORY,
-                relative.to_string_lossy().replace('\\', "/")
-            )
+            bytes_relative(&relative.to_string_lossy())
         }
         _ => bytes_relative(key),
     }
@@ -4027,7 +4026,7 @@ pub(crate) async fn file_archive_at(
 /// — file one inbound message's attachments into a matter, entirely
 /// server-side (`POST /app/api/projects/{id}/mail/file`, #517). The
 /// attachment bytes never reach this process; only the Pointer this
-/// prints and stages under `documents/mail/<message>/` does, so the result
+/// prints and stages under `blobs/mail/<message>/` does, so the result
 /// is committable without the bytes ever having transited the checkout.
 /// `--dry-run` writes nothing and only lists what would be filed.
 #[allow(clippy::too_many_arguments)]
