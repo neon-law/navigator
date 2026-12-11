@@ -375,8 +375,13 @@ async fn review_checkout(
         .context("Project has no recorded primary")?;
     let github = github_origin(dir, &primary).await.is_some();
     let bump_mirror = mode.prepares() && github && inventory.forgejo_status != "not_configured";
-    let dual =
-        forgejo_first || bump_mirror || !github || inventory.forgejo.as_deref() == Some(&origin);
+    let dual = forgejo_first
+        || bump_mirror
+        || !github
+        || inventory
+            .forgejo
+            .as_deref()
+            .is_some_and(|mirror| super::watch::same_repository(mirror, &origin));
     let reference = if dual && github {
         if inventory.forgejo_status != "verified" {
             let detail = super::mirror_repair::issue_detail(&inventory.forgejo_issue)
@@ -389,20 +394,11 @@ async fn review_checkout(
     } else {
         primary.clone()
     };
-    ensure!(
-        origin == primary || origin == reference,
-        "checkout differs from the recorded Project repositories"
-    );
+    let mirror = (reference != primary).then_some(reference.as_str());
+    super::watch::verify_release_remotes(dir, &primary, mirror, true)?;
     let mut destinations = vec![reference.clone()];
     if reference != primary {
         destinations.push(primary.clone());
-    }
-    if dual || mode.prepares() {
-        for url in git_text(dir, &["remote", "get-url", "--push", "--all", "origin"])?.lines() {
-            if !destinations.iter().any(|other| other == url) {
-                destinations.push(url.into());
-            }
-        }
     }
     verify_git_destinations(dir, &destinations)?;
     let forge = backend(dir, &primary).await?;

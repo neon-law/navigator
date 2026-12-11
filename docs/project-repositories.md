@@ -679,6 +679,10 @@ cannot repair it. `navigator project scaffold --resume <code> --dir <checkout>` 
 untracked root licence files that `Y028` refuses, imports the source to the Project's repository, and leaves a tree that
 passes the gate. The next bump then lands it.
 
+The release preview and checkout sync compare the recorded repository to the configured and effective origin URLs. HTTPS
+and SSH spellings can point to the same repository. Git URL rewrites hold the release. If origin names another
+repository, use `git remote set-url origin <recorded-url>` with the Project's recorded source.
+
 Setup fetches or creates the Project's colocated Jujutsu checkout under `<workspace-root>/<code>` without discarding
 local work. If the published manifest has stale coordinates, run `navigator project set --from-live` in that checkout
 and land the change through normal review before retrying setup. Use `navigator project status <code>` to see the source

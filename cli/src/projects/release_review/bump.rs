@@ -937,6 +937,13 @@ async fn project_readiness(
             .insert(coordinates.host.clone());
     }
     let mut holds = Vec::new();
+    let verified_mirror = inventory
+        .forgejo
+        .as_deref()
+        .filter(|_| inventory.forgejo_status == "verified");
+    if let Err(error) = watch::verify_release_remotes(dir, &origin, verified_mirror, false) {
+        holds.push(format!("{error:#}"));
+    }
     let github = super::super::lifecycle::github_owner_name(&origin).is_ok();
     row["primary"] = json!(origin);
     let primary = if github {

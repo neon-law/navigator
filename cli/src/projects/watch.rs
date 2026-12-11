@@ -194,7 +194,7 @@ async fn sync_once(
             continue;
         }
         matched = true;
-        if let Err(error) = sync_checkout(&dir, &project, &base, &token).await {
+        if let Err(error) = sync_checkout(&dir, &project, &base, &token, selected.is_some()).await {
             issues.insert(project.code, format!("{error:#}"));
         }
     }
@@ -291,7 +291,7 @@ async fn poll(
         .filter(|project| matches!(project.status.as_str(), "open" | "pitch"))
     {
         let result = if checkouts_only {
-            sync_checkout(dir, &project, &base, &token).await
+            sync_checkout(dir, &project, &base, &token, false).await
         } else {
             update(dir, &project, &base, &token, copies).await
         };
@@ -317,7 +317,7 @@ async fn update(
     token: &str,
     copies: &mut HashMap<PathBuf, String>,
 ) -> Result<()> {
-    sync_checkout(dir, project, base, token).await?;
+    sync_checkout(dir, project, base, token, false).await?;
     let root = dir.join(&project.code);
     let code = &project.code;
     let client = DocumentClient::with_credential(base.to_owned(), token.to_owned(), code).await?;
@@ -337,7 +337,13 @@ async fn update(
     Ok(())
 }
 
-async fn sync_checkout(dir: &Path, project: &Project, base: &str, token: &str) -> Result<()> {
+async fn sync_checkout(
+    dir: &Path,
+    project: &Project,
+    base: &str,
+    token: &str,
+    release: bool,
+) -> Result<()> {
     ensure!(
         model::workspace::is_valid_slug(&project.code),
         "invalid Project code"
@@ -368,6 +374,16 @@ async fn sync_checkout(dir: &Path, project: &Project, base: &str, token: &str) -
     } else {
         FetchRemotes::Origin
     };
+    if release {
+        let root = dir.join(&project.code);
+        if root.join(".git").exists() {
+            let mirror = match remotes {
+                FetchRemotes::Verified(mirror) => Some(mirror),
+                _ => None,
+            };
+            verify_release_remotes(&root, url, mirror, false)?;
+        }
+    }
     update_checkout(dir, project, url, remotes, base).await
 }
 
@@ -431,7 +447,7 @@ async fn update_checkout(
     );
     let origin = ensure_origin(&root, url).await?;
     ensure!(
-        origin.trim() == url,
+        same_repository(origin.trim(), url),
         "local origin differs from the Project repository"
     );
     prepare_jj(&root).await?;
@@ -482,10 +498,12 @@ pub(super) async fn refresh_release_checkout(
     branch: &str,
 ) -> Result<()> {
     ensure!(
-        command(root, "git", &["remote", "get-url", "origin"])
-            .await?
-            .trim()
-            == source,
+        same_repository(
+            command(root, "git", &["remote", "get-url", "origin"])
+                .await?
+                .trim(),
+            source,
+        ),
         "checkout origin differs from the verified release source"
     );
     if root.join(".jj").is_dir() && branch == "main" {
@@ -661,14 +679,16 @@ async fn configure_mirror(root: &Path, url: &str, mirror: &str) -> Result<()> {
     let existing = command(root, "git", &["remote"]).await?;
     if existing.lines().any(|name| name == "forgejo") {
         ensure!(
-            command(
-                root,
-                "git",
-                &["config", "--local", "--get", "remote.forgejo.url"]
-            )
-            .await?
-            .trim()
-                == mirror,
+            same_repository(
+                command(
+                    root,
+                    "git",
+                    &["config", "--local", "--get", "remote.forgejo.url"]
+                )
+                .await?
+                .trim(),
+                mirror,
+            ),
             "configured Forgejo remote differs from the Project; skipped"
         );
     } else {
@@ -676,7 +696,10 @@ async fn configure_mirror(root: &Path, url: &str, mirror: &str) -> Result<()> {
     }
     let urls = check_push_destinations(root, &[url, mirror])?;
     for destination in [url, mirror] {
-        if !urls.lines().any(|configured| configured == destination) {
+        if !urls
+            .lines()
+            .any(|configured| same_repository(configured, destination))
+        {
             command(
                 root,
                 "git",
@@ -694,6 +717,107 @@ async fn configure_mirror(root: &Path, url: &str, mirror: &str) -> Result<()> {
     Ok(())
 }
 
+/// Compare known forge coordinates without changing Git's actual destination.
+pub(super) fn same_repository(left: &str, right: &str) -> bool {
+    left == right
+        || repository_identity(left)
+            .is_some_and(|identity| repository_identity(right).as_ref() == Some(&identity))
+}
+
+fn repository_identity(remote: &str) -> Option<(String, Option<u16>, String)> {
+    let ssh;
+    let remote = if remote.starts_with("git@") && !remote.contains("://") {
+        let (host, path) = remote.split_once(':')?;
+        ssh = format!("ssh://{host}/{path}");
+        &ssh
+    } else {
+        remote
+    };
+    if remote.contains('%')
+        || remote
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
+    {
+        return None;
+    }
+    let url = url::Url::parse(remote).ok()?;
+    let mut host = url.host_str()?.to_ascii_lowercase();
+    let mut port = match url.scheme() {
+        "https" => url.port(),
+        "ssh" => url.port().filter(|port| *port != 22),
+        _ => return None,
+    };
+    if url.scheme() == "ssh" && host == "ssh.github.com" && port == Some(443) {
+        host = "github.com".into();
+        port = None;
+    }
+    if url.query().is_some() || url.fragment().is_some() || url.password().is_some() {
+        return None;
+    }
+    let path = url.path().strip_prefix('/')?.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    model::forgejo_governance::repository_target(path).ok()?;
+    if port.is_some() {
+        host = format!("{}://{host}", url.scheme());
+    }
+    Some((host, port, path.to_string()))
+}
+
+fn configured_remote_urls(root: &Path, key: &str) -> Result<String> {
+    let output = super::lifecycle::git(root, &["config", "--local", "--get-all", key])?;
+    ensure!(
+        output.status.success() || (output.status.code() == Some(1) && output.stderr.is_empty()),
+        "could not read checkout repository URLs"
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Verify both the configured and effective destinations without running a Git
+/// network operation. Git rewrites must stay out of the release path.
+pub(super) fn verify_release_remotes(
+    dir: &Path,
+    primary: &str,
+    mirror: Option<&str>,
+    allow_mirror_fetch: bool,
+) -> Result<()> {
+    use super::lifecycle::git_text;
+
+    let fetch = configured_remote_urls(dir, "remote.origin.url")?;
+    ensure!(
+        !fetch.is_empty()
+            && fetch.lines().all(|url| {
+                same_repository(url, primary)
+                    || (allow_mirror_fetch && mirror.is_some_and(|mirror| same_repository(url, mirror)))
+            }),
+        "local origin differs from the Project repository; set origin to the recorded URL before retrying"
+    );
+    let push = configured_remote_urls(dir, "remote.origin.pushurl")?;
+    let push = if push.is_empty() { &fetch } else { &push };
+    ensure!(
+        push.lines().all(|url| same_repository(url, primary)
+            || mirror.is_some_and(|mirror| same_repository(url, mirror))),
+        "origin has an unexpected push destination; review the Project's current forge authority before retrying"
+    );
+    ensure!(
+        git_text(dir, &["remote", "get-url", "--all", "origin"])? == fetch.trim_end()
+            && git_text(dir, &["remote", "get-url", "--push", "--all", "origin"])?
+                == push.trim_end(),
+        "release checkout destination is rewritten by Git"
+    );
+    if let Some(mirror) = mirror {
+        let configured = configured_remote_urls(dir, "remote.forgejo.url")?;
+        if !configured.is_empty() {
+            ensure!(
+                configured.lines().all(|url| same_repository(url, mirror))
+                    && git_text(dir, &["remote", "get-url", "--all", "forgejo"])?
+                        == configured.trim_end(),
+                "configured Forgejo remote differs from the verified Project mirror"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_push_destinations(root: &Path, allowed: &[&str]) -> Result<String> {
     let configured = super::lifecycle::git(
         root,
@@ -705,7 +829,7 @@ fn check_push_destinations(root: &Path, allowed: &[&str]) -> Result<String> {
     );
     let urls = String::from_utf8(configured.stdout)?;
     ensure!(
-        urls.lines().all(|url| allowed.contains(&url)),
+        urls.lines().all(|url| allowed.iter().any(|expected| same_repository(url, expected))),
         "origin has an unexpected push destination; review the Project's current forge authority before retrying"
     );
     Ok(urls)
@@ -1241,7 +1365,7 @@ exec '{}' "$@"
             let base = base.clone();
             let dir = dir.path().to_path_buf();
             async move {
-                sync_checkout(&dir, &project, &base, "t")
+                sync_checkout(&dir, &project, &base, "t", false)
                     .await
                     .unwrap_err()
                     .to_string()
@@ -1314,6 +1438,53 @@ exec '{}' "$@"
         assert_eq!(update().await, "checkout has local work; skipped");
         std::fs::write(root.join(".jj"), "not a store")?;
         assert_eq!(update().await, "jj metadata is not a directory");
+        Ok(())
+    }
+
+    #[test]
+    fn release_origin_accepts_recorded_repository_aliases_and_refuses_rewrites() -> Result<()> {
+        let primary = "https://github.com/example/sample-matter";
+        let ssh = "ssh://git@ssh.github.com:443/example/sample-matter.git";
+        let mirror = "https://forge.example.test/example/sample-matter";
+        let mirror_alias = "https://reader@FORGE.EXAMPLE.TEST/example/sample-matter.git/";
+        let fixture = checkout(MANIFEST, Some(ssh));
+        let root = fixture.path();
+        let git = |args: &[&str]| super::super::lifecycle::git_text(root, args);
+
+        git(&["config", "--local", "--add", "remote.origin.pushurl", ssh])?;
+        git(&[
+            "config",
+            "--local",
+            "--add",
+            "remote.origin.pushurl",
+            mirror_alias,
+        ])?;
+        git(&["remote", "add", "forgejo", mirror_alias])?;
+        verify_release_remotes(root, primary, Some(mirror), false)?;
+        assert!(verify_release_remotes(root, primary, None, false).is_err());
+        assert!(same_repository(
+            "git@github.com:example/sample-matter.git",
+            primary
+        ));
+        assert!(!same_repository(
+            "ssh://git@github.com:2222/example/sample-matter",
+            primary
+        ));
+
+        let rule = "url.https://other.example.test/.insteadOf";
+        git(&["config", "--local", rule, "ssh://git@ssh.github.com:443/"])?;
+        let error = verify_release_remotes(root, primary, Some(mirror), false).unwrap_err();
+        assert!(error.to_string().contains("rewritten by Git"));
+
+        git(&["config", "--local", "--unset", rule])?;
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/other/sample-matter",
+        ])?;
+        let error = verify_release_remotes(root, primary, Some(mirror), false).unwrap_err();
+        assert!(error.to_string().contains("local origin differs"));
         Ok(())
     }
 
