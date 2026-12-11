@@ -4182,6 +4182,15 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "201": { "description": "The stored time entry, with its rate snapshot", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Invalid entry, the attorney is not a participant, or no rate is set for a billable entry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           }
         },
+        "/app/api/projects/{id}/time-entries/{entry_id}": {
+          "patch": {
+            "summary": "Edit a saved time entry",
+            "description": "Changes an unbilled entry's date, minutes, or narrative, the same edit the time screen makes; only the fields sent change. Only the attorney who did the work, or an Owner or Admin, may edit it. Time drawn into a billing batch, invoiced or written off is refused. Its audit history keeps the earlier version. Authorization: lawyer tier and a participation row.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "performed_on": { "type": "string", "format": "date" }, "minutes": { "type": "integer", "minimum": 0, "maximum": 1440 }, "description": { "type": "string" } } } } } },
+            "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required, or the entry is another attorney's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such entry on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The edited entry; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Nothing changed, invalid minutes or narrative, or the entry is no longer unbilled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
         "/app/api/projects/{id}/time-entries/{entry_id}/invoice": {
           "post": {
             "summary": "Mark a time entry invoiced",

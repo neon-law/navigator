@@ -1078,6 +1078,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::time_tracking_api::write_off),
         ),
         (
+            "PATCH",
+            "/app/api/projects/{id}/time-entries/{entry_id}",
+            patch(crate::time_tracking_api::edit),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/time-entries/{entry_id}/delete",
             post(crate::time_tracking_api::delete),
