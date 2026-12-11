@@ -13944,22 +13944,20 @@ mod tests {
     /// re-provisioning, never at restoring from the origin.
     #[test]
     fn a_missing_mirror_is_reported_as_missing_not_denied_or_diverged() {
-        let missing = super::MirrorIssue::from_forge(
-            cloud::forge::ForgeError::ProjectRepositoryMissing {
+        let missing =
+            super::MirrorIssue::from_forge(cloud::forge::ForgeError::ProjectRepositoryMissing {
                 name: "sample-matter".into(),
-            },
-        );
+            });
         assert_eq!(missing.code, "repository_not_found");
         assert_eq!(missing.status, "missing");
         assert_eq!(missing.http_status, StatusCode::NOT_FOUND);
         assert!(missing.remedy.contains("reconcile"));
         assert!(missing.remedy.to_lowercase().contains("never"));
 
-        let denied =
-            super::MirrorIssue::from_forge(cloud::forge::ForgeError::Api {
-                action: "finding repository",
-                status: 403,
-            });
+        let denied = super::MirrorIssue::from_forge(cloud::forge::ForgeError::Api {
+            action: "finding repository",
+            status: 403,
+        });
         assert_eq!(denied.code, "access_denied");
         assert_eq!(denied.status, "unavailable");
         assert_eq!(missing.code, "repository_not_found");

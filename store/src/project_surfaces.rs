@@ -394,61 +394,58 @@ where
         grant_drive_ingest_membership(application_store, project_id, drive, folder_id).await?;
     }
 
-    let (repository_url, repository_status, repository_detail) =
-        if let Some(existing) = project.repository_url.as_deref() {
-            // ENG-1498: a recorded repository the forge reports as archived
-            // is reopened in place rather than left for a manual unarchive;
-            // a forge that cannot see the recorded URL at all is reported
-            // as present and left to the mirror diagnostics (ENG-1434).
-            if let Some(forge) = forge {
-                match forge.find_repository(&project.code).await {
-                    Ok(Some(repository)) if repository.url == existing => {
-                        if forge.unarchive_repository(&project.code).await? {
-                            (
-                                Some(existing.to_string()),
-                                SurfaceStatus::Reopened,
-                                None,
-                            )
-                        } else {
-                            (Some(existing.to_string()), SurfaceStatus::Present, None)
-                        }
-                    }
-                    Ok(Some(repository)) => (
-                        Some(existing.to_string()),
-                        SurfaceStatus::Present,
-                        Some(format!(
-                            "the forge reports {} for {existing}; leaving the recorded URL",
-                            repository.url
-                        )),
-                    ),
-                    Ok(None) => (
-                        Some(existing.to_string()),
-                        SurfaceStatus::Present,
-                        Some("the recorded repository was not found on the forge".to_string()),
-                    ),
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            project_id = %project_id,
-                            "could not read the recorded repository to check for an archive; leaving it as recorded"
-                        );
+    let (repository_url, repository_status, repository_detail) = if let Some(existing) =
+        project.repository_url.as_deref()
+    {
+        // ENG-1498: a recorded repository the forge reports as archived
+        // is reopened in place rather than left for a manual unarchive;
+        // a forge that cannot see the recorded URL at all is reported
+        // as present and left to the mirror diagnostics (ENG-1434).
+        if let Some(forge) = forge {
+            match forge.find_repository(&project.code).await {
+                Ok(Some(repository)) if repository.url == existing => {
+                    if forge.unarchive_repository(&project.code).await? {
+                        (Some(existing.to_string()), SurfaceStatus::Reopened, None)
+                    } else {
                         (Some(existing.to_string()), SurfaceStatus::Present, None)
                     }
                 }
-            } else {
-                (Some(existing.to_string()), SurfaceStatus::Present, None)
+                Ok(Some(repository)) => (
+                    Some(existing.to_string()),
+                    SurfaceStatus::Present,
+                    Some(format!(
+                        "the forge reports {} for {existing}; leaving the recorded URL",
+                        repository.url
+                    )),
+                ),
+                Ok(None) => (
+                    Some(existing.to_string()),
+                    SurfaceStatus::Present,
+                    Some("the recorded repository was not found on the forge".to_string()),
+                ),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        project_id = %project_id,
+                        "could not read the recorded repository to check for an archive; leaving it as recorded"
+                    );
+                    (Some(existing.to_string()), SurfaceStatus::Present, None)
+                }
             }
-        } else if let Some(forge) = forge {
-            let repository = forge.ensure_repository(&project.code).await?;
-            record_provisioned_repository(application_store, project_id, &repository.url).await?;
-            (Some(repository.url), SurfaceStatus::Created, None)
         } else {
-            (
-                None,
-                SurfaceStatus::Skipped,
-                Some("repository provider is not configured".to_string()),
-            )
-        };
+            (Some(existing.to_string()), SurfaceStatus::Present, None)
+        }
+    } else if let Some(forge) = forge {
+        let repository = forge.ensure_repository(&project.code).await?;
+        record_provisioned_repository(application_store, project_id, &repository.url).await?;
+        (Some(repository.url), SurfaceStatus::Created, None)
+    } else {
+        (
+            None,
+            SurfaceStatus::Skipped,
+            Some("repository provider is not configured".to_string()),
+        )
+    };
 
     Ok(ProjectSurfaces {
         code: project.code.clone(),
