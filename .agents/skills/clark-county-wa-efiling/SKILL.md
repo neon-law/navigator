@@ -229,8 +229,8 @@ lawyer does the drop; the agent never does.
    **More** above a file list. A new account's list holds only `Your Firm is ____.txt`, which names the firm the account
    is registered under; the Clerk may enter that name without punctuation. If it names another firm, stop and tell the
    lawyer (the registration address updates it).
-3. Stage each PDF: copy it into the session scratchpad, check its sha256 against the Navigator copy, and note its name,
-   page count, and size in bytes.
+3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD`, which prints its sha256
+   and page count with the preflight findings, and note its name and size in bytes.
 4. **Stop and show the lawyer** each file's name, page count, and the case number (blank for a new case). The lawyer
    drops or uploads the files.
 5. **Read back.** After the lawyer uploads, click **Refresh**. For each file, compare the listed name, upload time, and

@@ -78,6 +78,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/efile-and-serve-sync/SKILL.md"),
     ),
     (
+        "efiling-systems",
+        include_str!("../../.agents/skills/efiling-systems/SKILL.md"),
+    ),
+    (
         "email-draft",
         include_str!("../../.agents/skills/email-draft/SKILL.md"),
     ),
