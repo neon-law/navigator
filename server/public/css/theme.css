@@ -7448,7 +7448,19 @@ html:has(link[href="/public/css/brand-daybridge-tokens.css"]) :is(
 }
 
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-page--practice .fm-band__inner,
-html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp,
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-stages__extras {
   max-width: none;
+}
+
+/* The priced-stages intro is centered in that column. Practice pages
+   otherwise left-align every band heading, which wins over the wide
+   steps band's own centering. */
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-band--steps--wide .fm-band__heading,
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp {
+  align-items: center;
+  text-align: center;
+}
+
+html:has(link[href="/public/css/brand-daybridge-tokens.css"]) .fm-onramp__entries {
+  justify-content: center;
 }
