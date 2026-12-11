@@ -7,6 +7,14 @@ description: >
 
 # Search federal court records
 
+## Registration
+
+The lawyer registers for an individual PACER account to read dockets. If the assignment includes filing, follow
+`efiling-systems` for the separate CM/ECF access request and check the court's admission requirements. A records account
+alone does not grant filing access.
+
+## Read the docket
+
 1. Start with [PACER's Find a Case guide][find]. When the court is unknown, use the nationwide PACER Case Locator to
    narrow by party, case number, or court type. When the court is known, use that court's PACER site for its current
    docket. Follow the U.S. Supreme Court's own case-information route when the task concerns that court.

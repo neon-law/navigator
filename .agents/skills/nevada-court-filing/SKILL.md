@@ -32,6 +32,16 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
 Complete or move the Deadline the filing satisfied with `navigator project deadline complete`. Record a date the order
 or notice actually sets with the `deadline` skill.
 
+## Registration
+
+Start at the county card's court link and read `efiling-systems` for the named portal. On Odyssey eFileNV, the attorney
+opens an individual filer account and sets up a payment method. An eFlex court uses its own account and user agreement.
+Review the [Nevada Electronic Filing and Conversion Rules][nv-efiling-rules] and local rules for registration, fees,
+exemptions, and paper routes. Confirm activation against the provider's approval or a successful attorney sign-in.
+Contact the clerk for lead time if it is unpublished.
+
+[nv-efiling-rules]: <https://www.leg.state.nv.us/CourtRules/NEFCR.html>
+
 ## County cards
 
 ### Carson City

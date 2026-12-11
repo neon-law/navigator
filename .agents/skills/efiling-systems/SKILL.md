@@ -63,7 +63,22 @@ Each entry reads: system (vendor), how the lawyer opens the account, whether the
   `new-york-court-filing`.
 - **`court-portal`** (`court`, `other`) and **`email`**: the county card names the page or address.
 
-Until an account is active, file on paper at the counter or by mail, as the county card says.
+Before a deadline, confirm the published processing time, how approval arrives, any registration or filing fees and
+accepted payment methods, and the local paper-filing exceptions. Verify activation with the provider or clerk if no
+approval message is published. Use paper only where a rule or the clerk permits it for the case and document.
+
+### Federal CM/ECF
+
+Start with [PACER's attorney filer registration][pacer-filer] and the target court's admissions and e-filing page. Each
+attorney uses an individual PACER account. For NextGen courts, open **Manage My Account**, then **Maintenance**, then
+**Attorney Admissions/E-File Registration**, and select the court and applicable request. For a CurrentGen court, apply
+directly through that court. Admission, pro hac vice procedures, filing access, and time to approval depend on the
+court. Wait for the court's approval email before attempting to file. PACER account registration is free. Court
+admission or filing fees and [PACER records fees][pacer-fees] are separate. Confirm the court's payment instructions and
+any paper or emergency procedure before a deadline.
+
+[pacer-filer]: <https://pacer.uscourts.gov/register-account/attorney-filers-cmecf>
+[pacer-fees]: <https://pacer.uscourts.gov/pacer-pricing-how-fees-work>
 
 ## Pleading paper
 

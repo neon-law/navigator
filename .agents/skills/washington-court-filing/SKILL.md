@@ -18,6 +18,16 @@ Sources, checked 2026-12-06: the Washington State Court Directory, updated 2026-
 <https://www.courts.wa.gov/court_dir/courtdirectory.pdf>, and the e-filing survey dated 2026-11-11. Whatcom's
 remote-calendar note is from the clerk's page. Follow the court when a page disagrees.
 
+## Registration
+
+Use the county card and the [state court's filing directory][wa-efile] to find the clerk's designated portal. The
+attorney registers on that portal under `efiling-systems`, completes any local training or test filing, and confirms
+activation. Read the clerk's instructions for approval times, fees and payment, and [GR 30][wa-gr30] and the local rule
+for requirements and permitted paper filings.
+
+[wa-efile]: <https://info.courts.wa.gov/support/solutions/articles/72000578216-electronic-filing-of-court-documents>
+[wa-gr30]: <https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_30_00_00.pdf>
+
 ## Steps
 
 Settle the venue county on the caption. Benton and Franklin share a bench and use different clerks and portals.

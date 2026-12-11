@@ -28,7 +28,7 @@ impl Rule for S107CourtFilingMetadata {
     }
 
     fn description(&self) -> &'static str {
-        "A court-filing Agent Skill declares its court, e-filing system, vendor, and pleading paper"
+        "Court-filing Agent Skills declare their metadata and entry guides describe registration"
     }
 
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
@@ -37,7 +37,26 @@ impl Rule for S107CourtFilingMetadata {
             return Vec::new();
         };
         let metadata = frontmatter::extract(&file.contents).and_then(court_filing::metadata);
-        court_filing::problems(name, metadata.as_deref())
+        let mut problems = court_filing::problems(name, metadata.as_deref());
+        let filing_entry_guide = matches!(
+            name,
+            "california-court-filing"
+                | "nevada-court-filing"
+                | "new-york-court-filing"
+                | "washington-court-filing"
+                | "delaware-bankruptcy-ecf"
+                | "federal-court-records"
+                | "northern-district-california-ecf"
+        );
+        if filing_entry_guide
+            && !frontmatter::body_lines(&file.contents)
+                .into_iter()
+                .any(|(_, text)| text.trim_end() == "## Registration")
+        {
+            problems.push("add a Registration section with the court's account route".into());
+        }
+
+        problems
             .into_iter()
             .map(|message| Violation {
                 code: Self::CODE,
@@ -78,6 +97,26 @@ mod tests {
         assert!(lint(".agents/skills/email-draft/SKILL.md", body).is_empty());
         assert!(lint("docs/kern-county-ca-efiling.md", body).is_empty());
         assert!(lint(".agents/skills/kern-county-ca-efiling/notes.md", body).is_empty());
+    }
+
+    #[test]
+    fn registration_entry_points_require_a_real_section() {
+        let path = ".agents/skills/california-court-filing/SKILL.md";
+        let guide = "---\nname: california-court-filing\ndescription: x\nmetadata:\n  kind: filing-guide\n---\n\n# California\n";
+        assert_eq!(
+            lint(path, guide)[0].message,
+            "add a Registration section with the court's account route"
+        );
+        assert!(!lint(
+            path,
+            &format!("{guide}\n```markdown\n## Registration\n```\n")
+        )
+        .is_empty());
+        assert!(lint(
+            path,
+            &format!("{guide}\n## Registration\n\nUse the court's approved provider.\n")
+        )
+        .is_empty());
     }
 
     #[test]

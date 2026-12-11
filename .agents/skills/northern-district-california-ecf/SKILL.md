@@ -16,6 +16,15 @@ metadata:
 
 # File in Northern District of California civil CM/ECF
 
+## Registration
+
+Follow the court's [account setup][account] and [admission and membership instructions][admission]. The attorney
+requests filing access in PACER for this district, following the district's separate general or pro hac vice admission
+procedure. Wait for ECF Helpdesk confirmation before filing. Use [Civil L.R. 5-1][rules] for paper exceptions and [the
+e-filing guide][efile] for events that collect fees by card.
+
+[admission]: <https://cand.uscourts.gov/attorneys/admission-bar-membership>
+
 ## Confirm the court, account, and event
 
 - Open the court's [E-Filing Case Documents page][efile] and follow its NextGen CM/ECF link. The filing

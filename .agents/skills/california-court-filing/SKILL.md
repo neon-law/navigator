@@ -64,6 +64,16 @@ of a limited-scope family appearance, check [rule 5.425][crc5425] for the FL-955
 [crc5425]: <https://courts.ca.gov/cms/rules/index/five/rule5_425>
 [mc050-help]: <https://selfhelp.courts.ca.gov/substitution-attorney>
 
+## Registration
+
+Start at the county card's court link. The lawyer opens an account with a provider from the court's approved list, or
+registers with the court if it accepts direct filing. Confirm the account is active and supports the court and case
+type. Check the provider's fees and accepted payment methods and the court's filing fees before filing. For approval
+times or an account awaiting activation, check with the provider or clerk. Read the local rule and [rule 2.253][crc2253]
+for paper options or an exemption where electronic filing is mandatory. See `efiling-systems` for the shared steps.
+
+[crc2253]: <https://courts.ca.gov/cms/rules/index/two/rule2_253>
+
 ## County cards
 
 ### Alameda County
