@@ -446,26 +446,46 @@ pub fn template_code(kind: &str) -> &str {
 /// drafts it. Opening a notation from these bytes is refused.
 #[must_use]
 pub fn template_stub(kind: &str) -> String {
+    template_stub_with_client_dri(kind, true)
+}
+
+/// Recognize an untouched onboarding Draft from either scaffold version.
+#[must_use]
+pub fn is_generated_onboarding_stub(contents: &str) -> bool {
+    contents == template_stub(ONBOARDING)
+        || contents == template_stub_with_client_dri(ONBOARDING, false)
+}
+
+fn template_stub_with_client_dri(kind: &str, client_dri: bool) -> String {
     let title = if kind == ONBOARDING {
         "Onboarding letter"
     } else {
         "Offboarding letter"
     };
     let placeholder = template_placeholder(kind);
-    let (clauses, placement, signing) = if kind == ONBOARDING {
+    let (address, signer_name) = if kind == ONBOARDING && client_dri {
+        (
+            "{{client_dri}}\\\n{{client_dri.email}}\n\nDear {{client_dri}},\n\n",
+            "{{client_dri}}\n\n",
+        )
+    } else {
+        ("", "")
+    };
+    let (clauses, placement, firm_signature, client_signature) = if kind == ONBOARDING {
         (
             "questionnaire:\n  BEGIN:\n    _: jurisdiction__governing_law\n  jurisdiction__governing_law:\n    _: jurisdiction__arbitration_seat\n  jurisdiction__arbitration_seat:\n    _: END\nclauses:\n  conflicts:\n    source: engagement_conflicts@1\n  arbitration:\n    source: engagement_arbitration@1\n    inputs:\n      law: jurisdiction__governing_law\n      seat: jurisdiction__arbitration_seat\nworkflow:\n  BEGIN:\n    created: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n    signature_declined: END\n",
             "## Conflicts\n\n{{> conflicts}}\n\n{{> arbitration}}\n\n",
             // The Firm countersigns and the client signs the engagement
             // through the Firm's DocuSign (N136); without the client block
             // the envelope's only signer is the Firm.
-            "\nBy: {{firm.signature}}\\\nDate: {{firm.date}}\n\nBy: {{client.signature}}\\\nDate: {{client.date}}\n",
+            "\nBy: {{firm.signature}}\\\nDate: {{firm.date}}\n\n",
+            "By: {{client.signature}}\\\nDate: {{client.date}}\n",
         )
     } else {
-        ("", "", "")
+        ("", "", "", "")
     };
     format!(
-        "---\nkind: {kind}\ntitle: {title}\nrespondent_type: person_and_entity\nconfidential: true\n{clauses}---\n\n{placement}{placeholder}\n{signing}"
+        "---\nkind: {kind}\ntitle: {title}\nrespondent_type: person_and_entity\nconfidential: true\n{clauses}---\n\n{address}{placement}{placeholder}\n{firm_signature}{signer_name}{client_signature}"
     )
 }
 

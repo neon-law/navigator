@@ -4209,20 +4209,7 @@ async fn stored_project_envelopes(
     Ok((envelopes, adopted_envelopes))
 }
 
-pub(crate) fn project_client_dri(
-    pinned: Option<Uuid>,
-    participants: &[store::projects::PersonProjectRole],
-) -> Option<Uuid> {
-    let mut eligible = participants
-        .iter()
-        .filter(|row| row.is_client_dri && row.participation == "client")
-        .map(|row| row.person_id);
-    if let Some(pinned) = pinned {
-        return eligible.find(|person| *person == pinned);
-    }
-    let client = eligible.next()?;
-    eligible.next().is_none().then_some(client)
-}
+pub(crate) use store::projects::project_client_dri;
 
 /// Resolve the recipient and destination of a lawyer's unsent invitation.
 async fn project_portal_invitation_door(

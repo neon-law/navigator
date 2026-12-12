@@ -114,6 +114,15 @@ enum Command {
         #[command(subcommand)]
         action: crate::assumptions::AssumptionsCmd,
     },
+    /// Format Navigator project manifests, Firm Clause and Retainer libraries, and Draft YAML.
+    Format {
+        /// Project or Firm repository directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Report changes that would be needed without writing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Validate Markdown and YAML files in `<dir>` (default `.`). In a Project
     /// checkout with pointers, a current login for its manifest host also
     /// checks live document revisions using read-only, bounded requests.
@@ -811,6 +820,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
         Command::Notation { action } => run_notation(action),
+        Command::Format { dir, check } => crate::source_format::run(&dir, check),
         Command::Validate {
             dir,
             fix,
@@ -6434,6 +6444,12 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
         }
     }
 
+    if project {
+        gate_errors.extend(crate::source_format::gate(dir, |path| {
+            !is_ignored_path(dir, &markdown_filter.ignored, path)
+        }));
+    }
+
     // Under `--ci` on a pull request, the body's own closing trailer: a
     // body that closes an issue while saying its rollout, apply, or caller
     // pin is still pending must use `Refs` instead (`closing_trailer`).
@@ -6487,8 +6503,8 @@ pub fn fix_gate_markdown(
 ) -> std::io::Result<FixReport> {
     let question_codes = rules::canonical_question_codes();
     let onboarding_stub = project.then(|| {
-        let (relative, stub) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
-        (dir.join(relative), stub)
+        let (relative, _) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
+        dir.join(relative)
     });
 
     // The markdown pass and the autofix are one walk: every safe-by-construction
@@ -6499,10 +6515,9 @@ pub fn fix_gate_markdown(
         |file| {
             let mut checks = rules::navigator_classified_rules_with_codes(file, &question_codes);
             // The generated placeholder has no engagement terms to assign to a jurisdiction.
-            if onboarding_stub
-                .as_ref()
-                .is_some_and(|(path, stub)| &file.path == path && &file.contents == stub)
-            {
+            if onboarding_stub.as_ref().is_some_and(|path| {
+                &file.path == path && project_scaffold::is_generated_onboarding_stub(&file.contents)
+            }) {
                 checks.retain(|rule| rule.code() != rules::F110JurisdictionPath::CODE);
             }
             checks

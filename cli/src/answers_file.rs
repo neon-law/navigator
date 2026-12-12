@@ -110,15 +110,40 @@ pub fn load_answers_file(path: &Path) -> Result<SavedAnswers> {
     Ok(saved)
 }
 
-/// Read scalars, record properties, and people rows for PDF rendering.
-pub fn pdf_answers(path: &Path, overrides: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
-    let mut fields = pdf_fields(load_answers_file(path)?)?;
-    for (field, value) in overrides {
-        if fields.insert(field.clone(), value).is_some() {
-            eprintln!("navigator: an explicit --answer overrides a YAML field");
+pub(crate) struct PdfAnswers {
+    pub(crate) values: Vec<(String, String)>,
+    pub(crate) sources: BTreeMap<String, &'static str>,
+}
+
+impl PdfAnswers {
+    pub(crate) fn with_overrides(
+        mut fields: BTreeMap<String, String>,
+        mut sources: BTreeMap<String, &'static str>,
+        overrides: Vec<(String, String)>,
+    ) -> Self {
+        for (field, value) in overrides {
+            let source = if fields.insert(field.clone(), value).is_some() {
+                "--answer override"
+            } else {
+                "--answer"
+            };
+            sources.insert(field, source);
+        }
+        Self {
+            values: fields.into_iter().collect(),
+            sources,
         }
     }
-    Ok(fields.into_iter().collect())
+}
+
+/// Read scalars, record properties, and people rows for PDF rendering.
+pub(crate) fn pdf_answers(path: &Path, overrides: Vec<(String, String)>) -> Result<PdfAnswers> {
+    let fields = pdf_fields(load_answers_file(path)?)?;
+    let sources = fields
+        .keys()
+        .map(|field| (field.clone(), "local Answers file"))
+        .collect();
+    Ok(PdfAnswers::with_overrides(fields, sources, overrides))
 }
 
 #[must_use]
@@ -294,11 +319,11 @@ mod tests {
             "governing_law: Nevada\nclient: { value: Example, name: Example, id: example-id }\n",
         )
         .unwrap();
-        let fields: std::collections::BTreeMap<_, _> =
-            super::pdf_answers(&path, vec![("governing_law".into(), "Oregon".into())])
-                .unwrap()
-                .into_iter()
-                .collect();
+        let answers =
+            super::pdf_answers(&path, vec![("governing_law".into(), "Oregon".into())]).unwrap();
+        let fields: std::collections::BTreeMap<_, _> = answers.values.into_iter().collect();
+        assert_eq!(answers.sources["governing_law"], "--answer override");
+        assert_eq!(answers.sources["client.id"], "local Answers file");
         assert_eq!(fields["governing_law"], "Oregon");
         assert_eq!(fields["client"], "Example");
         assert_eq!(fields["client.id"], "example-id");

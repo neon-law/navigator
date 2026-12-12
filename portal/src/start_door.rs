@@ -588,7 +588,7 @@ async fn post_start(
         );
         return (StatusCode::OK, catalog.start.refusal.clone()).into_response();
     };
-    let snapshot = match workflows::notation_session::questionnaire_snapshot_for_template(
+    let snapshot = match workflows::notation_session::prepare_intake_snapshot(
         &state.app.application_store,
         Some(&state.app.storage),
         &template,

@@ -128,7 +128,23 @@ pub struct EntityRoleSigner {
     pub email: String,
 }
 
+/// The client DRI selected for the Notation, including the fields its Draft can render.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientDriSnapshot {
+    pub person_id: Uuid,
+    pub fields: std::collections::BTreeMap<String, String>,
+}
+
 impl Notation {
+    /// Read the client DRI frozen when this Notation opened.
+    pub fn client_dri(&self) -> Result<Option<ClientDriSnapshot>, serde_json::Error> {
+        self.questionnaire_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get("client_dri"))
+            .map(|dri| serde_json::from_value(dri.clone()))
+            .transpose()
+    }
+
     /// Read the signer identities frozen in the Notation's questionnaire snapshot.
     pub fn entity_role_signers(&self) -> Result<Vec<EntityRoleSigner>, serde_json::Error> {
         self.questionnaire_snapshot
@@ -153,10 +169,13 @@ fn serialize_questionnaire_snapshot<S: serde::Serializer>(
     if let Some(fields) = snapshot
         .as_ref()
         .and_then(Json::as_object)
-        .filter(|fields| fields.contains_key("entity_role_signers"))
+        .filter(|fields| {
+            fields.contains_key("entity_role_signers") || fields.contains_key("client_dri")
+        })
     {
         let mut fields = fields.clone();
         fields.remove("entity_role_signers");
+        fields.remove("client_dri");
         fields.serialize(serializer)
     } else {
         snapshot.serialize(serializer)
@@ -164,10 +183,11 @@ fn serialize_questionnaire_snapshot<S: serde::Serializer>(
 }
 
 #[test]
-fn serialized_notation_metadata_excludes_the_entity_role_signer_snapshot() {
+fn serialized_notation_metadata_excludes_signer_identity_snapshots() {
     let snapshot = Some(serde_json::json!({
         "spec": {},
-        "entity_role_signers": [{"email": "synthetic@example.invalid"}]
+        "entity_role_signers": [{"email": "synthetic@example.invalid"}],
+        "client_dri": {"fields": {"email": "client@example.test"}}
     }));
     let visible =
         serialize_questionnaire_snapshot(&snapshot, serde_json::value::Serializer).unwrap();

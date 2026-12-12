@@ -638,9 +638,12 @@ fn scan_placeholders(
         if ph.signer == "firm" && crate::FIRM_RENDER_BINDINGS.contains(&ph.field.as_str()) {
             continue;
         }
+        let field_ok = F107SignaturePlaceholders::FIELDS.contains(&ph.field.as_str());
+        if !field_ok && crate::f115::client_dri_property(&ph.signer, &ph.field).is_some() {
+            continue;
+        }
         scan.saw_relevant = true;
         let signer_ok = set.contains(&ph.signer);
-        let field_ok = F107SignaturePlaceholders::FIELDS.contains(&ph.field.as_str());
         let line = line_at(&file.contents, ph.offset);
         let range = ph.offset..ph.offset;
         if !signer_ok {
@@ -990,6 +993,20 @@ mod tests {
         let body = "---\nkind: letter\ntitle: Letter\n---\n\n{{firm.legal_name}}\n\n\
                     {{firm.office.address}} {{firm.office.phone}} {{firm.office.email}}\n";
         assert!(F107SignaturePlaceholders.lint(&file(body)).is_empty());
+    }
+
+    #[test]
+    fn client_dri_person_bindings_and_client_signature_coexist() {
+        let body = with_signing_workflow(
+            "{{client_dri.email}} {{project.client_dri.name}}\n{{client.signature}}",
+        );
+        assert!(F107SignaturePlaceholders.lint(&file(&body)).is_empty());
+
+        let body = with_signing_workflow("{{client_dri.signature}}");
+        let violations = F107SignaturePlaceholders.lint(&file(&body));
+        assert!(violations
+            .iter()
+            .any(|violation| violation.message.contains("unknown signer role")));
     }
 
     #[test]

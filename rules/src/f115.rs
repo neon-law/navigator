@@ -38,6 +38,71 @@ const SIGNATURE_FIELDS: &[&str] = &["signature", "initials", "date"];
 const PERSON_FIELDS: &[&str] = &[
     "name", "email", "title", "phone", "street", "city", "state", "zip", "country",
 ];
+/// The fields the Project's Client DRI binding freezes at Notation creation.
+const CLIENT_DRI_FIELDS: &[&str] = &[
+    "name",
+    "given_name",
+    "family_name",
+    "middle_name",
+    "email",
+    "title",
+    "phone",
+    "street",
+    "city",
+    "state",
+    "zip",
+    "country",
+];
+
+/// The Person property selected by a direct or Project-qualified Client DRI binding.
+pub(crate) fn client_dri_property<'a>(head: &str, tail: &'a str) -> Option<&'a str> {
+    match (head, tail) {
+        ("client_dri", _) => Some(tail),
+        ("project", "client_dri") => Some("name"),
+        ("project", _) => tail.strip_prefix("client_dri."),
+        _ => None,
+    }
+}
+
+/// Whether a Draft uses the Client DRI in its body or binds a Clause input to it.
+#[must_use]
+pub fn uses_client_dri(contents: &str) -> bool {
+    let (header, body) = frontmatter::split(contents).unwrap_or(("", contents));
+    let uses_body = body.split("{{").skip(1).any(|rest| {
+        let Some((token, _)) = rest.split_once("}}") else {
+            return false;
+        };
+        let token = token.trim();
+        let path = token
+            .strip_prefix("#if ")
+            .or_else(|| token.strip_prefix("else if "))
+            .unwrap_or(token);
+        let path = path.split('=').next().unwrap_or_default().trim();
+        matches!(path, "client_dri" | "project.client_dri")
+            || path.starts_with("client_dri.")
+            || path.starts_with("project.client_dri.")
+    });
+    if uses_body {
+        return true;
+    }
+    serde_yaml::from_str::<serde_yaml::Value>(header).is_ok_and(|root| {
+        root.get("clauses")
+            .and_then(serde_yaml::Value::as_mapping)
+            .is_some_and(|clauses| {
+                clauses.values().any(|clause| {
+                    clause
+                        .get("inputs")
+                        .and_then(serde_yaml::Value::as_mapping)
+                        .is_some_and(|inputs| {
+                            inputs
+                                .values()
+                                .any(|value| value.as_str() == Some("project.client_dri"))
+                        })
+                })
+            })
+    })
+}
+
 /// An address row's fields.
 const ADDRESS_FIELDS: &[&str] = &["street", "city", "state", "zip", "country"];
 /// An entity's renderable field.
@@ -348,6 +413,18 @@ fn handle_path(
     file: &SourceFile,
     violations: &mut Vec<Violation>,
 ) {
+    if let Some(property) = client_dri_property(head, tail) {
+        if !SIGNATURE_FIELDS.contains(&tail) {
+            check_field(
+                Shape::Fields(CLIENT_DRI_FIELDS),
+                property,
+                head,
+                file,
+                violations,
+            );
+        }
+        return;
+    }
     // Signature blocks (`client.signature`) are N107's domain.
     let field = tail.split('.').next().unwrap_or(tail);
     if SIGNATURE_FIELDS.contains(&field) {
@@ -358,21 +435,6 @@ fn handle_path(
     // `project.*` path is grounded, so anything else falls through to the
     // undeclared-state violation below.
     if head == "project" && tail == "onboarding_jurisdiction" {
-        return;
-    }
-    // The client DRI resolves from the Project's bound Person row:
-    // `project.client_dri` renders the Person's name and
-    // `project.client_dri.<field>` reaches the Person's fields — through the
-    // Clause input expansion (`client.name` bound to `project.client_dri`
-    // compiles to `project.client_dri.name`) or the template body's
-    // `client_dri.<field>` alias. Unknown Person fields stay violations.
-    if head == "project" && (tail == "client_dri" || tail.starts_with("client_dri.")) {
-        let person_field = tail.strip_prefix("client_dri.").unwrap_or("name");
-        check_field(shape_for("person"), person_field, head, file, violations);
-        return;
-    }
-    if head == "client_dri" {
-        check_field(shape_for("person"), field, head, file, violations);
         return;
     }
     // Firm bindings are filled from the Project's Brand at render.
@@ -419,7 +481,7 @@ fn check_declared_signer_backing(
     }
     for signer in &set.signers {
         let role = signer.role.as_str();
-        if signer.entity_state.is_some() {
+        if signer.entity_state.is_some() || (role == "client" && uses_client_dri(contents)) {
             continue;
         }
         if role == "firm" {
@@ -574,6 +636,7 @@ mod tests {
         // A field the Person does not carry stays a violation — fail closed.
         for body in [
             "Mail to {{client_dri.not_a_field}}.",
+            "Mail to {{client_dri.email.extra}}.",
             "Mail to {{project.client_dri.not_a_field}}.",
             "Brand: {{project.client_dri_other}}.",
         ] {
@@ -960,4 +1023,13 @@ mod tests {
             F115PathResolution.lint(&file(body)),
         );
     }
+}
+
+#[test]
+fn detects_client_dri_bindings_without_confusing_questionnaire_keys() {
+    assert!(uses_client_dri("Dear {{client_dri.given_name}},"));
+    assert!(uses_client_dri(
+        "---\nclauses:\n  test:\n    inputs:\n      client: project.client_dri\n---\n{{> test}}"
+    ));
+    assert!(!uses_client_dri("Dear {{person__client_dri.name}},"));
 }

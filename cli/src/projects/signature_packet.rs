@@ -10,10 +10,12 @@
 //! packet is scanned again so a passthrough PDF that happens to carry anchor
 //! text, or a lost page, refuses the packet instead of shifting a signature.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use model::project_envelope_fields::{Kind, Position, SignerField};
 use serde::{Deserialize, Serialize};
 
 const ANCHOR_PREFIX: &str = "nlsig-";
@@ -32,6 +34,9 @@ pub struct Spec {
     pub subject: Option<String>,
     pub signers: Vec<Signer>,
     pub parts: Vec<Part>,
+    /// Signer-completed fields on one-based pages of the assembled PDF.
+    #[serde(default)]
+    pub fields: Vec<SignerField>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -87,6 +92,38 @@ struct Rendered {
     bytes: Vec<u8>,
     /// Declared signing lines, `None` for a passthrough or tab sheet.
     declared: Option<Vec<word::paper::SigningLine>>,
+    inputs: Vec<InlineInput>,
+}
+
+struct InlineInput {
+    anchor: String,
+    role: String,
+    kind: Kind,
+    label: String,
+}
+
+impl InlineInput {
+    fn at(&self, placement: &Placement) -> Result<SignerField> {
+        let position = Position {
+            page: placement.page,
+            x: u32::try_from(placement.tab_x).context("field is outside the page horizontally")?,
+            y: u32::try_from(placement.tab_y).context("field is outside the page vertically")?,
+        };
+        Ok(SignerField {
+            role: self.role.clone(),
+            kind: self.kind,
+            label: self.label.clone(),
+            position: Some(position),
+            width: match self.kind {
+                Kind::Text | Kind::Number => Some(216),
+                _ => None,
+            },
+            tooltip: None,
+            required: true,
+            choices: Vec::new(),
+            when: None,
+        })
+    }
 }
 
 /// Read the spec, render and merge its parts, and place every field.
@@ -97,7 +134,7 @@ struct Rendered {
 pub fn assemble(spec_path: &Path) -> Result<(Spec, Packet)> {
     let text = std::fs::read_to_string(spec_path)
         .with_context(|| format!("read {}", spec_path.display()))?;
-    let spec: Spec =
+    let mut spec: Spec =
         serde_yaml::from_str(&text).with_context(|| format!("parse {}", spec_path.display()))?;
     ensure!(!spec.parts.is_empty(), "the packet lists no parts");
     ensure!(!spec.signers.is_empty(), "the packet declares no signers");
@@ -109,11 +146,13 @@ pub fn assemble(spec_path: &Path) -> Result<(Spec, Packet)> {
                 label: format!("tab sheet {tab}"),
                 bytes: tab_sheet(tab)?,
                 declared: None,
+                inputs: Vec::new(),
             });
         }
         rendered.push(render_part(&root.join(&part.file), &part.file)?);
     }
-    let packet = place(&rendered)?;
+    let (packet, inputs) = place(&rendered)?;
+    spec.fields.extend(inputs);
     for placement in &packet.placements {
         ensure!(
             spec.signers.iter().any(|s| s.role == placement.role),
@@ -123,6 +162,7 @@ pub fn assemble(spec_path: &Path) -> Result<(Spec, Packet)> {
             placement.role
         );
     }
+    validate_fields(&spec, &packet, &spec.fields)?;
     Ok((spec, packet))
 }
 
@@ -136,27 +176,66 @@ fn render_part(path: &Path, label: &Path) -> Result<Rendered> {
                 label,
                 bytes,
                 declared: None,
+                inputs: Vec::new(),
             })
         }
         Some(ext) if ext.eq_ignore_ascii_case("md") => {
             let contents =
                 std::fs::read_to_string(path).with_context(|| format!("read {label}"))?;
-            let declared = declared_lines(&contents).map_err(|e| anyhow!("{label}: {e}"))?;
+            let (rewritten, inputs) = inline_inputs(&contents)?;
+            let mut declared = declared_lines(&rewritten).map_err(|e| anyhow!("{label}: {e}"))?;
+            declared.extend(inputs.iter().map(|input| word::paper::SigningLine {
+                anchor: input.anchor.clone(),
+                field: "input".into(),
+                signer: input.role.clone(),
+            }));
             let out = tempfile::Builder::new()
                 .prefix("navigator-packet-")
                 .suffix(".pdf")
                 .tempfile()?;
-            let code =
-                crate::notation_render::run_render(path, out.path(), &[], "pdf", false, false);
+            let code = crate::notation_render::run_packet_part(path, out.path(), &rewritten);
             ensure!(code == ExitCode::SUCCESS, "{label} did not render");
             Ok(Rendered {
                 label,
                 bytes: std::fs::read(out.path())?,
                 declared: Some(declared),
+                inputs,
             })
         }
         _ => bail!("{label}: a packet part is a .md document or a .pdf"),
     }
+}
+
+/// Replace each packet-only placeholder with a measurable PDF marker.
+fn inline_inputs(contents: &str) -> Result<(String, Vec<InlineInput>)> {
+    let body = rules::frontmatter::split(contents).map_or(contents, |(_, body)| body);
+    let prefix_len = contents.len() - body.len();
+    let pattern =
+        regex::Regex::new(r"\{\{\s*([a-z_]+)\.(text|number|checkbox):([A-Za-z0-9_-]+)\s*\}\}")?;
+    let mut inputs = Vec::new();
+    let mut rewritten = contents[..prefix_len].to_owned();
+    let mut offset = 0;
+    for found in pattern.captures_iter(body) {
+        let Some(token) = found.get(0) else { continue };
+        rewritten.push_str(&body[offset..token.start()]);
+        let kind = match &found[2] {
+            "text" => Kind::Text,
+            "number" => Kind::Number,
+            "checkbox" => Kind::Checkbox,
+            _ => bail!("Unknown packet field kind"),
+        };
+        let anchor = word::paper::signature_anchor(&found[1], "input", inputs.len() + 1);
+        let _ = write!(rewritten, "<!-- signer-input: {} {anchor} -->", &found[2]);
+        inputs.push(InlineInput {
+            anchor,
+            role: found[1].into(),
+            kind,
+            label: found[3].into(),
+        });
+        offset = token.end();
+    }
+    rewritten.push_str(&body[offset..]);
+    Ok((rewritten, inputs))
 }
 
 /// The signing lines a Markdown document declares, numbered as the render
@@ -184,7 +263,7 @@ fn tab_sheet(label: &str) -> Result<Vec<u8>> {
 
 /// Merge the parts and place every declared field at its absolute page and
 /// position.
-fn place(parts: &[Rendered]) -> Result<Packet> {
+fn place(parts: &[Rendered]) -> Result<(Packet, Vec<SignerField>)> {
     let mut placements = Vec::new();
     let mut ranges = Vec::new();
     let mut offset = 0;
@@ -231,11 +310,25 @@ fn place(parts: &[Rendered]) -> Result<Packet> {
         merged.len(),
         placements.len()
     );
-    Ok(Packet {
-        pdf,
-        pages,
-        placements,
-    })
+    let mut inputs = Vec::new();
+    for (part, range) in parts.iter().zip(ranges) {
+        for input in &part.inputs {
+            let placement = placements
+                .iter()
+                .find(|p| p.anchor == input.anchor && range.contains(&(p.page - 1)))
+                .ok_or_else(|| anyhow!("{}: field placement was lost", input.label))?;
+            inputs.push(input.at(placement)?);
+        }
+    }
+    placements.retain(|placement| placement.field != "input");
+    Ok((
+        Packet {
+            pdf,
+            pages,
+            placements,
+        },
+        inputs,
+    ))
 }
 
 /// Each declared line's anchor must appear in its rendered document exactly
@@ -328,7 +421,7 @@ pub fn draft_request(spec: &Spec, packet: &Packet, document_name: &str) -> serde
             ..signer.clone()
         })
         .collect();
-    serde_json::json!({
+    let mut request = serde_json::json!({
         "subject": spec.subject.as_deref().unwrap_or("Documents for signature"),
         "document_name": document_name,
         "document_base64": base64::engine::general_purpose::STANDARD.encode(&packet.pdf),
@@ -341,7 +434,11 @@ pub fn draft_request(spec: &Spec, packet: &Packet, document_name: &str) -> serde
             "x": p.tab_x,
             "y": p.tab_y,
         })).collect::<Vec<_>>(),
-    })
+    });
+    if !spec.fields.is_empty() {
+        request["fields"] = serde_json::json!(spec.fields);
+    }
+    request
 }
 
 /// `navigator project envelope packet SPEC [--out PDF] [--draft]`.
@@ -369,12 +466,17 @@ async fn run_inner(
     let (spec, packet) = assemble(spec_path)?;
     let out = out.map_or_else(|| spec_path.with_extension("pdf"), Path::to_path_buf);
     std::fs::write(&out, &packet.pdf).with_context(|| format!("write {}", out.display()))?;
-    let table = table(&packet.placements);
-    let report = serde_json::json!({
+    let mut table = table(&packet.placements);
+    let mut report = serde_json::json!({
         "pdf": out.file_name().map(|n| n.to_string_lossy()),
         "pages": packet.pages,
         "placements": packet.placements,
     });
+    if !spec.fields.is_empty() {
+        table.push_str("\n\n");
+        table.push_str(&input_field_table(&spec.fields));
+        report["fields"] = serde_json::json!(spec.fields);
+    }
     let json_path = out.with_extension("placements.json");
     std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
     std::fs::write(out.with_extension("placements.md"), format!("{table}\n"))?;
@@ -447,9 +549,9 @@ pub async fn prepare_pdf_with_fields(
             .and_then(std::ffi::OsStr::to_str)
             .ok_or_else(|| anyhow!("Give the reviewed PDF a filename"))?;
         let pdf = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        let (spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
+        let (mut spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
         let field_spec = read_field_spec(options.spec, &spec, &packet)?;
-        verify_reviewed_pdf_geometry(&packet, &field_spec.fields)?;
+        spec.fields = field_spec.fields;
         if options.dry_run || options.spec.is_some() {
             println!("{}", table(&packet.placements));
             if let Some(form) = &field_spec.reviewed_form {
@@ -458,17 +560,14 @@ pub async fn prepare_pdf_with_fields(
                     form.court_profile, form.form_id, form.revision
                 );
             }
-            if !field_spec.fields.is_empty() {
-                println!("{}", input_field_table(&field_spec.fields));
+            if !spec.fields.is_empty() {
+                println!("{}", input_field_table(&spec.fields));
             }
         }
         if options.dry_run {
             return Ok(());
         }
         let mut request = draft_request(&spec, &packet, name);
-        if !field_spec.fields.is_empty() {
-            request["fields"] = serde_json::json!(field_spec.fields);
-        }
         if let Some(reviewed_form) = field_spec.reviewed_form {
             request["reviewed_form"] = serde_json::json!(reviewed_form);
         }
@@ -497,6 +596,7 @@ fn read_field_spec(
     packet: &Packet,
 ) -> Result<model::project_envelope_fields::FieldSpec> {
     let Some(path) = path else {
+        validate_fields(packet_spec, packet, &[])?;
         return Ok(model::project_envelope_fields::FieldSpec::default());
     };
     let contents =
@@ -508,18 +608,19 @@ fn read_field_spec(
             .validate(&packet.pdf)
             .map_err(anyhow::Error::msg)?;
     }
-    let pages = pdf::page_count(&packet.pdf).map_err(|error| anyhow!("{error}"))?;
-    model::project_envelope_fields::validate(&spec.fields, pages, |role| {
-        packet_spec.signers.iter().any(|signer| signer.role == role)
-    })
-    .map_err(anyhow::Error::msg)?;
+    validate_fields(packet_spec, packet, &spec.fields)?;
     Ok(spec)
 }
 
-fn verify_reviewed_pdf_geometry(
-    packet: &Packet,
-    fields: &[model::project_envelope_fields::SignerField],
-) -> Result<()> {
+fn validate_fields(spec: &Spec, packet: &Packet, fields: &[SignerField]) -> Result<()> {
+    model::project_envelope_fields::validate(fields, packet.pages, |role| {
+        spec.signers.iter().any(|signer| signer.role == role)
+    })
+    .map_err(anyhow::Error::msg)?;
+    verify_pdf_geometry(packet, fields)
+}
+
+fn verify_pdf_geometry(packet: &Packet, fields: &[SignerField]) -> Result<()> {
     use pdf::signing::FixedPlacement;
 
     let signature_tabs = packet
@@ -552,7 +653,7 @@ fn verify_reviewed_pdf_geometry(
     .map_err(anyhow::Error::msg)
 }
 
-fn input_field_table(fields: &[model::project_envelope_fields::SignerField]) -> String {
+fn input_field_table(fields: &[SignerField]) -> String {
     let mut table = comfy_table::Table::new();
     table.load_style(comfy_table::presets::ASCII_MARKDOWN);
     table.set_header(["Signer", "Field", "Type", "Page", "X", "Y", "Width"]);
@@ -707,6 +808,7 @@ fn reviewed_pdf(
         subject: None,
         signers,
         parts: Vec::new(),
+        fields: Vec::new(),
     };
     Ok((
         spec,
@@ -1076,6 +1178,48 @@ mod tests {
 
     fn spec_of(path: &Path) -> Spec {
         serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn packet_preview_reports_signer_fields_on_the_merged_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "{MINUTES}\nName: {{{{manager.text:printed_name}}}}\n\nCity: {{{{manager.text:city}}}}\n\nAddress: {{{{manager.text:address}}}}\n"
+        );
+        write(dir.path(), "minutes.md", text.as_bytes());
+        write(
+            dir.path(),
+            "exhibit.pdf",
+            &pdf::render("An exhibit page.").unwrap(),
+        );
+        let path = spec(dir.path(), "  - file: exhibit.pdf\n  - file: minutes.md\n");
+        let source = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            source + "fields:\n  - role: manager\n    kind: text\n    label: explanation\n    position: {page: 2, x: 72, y: 180}\n    width: 144\n",
+        )
+        .unwrap();
+        let output = dir.path().join("packet.pdf");
+        super::run_inner(None, &path, Some(&output), false)
+            .await
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(output.with_extension("placements.json")).unwrap(),
+        )
+        .unwrap();
+        let fields = report["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 4);
+        for field in fields {
+            assert_eq!(field["position"]["page"], 2);
+            assert_eq!(field["required"], true);
+            assert_eq!(field["kind"], "text");
+        }
+        let table = std::fs::read_to_string(output.with_extension("placements.md")).unwrap();
+        assert!(table.contains("explanation"));
+        let (spec, packet) = assemble(&path).unwrap();
+        let draft = draft_request(&spec, &packet, "packet.pdf");
+        assert_eq!(draft["fields"], report["fields"]);
+        assert_eq!(draft["tabs"][0]["field"], "signature");
     }
 
     #[test]

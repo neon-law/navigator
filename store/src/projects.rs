@@ -398,6 +398,23 @@ pub async fn participations_for_project(
     .map_err(|error| pg_participation_error(error, project_id, Uuid::nil()))
 }
 
+/// Select the pinned client DRI, or the sole eligible client DRI if there is no pin.
+#[must_use]
+pub fn project_client_dri(
+    pinned: Option<Uuid>,
+    participants: &[PersonProjectRole],
+) -> Option<Uuid> {
+    let mut eligible = participants
+        .iter()
+        .filter(|row| row.is_client_dri && row.participation == "client")
+        .map(|row| row.person_id);
+    if let Some(pinned) = pinned {
+        return eligible.find(|person| *person == pinned);
+    }
+    let client = eligible.next()?;
+    eligible.next().is_none().then_some(client)
+}
+
 /// People currently designated lawyer DRI on a matter, in insertion order.
 pub async fn lawyer_dri_people(
     application_store: &ApplicationStore,

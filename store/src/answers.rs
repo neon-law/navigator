@@ -248,6 +248,7 @@ pub struct MatterAnswer {
 }
 
 /// Read the latest answer per Notation and questionnaire step through the Project.
+/// Review also shows the Person–Entity Role signers frozen when each Notation opened.
 /// Person-scoped answers have no matter attribution.
 pub async fn current_for_project(
     _db: &ApplicationStore,
@@ -283,18 +284,36 @@ async fn current_answers(
 
     let pg = matter::authority_for(TABLE).await?;
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT n.id AS notation_id, t.title AS notation, p.name AS respondent, q.prompt AS question,
-                a.state_name AS step, a.value, a.source, author.name AS author, a.inserted_at AS recorded_at
-         FROM (
-           SELECT DISTINCT ON (a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END) a.*
-           FROM answer a JOIN notation n ON n.id = a.notation_id
+        "WITH scoped_notations AS (
+           SELECT n.id, n.person_id, n.questionnaire_snapshot, n.inserted_at, t.title
+           FROM notation n JOIN template t ON t.id = n.template_id
            WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
+         ), current_answers AS (
+           SELECT DISTINCT ON (a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END) a.*
+           FROM answer a JOIN scoped_notations n ON n.id = a.notation_id
            ORDER BY a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END,
                     a.inserted_at DESC, a.id DESC
-         ) a JOIN notation n ON n.id = a.notation_id JOIN template t ON t.id = n.template_id
-         JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
-         LEFT JOIN person author ON author.id = a.authored_by_person_id
-         ORDER BY t.title, n.id, q.prompt, q.id, a.state_name",
+         ), review_rows AS (
+           SELECT n.id AS notation_id, n.title AS notation, p.name AS respondent,
+                  q.prompt AS question, a.state_name AS step, a.value, a.source,
+                  author.name AS author, a.inserted_at AS recorded_at, q.id AS question_id
+           FROM current_answers a JOIN scoped_notations n ON n.id = a.notation_id
+           JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
+           LEFT JOIN person author ON author.id = a.authored_by_person_id
+           UNION ALL
+           SELECT n.id, n.title, p.name,
+                  concat('Signer: ', signer->>'role', ' of ', signer->>'entity_name'),
+                  NULL, jsonb_build_object('value', signer->>'name'), 'Person–Entity Role',
+                  NULL, n.inserted_at, NULL
+           FROM scoped_notations n JOIN person p ON p.id = n.person_id
+           CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(n.questionnaire_snapshot->'entity_role_signers') = 'array'
+                  THEN n.questionnaire_snapshot->'entity_role_signers' ELSE '[]'::jsonb END
+           ) AS signer
+         )
+         SELECT notation_id, notation, respondent, question, step, value, source, author, recorded_at
+         FROM review_rows
+         ORDER BY notation, notation_id, question, question_id, step",
     )
     .bind(project_id)
     .bind(notation_id)
@@ -959,6 +978,48 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn matter_fields_show_frozen_entity_role_without_a_questionnaire_answer() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let person = a_person(&db).await;
+            let notation_id = a_notation(&db, person).await;
+            let notation = crate::notations::update_questionnaire_snapshot(
+                &db,
+                notation_id,
+                json!({ "entity_role_signers": [{
+                    "role": "manager",
+                    "entity_state": "entity__company",
+                    "entity_id": Uuid::new_v4(),
+                    "entity_name": "Example Holdings LLC",
+                    "person_id": person,
+                    "name": "Example Manager",
+                    "email": "manager@example.test"
+                }] }),
+            )
+            .await
+            .unwrap();
+
+            let rows = super::current_for_project(&db, notation.project_id)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].notation_id, notation_id);
+            assert_eq!(rows[0].question, "Signer: manager of Example Holdings LLC");
+            assert_eq!(rows[0].value, "Example Manager");
+            assert_eq!(rows[0].source, "Person–Entity Role");
+            assert_eq!(rows[0].step, None);
+            assert_eq!(
+                super::current_for_notation(&db, notation.project_id, notation_id)
+                    .await
+                    .unwrap(),
+                rows,
+            );
+            assert!(for_notation(&db, notation_id).await.unwrap().is_empty());
         })
         .await;
     }
