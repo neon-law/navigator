@@ -1624,6 +1624,7 @@ jobs:
             build-args: |
               CRATE=hudson
               BIN=hudson
+              CARGO_BUILD_JOBS=1
           - image: navigator-nightly-project-update-trigger
             dockerfile: images/Containerfile.trigger
             runner: blacksmith-4vcpu-ubuntu-2404
