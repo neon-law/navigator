@@ -110,6 +110,13 @@ pub struct Card {
     pub day_rate: Option<DayRateBadge>,
 }
 
+/// One labelled step list behind a [`Band::Steps`] toggle.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct StepsTab {
+    pub label: String,
+    pub items: Vec<Step>,
+}
+
 /// One entry in a numbered walk.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct Step {
@@ -291,6 +298,9 @@ pub enum Band {
         items: Vec<Step>,
         /// The optional hope-first panel above the graph. Absent on Vesta.
         on_ramp: Option<OnRamp>,
+        /// Alternate step lists behind a toggle, one per tab, shown instead
+        /// of `items` when present: the homepage's ChatGPT and Claude setup.
+        tabs: Vec<StepsTab>,
     },
     /// A Project-centered map of the work surfaces that meet around Navigator.
     ProjectNetwork {
@@ -978,7 +988,7 @@ pub(crate) fn Bands(
                         }
                     }
                 },
-                Band::Steps { anchor, overline, heading, description, items, on_ramp } => {
+                Band::Steps { anchor, overline, heading, description, items, on_ramp, tabs } => {
                     let has_graph = items.iter().any(|step| !step.after.is_empty());
                     // The graph is the band's widest element: when it renders,
                     // the band opts into the shell's widened column. The list
@@ -1012,7 +1022,9 @@ pub(crate) fn Bands(
                                         p { class: "fm-onramp__safety", "{ramp.safety}" }
                                     }
                                 }
-                                if has_graph {
+                                if !tabs.is_empty() {
+                                    StepTabs { anchor: anchor.clone(), label: heading.clone(), tabs: tabs.clone() }
+                                } else if has_graph {
                                     document::Script { src: "/public/js/services-stages.js", defer: true }
                                     div { class: "fm-stages", "aria-live": "polite",
                                         div { class: "fm-stages__graph",
@@ -1124,44 +1136,7 @@ pub(crate) fn Bands(
                                         }
                                     }
                                 } else {
-                                    ol {
-                                        class: if items.iter().any(|step| step.price.is_some()) {
-                                            "fm-steps fm-steps--path"
-                                        } else {
-                                            "fm-steps"
-                                        },
-                                        for step in items.iter() {
-                                            li {
-                                                class: "fm-step",
-                                                h3 { class: "fm-step__title", "{step.title}" }
-                                                if let Some(price) = step.price.as_ref() {
-                                                    p { class: "fm-step__price",
-                                                        span { class: "fm-step__amount", "{price}" }
-                                                        if let Some(cadence) = step.cadence.as_ref() {
-                                                            " "
-                                                            span { class: "fm-step__cadence", "{cadence}" }
-                                                        }
-                                                    }
-                                                }
-                                                div { class: "fm-step__body",
-                                                    for paragraph in step.body.iter() {
-                                                        Prose { runs: paragraph.clone() }
-                                                    }
-                                                }
-                                                if let Some(image) = step.image.as_ref() {
-                                                    figure { class: "fm-step__figure",
-                                                        img {
-                                                            src: "{image.src}",
-                                                            alt: "{image.alt}",
-                                                            loading: "lazy",
-                                                            width: "1440",
-                                                            height: "920",
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    StepList { items: items.clone() }
                                 }
                             }
                         }
@@ -1403,6 +1378,80 @@ pub(crate) fn BandHeading(
             h2 { class: "fm-band__title", "{heading}" }
             if let Some(description) = description.as_ref() {
                 p { class: "fm-band__description", "{description}" }
+            }
+        }
+    }
+}
+
+/// A plain numbered walk. A band with any priced step renders as a path of
+/// stages, each carrying its price tag.
+#[component]
+fn StepList(items: Vec<Step>) -> Element {
+    rsx! {
+        ol {
+            class: if items.iter().any(|step| step.price.is_some()) {
+                "fm-steps fm-steps--path"
+            } else {
+                "fm-steps"
+            },
+            for step in items.iter() {
+                li {
+                    class: "fm-step",
+                    h3 { class: "fm-step__title", "{step.title}" }
+                    if let Some(price) = step.price.as_ref() {
+                        p { class: "fm-step__price",
+                            span { class: "fm-step__amount", "{price}" }
+                            if let Some(cadence) = step.cadence.as_ref() {
+                                " "
+                                span { class: "fm-step__cadence", "{cadence}" }
+                            }
+                        }
+                    }
+                    div { class: "fm-step__body",
+                        for paragraph in step.body.iter() {
+                            Prose { runs: paragraph.clone() }
+                        }
+                    }
+                    if let Some(image) = step.image.as_ref() {
+                        figure { class: "fm-step__figure",
+                            img {
+                                src: "{image.src}",
+                                alt: "{image.alt}",
+                                loading: "lazy",
+                                width: "1440",
+                                height: "920",
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Step lists behind a toggle. Radio inputs carry the choice, so it works
+/// without script and with the arrow keys; `marketing-page.css` shows the
+/// panel whose input is checked.
+#[component]
+fn StepTabs(anchor: String, label: String, tabs: Vec<StepsTab>) -> Element {
+    rsx! {
+        div { class: "fm-tabs",
+            div { class: "fm-tabs__toggle", role: "radiogroup", "aria-label": "{label}",
+                for (index, tab) in tabs.iter().enumerate() {
+                    input {
+                        class: "fm-tabs__input",
+                        r#type: "radio",
+                        name: "{anchor}-tab",
+                        id: "{anchor}-tab-{index}",
+                        checked: index == 0,
+                    }
+                    label { class: "fm-tabs__button", r#for: "{anchor}-tab-{index}", "{tab.label}" }
+                }
+            }
+            for tab in tabs.iter() {
+                div { class: "fm-tabs__panel",
+                    StepList { items: tab.items.clone() }
+                }
             }
         }
     }
@@ -1745,6 +1794,7 @@ mod tests {
                     heading: "How it works".to_string(),
                     description: Some("From a first email to a signed retainer.".to_string()),
                     on_ramp: None,
+                    tabs: Vec::new(),
                     items: vec![Step {
                         title: "You tell us about the matter".to_string(),
                         body: vec![vec![Run::plain("In your own words.")]],
@@ -2238,6 +2288,61 @@ mod tests {
     }
 
     #[test]
+    fn a_tabbed_steps_band_toggles_its_lists_without_script() {
+        fn tab(label: &str, title: &str) -> StepsTab {
+            StepsTab {
+                label: label.to_string(),
+                items: vec![Step {
+                    title: title.to_string(),
+                    ..Step::default()
+                }],
+            }
+        }
+        fn app() -> Element {
+            let mut content = sample_page();
+            content.bands = vec![Band::Steps {
+                anchor: "connect".to_string(),
+                overline: "MCP".to_string(),
+                heading: "Connect".to_string(),
+                description: None,
+                on_ramp: None,
+                items: Vec::new(),
+                tabs: vec![
+                    tab("ChatGPT", "Add a plugin"),
+                    tab("Claude", "Add a connector"),
+                ],
+            }];
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content,
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(
+            out.contains(r#"role="radiogroup" aria-label="Connect""#),
+            "group: {out}"
+        );
+        assert!(
+            out.contains(r#"name="connect-tab" id="connect-tab-0" checked"#),
+            "first tab chosen: {out}"
+        );
+        assert!(
+            out.contains(r#"for="connect-tab-1">Claude</label>"#),
+            "second tab: {out}"
+        );
+        assert_eq!(out.matches(r#"class="fm-tabs__panel""#).count(), 2, "{out}");
+        assert!(
+            out.contains("Add a plugin") && out.contains("Add a connector"),
+            "{out}"
+        );
+        assert!(!out.contains("services-stages.js"), "no script: {out}");
+    }
+
+    #[test]
     fn a_priced_step_turns_the_band_into_a_path_with_price_tags() {
         fn app() -> Element {
             let mut content = sample_page();
@@ -2247,6 +2352,7 @@ mod tests {
                 heading: "Each stage, priced".to_string(),
                 description: None,
                 on_ramp: None,
+                tabs: Vec::new(),
                 items: vec![
                     Step {
                         title: "If you agree".to_string(),
@@ -2347,6 +2453,7 @@ mod tests {
             heading: "Each stage, priced".to_string(),
             description: None,
             on_ramp,
+            tabs: Vec::new(),
             items: vec![
                 Step {
                     title: "If you agree".to_string(),

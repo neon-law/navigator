@@ -1328,6 +1328,7 @@ fn BandShowcase() -> Element {
                         heading: "Each stage, priced".to_string(),
                         description: None,
                         on_ramp: None,
+                        tabs: Vec::new(),
                         items: vec![
                             priced_step("uncontested", &[], "Uncontested", Some("$500"), "Papers and filing steps."),
                             priced_step("contested", &[], "Contested", Some("$10,000"), "Through the final judgment."),

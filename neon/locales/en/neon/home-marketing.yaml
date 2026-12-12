@@ -47,54 +47,93 @@ bands:
   - kind: steps
     anchor: connect-mcp
     overline: Navigator MCP
-    heading: Connect Navigator to ChatGPT
+    heading: Connect Navigator to ChatGPT or Claude
     description: >-
       Sign in to prepare a Nevada LLC draft, save your answers in a Project, and download your PDF.
-    items:
-      - title: Request access
-        body:
-          - - text: Contact Neon Law
-              href: /contact
-            - text: " to request Navigator access for ChatGPT."
-      - title: Connect your Navigator account
-        body:
-          - - text: "In "
-            - text: ChatGPT Plugins
-              href: https://chatgpt.com/plugins
-            - text: ", click the plus button and choose Add custom MCP server. Enter Navigator as the name."
-          - - text: "Under Connection, select Server URL and enter "
-            - text: https://www.neonlaw.com/app/mcp
-              code: true
-            - text: ". Set Authentication to OAuth."
-          - - text: "Open Advanced OAuth settings. Keep User-Defined OAuth Client selected and enter "
-            - text: navigator-chatgpt
-              code: true
-            - text: " as the OAuth client ID. Leave the client secret blank and keep the token endpoint auth method set to "
-            - text: none
-              code: true
-            - text: ". Under Default scopes, keep "
-            - text: navigator.formation
-              code: true
-            - text: " checked."
-          - - text: >-
-                Review the warning, check I understand and want to continue, then click Create as a plugin.
-                Click Continue to Navigator, sign in, and approve the connection.
-                A lawyer can also authorize one eligible client Project on the consent page.
-      - title: Choose your Project in chat
-        body:
-          - - text: "Select Navigator in ChatGPT and ask "
-            - text: Help me prepare a Nevada LLC draft.
-              code: true
-            - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
-      - title: Review and download your draft
-        body:
-          - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
-            - text: resume Nevada LLC Formation on the website
-              href: /notations/nevada-llc-formation/start
-            - text: "."
-          - - text: >-
-                Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
-                active retainer for this matter.
+    tabs:
+      - label: ChatGPT
+        items:
+          - title: Request access
+            body:
+              - - text: Contact Neon Law
+                  href: /contact
+                - text: " to request Navigator access for ChatGPT."
+          - title: Connect your Navigator account
+            body:
+              - - text: "In "
+                - text: ChatGPT Plugins
+                  href: https://chatgpt.com/plugins
+                - text: ", click the plus button and choose Add custom MCP server. Enter Navigator as the name."
+              - - text: "Under Connection, select Server URL and enter "
+                - text: https://www.neonlaw.com/app/mcp
+                  code: true
+                - text: ". Set Authentication to OAuth."
+              - - text: "Open Advanced OAuth settings. Keep User-Defined OAuth Client selected and enter "
+                - text: navigator-chatgpt
+                  code: true
+                - text: " as the OAuth client ID. Leave the client secret blank and keep the token endpoint auth method set to "
+                - text: none
+                  code: true
+                - text: ". Under Default scopes, keep "
+                - text: navigator.formation
+                  code: true
+                - text: " checked."
+              - - text: >-
+                    Review the warning, check I understand and want to continue, then click Create as a plugin.
+                    Click Continue to Navigator, sign in, and approve the connection.
+                    A lawyer can also authorize one eligible client Project on the consent page.
+          - title: Choose your Project in chat
+            body:
+              - - text: "Select Navigator in ChatGPT and ask "
+                - text: Help me prepare a Nevada LLC draft.
+                  code: true
+                - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
+          - title: Review and download your draft
+            body:
+              - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
+                - text: resume Nevada LLC Formation on the website
+                  href: /notations/nevada-llc-formation/start
+                - text: "."
+              - - text: >-
+                    Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
+                    active retainer for this matter.
+      - label: Claude
+        items:
+          - title: Request access
+            body:
+              - - text: Contact Neon Law
+                  href: /contact
+                - text: " to request Navigator access for Claude."
+          - title: Connect your Navigator account
+            body:
+              - - text: "In Claude, open "
+                - text: Settings, then Connectors
+                  href: https://claude.ai/settings/connectors
+                - text: ", and click Add custom connector. Enter Navigator as the name and "
+                - text: https://www.neonlaw.com/app/mcp
+                  code: true
+                - text: " as the remote MCP server URL."
+              - - text: >-
+                    Open Advanced settings and enter the OAuth Client ID shown on the Chat page after you sign in to
+                    Navigator, or the one Neon Law sends you. Leave the client secret blank and click Add.
+              - - text: >-
+                    Click Connect, sign in to Navigator, and review the access before you allow it.
+                    A lawyer can also authorize one eligible client Project on the consent page.
+          - title: Choose your Project in chat
+            body:
+              - - text: "In a new chat, open the tools menu, turn on Navigator, and ask "
+                - text: Help me prepare a Nevada LLC draft.
+                  code: true
+                - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
+          - title: Review and download your draft
+            body:
+              - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
+                - text: resume Nevada LLC Formation on the website
+                  href: /notations/nevada-llc-formation/start
+                - text: "."
+              - - text: >-
+                    Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
+                    active retainer for this matter.
   - kind: downloads
     anchor: download
     overline: Download
