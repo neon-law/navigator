@@ -51,10 +51,10 @@ authorization, or production recovery.
 1. **When.** Every Monday at 09:17 UTC, on any merge that changes this directory, and on manual dispatch. A pull
    request builds and tests without publishing.
 2. **Bump.** The weekly run also runs [`scripts/postgres-image-bump.sh`](../../scripts/postgres-image-bump.sh), which
-   moves the `ARG` pins to the newest PostgreSQL minor and base digest, Apache AGE release, and pgvector release for the
-   pinned major, and opens a pull request as the automerge App. Merging it publishes the bumped image. Dependabot keeps
-   the DBOS pin in `tests/dbos` in step with the workspace. A PostgreSQL major upgrade migrates data, so `PG_MAJOR`
-   moves only by hand.
+   moves the `ARG` pins to the newest PostgreSQL minor and base digest, Apache AGE and pgvector releases, and the paired
+   PostGIS packages for the pinned major. The automerge App opens a pull request. Merging it publishes the image.
+   Dependabot keeps the DBOS pin in `tests/dbos` in step with the workspace. A PostgreSQL major upgrade migrates data,
+   so `PG_MAJOR` moves only by hand.
 3. **Build.** The weekly run rebuilds without cache. The final stage holds the PostgreSQL packages and applies Debian
    updates, so each week's image carries current security fixes while the server stays at the pinned minor.
 4. **Test.** AMD64 and ARM64 candidates are built and tested natively with `tests/run.sh`.
