@@ -2700,6 +2700,11 @@ pub(crate) async fn resolve_intake_review(
     )
     .await;
     let envelope = envelope_card(&status, &notation_row);
+    let signature_placements = if document_ready {
+        review_signature_placements(state, notation_id).await
+    } else {
+        None
+    };
 
     let assembled = review_document(state, notation_id).await?;
     // Offer the questionnaire's questions as flaggable in the "Request changes"
@@ -2743,12 +2748,57 @@ pub(crate) async fn resolve_intake_review(
         drafting_decisions: assembled.drafting_decisions,
         reask_questions,
         envelope,
+        signature_placements,
         approve_send_label: "Approve and render PDF".to_string(),
         document_title: offboarding_title,
         confirm_delivery,
         render,
         header,
         reviewer,
+    })
+}
+
+async fn review_signature_placements(
+    state: &AdminState,
+    notation_id: Uuid,
+) -> Option<webapp::intake_review::SignaturePlacementReview> {
+    use webapp::intake_review::{SignaturePlacementReview, SignaturePlacementRow};
+
+    let document = state
+        .storage
+        .get(&document_pdf_storage_key(notation_id))
+        .await
+        .map_err(|error| tracing::warn!(%error, %notation_id, "review: could not read signing PDF"))
+        .ok()?;
+    let pdf_sha256 = store::documents::sha256_hex(&document.bytes);
+    let measured =
+        match tokio::task::spawn_blocking(move || pdf::signing::measure(&document.bytes)).await {
+            Ok(Ok(measured)) => measured,
+            Ok(Err(pdf::signing::PlacementError::NoAnchors)) => return None,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, %notation_id, "review: could not measure signing PDF");
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(%error, %notation_id, "review: signing PDF task failed");
+                return None;
+            }
+        };
+    Some(SignaturePlacementReview {
+        pdf_sha256,
+        fields: measured
+            .fields
+            .into_iter()
+            .map(|field| SignaturePlacementRow {
+                signer: field.role,
+                field: field.field,
+                page: field.page,
+                x: format!("{:.2}", field.x),
+                y: format!("{:.2}", field.y),
+            })
+            .collect(),
+        duplicate_anchors: measured.duplicate_anchors,
+        missing_anchors: measured.missing_anchors,
     })
 }
 

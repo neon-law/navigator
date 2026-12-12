@@ -141,6 +141,24 @@ pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) 
     }
 }
 
+/// Placement coordinates in PDF points, formatted for the review table.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct SignaturePlacementRow {
+    pub signer: String,
+    pub field: String,
+    pub page: usize,
+    pub x: String,
+    pub y: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct SignaturePlacementReview {
+    pub pdf_sha256: String,
+    pub fields: Vec<SignaturePlacementRow>,
+    pub duplicate_anchors: Vec<String>,
+    pub missing_anchors: Vec<String>,
+}
+
 /// The review screen, resolved by the portal pre-layer.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct IntakeReviewData {
@@ -167,6 +185,8 @@ pub struct IntakeReviewData {
     /// persisted an envelope.
     #[serde(default)]
     pub envelope: Option<EnvelopeCard>,
+    #[serde(default)]
+    pub signature_placements: Option<SignaturePlacementReview>,
     /// The catalog string for the approve-and-send action, resolved server-side
     /// so the button and its accessible name cannot drift apart.
     pub approve_send_label: String,
@@ -383,6 +403,14 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 dd { code { "{signature}" } }
             }
             { render_provenance(data.render.as_ref()) }
+            if let Some(placements) = &data.signature_placements {
+                { signature_placement_review(
+                    &notation_id,
+                    placements,
+                    data.envelope.is_some(),
+                    phase == Phase::ReadyToSend,
+                ) }
+            }
             if let Some(card) = &data.envelope {
                 { envelope_card(card) }
             }
@@ -421,7 +449,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 }
             }
             if phase == Phase::ReadyToSend && data.document_ready {
-                form { method: "post", action: "{actions.send}", "aria-label": "Send for signature",
+                form { id: "signature-send", method: "post", action: "{actions.send}", "aria-label": "Send for signature",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit",
                         "Send for signature"
@@ -497,6 +525,56 @@ fn review_answers(data: &IntakeReviewData, can_approve: bool) -> Element {
     }
 }
 
+fn signature_placement_review(
+    notation_id: &str,
+    review: &SignaturePlacementReview,
+    has_envelope: bool,
+    can_send: bool,
+) -> Element {
+    let digest = &review.pdf_sha256;
+    let pdf = format!("/app/lawyer/notations/{notation_id}/documents/document?sha256={digest}");
+    rsx! {
+        section { "aria-labelledby": "signature-placements",
+            h2 { id: "signature-placements", "Signature placements" }
+            p { a { href: "{pdf}", target: "_blank", rel: "noopener", "Open the reviewed PDF" } }
+            p { "PDF SHA-256 " code { "{digest}" } }
+            p { "Coordinates are in points from the top left of the page." }
+            div { class: "nav-table-wrap",
+                table { class: "nav-table",
+                    thead { tr {
+                        for heading in ["Signer", "Field", "Page", "X", "Y"] {
+                            th { scope: "col", "{heading}" }
+                        }
+                    } }
+                    tbody {
+                        for row in &review.fields {
+                            tr {
+                                td { "{row.signer}" }
+                                td { "{row.field}" }
+                                td { "{row.page}" }
+                                td { "{row.x}" }
+                                td { "{row.y}" }
+                            }
+                        }
+                    }
+                }
+            }
+            for anchor in &review.duplicate_anchors {
+                p { role: "alert", "Duplicate anchor {anchor}" }
+            }
+            for anchor in &review.missing_anchors {
+                p { role: "alert", "Missing anchor {anchor}" }
+            }
+            if has_envelope {
+                p { a { href: "#signature-envelope", "Review envelope status" } }
+            }
+            if can_send {
+                p { a { href: "#signature-send", "Go to send approval" } }
+            }
+        }
+    }
+}
+
 /// The envelope's lifecycle state as the lawyer reads it.
 fn state_label(state: &str) -> &'static str {
     match state {
@@ -528,7 +606,7 @@ fn signer_label(state: &str, signed: bool) -> &'static str {
 /// console for this envelope.
 fn envelope_card(card: &EnvelopeCard) -> Element {
     rsx! {
-        section { class: "envelope-status", "aria-label": "Signature envelope status",
+        section { id: "signature-envelope", class: "envelope-status", "aria-label": "Signature envelope status",
             h2 { "Signature envelope" }
             p { class: "nav-muted", {state_label(&card.state)} }
             dl { class: "detail-dl",
@@ -658,6 +736,7 @@ mod tests {
                 document_title: None,
                 confirm_delivery: false,
                 envelope: None,
+                signature_placements: None,
                 render: None,
                 header: None,
                 reviewer: None,
