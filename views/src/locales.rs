@@ -414,6 +414,14 @@ pub struct StepCopy {
     pub details: Vec<String>,
 }
 
+/// One labelled step list behind a steps band's toggle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StepsTabCopy {
+    pub label: String,
+    #[serde(default)]
+    pub items: Vec<StepCopy>,
+}
+
 /// A step's screenshot, published to the asset origin under `asset_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StepImageCopy {
@@ -514,6 +522,9 @@ pub enum BandCopy {
         /// — Vesta — renders no panel markup at all.
         #[serde(default)]
         on_ramp: Option<OnRampCopy>,
+        /// Alternate step lists behind a toggle, shown instead of `items`.
+        #[serde(default)]
+        tabs: Vec<StepsTabCopy>,
     },
     /// The firm's individual services, rendered from the brand's
     /// `services-catalog.yaml` rather than listed here.
