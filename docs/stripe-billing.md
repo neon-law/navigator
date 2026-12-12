@@ -103,6 +103,18 @@ There is no catalog and no published price for matters. Every engagement is besp
 client for that matter, and the invoice Navigator drafts is what was billed. The pooled IOLTA account a matter's client
 funds sit in is derived from the matter's jurisdiction, as described in [`trust-accounting.md`](trust-accounting.md).
 
+## Durable invoice delivery
+
+The lawyer's existing Send Invoice action authorizes a DBOS execution on the web host. Concurrent requests for the same
+Matter Invoice join the active send. The workflow checkpoints Stripe submission and portal publication separately. Both
+the CLI and portal receive the saved Matter Invoice when the workflow finishes.
+
+Stripe finalization and sending reuse the Matter Invoice's existing idempotency keys. On recovery after an ambiguous
+send, the workflow checks the frozen Stripe account for an invoice-sent event before retrying. If the approval is past
+the retry window, the workflow can record an observed send but needs a fresh authorized request before issuing another
+provider write. The DBOS journal stores identifiers and send outcomes. It never stores the invoice PDF or hosted payment
+link.
+
 ## Reconciliation
 
 Signed Stripe events, nightly reconciliation, and **Refresh from Stripe** on the matter's Finances tab update the
