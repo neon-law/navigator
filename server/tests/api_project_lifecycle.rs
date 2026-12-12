@@ -314,6 +314,113 @@ async fn readiness_calendar_access_does_not_enroll_the_caller() {
 }
 
 #[tokio::test]
+async fn project_status_shows_only_verified_drive_slots_to_the_firm_side() {
+    use store::project_folders::{bind, mark_verified, ProjectFolderSlot};
+
+    let Some(fx) = handoff_fixture().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO firm_drive_settings(firm_id,google_drive)
+         SELECT firm_id,true FROM project WHERE id=$1",
+    )
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    for (slot, folder_id) in [
+        (ProjectFolderSlot::Root, "synthetic-working-root"),
+        (
+            ProjectFolderSlot::ClientSubmissions,
+            "synthetic-client-submissions",
+        ),
+    ] {
+        bind(&fx.pg, fx.project, slot, folder_id, None, None)
+            .await
+            .unwrap();
+    }
+    mark_verified(
+        &fx.pg,
+        fx.project,
+        ProjectFolderSlot::Root,
+        "synthetic-working-root",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE person_project_role SET is_lawyer_dri=true WHERE project_id=$1 AND person_id=$2",
+    )
+    .bind(fx.project)
+    .bind(fx.lawyer)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    let status = fx.status().await;
+    assert_eq!(
+        status["drive_folders"],
+        serde_json::json!({
+            "enabled": true,
+            "working_root": "synthetic-working-root",
+            "client_submissions": null
+        })
+    );
+    assert_eq!(
+        status["lawyer_dris"],
+        serde_json::json!(["Synthetic Lawyer"])
+    );
+    let missing = status["missing"].as_array().unwrap();
+    assert!(!missing
+        .iter()
+        .any(|item| item.as_str().unwrap().contains("--drive-folder")));
+    assert!(missing.contains(&serde_json::json!(
+        "Verify the separate Client Submissions folder."
+    )));
+
+    mark_verified(
+        &fx.pg,
+        fx.project,
+        ProjectFolderSlot::ClientSubmissions,
+        "synthetic-client-submissions",
+    )
+    .await
+    .unwrap();
+    let status = fx.status().await;
+    assert_eq!(
+        status["drive_folders"]["client_submissions"],
+        "synthetic-client-submissions"
+    );
+    assert!(!status["missing"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(
+            "Verify the separate Client Submissions folder."
+        )));
+    assert_eq!(
+        fx.get(
+            &format!("/app/api/projects/{}/status", fx.project),
+            Some(Role::Client),
+            Some(fx.client)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    sqlx::query(
+        "UPDATE firm_drive_settings SET google_drive=false
+         WHERE firm_id=(SELECT firm_id FROM project WHERE id=$1)",
+    )
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        fx.status().await["drive_folders"],
+        serde_json::json!({"enabled": false})
+    );
+}
+
+#[tokio::test]
 async fn project_description_update_requires_participation_and_reads_back_on_status() {
     let Some(fx) = Fixture::new(None).await else {
         return;

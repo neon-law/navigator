@@ -3969,11 +3969,31 @@ async fn project_status_door(
     missing.extend(evidence.missing.iter().cloned());
     let integrations = firm_integrations(project.firm_id).await?;
     let drive_folder_id = linked_drive_folder(&project);
-    if project.status == "open" && integrations.drive && drive_folder_id.is_none() {
-        missing.push(format!(
-            "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
-            project.code
-        ));
+    let drive_folders = if integrations.drive {
+        match verified_drive_folders(id).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                tracing::warn!(?error, "Project Folder status read failed");
+                serde_json::json!({"error": "Verified Drive folders are unavailable"})
+            }
+        }
+    } else {
+        serde_json::json!({"enabled": false})
+    };
+    if project.status == "open" && drive_folders["enabled"] == true {
+        if drive_folders["working_root"].is_null() {
+            if drive_folder_id.is_some() {
+                missing.push("Verify the recorded Drive working root.".to_owned());
+            } else {
+                missing.push(format!(
+                    "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
+                    project.code
+                ));
+            }
+        }
+        if drive_folders["client_submissions"].is_null() {
+            missing.push("Verify the separate Client Submissions folder.".to_owned());
+        }
     }
     let lawyer_dris = match store::projects::lawyer_dri_people(&state.application_store, id).await {
         Ok(people) => serde_json::json!(people
@@ -4009,6 +4029,7 @@ async fn project_status_door(
         "closed_at": project.closed_at,
         "source_state": store::project_surfaces::source_state(&project),
         "drive_folder_id": drive_folder_id,
+        "drive_folders": drive_folders,
         "firm_integrations": integrations,
         "lawyer_dris": lawyer_dris,
         "client_update": client_update,
@@ -4047,6 +4068,24 @@ async fn closeout_checks(state: &ApiState, id: Uuid) -> serde_json::Value {
         Ok(Some(checks)) => serde_json::json!(checks),
         Ok(None) | Err(_) => serde_json::json!({"error": "Closeout Checks are unavailable"}),
     }
+}
+
+async fn verified_drive_folders(project_id: Uuid) -> Result<serde_json::Value, ApiError> {
+    use store::project_folders::{get_verified, ProjectFolderSlot};
+
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let (working_root, client_submissions) = tokio::try_join!(
+        get_verified(&pg, project_id, ProjectFolderSlot::Root),
+        get_verified(&pg, project_id, ProjectFolderSlot::ClientSubmissions),
+    )
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(serde_json::json!({
+        "enabled": true,
+        "working_root": working_root.map(|folder| folder.drive_folder_id),
+        "client_submissions": client_submissions.map(|folder| folder.drive_folder_id),
+    }))
 }
 
 /// The owning Firm's Firm Integrations switches; a Project without a Firm has both off.
