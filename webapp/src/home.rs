@@ -151,8 +151,6 @@ pub struct HomeContent {
     pub lead: String,
     pub contact_href: String,
     pub contact_label: String,
-    #[serde(default)]
-    pub pricing: Option<HomePricing>,
     /// The request brand's voice line, copied from the chrome at render so
     /// each hero dials the number of the brand that served it.
     #[serde(default)]
@@ -195,45 +193,6 @@ pub struct HomeContent {
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
-}
-
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct HomePricing {
-    pub period: String,
-    pub offers: Vec<HomePrice>,
-    pub link_label: String,
-    pub note: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct HomePrice {
-    pub title: String,
-    pub price: String,
-    pub cadence: Option<String>,
-}
-
-#[component]
-fn HomePricingSummary(pricing: HomePricing) -> Element {
-    rsx! {
-        div { class: "home-pricing",
-            h2 { class: "home-pricing__title", "{pricing.period}" }
-            dl {
-                for offer in &pricing.offers {
-                    div {
-                        dt { "{offer.title}" }
-                        dd {
-                            strong { "{offer.price}" }
-                            if let Some(cadence) = &offer.cadence {
-                                " {cadence}"
-                            }
-                        }
-                    }
-                }
-            }
-            p { "{pricing.note}" }
-            a { href: "/services#prices", "{pricing.link_label}" }
-        }
-    }
 }
 
 impl HomeContent {
@@ -680,10 +639,11 @@ fn HomePageBody(
         }
         document::Stylesheet { href: crate::brand_style::BRAND_STYLESHEET_HREF }
         document::Stylesheet { href: HOME_STYLESHEET_HREF }
-        if lead_capture.is_some() && (content.company.is_some() || content.daybridge.is_some()) {
+        if lead_capture.is_some() && (content.company.is_some() || content.estate.is_some() || content.daybridge.is_some()) {
             document::Script { src: "/public/js/lead-capture-modal.js", defer: true }
         }
         if content.estate.is_some() {
+            document::Stylesheet { href: crate::marketing_page::MARKETING_STYLESHEET_HREF }
             document::Stylesheet { href: "/public/css/vesta.css" }
         }
         if content.privacy.is_some() {
@@ -788,7 +748,7 @@ fn HomePageBody(
             }
             }
             if let Some(copy) = lead_capture.filter(|_| content.daybridge.is_none()) {
-                if content.company.is_some() {
+                if content.company.is_some() || content.estate.is_some() {
                     HomeLeadModal { copy, context: lead_context }
                 } else {
                     HomeLeadSection {
@@ -1200,7 +1160,6 @@ mod tests {
                         lead: "Our clients are law firms.".to_string(),
                         contact_href: "mailto:contact@neonlaw.com".to_string(),
                         contact_label: "Contact us".to_string(),
-                        pricing: None,
                         phone: String::new(),
                         lead_heading: String::new(),
                         lead_intro: String::new(),

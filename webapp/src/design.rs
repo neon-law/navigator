@@ -696,7 +696,7 @@ const ICONS: &[(IconName, &str)] = &[
 #[allow(non_snake_case)]
 pub fn DesignGallery() -> Element {
     let resource = use_server_future(design_chrome)?;
-    let (chrome, aster_asset_href) = match &*resource.read() {
+    let (chrome, aster_asset_href, brands) = match &*resource.read() {
         Some(Ok(content)) => content.clone(),
         _ => return rsx! {},
     };
@@ -709,21 +709,93 @@ pub fn DesignGallery() -> Element {
             header,
             footer: rsx! { crate::public_chrome::PublicFooter { chrome: chrome.clone() } },
             main_landmark: false,
-            DesignGalleryContent { chrome, aster_asset_href }
+            DesignGalleryContent { chrome, aster_asset_href, brands }
         }
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BrandPreview {
+    name: String,
+    logo: String,
+    href: String,
+    typeface: String,
+    palette: String,
+    logo_surface: String,
+    colors: [String; 3],
+}
+
+#[cfg(feature = "server")]
+fn design_brands() -> Vec<BrandPreview> {
+    use views::brand::{BrandKey, DEFAULT_BRANDING};
+
+    [
+        BrandKey::Vesta,
+        BrandKey::Daybridge,
+        BrandKey::Neon,
+        BrandKey::GuiebShook,
+    ]
+    .into_iter()
+    .map(|key| {
+        let brand = key.resolve_branding(&DEFAULT_BRANDING);
+        let palette = key.default_palette();
+        let scheme = palette.light;
+        BrandPreview {
+            name: brand.firm.site_name.to_string(),
+            logo: brand.firm.logo_href.to_string(),
+            href: key.public_home_href(),
+            typeface: key.default_typeface().label.to_string(),
+            palette: palette.label.to_string(),
+            logo_surface: scheme.bg.unwrap_or(scheme.surface_subtle).to_string(),
+            colors: [scheme.primary, scheme.link, scheme.surface_subtle].map(str::to_string),
+        }
+    })
+    .collect()
+}
+
 #[server]
-async fn design_chrome() -> Result<(PublicChrome, String), ServerFnError> {
+async fn design_chrome() -> Result<(PublicChrome, String, Vec<BrandPreview>), ServerFnError> {
     Ok((
         crate::public_chrome::firm_public_chrome_from_context().await,
         views::assets::asset_url(views::assets::ASTER_BOARD_KEY),
+        design_brands(),
     ))
 }
 
 #[component]
-fn DesignGalleryContent(chrome: PublicChrome, aster_asset_href: String) -> Element {
+fn BrandPreviews(brands: Vec<BrandPreview>) -> Element {
+    rsx! {
+        section { class: "design-brands", aria_labelledby: "design-brands-title",
+            h2 { id: "design-brands-title", "Brand designs" }
+            ul { class: "design-brands__grid",
+                for brand in brands {
+                    li { class: "design-brand-card", key: "{brand.name}",
+                        div { class: "design-brand-card__mark", style: "background-color: {brand.logo_surface}",
+                            img { src: "{brand.logo}", alt: "", width: "168", height: "64" }
+                        }
+                        h3 { a { href: "{brand.href}", "{brand.name}" } }
+                        p { "{brand.typeface} · {brand.palette}" }
+                        ul { class: "design-brand-card__palette", aria_label: "{brand.name} palette",
+                            for color in brand.colors {
+                                li {
+                                    span { class: "design-brand-card__sample", style: "background-color: {color}", aria_hidden: "true" }
+                                    code { "{color}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn DesignGalleryContent(
+    chrome: PublicChrome,
+    aster_asset_href: String,
+    brands: Vec<BrandPreview>,
+) -> Element {
     rsx! {
         document::Stylesheet { href: THEME_STYLESHEET_HREF }
         // The social-share preview tags hoist into <head>, resolved from the
@@ -731,6 +803,7 @@ fn DesignGalleryContent(chrome: PublicChrome, aster_asset_href: String) -> Eleme
         SocialMetaSection {}
         main { id: "design", class: "nav-theme design-gallery",
             GalleryIntro {}
+            BrandPreviews { brands }
             crate::astrology_chart::AstrologyChartDesign {}
             crate::astrocartography::AstrocartographyDesign { aster_asset_href }
 
@@ -2517,6 +2590,29 @@ fn SnippetsSection() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{parse_page, SNIPPETS};
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn brand_previews_use_the_registered_marks_and_palettes() {
+        use super::design_brands;
+        use views::brand::BrandKey;
+
+        let brands = design_brands();
+        let keys = [
+            BrandKey::Vesta,
+            BrandKey::Daybridge,
+            BrandKey::Neon,
+            BrandKey::GuiebShook,
+        ];
+        assert_eq!(brands.len(), keys.len());
+        for (preview, key) in brands.iter().zip(keys) {
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            assert_eq!(preview.name, branding.firm.site_name);
+            assert_eq!(preview.logo, branding.firm.logo_href);
+            assert_eq!(preview.colors[0], key.default_palette().light.primary);
+            assert_eq!(preview.href, key.public_home_href());
+        }
+    }
 
     /// A stray, blank, or absent step degrades to step 1 (`None`) instead of
     /// failing the query extraction; a positive integer reads through.

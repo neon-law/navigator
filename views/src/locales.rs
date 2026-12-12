@@ -121,8 +121,6 @@ pub struct HomeCopy {
     pub tagline: String,
     pub lead: String,
     pub contact_label: String,
-    #[serde(default)]
-    pub pricing: Option<HomePricingCopy>,
     /// The heading over the home Lead form; empty keeps the shared default.
     #[serde(default)]
     pub lead_heading: String,
@@ -153,15 +151,6 @@ pub struct HomeCopy {
     /// The mutual-split divorce fee and scope.
     #[serde(default)]
     pub daybridge: Option<DaybridgeCopy>,
-}
-
-/// Homepage highlights selected from the service fee schedule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomePricingCopy {
-    pub service_ids: Vec<String>,
-    pub starting_at_label: Option<String>,
-    pub link_label: String,
-    pub note: String,
 }
 
 /// A rights-cleared public photo. The loader resolves `src` through the asset lane.
@@ -720,7 +709,6 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "legal-aid"
         | "notations"
         | "services"
-        | "explainer-ppp"
         | "gateway-delete-your-data"
         | "gateway-delete-your-debt"
         | "gateway-divorce"

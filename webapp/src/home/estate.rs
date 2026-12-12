@@ -2,6 +2,7 @@
 use super::sibling_practice::{SiblingPractice, SiblingPractices};
 use super::HomeContent;
 use crate::components::aster::{AsterArtwork, AsterPose};
+use crate::marketing_page::{Band, Bands};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -12,19 +13,17 @@ use serde::{Deserialize, Serialize};
 /// `server` feature, and this type is a field of [`HomeContent`], which the
 /// wasm client build compiles. `neon::locales::home` maps the catalog shape
 /// onto this one at the one seam that already reads the YAML.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EstateContent {
     pub process_link: String,
+    pub booking_label: String,
+    pub services: Vec<Band>,
+    pub responsible_firm: String,
     pub plan_label: String,
     pub plan_description: String,
     pub features: Vec<String>,
     pub fee_note: String,
     pub nevada_label: String,
-    pub nevada_heading: String,
-    pub nevada_body: String,
-    pub nevada_points: Vec<[String; 2]>,
-    pub nevada_note: String,
-    pub nevada_details_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,
@@ -66,22 +65,15 @@ pub(super) fn EstateHome(
     #[props(default)] testimonials: Vec<crate::components::TestimonialCard>,
 ) -> Element {
     rsx! {
-        div { class: "vesta-home",
+        div {
+            class: "vesta-home fm-page--practice",
+            "data-lead-modal-links": "true",
             section { class: "vesta-hero", "aria-labelledby": "vesta-title",
                 div {
                     h1 { id: "vesta-title", "{content.heading}" }
                     p { class: "vesta-lead", "{content.lead}" }
-                    if let Some(pricing) = content.pricing.clone() {
-                        super::HomePricingSummary { pricing }
-                    }
-                    div { class: "vesta-actions",
-                        a {
-                            class: "nav-btn nav-btn--primary",
-                            href: "{content.contact_href}",
-                            "{content.contact_label}"
-                        }
-                        a { class: "vesta-text-link", href: "#estate-plan", "{estate.process_link}" }
-                    }
+                    EstateActions { contact_href: content.contact_href.clone(), contact_label: content.contact_label.clone(), booking_label: estate.booking_label.clone() }
+                    p { a { class: "vesta-text-link", href: "#estate-plan", "{estate.process_link}" } }
                 }
                 div { class: "vesta-cosmos", "aria-labelledby": "vesta-cosmos-label",
                     p { id: "vesta-cosmos-label", class: "vesta-eyebrow", "{estate.cosmos_label}" }
@@ -112,6 +104,7 @@ pub(super) fn EstateHome(
                     a { class: "vesta-text-link", href: "#nevada-trusts", "{estate.nevada_label}" }
                 }
             }
+            Bands { items: estate.services.clone() }
             section { id: "your-plan", class: "vesta-process", "aria-labelledby": "vesta-process-title",
                 AsterArtwork { class: "vesta-aster vesta-aster--explore", src: estate.aster_image.clone(), pose: AsterPose::Explore }
                 p { class: "vesta-eyebrow", "{estate.process_label}" }
@@ -123,25 +116,6 @@ pub(super) fn EstateHome(
                             p { "{step[1]}" }
                         }
                     }
-                }
-            }
-            section { id: "nevada-trusts", class: "vesta-nevada", "aria-labelledby": "vesta-nevada-title",
-                div { class: "vesta-nevada__intro",
-                    p { class: "vesta-eyebrow", "{estate.nevada_label}" }
-                    h2 { id: "vesta-nevada-title", "{estate.nevada_heading}" }
-                    p { "{estate.nevada_body}" }
-                    a { class: "vesta-text-link", href: "/services#nevada-trusts", "{estate.nevada_details_label}" }
-                }
-                div {
-                    ul { class: "vesta-nevada__points",
-                        for point in &estate.nevada_points {
-                            li {
-                                h3 { "{point[0]}" }
-                                p { "{point[1]}" }
-                            }
-                        }
-                    }
-                    p { class: "vesta-note", "{estate.nevada_note}" }
                 }
             }
             section { class: "vesta-video", "aria-labelledby": "vesta-video-title",
@@ -179,7 +153,7 @@ pub(super) fn EstateHome(
                     }
                 }
             }
-            section { class: "vesta-record", "aria-labelledby": "vesta-record-title",
+            section { id: "record", class: "vesta-record", "aria-labelledby": "vesta-record-title",
                 div {
                     p { class: "vesta-eyebrow", "{estate.record_label}" }
                     p { "{estate.record_unit}" }
@@ -235,12 +209,26 @@ pub(super) fn EstateHome(
                     h2 { id: "vesta-closing-title", "{estate.closing_heading}" }
                     p { "{estate.closing_body}" }
                 }
-                a {
-                    class: "nav-btn nav-btn--primary",
-                    href: "{content.contact_href}",
-                    "{content.contact_label}"
-                }
+                EstateActions { contact_href: content.contact_href.clone(), contact_label: content.contact_label.clone(), booking_label: estate.booking_label.clone() }
             }
+            if !estate.responsible_firm.is_empty() {
+                p { class: "vesta-note vesta-responsible-firm", "{estate.responsible_firm}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn EstateActions(contact_href: String, contact_label: String, booking_label: String) -> Element {
+    rsx! {
+        div { class: "vesta-actions",
+            a {
+                class: "nav-btn nav-btn--primary",
+                href: "{contact_href}",
+                "data-lead-modal-trigger": "true",
+                "{contact_label}"
+            }
+            a { class: "nav-btn nav-btn--secondary", href: "/consultation", "{booking_label}" }
         }
     }
 }

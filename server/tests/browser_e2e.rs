@@ -414,10 +414,7 @@ async fn prepared_practice_brands_have_responsive_pages_and_a_working_mobile_men
                         continue;
                     }
                     viewport::set_viewport(&c, width, height).await;
-                    let paths = std::iter::once("/")
-                        .chain(std::iter::once("/services"))
-                        .chain(key.explainer_pages().iter().map(|(path, _)| *path));
-                    for path in paths {
+                    for path in ["/", "/services", "/ppp"] {
                         c.goto(&format!("{origin}{path}"))
                             .await
                             .expect("practice page");

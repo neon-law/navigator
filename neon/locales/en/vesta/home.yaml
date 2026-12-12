@@ -10,13 +10,9 @@ lead: >-
   Together, we put your wishes for property, care, and the people you love
   into an estate plan that reaches beyond your lifetime.
 contact_label: Contact us to learn more
-pricing:
-  service_ids: [plan]
-  starting_at_label: From
-  link_label: See full estate planning pricing
-  note: The basic plan covers one person. Add-ons and trusts are priced separately.
 estate:
   process_link: Explore your estate plan
+  booking_label: Book a consultation
   plan_label: Your estate plan
   plan_description: A basic estate plan for one person includes the following.
   features:
@@ -32,19 +28,6 @@ estate:
     Living trusts, advanced asset protection or tax planning, property transfers,
     and later updates require a separate quote.
   nevada_label: Nevada asset protection trusts
-  nevada_heading: Could a Nevada trust fit your plan?
-  nevada_body: >-
-    Nevada law permits certain irrevocable trusts that may benefit the person
-    who creates them. We assess whether that structure fits your goals and
-    the laws that may apply to you.
-  nevada_points:
-    - [Your circumstances, "We review your assets, existing obligations, residence, and tax questions before proposing a trust."]
-    - [A real Nevada connection, "A trust for its creator's benefit needs a qualified Nevada trustee and administration in Nevada."]
-    - [Clear limits, "Creditor claims and transfers require individual analysis. No trust guarantees protection from every claim."]
-  nevada_note: >-
-    Nevada trust planning has a scope set in writing. We may involve counsel
-    licensed in other states and tax advisers when the matter calls for it.
-  nevada_details_label: Explore Nevada trust planning
   video_updates_label: Video updates
   video_updates_body: Swipe or scroll sideways through our latest five videos, newest first.
   video_updates_blog_label: All blog posts
@@ -142,8 +125,9 @@ estate:
     On request, we can record evidence of one signed version of your plan
     on Solana. A later edit calls for a new record.
   record_note: >-
-    Blockchain attestations do not replace the signatures your documents
-    require.
+    A blockchain record does not replace required signatures, witnesses, or
+    notarization. An earlier record remains on the chain if you record a new
+    version.
   closing_heading: What will your story leave in motion?
   closing_body: >-
     Tell us where you live, whom you want to plan for, and your concerns.

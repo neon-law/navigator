@@ -533,3 +533,37 @@
     reducedMotion.addEventListener('change', () => {
       for (const video of ambientVideos.keys()) syncPlayback(video);
     });
+
+// Feature one published quote on entry. Visitors choose when it changes.
+(function () {
+  var carousel = document.querySelector('[data-testimonial-carousel]');
+  if (!carousel) return;
+
+  var controls = carousel.querySelector('[data-testimonial-controls]');
+  if (!controls) return;
+
+  var cards = Array.from(carousel.querySelectorAll('[data-testimonial-card]'));
+  var feature = carousel.querySelector('[data-testimonial-feature]');
+  var attribution = carousel.querySelector('[data-testimonial-attribution]');
+  var current = 0;
+
+  function show(index) {
+    cards[current].hidden = false;
+    current = (index + cards.length) % cards.length;
+    var card = cards[current];
+    var caption = card.querySelector('figcaption');
+    feature.textContent = card.querySelector('blockquote').textContent;
+    attribution.textContent = caption ? caption.textContent : '';
+    attribution.hidden = !caption;
+    card.hidden = true;
+  }
+
+  controls.querySelector('[data-testimonial-previous]').addEventListener('click', function () {
+    show(current - 1);
+  });
+  controls.querySelector('[data-testimonial-next]').addEventListener('click', function () {
+    show(current + 1);
+  });
+  show(Math.floor(Math.random() * cards.length));
+  controls.hidden = false;
+})();
