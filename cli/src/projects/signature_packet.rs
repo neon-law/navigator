@@ -448,19 +448,29 @@ pub async fn prepare_pdf_with_fields(
             .ok_or_else(|| anyhow!("Give the reviewed PDF a filename"))?;
         let pdf = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
         let (spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
-        let fields = read_field_spec(options.spec, &spec, &packet)?;
+        let field_spec = read_field_spec(options.spec, &spec, &packet)?;
+        verify_reviewed_pdf_geometry(&packet, &field_spec.fields)?;
         if options.dry_run || options.spec.is_some() {
             println!("{}", table(&packet.placements));
-            if !fields.is_empty() {
-                println!("{}", input_field_table(&fields));
+            if let Some(form) = &field_spec.reviewed_form {
+                println!(
+                    "{} form {} revision {}",
+                    form.court_profile, form.form_id, form.revision
+                );
+            }
+            if !field_spec.fields.is_empty() {
+                println!("{}", input_field_table(&field_spec.fields));
             }
         }
         if options.dry_run {
             return Ok(());
         }
         let mut request = draft_request(&spec, &packet, name);
-        if !fields.is_empty() {
-            request["fields"] = serde_json::json!(fields);
+        if !field_spec.fields.is_empty() {
+            request["fields"] = serde_json::json!(field_spec.fields);
+        }
+        if let Some(reviewed_form) = field_spec.reviewed_form {
+            request["reviewed_form"] = serde_json::json!(reviewed_form);
         }
         if filing {
             request["filing"] = serde_json::json!(true);
@@ -485,20 +495,61 @@ fn read_field_spec(
     path: Option<&Path>,
     packet_spec: &Spec,
     packet: &Packet,
-) -> Result<Vec<model::project_envelope_fields::SignerField>> {
+) -> Result<model::project_envelope_fields::FieldSpec> {
     let Some(path) = path else {
-        return Ok(Vec::new());
+        return Ok(model::project_envelope_fields::FieldSpec::default());
     };
     let contents =
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let spec: model::project_envelope_fields::FieldSpec =
         serde_yaml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
+    if let Some(reviewed_form) = &spec.reviewed_form {
+        reviewed_form
+            .validate(&packet.pdf)
+            .map_err(anyhow::Error::msg)?;
+    }
     let pages = pdf::page_count(&packet.pdf).map_err(|error| anyhow!("{error}"))?;
     model::project_envelope_fields::validate(&spec.fields, pages, |role| {
         packet_spec.signers.iter().any(|signer| signer.role == role)
     })
     .map_err(anyhow::Error::msg)?;
-    Ok(spec.fields)
+    Ok(spec)
+}
+
+fn verify_reviewed_pdf_geometry(
+    packet: &Packet,
+    fields: &[model::project_envelope_fields::SignerField],
+) -> Result<()> {
+    use pdf::signing::FixedPlacement;
+
+    let signature_tabs = packet
+        .placements
+        .iter()
+        .map(|tab| {
+            let range = || format!("{}: outside page {}", tab.anchor, tab.page);
+            Ok(FixedPlacement {
+                label: &tab.anchor,
+                page: tab.page,
+                x: u32::try_from(tab.tab_x).with_context(range)?,
+                y: u32::try_from(tab.tab_y).with_context(range)?,
+                width: None,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let signer_fields = fields.iter().flat_map(|field| {
+        field.placements().map(|(_, position)| FixedPlacement {
+            label: &field.label,
+            page: position.page,
+            x: position.x,
+            y: position.y,
+            width: field.width,
+        })
+    });
+    pdf::signing::validate_fixed_placements(
+        &packet.pdf,
+        signature_tabs.into_iter().chain(signer_fields),
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 fn input_field_table(fields: &[model::project_envelope_fields::SignerField]) -> String {
@@ -744,16 +795,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("synthetic.pdf");
         let spec = temp.path().join("fields.yaml");
-        std::fs::write(
-            &path,
-            pdf::render("Synthetic page\n#pagebreak()\nSecond page").unwrap(),
-        )
-        .unwrap();
+        let bytes = pdf::render("Synthetic page\n#pagebreak()\nSecond page").unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         std::fs::write(
             &spec,
-            concat!(
-                "fields:\n  - role: signer-1\n    kind: phone\n    label: callback\n",
-                "    position: {page: 2, x: 80, y: 140}\n",
+            format!(
+                "reviewed_form:\n  court_profile: sample-court\n  form_id: SAMPLE-01\n  revision: '1'\n  sha256: {}\n\
+                 fields:\n  - role: signer-1\n    kind: phone\n    label: callback\n\
+                 \x20   position: {{page: 2, x: 80, y: 140}}\n",
+                model::documents::sha256_hex(&bytes),
             ),
         )
         .unwrap();
@@ -773,6 +823,23 @@ mod tests {
         )
         .await;
         assert_eq!(result, ExitCode::SUCCESS);
+        std::fs::write(&path, pdf::render("Revised synthetic PDF").unwrap()).unwrap();
+        let result = prepare_pdf_with_fields(
+            Some(&server.uri()),
+            "synthetic",
+            &path,
+            &["signer@example.invalid=1,90,140".to_owned()],
+            &[],
+            false,
+            false,
+            None,
+            PdfFieldOptions {
+                spec: Some(&spec),
+                dry_run: false,
+            },
+        )
+        .await;
+        assert_eq!(result, ExitCode::FAILURE);
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 

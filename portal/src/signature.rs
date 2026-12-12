@@ -2172,10 +2172,14 @@ fn packet_placements_match(expected: &serde_json::Value, actual: &serde_json::Va
     };
     expected.len() == actual.len()
         && expected.iter().all(|signer| {
-            let Some(recorded) = actual
-                .iter()
-                .find(|candidate| candidate["recipientId"] == signer["recipientId"])
-            else {
+            let Some(recorded) = actual.iter().find(|candidate| {
+                candidate["recipientId"] == signer["recipientId"]
+                    && signer["email"].as_str().is_none_or(|email| {
+                        candidate["email"]
+                            .as_str()
+                            .is_some_and(|recorded| email.eq_ignore_ascii_case(recorded))
+                    })
+            }) else {
                 return false;
             };
             let (Some(planned), Some(placed)) =
@@ -2216,6 +2220,14 @@ fn packet_tab_matches(
 ) -> bool {
     let number =
         |value: &serde_json::Value| value.as_u64().or_else(|| value.as_str()?.parse().ok());
+    let boolean =
+        |value: &serde_json::Value| value.as_bool().or_else(|| value.as_str()?.parse().ok());
+    let flags = |left: &serde_json::Value, right: &serde_json::Value| {
+        ["required", "locked"].iter().all(|field| {
+            left.get(*field)
+                .is_none_or(|value| boolean(value) == boolean(&right[*field]))
+        })
+    };
     let position = |left: &serde_json::Value, right: &serde_json::Value| {
         ["pageNumber", "xPosition", "yPosition", "width"]
             .iter()
@@ -2233,11 +2245,17 @@ fn packet_tab_matches(
         expected["groupName"] == actual["groupName"]
             && choices.len() == placed.len()
             && choices.iter().all(|choice| {
-                placed
-                    .iter()
-                    .any(|option| choice["value"] == option["value"] && position(choice, option))
+                placed.iter().any(|option| {
+                    choice["value"] == option["value"]
+                        && position(choice, option)
+                        && flags(choice, option)
+                })
             })
     } else {
+        let entered_value_is_blank = !matches!(kind, "dateTabs" | "numberTabs" | "textTabs")
+            || actual
+                .get("value")
+                .is_none_or(|value| value.is_null() || value.as_str().is_some_and(str::is_empty));
         [
             "tabLabel",
             "documentId",
@@ -2250,6 +2268,8 @@ fn packet_tab_matches(
                 .get(*field)
                 .is_none_or(|value| value == &actual[*field])
         }) && position(expected, actual)
+            && flags(expected, actual)
+            && entered_value_is_blank
     }
 }
 
@@ -3113,6 +3133,7 @@ mod tests {
                 {"role":"signer-1","kind":"text","label":"three","position":{"page":2,"x":30,"y":160},
                  "when":{"group":"group_a","value":"accepted"}},
                 {"role":"signer-1","kind":"date_signed","label":"signed","position":{"page":2,"x":300,"y":450}},
+                {"role":"signer-1","kind":"date","label":"mailing_date","position":{"page":2,"x":100,"y":400}},
                 {"role":"signer-1","kind":"phone","label":"callback","position":{"page":1,"x":30,"y":140}},
                 {"role":"signer-1","kind":"radio","label":"group_a","choices":[
                     {"value":"accepted","position":{"page":2,"x":30,"y":90}},
@@ -3139,7 +3160,7 @@ mod tests {
                 .unwrap()
                 .push(field.docusign());
         }
-        let signers = json!([{"recipientId": "1", "tabs": tabs}]);
+        let signers = json!([{"recipientId": "1", "email":"declarant@example.test", "tabs": tabs}]);
         let body = json!({"status": "created", "recipients": {"signers": signers}});
         let server = MockServer::start().await;
         let provider = docusign(server.uri());
@@ -3172,6 +3193,18 @@ mod tests {
         let mut moved = signers.clone();
         moved[0]["tabs"]["textTabs"][0]["xPosition"] = json!("31");
         assert!(!super::packet_placements_match(&signers, &moved));
+        for (key, value) in [
+            ("value", json!("2026-12-12")),
+            ("locked", json!(true)),
+            ("required", json!(false)),
+        ] {
+            let mut changed = signers.clone();
+            changed[0]["tabs"]["dateTabs"][0][key] = value;
+            assert!(!super::packet_placements_match(&signers, &changed));
+        }
+        let mut changed = signers.clone();
+        changed[0]["email"] = json!("other@example.test");
+        assert!(!super::packet_placements_match(&signers, &changed));
     }
 
     #[tokio::test]

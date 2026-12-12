@@ -588,8 +588,15 @@ field gives its radio group label and choice value under `when: {group: <label>,
 
 [recipient-tabs]: <https://developers.docusign.com/docs/esign-rest-api/reference/envelopes/enveloperecipienttabs>
 
+For a reviewed court form layout, put `reviewed_form` beside `fields` in the YAML. Record the `court_profile`,
+`form_id`, `revision`, and lowercase `sha256` of the exact PDF reviewed with those placements. The preview and draft
+both refuse a changed PDF. Fixed tabs use one-based pages and points from the top-left of an unrotated page. A nonzero
+origin, different CropBox, nonstandard page scale, or out-of-page position requires a fresh review. Use a required
+`date` for the declarant's mailing date and a separate `date_signed` for the signature date.
+
 Omit `--dry-run` to create the unsent draft. Navigator reads the tab positions back from the same DocuSign account and
-reports whether they match. A readback discrepancy leaves the draft available for review in DocuSign.
+checks the signer, field positions, required flags, and blank editable inputs. A discrepancy leaves the draft available
+for review in DocuSign.
 
 Review the document, signers, and fields before sending from DocuSign. Read the envelope recorded on the Project with
 `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
