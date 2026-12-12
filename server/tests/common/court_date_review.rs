@@ -371,16 +371,25 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
 
 #[tokio::test]
 async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_setting() {
-    let server = fixture(
-        false,
-        json!([{
-            "id":"hearing", "status":"pending", "kind":"court_setting", "revision":4,
-            "title":"Trial setting", "timezone":"America/New_York",
-            "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing",
-            "evidence":[{"role":"clerk_confirmation", "label":"Clerk confirmation.eml"}]
-        }]),
-    )
-    .await;
+    let pending = json!({
+        "id":"hearing", "status":"pending", "kind":"court_setting", "revision":4,
+        "title":"Trial setting", "timezone":"America/New_York",
+        "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing",
+        "evidence":[{"role":"clerk_confirmation", "label":"Clerk confirmation.eml"}]
+    });
+    let mut approved = pending.clone();
+    approved["status"] = json!("approved");
+    let server = fixture(false, json!([approved])).await;
+    Mock::given(method("GET"))
+        .and(path(API))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "can_confirm":true,"proposals":[pending]
+        })))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
     let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
         return;
     };
@@ -433,6 +442,7 @@ async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_sett
     click(&client, "dialog button").await;
     click(&client, "[data-detail] .nav-btn--primary").await;
     wait_for_text(&client, "Date confirmed.", Duration::from_secs(5)).await;
+    wait_for_text(&client, "Reviewed (1)", Duration::from_secs(5)).await;
     client.close().await.unwrap();
     server.verify().await;
 }
