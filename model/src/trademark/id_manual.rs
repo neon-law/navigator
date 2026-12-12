@@ -1,11 +1,9 @@
 //! The ID Manual matcher: whether a class's identification is an ID Manual
 //! entry as written, an entry with its `{...}` fill-in completed, or
 //! free-form text.
-//!
-//! The compiled-in [`extract`] is a small local extract shaped like the
-//! USPTO Trademark ID Manual; its ids are local, not USPTO record numbers.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +16,39 @@ pub struct Entry {
     pub class: u8,
     /// The entry's wording; `{...}` marks a fill-in.
     pub text: String,
+    pub status: Status,
+}
+
+/// The status in the USPTO ID Manual export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Status {
+    #[serde(rename = "A")]
+    Added,
+    #[serde(rename = "M")]
+    Modified,
+    #[serde(rename = "X")]
+    Example,
+    #[serde(rename = "D")]
+    Deleted,
+}
+
+impl Status {
+    /// Published status letter.
+    #[must_use]
+    pub const fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Example => 'X',
+            Self::Deleted => 'D',
+        }
+    }
+
+    /// The USPTO accepts added, modified and example entries.
+    #[must_use]
+    pub const fn is_acceptable(self) -> bool {
+        !matches!(self, Self::Deleted)
+    }
 }
 
 /// How an identification reads against the ID Manual.
@@ -43,31 +74,20 @@ pub struct IdMatch {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manual {
-    /// The USPTO version date, or `None` for the compiled-in extract.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version_date: Option<chrono::NaiveDate>,
+    /// The date of the USPTO export.
+    pub version_date: chrono::NaiveDate,
     pub entries: Vec<Entry>,
 }
 
-impl Manual {
-    /// How the copy names itself on a report.
-    #[must_use]
-    pub fn label(&self) -> String {
-        self.version_date.map_or_else(
-            || "compiled-in extract".to_string(),
-            |date| date.to_string(),
-        )
-    }
-}
-
+#[cfg(test)]
 static EXTRACT: LazyLock<Vec<Entry>> = LazyLock::new(|| {
     serde_yaml::from_str(include_str!("id_manual.yaml"))
-        .expect("invariant: the compiled-in ID Manual extract parses; a unit test reads it")
+        .expect("invariant: the synthetic ID Manual fixture parses; a unit test reads it")
 });
 
-/// The compiled-in ID Manual extract.
-#[must_use]
-pub fn extract() -> &'static [Entry] {
+/// Synthetic ID Manual entries for matcher and application tests.
+#[cfg(test)]
+pub(super) fn extract() -> &'static [Entry] {
     &EXTRACT
 }
 
@@ -98,16 +118,18 @@ pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
     let id = column(&["term id", "id", "record id"], "term id")?;
     let class = column(&["class", "class number"], "class")?;
     let text = column(&["description", "term", "identification"], "description")?;
-    let status = headers.iter().position(|header| header == "status");
+    let status = column(&["status"], "status")?;
     let mut entries = Vec::new();
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|error| format!("read export row {}: {error}", index + 2))?;
         let field = |at: usize| record.get(at).map_or("", str::trim);
-        if status.is_some_and(|at| !field(at).to_ascii_uppercase().starts_with('A')) {
+        if matches!(
+            field(class),
+            "0" | "000" | "A" | "B" | "200" | "00A" | "00B"
+        ) {
             continue;
         }
         let number = field(class)
-            .trim_start_matches('0')
             .parse::<u8>()
             .ok()
             .filter(|number| (1..=45).contains(number))
@@ -118,13 +140,30 @@ pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
                     field(class)
                 )
             })?;
-        if field(id).is_empty() || field(text).is_empty() {
-            continue;
+        let term_id = field(id);
+        if !is_term_id(term_id) || field(text).is_empty() {
+            return Err(format!(
+                "export row {}: invalid Term ID or empty description",
+                index + 2
+            ));
         }
+        let status = match field(status) {
+            "A" => Status::Added,
+            "M" => Status::Modified,
+            "X" => Status::Example,
+            "D" => Status::Deleted,
+            value => {
+                return Err(format!(
+                    "export row {}: invalid status `{value}`",
+                    index + 2
+                ))
+            }
+        };
         entries.push(Entry {
-            id: field(id).to_string(),
+            id: term_id.to_string(),
             class: number,
             text: field(text).to_string(),
+            status,
         });
     }
     Ok(entries)
@@ -177,23 +216,57 @@ fn fills(text: &str, segments: &[String]) -> bool {
         .is_some_and(|fill| !fill.trim().is_empty())
 }
 
-/// Classify `identification` in `class` against `manual`.
+/// Whether an ID uses the USPTO Term ID format.
+fn is_term_id(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(prefix, number)| {
+        prefix.len() == 3
+            && number.len() >= 4
+            && prefix
+                .bytes()
+                .chain(number.bytes())
+                .all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn match_kind(text: &str, entry: &Entry) -> Option<IdMatchKind> {
+    let wording = normalize(&entry.text);
+    if wording.contains('{') {
+        (!text.contains(['{', '}']) && fills(text, &segments(&wording)))
+            .then_some(IdMatchKind::FillIn)
+    } else {
+        (wording == text).then_some(IdMatchKind::Exact)
+    }
+}
+
+/// Match a referenced Term ID against wording in the same Nice class.
+pub(super) fn classify_term(identification: &str, class: u8, entry: &Entry) -> Option<IdMatch> {
+    if class != entry.class || !entry.status.is_acceptable() {
+        return None;
+    }
+    match_kind(&normalize(identification), entry).map(|kind| IdMatch {
+        kind,
+        entry_id: Some(entry.id.clone()),
+    })
+}
+
+/// Classify `identification` in `class` against acceptable entries in `manual`.
 #[must_use]
 pub fn classify(identification: &str, class: u8, manual: &[Entry]) -> IdMatch {
     let text = normalize(identification);
-    let in_class = manual.iter().filter(|entry| entry.class == class);
+    let in_class = manual
+        .iter()
+        .filter(|entry| entry.class == class && entry.status.is_acceptable());
     let mut fill_in = None;
     for entry in in_class {
-        let wording = normalize(&entry.text);
-        if !wording.contains('{') {
-            if wording == text {
+        match match_kind(&text, entry) {
+            Some(IdMatchKind::Exact) => {
                 return IdMatch {
                     kind: IdMatchKind::Exact,
                     entry_id: Some(entry.id.clone()),
                 };
             }
-        } else if fill_in.is_none() && fills(&text, &segments(&wording)) {
-            fill_in = Some(entry.id.clone());
+            Some(IdMatchKind::FillIn) if fill_in.is_none() => fill_in = Some(entry.id.clone()),
+            _ => {}
         }
     }
     match fill_in {
@@ -231,7 +304,9 @@ pub fn nearest<'a>(
     let wanted = words(query);
     let mut scored: Vec<(usize, &Entry)> = manual
         .iter()
-        .filter(|entry| class.is_none_or(|class| entry.class == class))
+        .filter(|entry| {
+            entry.status.is_acceptable() && class.is_none_or(|class| entry.class == class)
+        })
         .map(|entry| (words(&entry.text).intersection(&wanted).count(), entry))
         .filter(|(score, _)| *score > 0)
         .collect();
@@ -253,7 +328,7 @@ mod tests {
     use super::{classify, extract, nearest, IdMatchKind};
 
     #[test]
-    fn the_compiled_in_extract_parses_with_unique_ids_in_nice_classes() {
+    fn the_fixture_parses_with_unique_ids_in_nice_classes() {
         let manual = extract();
         assert!(manual.len() >= 5);
         let ids: std::collections::BTreeSet<_> = manual.iter().map(|entry| &entry.id).collect();
@@ -314,6 +389,7 @@ mod tests {
             id: "t-1".into(),
             class: 1,
             text: "Kits of {a} for {b} use".into(),
+            status: super::Status::Added,
         }];
         assert_eq!(
             classify("Kits of glue for home use", 1, &manual).kind,
@@ -326,15 +402,21 @@ mod tests {
     }
 
     #[test]
-    fn a_uspto_export_reads_active_entries_by_header_name() {
+    fn a_uspto_export_keeps_deleted_status_without_matching_the_wording() {
         let export = "Term ID,Class,Description,Type,Status,Effective Date\n\
                       009-0001,009,\"Downloadable mobile applications for {specify the function}\",G,A,2024-01-01\n\
                       045-0002,45,Rental of clothing,S,A,2023-05-01\n\
                       045-0003,45,Retired wording,S,D,2020-01-01\n";
         let entries = super::parse_export(export).unwrap();
         let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, ["009-0001", "045-0002"]);
+        assert_eq!(ids, ["009-0001", "045-0002", "045-0003"]);
         assert_eq!(entries[0].class, 9);
+        assert_eq!(entries[2].status, super::Status::Deleted);
+        assert_eq!(
+            classify("Retired wording", 45, &entries).kind,
+            IdMatchKind::FreeForm
+        );
+        assert!(nearest("Retired wording", Some(45), &entries, 3).is_empty());
         assert_eq!(
             classify("Rental of clothing", 45, &entries)
                 .entry_id
@@ -347,7 +429,9 @@ mod tests {
     fn an_export_without_the_needed_columns_is_refused() {
         let error = super::parse_export("Name,Value\na,b\n").unwrap_err();
         assert!(error.contains("no `term id` column"), "{error}");
-        assert!(super::parse_export("Term ID,Class,Description\nx,99,y\n").is_err());
+        assert!(
+            super::parse_export("Term ID,Class,Description,Status\n099-0001,99,y,A\n").is_err()
+        );
     }
 
     #[test]

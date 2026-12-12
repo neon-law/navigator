@@ -312,6 +312,8 @@ pub enum Rule {
     FreeFormIdentification,
     /// The `id_manual` reference does not match the identification.
     IdManualMismatch,
+    /// A referenced or matched Term ID has a status other than A.
+    IdManualStatus,
 }
 
 impl Rule {
@@ -364,6 +366,7 @@ impl Rule {
             Self::SpecimenNotPointer => "TM011",
             Self::FreeFormIdentification => "TM101",
             Self::IdManualMismatch => "TM102",
+            Self::IdManualStatus => "TM103",
         }
     }
 
@@ -371,7 +374,9 @@ impl Rule {
     #[must_use]
     pub const fn severity(self) -> Severity {
         match self {
-            Self::FreeFormIdentification | Self::IdManualMismatch => Severity::Warning,
+            Self::FreeFormIdentification | Self::IdManualMismatch | Self::IdManualStatus => {
+                Severity::Warning
+            }
             _ => Severity::Error,
         }
     }
@@ -756,7 +761,11 @@ fn identify(
     manual: &[id_manual::Entry],
     findings: &mut Vec<Finding>,
 ) -> ClassIdentification {
-    let matched: IdMatch = id_manual::classify(&class.identification, class.number, manual);
+    let reference = class.id_manual.as_deref().map(str::trim);
+    let referenced = reference.and_then(|id| manual.iter().find(|entry| entry.id == id));
+    let matched: IdMatch = referenced
+        .and_then(|entry| id_manual::classify_term(&class.identification, class.number, entry))
+        .unwrap_or_else(|| id_manual::classify(&class.identification, class.number, manual));
     let mut suggestions = Vec::new();
     if matched.kind == IdMatchKind::FreeForm {
         suggestions = id_manual::nearest(&class.identification, Some(class.number), manual, 3)
@@ -778,8 +787,8 @@ fn identify(
             message,
         ));
     }
-    if let Some(reference) = class.id_manual.as_deref() {
-        if matched.entry_id.as_deref() != Some(reference.trim()) {
+    if let Some(reference) = reference {
+        if matched.entry_id.as_deref() != Some(reference) {
             findings.push(Finding::new(
                 Rule::IdManualMismatch,
                 format!("{at}.id_manual"),
@@ -793,6 +802,23 @@ fn identify(
                 ),
             ));
         }
+    }
+    let status_entry = referenced.or_else(|| {
+        matched
+            .entry_id
+            .as_deref()
+            .and_then(|id| manual.iter().find(|entry| entry.id == id))
+    });
+    if let Some(entry) = status_entry.filter(|entry| entry.status != id_manual::Status::Added) {
+        findings.push(Finding::new(
+            Rule::IdManualStatus,
+            format!("{at}.id_manual"),
+            format!(
+                "ID Manual Term ID `{}` has status {}",
+                entry.id,
+                entry.status.code()
+            ),
+        ));
     }
     ClassIdentification {
         class: class.number,

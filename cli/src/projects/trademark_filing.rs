@@ -487,8 +487,6 @@ pub async fn file(
             .with_context(|| format!("{} is not a Trademark Application", path.display()))
     };
     let mut application = read()?;
-    let manual: Manual =
-        super::trademark::manual().map_err(|_| anyhow!("the ID Manual copy cannot be read"))?;
     let slug = path.file_stem().map_or_else(
         || "application".into(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -501,6 +499,8 @@ pub async fn file(
         println!("{}: every step is done", path.display());
         return Ok(());
     }
+    let manual: Manual =
+        super::trademark::manual().map_err(|_| anyhow!("the ID Manual copy cannot be read"))?;
     if submission.is_some() && run.completed.contains(&FilingStep::Submission) {
         bail!("the submission is already recorded; run without --serial and --receipt");
     }
