@@ -3827,7 +3827,10 @@ async fn parse_gmail_message(
     .await?;
     print_parse_summary(&filed, parsed.attachments.len());
     if let Some(id) = raw.thread_id.filter(|id| is_gmail_id(id)) {
-        if delivery == Some(Delivery::Verified) {
+        let receipt = filed["communication_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        if delivery.is_some() && receipt.is_some() {
             match gmail.thread(&id).await {
                 Ok(thread) if safe_to_archive(delivery.as_ref(), &thread, &id, message_id) => {
                     println!("{}", json!({"safe_to_archive_gmail_thread": id}));
@@ -3849,7 +3852,8 @@ fn safe_to_archive(
     expected_thread: &str,
     filed_message: &str,
 ) -> bool {
-    delivery == Some(&Delivery::Verified)
+    // Both delivery results verify that the exact pointers are on fetched main.
+    delivery.is_some()
         && thread.id == expected_thread
         && thread
             .messages
@@ -7444,7 +7448,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             "thread-01",
             "filing-01"
         ));
-        assert!(!safe_to_archive(
+        assert!(safe_to_archive(
             Some(&Delivery::AlreadyPresent),
             &thread,
             "thread-01",
