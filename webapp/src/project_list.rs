@@ -1127,7 +1127,12 @@ fn closeout_check(what: &str, done: bool, open: &[String]) -> Element {
     rsx! {
         " "
         span { class: if done { "tag green" } else { "tag amber" }, title: "{title}", "aria-label": "{what} {state}",
-            if done { "✓ {what}" } else { "○ {what}" }
+            if done {
+                crate::components::icon::Icon { name: crate::components::icon::IconName::CheckCircleFill }
+            } else {
+                crate::components::icon::Icon { name: crate::components::icon::IconName::Circle }
+            }
+            " {what}"
         }
     }
 }
