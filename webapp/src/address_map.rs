@@ -214,6 +214,8 @@ mod server {
     /// offline point in the same local map corpus. Exact text keys prevent an
     /// edited location from reusing its previous map.
     pub fn from_lines(lines: Vec<String>) -> PostalAddress {
+        use std::io::Read as _;
+
         let map = (|| {
             let directory = std::env::var_os("NAVIGATOR_OSM_DIRECTORY")?;
             let key = Sha256::digest(lines.join("\n").as_bytes());
@@ -222,7 +224,6 @@ mod server {
                 write!(filename, "{byte:02x}").ok()?;
             }
             let path = PathBuf::from(directory).join("addresses").join(filename);
-            use std::io::Read as _;
             let mut text = String::new();
             std::fs::File::open(path)
                 .ok()?

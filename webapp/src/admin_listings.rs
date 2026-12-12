@@ -254,6 +254,8 @@ pub fn LawyerAnswers() -> Element {
 /// Firm-wide Addresses directory.
 #[server]
 pub async fn list_addresses() -> Result<AdminListingView, ServerFnError> {
+    use futures::{stream, StreamExt as _};
+
     // Gate before touching the query. Every address in the deployment is
     // Owner/Admin only (security review S5); a lawyer reads a client's
     // address on the matter itself.
@@ -264,7 +266,6 @@ pub async fn list_addresses() -> Result<AdminListingView, ServerFnError> {
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
 
-    use futures::{stream, StreamExt as _};
     let (rows, addresses): (Vec<_>, Vec<_>) =
         stream::iter(rows.into_iter().map(|address| async move {
             let owner = address.person_id.map_or_else(
@@ -511,6 +512,8 @@ pub fn LawyerRelationshipLogs() -> Element {
 /// to `admin_listing::view` rather than the single-entity `load`.
 #[server]
 pub async fn list_mailrooms() -> Result<AdminListingView, ServerFnError> {
+    use futures::{stream, StreamExt as _};
+
     // Owner/Admin only (security review S5).
     let role = crate::admin_listing::require_admin().await?;
     let application_store = consume_context::<store::application_store::ApplicationStore>();
@@ -523,7 +526,6 @@ pub async fn list_mailrooms() -> Result<AdminListingView, ServerFnError> {
         .into_iter()
         .map(|address| (address.id, address))
         .collect();
-    use futures::{stream, StreamExt as _};
     let (rows, addresses): (Vec<_>, Vec<_>) = stream::iter(mailrooms.into_iter().map(|mailroom| {
         let address = addresses.get(&mailroom.address_id).cloned();
         async move {

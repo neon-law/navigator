@@ -264,7 +264,7 @@ mod tests {
     fn the_roster_renders_each_group_under_its_heading() {
         let html = render(SectionView::PartyRoster(RosterView {
             groups: vec![RosterGroup {
-                addresses: Default::default(),
+                addresses: std::collections::BTreeMap::new(),
                 heading: "Parties".to_string(),
                 rows: vec![SectionRow {
                     label: "Alpha Example".to_string(),

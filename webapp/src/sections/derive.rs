@@ -377,12 +377,12 @@ pub fn roster(inputs: &RosterInputs<'_>) -> RosterView {
         RosterGroup {
             heading: "Parties".to_string(),
             rows: parties,
-            addresses: Default::default(),
+            addresses: std::collections::BTreeMap::new(),
         },
         RosterGroup {
             heading: "Counsel and team".to_string(),
             rows: team,
-            addresses: Default::default(),
+            addresses: std::collections::BTreeMap::new(),
         },
     ];
     if !inputs.client_lens {
@@ -428,7 +428,7 @@ pub fn roster(inputs: &RosterInputs<'_>) -> RosterView {
         });
         groups.push(RosterGroup {
             heading: "Referenced, no standing on the matter".to_string(),
-            addresses: Default::default(),
+            addresses: std::collections::BTreeMap::new(),
             rows: inputs
                 .references
                 .iter()

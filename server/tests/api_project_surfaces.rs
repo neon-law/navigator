@@ -318,6 +318,32 @@ async fn assert_project_denied(
     );
 }
 
+async fn assert_access_after_project_grant(
+    app: &axum::Router,
+    pg: &PostgresDb,
+    admin: Uuid,
+    project: Uuid,
+    session: &str,
+) {
+    let local_content = format!("/app/api/projects/{project}");
+    assert_eq!(
+        request(app, "GET", &local_content, session).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query(
+        "INSERT INTO person_project_role(person_id, project_id, participation) VALUES ($1, $2, 'admin')",
+    )
+    .bind(admin)
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        request(app, "GET", &local_content, session).await.status(),
+        StatusCode::OK
+    );
+}
+
 async fn walk() {
     let pg = PostgresDb::application().await.unwrap();
     let fx = seed(&pg).await;
@@ -381,23 +407,7 @@ async fn walk() {
         request(&app, "POST", &local_handles, &admin).await.status(),
         StatusCode::OK
     );
-    let local_content = format!("/app/api/projects/{}", fx.local);
-    assert_eq!(
-        request(&app, "GET", &local_content, &admin).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    sqlx::query(
-        "INSERT INTO person_project_role(person_id, project_id, participation) VALUES ($1, $2, 'admin')",
-    )
-    .bind(fx.admin)
-    .bind(fx.local)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    assert_eq!(
-        request(&app, "GET", &local_content, &admin).await.status(),
-        StatusCode::OK
-    );
+    assert_access_after_project_grant(&app, &pg, fx.admin, fx.local, &admin).await;
 
     for (id, code) in [(fx.foreign, FOREIGN), (fx.unowned, UNOWNED)] {
         assert_project_denied(&app, &db, fx.admin, &admin, id, code).await;

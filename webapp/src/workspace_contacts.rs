@@ -11,6 +11,8 @@
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "server")]
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::redesign::ic;
@@ -115,6 +117,42 @@ async fn matter_parties(
     Ok((people, entities))
 }
 
+#[cfg(feature = "server")]
+type PartyAddresses = BTreeMap<Uuid, Vec<crate::address_map::PostalAddress>>;
+
+#[cfg(feature = "server")]
+async fn party_addresses(
+    person_ids: &[Uuid],
+    entity_ids: &[Uuid],
+) -> Result<(PartyAddresses, PartyAddresses), ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    use futures::{stream, StreamExt as _};
+
+    let addresses = store::addresses::for_parties(person_ids, entity_ids)
+        .await
+        .map_err(server_error)?;
+    let mut addresses = stream::iter(addresses.into_iter().map(|address| async move {
+        let (person, entity) = (address.person_id, address.entity_id);
+        (
+            person,
+            entity,
+            crate::address_map::from_address(address).await,
+        )
+    }))
+    .buffered(8);
+    let mut by_person = BTreeMap::<_, Vec<_>>::new();
+    let mut by_entity = BTreeMap::<_, Vec<_>>::new();
+    while let Some((person, entity, address)) = addresses.next().await {
+        if let Some(person) = person {
+            by_person.entry(person).or_default().push(address.clone());
+        }
+        if let Some(entity) = entity {
+            by_entity.entry(entity).or_default().push(address);
+        }
+    }
+    Ok((by_person, by_entity))
+}
+
 /// The matter's contacts: its client, then every reference, sorted by side and then name.
 ///
 /// # Errors
@@ -127,7 +165,6 @@ pub(crate) async fn matter_contacts(
     code: &str,
 ) -> Result<Vec<ContactCard>, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
-    use std::collections::BTreeMap;
 
     let (people, entities) = matter_parties(db, project_id).await?;
     let person_ids: Vec<Uuid> = people.iter().map(|(id, ..)| *id).collect();
@@ -154,29 +191,7 @@ pub(crate) async fn matter_contacts(
         }
     }
     let entity_ids: Vec<Uuid> = entities.iter().map(|(id, ..)| *id).collect();
-    let addresses = store::addresses::for_parties(&person_ids, &entity_ids)
-        .await
-        .map_err(server_error)?;
-    use futures::{stream, StreamExt as _};
-    let mut addresses = stream::iter(addresses.into_iter().map(|address| async move {
-        let (person, entity) = (address.person_id, address.entity_id);
-        (
-            person,
-            entity,
-            crate::address_map::from_address(address).await,
-        )
-    }))
-    .buffered(8);
-    let mut by_person = BTreeMap::<_, Vec<_>>::new();
-    let mut by_entity = BTreeMap::<_, Vec<_>>::new();
-    while let Some((person, entity, address)) = addresses.next().await {
-        if let Some(person) = person {
-            by_person.entry(person).or_default().push(address.clone());
-        }
-        if let Some(entity) = entity {
-            by_entity.entry(entity).or_default().push(address);
-        }
-    }
+    let (by_person, by_entity) = party_addresses(&person_ids, &entity_ids).await?;
     let mut out: Vec<ContactCard> = people
         .into_iter()
         .filter_map(|(id, role, side, primary)| {
