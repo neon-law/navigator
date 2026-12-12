@@ -380,6 +380,9 @@ async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_sett
     let mut approved = pending.clone();
     approved["status"] = json!("approved");
     let server = fixture(false, json!([approved])).await;
+    let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
+        return;
+    };
     Mock::given(method("GET"))
         .and(path(API))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -390,9 +393,6 @@ async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_sett
         .expect(1)
         .mount(&server)
         .await;
-    let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
-        return;
-    };
     let excerpt = "The July 16 hearing is confirmed at 10:00 a.m. Eastern.";
     Mock::given(method("GET"))
         .and(path(format!("{API}/hearing/evidence/0")))
