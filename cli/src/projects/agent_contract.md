@@ -162,6 +162,12 @@ the gap in the private matter handoff.
 
 Every document this repository produces for a client, a court, a counterparty, or a signer is final.
 
+* Author new work-product PDFs in a Draft and render them with `navigator notation pdf` or the corresponding
+  Navigator Notation workflow. Resolve captions, counsel, parties, and court layout from the Draft and Project
+  configuration. For an official form Navigator fills, use a form Notation pinned to the exact blank.
+* Preserve outside originals such as court forms, signed exhibits, and conformed copies as evidence. If the
+  renderer cannot meet a required format, keep the Draft in review and report the rendering gap.
+
 * Never deliver a fill-in-the-blank document: no blank lines, brackets, `[INSERT]` markers, unfilled `{{placeholders}}`,
   TODOs, or notes to the drafter or the reader.
 

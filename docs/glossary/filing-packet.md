@@ -69,7 +69,8 @@ declarant:
 - `navigator project packet promote` stamps the case number and dates into each `Pre-Filing/` paper's Word source,
   renders it with LibreOffice, strips the PDF's metadata, and writes it to `File-Ready/` only when the check is clean.
 - `navigator project packet serve` prints the recipient-by-paper matrix, flags a recipient listed at two addresses,
-  composes the declaration of service, and, after service, records each delivery as a Service.
+  composes the declaration of service, and, after service, records each delivery as a Service. The service date comes
+  from `--served-on` and stays blank in an undated dry run. The declarant fills the signing date at signing.
 - `navigator project packet view` writes `packet.html`: the papers by stage with pages, signature, and open blanks; the
   selected PDF; and a Serve tab with the matrix.
 

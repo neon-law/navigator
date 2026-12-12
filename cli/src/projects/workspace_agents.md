@@ -88,6 +88,13 @@ Use authorized transcripts as dated source material. Attribute statements to the
 confirm deadlines, commitments, and client instructions against the Project record before acting. Keep transcript text
 and private Notion addresses within their authorized Project audience and out of Git.
 
+## Author work-product PDFs
+
+Write the Project Draft and render it with `navigator notation pdf` or the Navigator Notation workflow. Use the Draft
+and Project configuration for captions, parties, counsel, and court layout. Fill official forms through a form Notation
+pinned to the blank. Preserve received evidence as supplied. Flag a rendering gap for correction before the lawyer
+reviews the final PDF.
+
 ## Project Tasks and daily review
 
 Record each action item in the Project's Tasks tab in Navigator or with `navigator project task create`. Give it a clear

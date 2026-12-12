@@ -46,13 +46,12 @@ pub fn render(folder: &Path) -> Result<String> {
         .new_case
         .as_ref()
         .map(|case| super::clark::service_papers(folder, case));
-    let matrix = match &approved {
-        Some(Ok(papers)) => {
+    let matrix = match approved {
+        Some(approved) => approved.and_then(|papers| {
             let approved = papers.iter().map(|(paper, _)| paper).collect::<Vec<_>>();
-            serve::matrix(&manifest, &approved).ok()
-        }
-        Some(Err(_)) => None,
-        None => serve::matrix(&manifest, &filed).ok(),
+            serve::matrix(&manifest, &approved)
+        }),
+        None => serve::matrix(&manifest, &filed),
     };
     let title = folder.file_name().map_or_else(
         || "Filing packet".to_string(),
@@ -177,7 +176,7 @@ th, td {{ border: 1px solid var(--rule); padding: 4px 8px; vertical-align: top; 
         )
     );
     match &matrix {
-        Some(matrix) if !matrix.rows.is_empty() => {
+        Ok(matrix) if !matrix.rows.is_empty() => {
             html.push_str("<table><thead><tr><th>Recipient</th>");
             for paper in &matrix.papers {
                 let _ = write!(html, "<th>{}</th>", escape(paper));
@@ -202,11 +201,18 @@ th, td {{ border: 1px solid var(--rule); padding: 4px 8px; vertical-align: top; 
                 let _ = write!(html, r#"<p class="open">{}</p>"#, escape(conflict));
             }
         }
-        _ => {
+        Ok(_) => {
             let _ = write!(
                 html,
                 "<p>No recipients in <code>{}</code>.</p>",
                 super::MANIFEST
+            );
+        }
+        Err(error) => {
+            let _ = write!(
+                html,
+                r#"<p class="open" role="alert">{}</p>"#,
+                escape(&error.to_string())
             );
         }
     }
@@ -218,9 +224,17 @@ for (const button of document.querySelectorAll("#list button[data-src]")) {
   button.addEventListener("click", () => {
     for (const other of document.querySelectorAll("#list button")) other.removeAttribute("aria-current");
     button.setAttribute("aria-current", "true");
-    viewer.innerHTML = button.dataset.pdf === "true"
-      ? `<iframe src="${encodeURI(button.dataset.src)}" title="Selected paper"></iframe>`
-      : `<p class="empty">Open ${button.dataset.src} in Word</p>`;
+    if (button.dataset.pdf === "true") {
+      const frame = document.createElement("iframe");
+      frame.src = encodeURI(button.dataset.src);
+      frame.title = "Selected paper";
+      viewer.replaceChildren(frame);
+    } else {
+      const message = document.createElement("p");
+      message.className = "empty";
+      message.textContent = `Open ${button.dataset.src} in Word`;
+      viewer.replaceChildren(message);
+    }
   });
 }
 const tabs = { papers: document.getElementById("tab-papers"), serve: document.getElementById("tab-serve") };
@@ -283,5 +297,21 @@ mod tests {
         assert!(html.contains(r#"<span class="open">unsigned</span>"#));
         assert!(html.contains("Opposing Counsel is listed at 2 addresses"));
         assert!(!html.contains("~$"), "a lock file is never listed");
+    }
+
+    #[test]
+    fn the_viewer_reports_why_the_service_matrix_is_unavailable() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.recipients[0].papers.push("missing-paper".into());
+        std::fs::write(
+            dir.path().join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let html = render(dir.path()).unwrap();
+        assert!(html.contains("role=\"alert\""));
+        assert!(html.contains("missing-paper"));
+        assert!(!html.contains("No recipients"));
     }
 }

@@ -449,6 +449,7 @@ pub(super) struct PacketDraft {
     tabs: Vec<PacketTab>,
     #[serde(default)]
     fields: Vec<model::project_envelope_fields::SignerField>,
+    reviewed_form: Option<model::project_envelope_fields::ReviewedForm>,
 }
 
 #[derive(Deserialize)]
@@ -506,25 +507,60 @@ impl PacketDraft {
         })
     }
 
+    fn check_fixed_placement_geometry(&self, pdf: &[u8]) -> Result<(), String> {
+        pdf::signing::validate_fixed_placements(
+            pdf,
+            self.tabs
+                .iter()
+                .map(|tab| pdf::signing::FixedPlacement {
+                    label: &tab.label,
+                    page: tab.page,
+                    x: tab.x,
+                    y: tab.y,
+                    width: None,
+                })
+                .chain(self.fields.iter().flat_map(|field| {
+                    field
+                        .placements()
+                        .map(|(_, position)| pdf::signing::FixedPlacement {
+                            label: &field.label,
+                            page: position.page,
+                            x: position.x,
+                            y: position.y,
+                            width: field.width,
+                        })
+                })),
+        )
+    }
+
+    fn validated_document(&self) -> Result<(Vec<u8>, usize), String> {
+        use base64::Engine as _;
+        let pdf = base64::engine::general_purpose::STANDARD
+            .decode(&self.document_base64)
+            .map_err(|_| "document_base64 is not base64".to_owned())?;
+        if let Some(reviewed_form) = &self.reviewed_form {
+            reviewed_form.validate(&pdf)?;
+        }
+        pdf::validate_pdf(&pdf).map_err(|e| e.to_string())?;
+        let pages = pdf::page_count(&pdf).map_err(|e| e.to_string())?;
+        Ok((pdf, pages))
+    }
+
     /// The DocuSign envelope body, held as an unsent draft, or the reason
     /// the packet is refused.
     fn envelope_body(&self) -> Result<serde_json::Value, String> {
-        use base64::Engine as _;
         let subject = self.subject.trim();
         if subject.is_empty() || subject.chars().count() > SUBJECT_MAX {
             return Err(format!("Give a subject of 1 to {SUBJECT_MAX} characters"));
         }
-        let pdf = base64::engine::general_purpose::STANDARD
-            .decode(&self.document_base64)
-            .map_err(|_| "document_base64 is not base64".to_owned())?;
-        pdf::validate_pdf(&pdf).map_err(|e| e.to_string())?;
-        let pages = pdf::page_count(&pdf).map_err(|e| e.to_string())?;
+        let (pdf, pages) = self.validated_document()?;
         if self.signers.is_empty() {
             return Err("Declare at least one signer".into());
         }
         model::project_envelope_fields::validate(&self.fields, pages, |role| {
             self.signers.iter().any(|signer| signer.role == role)
         })?;
+        self.check_fixed_placement_geometry(&pdf)?;
         let mut signers = Vec::new();
         for (index, signer) in self.signers.iter().enumerate() {
             if signer.name.trim().is_empty() || !signer.email.contains('@') {
@@ -827,6 +863,39 @@ async fn packet_project(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packet_refuses_positions_outside_the_submitted_pdf() {
+        use base64::Engine as _;
+
+        let document = pdf::blank_acroform(&["sample"]);
+        let mut body = serde_json::json!({
+            "subject": "Synthetic signature",
+            "document_name": "synthetic.pdf",
+            "document_base64": base64::engine::general_purpose::STANDARD.encode(&document),
+            "signers": [{"role": "reviewer", "name": "Example Signer", "email": "signer@example.test"}],
+            "tabs": [{"role": "reviewer", "field": "signature", "label": "signature", "page": 1, "x": 30, "y": 40}],
+            "fields": [{
+                "role": "reviewer", "kind": "date", "label": "mailing_date",
+                "position": {"page": 1, "x": 30, "y": 50}, "width": 90
+            }],
+            "reviewed_form": {
+                "court_profile": "sample-court", "form_id": "SAMPLE-01", "revision": "1",
+                "sha256": model::documents::sha256_hex(&document),
+            }
+        });
+        let draft = |body| serde_json::from_value::<super::PacketDraft>(body).unwrap();
+        assert!(draft(body.clone()).envelope_body().is_ok());
+        let mut changed = body.clone();
+        changed["reviewed_form"]["sha256"] = serde_json::json!("0".repeat(64));
+        assert!(draft(changed)
+            .envelope_body()
+            .unwrap_err()
+            .contains("SAMPLE-01"));
+        body["fields"][0]["width"] = serde_json::json!(1000);
+        let error = draft(body).envelope_body().unwrap_err();
+        assert!(error.contains("mailing_date") && error.contains("outside page 1"));
+    }
+
     #[test]
     fn only_a_project_engagement_packet_records_onboarding_and_its_retainer() {
         let draft = |extra: serde_json::Value| {
