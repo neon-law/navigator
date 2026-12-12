@@ -47,6 +47,25 @@ pub enum Category {
     Call,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortSource {
+    CategoryDefault,
+    Entered,
+    Reviewed,
+}
+
+impl EffortSource {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CategoryDefault => "Category default",
+            Self::Entered => "Entered estimate",
+            Self::Reviewed => "Lawyer-reviewed estimate",
+        }
+    }
+}
+
 pub const CATEGORIES: &[&str] = Category::VARIANTS;
 pub const AUTHORITY_KINDS: &[&str] = AuthorityKind::VARIANTS;
 pub const CALENDAR_ROLES: &[&str] = CalendarRole::VARIANTS;

@@ -2058,6 +2058,7 @@ mod tests {
             hearing: None,
             replay_key: None,
             effort_minutes: 0,
+            effort_source: None,
             scheduling_policy: model::project_deadlines::SchedulingPolicy::default(),
             hearing_policy: None,
         }

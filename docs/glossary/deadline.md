@@ -106,9 +106,10 @@ citation, notes, source-document link, and location. The matter page carries tho
 
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day
 represents eight hours of effort. Firm Settings supplies the court, discovery, internal, and tickler defaults when work
-is first recorded. Navigator places the responsible attorney's work in free weekday hours beginning at 9 a.m. within the
-internal lead window. The calendar plan covers 30 days and uses a seven-day lead when none is set. The brief and dated
-agenda flag competing Deadlines at risk and show booked and available working time. Register a private [Attorney
+is first recorded. The Deadline records whether the estimate came from its category, an entry, or Lawyer Review.
+Navigator places the responsible attorney's work in free weekday hours beginning at 9 a.m. within the internal lead
+window. The calendar plan covers 30 days and uses a seven-day lead when none is set. The brief and dated agenda flag
+competing Deadlines at risk and show booked and available working time. Register a private [Attorney
 Calendar](attorney-calendar.md) for Navigator to reserve work in Google Calendar. Each reserved block is titled `Focus:
 <code> — <what>` and carries the Deadline's calendar description.
 

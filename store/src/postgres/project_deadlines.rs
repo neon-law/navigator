@@ -497,6 +497,13 @@ pub(crate) async fn persist_on(
         Some(minutes) => minutes,
         None => default_effort(conn, project, n.category.as_deref()).await?,
     };
+    use model::project_deadlines::EffortSource;
+    let effort_source = match (n.effort_minutes, old.as_ref()) {
+        (Some(_), _) if reviewed => Some(EffortSource::Reviewed),
+        (Some(_), _) => Some(EffortSource::Entered),
+        (None, Some(existing)) => existing.effort_source,
+        (None, None) => Some(EffortSource::CategoryDefault),
+    };
     if effort < 0 {
         return Err(DeadlineError::Invalid(
             "effort minutes must be nonnegative".into(),
@@ -505,6 +512,7 @@ pub(crate) async fn persist_on(
     // Identical retries do not create another calendar notification revision.
     if let Some(existing) = old.as_ref().filter(|row| {
         row.calendar_review_pending == pending
+            && row.effort_source == effort_source
             && same_payload(row, stored, status, same_due, effort)
     }) {
         return Ok(existing.clone());
@@ -534,7 +542,8 @@ pub(crate) async fn persist_on(
         "due_at": n.due_at,  "authority_kind": n.authority_kind, "authority": n.authority,
         "source": n.source, "source_document_id": stored.source_document_id,
         "owner_person_id": stored.owner_person_id, "status": status, "calendar_role": n.calendar_role,
-        "category": n.category, "effort_minutes": effort, "internal_lead_days": n.internal_lead_days,
+        "category": n.category, "effort_minutes": effort, "effort_source": effort_source,
+        "internal_lead_days": n.internal_lead_days,
         "client_lead_days": n.client_lead_days, "replay_key": n.replay_key,
         "calendar_sequence": sequence, "inserted_at": inserted, "updated_at": chrono::Utc::now(),
     });
@@ -799,7 +808,45 @@ mod tests {
         let discovered = persist(&pg, Uuid::now_v7(), project_id, &discovery_row, false, None)
             .await
             .unwrap();
+        use model::project_deadlines::EffortSource;
         assert_eq!(discovered.effort_minutes, 45);
+        assert_eq!(
+            discovered.effort_source,
+            Some(EffortSource::CategoryDefault)
+        );
+        let explicit = normalized(
+            "2026-11-03T17:00:00+00:00",
+            Some("discovery"),
+            Some(45),
+            None,
+        );
+        let entered = persist(
+            &pg,
+            discovered.id,
+            project_id,
+            &stored(&explicit, None),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(entered.effort_source, Some(EffortSource::Entered));
+        let reviewed = persist(
+            &pg,
+            entered.id,
+            project_id,
+            &stored(&explicit, None),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reviewed.effort_source, Some(EffortSource::Reviewed));
+        let preserved = persist(&pg, reviewed.id, project_id, &discovery_row, false, None)
+            .await
+            .unwrap();
+        assert_eq!(preserved.effort_minutes, 45);
+        assert_eq!(preserved.effort_source, Some(EffortSource::Reviewed));
         let blank_input = normalized("2026-11-04T17:00:00+00:00", None, None, None);
         let blank_row = stored(&blank_input, None);
         let blank = persist(&pg, Uuid::now_v7(), project_id, &blank_row, false, None)

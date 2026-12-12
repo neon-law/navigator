@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::postgres::project_deadlines::{Normalized, StoredDeadline};
 pub use model::project_deadlines::{
-    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, FilingRecord,
-    Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
+    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, EffortSource,
+    FilingRecord, Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
 };
 
 pub const STATUS_OPEN: &str = "open";
@@ -32,6 +32,7 @@ pub struct Deadline {
     pub hearing: Option<Hearing>,
     #[serde(default)]
     pub effort_minutes: i32,
+    pub effort_source: Option<EffortSource>,
     /// The e-filing system, filing code, and court-filing skill of the paper this Deadline tracks.
     #[serde(default)]
     pub filing: Option<FilingRecord>,
@@ -1352,7 +1353,7 @@ pub(crate) async fn publish_reviewed(
         due_at: &due_at,
         due_on: due_on.as_ref(),
         hearing: draft.hearing.as_ref(),
-        effort_minutes: prior.map(|row| row.effort_minutes),
+        effort_minutes: None,
         filing: prior.and_then(|row| row.filing.as_ref()),
         title: Some(&draft.title),
         description: prior.and_then(|d| d.description.as_deref()),
@@ -1599,7 +1600,7 @@ async fn update_as(
         due_at: &due_at,
         due_on: due_on.as_ref(),
         hearing: hearing.as_ref(),
-        effort_minutes: patch.effort_minutes.or(Some(existing.effort_minutes)),
+        effort_minutes: patch.effort_minutes,
         filing: filing.as_ref(),
         authority_kind: &authority_kind,
         authority: &authority,
@@ -1645,7 +1646,7 @@ fn deadline_schedule(existing: &Deadline) -> Result<Normalized, DeadlineError> {
         due_at: &existing.due_at,
         due_on: existing.due_on.as_ref(),
         hearing: existing.hearing.as_ref(),
-        effort_minutes: Some(existing.effort_minutes),
+        effort_minutes: None,
         filing: existing.filing.as_ref(),
         authority_kind: &existing.authority_kind,
         authority: &existing.authority,

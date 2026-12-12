@@ -266,7 +266,12 @@ async fn deadline_view(
         matter_code: project.code.clone(),
         matter_name: project.name.clone(),
         owner: person_name(state, row.owner_person_id).await,
-        effort: effort(row.effort_minutes),
+        effort: effort(row.effort_minutes).map(|duration| {
+            row.effort_source.map_or_else(
+                || duration.clone(),
+                |source| format!("{duration} · {}", source.label()),
+            )
+        }),
         effort_hours: Some(effort_hours(row.effort_minutes)),
         authority: (!row.authority.trim().is_empty()).then(|| {
             format!(

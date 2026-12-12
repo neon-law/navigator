@@ -281,6 +281,7 @@ pub(crate) mod tests {
             description: None,
             hearing: None,
             effort_minutes: 0,
+            effort_source: None,
             due_on: None,
             due_at: due_at.to_string(),
             authority_kind: "court_order".to_string(),

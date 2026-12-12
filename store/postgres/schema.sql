@@ -8519,3 +8519,6 @@ CREATE UNIQUE INDEX communication_project_email_source_ref
 -- Migration: 20261212100000_deadline_hearing_setting.sql
 ALTER TABLE project_deadlines DROP CONSTRAINT project_deadlines_authority_kind_check;
 ALTER TABLE project_deadlines ADD CONSTRAINT project_deadlines_authority_kind_check CHECK (authority_kind IN ('statute','court_rule','case_law','court_order','court_setting','contract','internal'));
+
+-- Migration: 20261212101000_deadline_effort_source.sql
+ALTER TABLE project_deadlines ADD COLUMN effort_source TEXT CHECK (effort_source IN ('category_default', 'entered', 'reviewed'));
