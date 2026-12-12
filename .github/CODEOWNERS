@@ -1,3 +1,27 @@
 # CODEOWNERS
+#
+# A line owned by a user requests that user's review and gates nothing, so
+# those paths merge on green checks. A line owned by a team makes one approval
+# from that team a merge condition for its paths: `hudson ops github setup`
+# writes each team-owned pattern into the `production` ruleset's required
+# reviewers.
 
 * @shicholas
+
+# The Guieb & Shook website: its pages, copy, brand assets, and the code that
+# renders it.
+/server/sites/guieb-shook/ @neon-law/guieb-shook-site
+/neon/locales/en/guieb-shook/ @neon-law/guieb-shook-site
+/neon/src/guieb_shook.rs @neon-law/guieb-shook-site
+/server/public/brand/guieb-shook/ @neon-law/guieb-shook-site
+/server/public/css/guieb-shook-brand.css @neon-law/guieb-shook-site
+/server/public/css/guieb-shook-website.css @neon-law/guieb-shook-site
+/server/public/js/guieb-shook-website.js @neon-law/guieb-shook-site
+/webapp/src/guieb_shook.rs @neon-law/guieb-shook-site
+/webapp/src/guieb_shook_clips.rs @neon-law/guieb-shook-site
+/portal/src/guieb_shook_site.rs @neon-law/guieb-shook-site
+/pdf/assets/brand/guieb-shook-wordmark.png @neon-law/guieb-shook-site
+/pdf/assets/brand/guieb-shook-wordmark.svg @neon-law/guieb-shook-site
+
+# Who reviews the website is itself the website's decision.
+/.github/CODEOWNERS @neon-law/guieb-shook-site

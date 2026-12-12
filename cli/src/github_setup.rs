@@ -844,7 +844,7 @@ impl Action {
 fn desired_rulesets(
     policy: RepositoryPolicy,
     actions_app_id: u64,
-    _review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
 ) -> Vec<RulesetPayload> {
     let mut rulesets = Vec::new();
@@ -856,6 +856,7 @@ fn desired_rulesets(
         rulesets.push(desired_branch_ruleset(
             actions_app_id,
             required_check_context,
+            path_reviewers,
             if policy.code_scanning {
                 &code_scanning
             } else {
@@ -879,6 +880,7 @@ fn desired_rulesets(
 fn desired_branch_ruleset(
     actions_app_id: u64,
     required_check_context: &str,
+    path_reviewers: &[serde_json::Value],
     extra_required_checks: &[serde_json::Value],
 ) -> RulesetPayload {
     let mut required_checks = vec![serde_json::json!({
@@ -917,14 +919,16 @@ fn desired_branch_ruleset(
                 })),
             ),
             // Every merge is a pull request, squash-only, with resolved review
-            // threads. No approval condition may block auto-merge after checks
-            // pass, including the unattributed-change case.
+            // threads. No repository-wide approval condition may block
+            // auto-merge after checks pass, including the unattributed-change
+            // case. A path a CODEOWNERS line gives to a team waits for that
+            // team's approval: see [`codeowners_path_reviewers`].
             rule(
                 "pull_request",
                 Some(serde_json::json!({
                     "required_approving_review_count": 0,
                     "dismiss_stale_reviews_on_push": true,
-                    "required_reviewers": [],
+                    "required_reviewers": path_reviewers,
                     "require_extra_approval_for_unattributed_changes": false,
                     "require_code_owner_review": false,
                     "dismissal_restriction": {"enabled": false, "allowed_actors": []},
@@ -1110,14 +1114,14 @@ fn assert_no_required_check_dropped(desired: &RulesetPayload, live: &RulesetPayl
 fn ruleset_by_name(
     policy: RepositoryPolicy,
     actions_app_id: u64,
-    review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
     name: &str,
 ) -> Result<RulesetPayload> {
     desired_rulesets(
         policy,
         actions_app_id,
-        review_bypass_actors,
+        path_reviewers,
         required_check_context,
     )
     .into_iter()
@@ -1131,7 +1135,7 @@ fn ruleset_by_name(
 fn plan(
     policy: RepositoryPolicy,
     actions_app_id: u64,
-    review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
     settings_match: bool,
     live_rulesets: &[Option<RulesetPayload>],
@@ -1140,7 +1144,7 @@ fn plan(
     plan_with_codeowners(
         policy,
         actions_app_id,
-        review_bypass_actors,
+        path_reviewers,
         required_check_context,
         false,
         settings_match,
@@ -1156,7 +1160,7 @@ fn plan(
 fn plan_with_codeowners(
     policy: RepositoryPolicy,
     actions_app_id: u64,
-    review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
     create_codeowners: bool,
     settings_match: bool,
@@ -1173,7 +1177,7 @@ fn plan_with_codeowners(
     for (desired, live) in desired_rulesets(
         policy,
         actions_app_id,
-        review_bypass_actors,
+        path_reviewers,
         required_check_context,
     )
     .iter()
@@ -1344,14 +1348,6 @@ impl GitHubClient {
             }
             page += 1;
         }
-    }
-
-    async fn user_id(&self, handle: &str) -> Result<u64> {
-        #[derive(Deserialize)]
-        struct User {
-            id: u64,
-        }
-        Ok(self.get_json::<User>(&format!("/users/{handle}")).await?.id)
     }
 
     async fn team_id(&self, org: &str, team: &str) -> Result<u64> {
@@ -2254,7 +2250,7 @@ async fn read_live_rulesets(
     client: &GitHubClient,
     policy: RepositoryPolicy,
     actions_app_id: u64,
-    review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
 ) -> Result<(HashMap<String, u64>, Vec<Option<RulesetPayload>>)> {
     let summaries: Vec<RulesetSummary> = client.get_json(&client.repo_path("/rulesets")).await?;
@@ -2278,7 +2274,7 @@ async fn read_live_rulesets(
     for desired in desired_rulesets(
         policy,
         actions_app_id,
-        review_bypass_actors,
+        path_reviewers,
         required_check_context,
     ) {
         let Some(summary) = summaries
@@ -2390,7 +2386,7 @@ async fn reconcile_inner(
     eprintln!("==> {ACTIONS_APP_SLUG:?} App on this host is id {actions_app_id}");
 
     let mut create_codeowners = false;
-    let review_bypass_actors = if policy.assert_codeowners {
+    let path_reviewers = if policy.assert_codeowners {
         let codeowners = if let Some(contents) = client
             .get_optional_text(&client.repo_path("/contents/.github/CODEOWNERS"))
             .await?
@@ -2406,9 +2402,9 @@ async fn reconcile_inner(
         };
         let owners = assert_codeowners(&codeowners)?;
         assert_owners_resolve(client, &owners).await?;
-        let actors = codeowner_bypass_actors(client, &owners).await?;
+        let reviewers = codeowners_path_reviewers(client, &codeowners).await?;
         eprintln!("==> CODEOWNERS verified");
-        actors
+        reviewers
     } else {
         Vec::new()
     };
@@ -2417,7 +2413,7 @@ async fn reconcile_inner(
         client,
         policy,
         actions_app_id,
-        &review_bypass_actors,
+        &path_reviewers,
         &required_check_context,
     )
     .await?;
@@ -2429,7 +2425,7 @@ async fn reconcile_inner(
     let mut actions = plan_with_codeowners(
         policy,
         actions_app_id,
-        &review_bypass_actors,
+        &path_reviewers,
         &required_check_context,
         create_codeowners,
         RepositorySettings::from_live(&repository, &client.repository, settings_policy)?
@@ -2494,7 +2490,7 @@ async fn reconcile_inner(
             actions_app_id,
             client,
             &ruleset_ids,
-            &review_bypass_actors,
+            &path_reviewers,
             &required_check_context,
             action,
         )
@@ -2511,7 +2507,7 @@ async fn reconcile_inner(
             client,
             policy,
             actions_app_id,
-            &review_bypass_actors,
+            &path_reviewers,
             &required_check_context,
         )
         .await?;
@@ -2519,7 +2515,7 @@ async fn reconcile_inner(
             desired_rulesets(
                 policy,
                 actions_app_id,
-                &review_bypass_actors,
+                &path_reviewers,
                 &required_check_context
             )
             .iter()
@@ -2569,7 +2565,7 @@ async fn apply(
     actions_app_id: u64,
     client: &GitHubClient,
     ruleset_ids: &HashMap<String, u64>,
-    review_bypass_actors: &[serde_json::Value],
+    path_reviewers: &[serde_json::Value],
     required_check_context: &str,
     action: Action,
 ) -> Result<()> {
@@ -2597,7 +2593,7 @@ async fn apply(
                     &ruleset_by_name(
                         policy,
                         actions_app_id,
-                        review_bypass_actors,
+                        path_reviewers,
                         required_check_context,
                         &name,
                     )?,
@@ -2614,7 +2610,7 @@ async fn apply(
                     &ruleset_by_name(
                         policy,
                         actions_app_id,
-                        review_bypass_actors,
+                        path_reviewers,
                         required_check_context,
                         &name,
                     )?,
@@ -2958,33 +2954,74 @@ async fn assert_owners_resolve(client: &GitHubClient, owners: &[String]) -> Resu
     Ok(())
 }
 
-/// Resolve CODEOWNERS accounts to the numeric actors GitHub accepts in a
-/// ruleset bypass. The review ruleset is intentionally bypassed only for the
-/// owners that can approve the repository, not for the organization-admin
-/// role or a broad repository role.
-async fn codeowner_bypass_actors(
+/// The CODEOWNERS lines owned by a team, as `(pattern, org, team)`.
+///
+/// A line owned by a user only requests that user's review. A line that names
+/// a team makes that team's approval a merge condition for the paths it
+/// covers, so the rest of the repository keeps merging on green checks alone.
+fn codeowners_team_lines(contents: &str) -> Vec<(String, String, String)> {
+    let mut lines = Vec::new();
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let Some(pattern) = fields.next() else {
+            continue;
+        };
+        for owner in fields {
+            if let Some((org, team)) = owner.strip_prefix('@').and_then(|h| h.split_once('/')) {
+                lines.push((pattern.to_string(), org.to_string(), team.to_string()));
+            }
+        }
+    }
+    lines
+}
+
+/// A CODEOWNERS pattern in the `.gitignore`-style form a ruleset's
+/// `required_reviewers` rule takes: no leading slash, and a directory owns
+/// everything beneath it.
+fn ruleset_file_pattern(pattern: &str) -> String {
+    let pattern = pattern.trim_start_matches('/');
+    if pattern.ends_with('/') {
+        format!("{pattern}**")
+    } else {
+        pattern.to_string()
+    }
+}
+
+/// The ruleset's `required_reviewers` entries: one per team that owns paths
+/// in CODEOWNERS, holding every pattern that team owns, each needing one
+/// approval from a member of the team.
+///
+/// GitHub never counts a pull request author's own approval, so a team needs a
+/// second member for its own members' changes to merge.
+async fn codeowners_path_reviewers(
     client: &GitHubClient,
-    owners: &[String],
+    contents: &str,
 ) -> Result<Vec<serde_json::Value>> {
-    let mut actors = Vec::new();
-    for owner in owners {
-        let Some(handle) = owner.strip_prefix('@') else {
-            bail!(
-                "CODEOWNERS names email {owner}, which cannot be represented as a GitHub ruleset actor; use a @user or @org/team owner"
-            );
-        };
-        let (actor_type, actor_id) = if let Some((org, team)) = handle.split_once('/') {
-            ("Team", client.team_id(org, team).await?)
-        } else {
-            ("User", client.user_id(handle).await?)
-        };
-        actors.push(serde_json::json!({
-            "actor_id": actor_id,
-            "actor_type": actor_type,
-            "bypass_mode": "always"
+    let mut teams: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (pattern, org, team) in codeowners_team_lines(contents) {
+        let file_pattern = ruleset_file_pattern(&pattern);
+        match teams.iter_mut().find(|(o, t, _)| *o == org && *t == team) {
+            Some((_, _, patterns)) => {
+                if !patterns.contains(&file_pattern) {
+                    patterns.push(file_pattern);
+                }
+            }
+            None => teams.push((org, team, vec![file_pattern])),
+        }
+    }
+    let mut reviewers = Vec::new();
+    for (org, team, file_patterns) in teams {
+        reviewers.push(serde_json::json!({
+            "file_patterns": file_patterns,
+            "minimum_approvals": 1,
+            "reviewer": {"id": client.team_id(&org, &team).await?, "type": "Team"}
         }));
     }
-    Ok(actors)
+    Ok(reviewers)
 }
 
 /// Effective check-run names of every job in a workflow file.
@@ -3234,7 +3271,7 @@ mod tests {
         // two hosts must require the check under each host's own App.
         for id in [TEST_ACTIONS_APP_ID, TEST_OTHER_APP_ID] {
             let value =
-                serde_json::to_value(desired_branch_ruleset(id, REQUIRED_CHECK, &[])).unwrap();
+                serde_json::to_value(desired_branch_ruleset(id, REQUIRED_CHECK, &[], &[])).unwrap();
             let checks = value["rules"]
                 .as_array()
                 .unwrap()
@@ -3250,7 +3287,7 @@ mod tests {
 
     fn live_ruleset() -> RulesetPayload {
         let mut ruleset =
-            desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[codeql_check()]);
+            desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[codeql_check()]);
         let pull_request = ruleset
             .rules
             .iter_mut()
@@ -3304,7 +3341,7 @@ mod tests {
     #[test]
     fn branch_ruleset_has_no_bypass_actors() {
         assert_eq!(
-            desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]).bypass_actors,
+            desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]).bypass_actors,
             Vec::<serde_json::Value>::new(),
         );
     }
@@ -3523,36 +3560,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn codeowner_bypasses_use_resolved_numeric_actors() {
+    async fn team_owned_paths_become_required_reviewers() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/users/owner"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 42})))
+            .and(path("/orgs/neon-law/teams/site"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 7})))
             .mount(&server)
             .await;
         let client = test_client(&server);
-        let actors = codeowner_bypass_actors(&client, &["@owner".to_string()])
-            .await
-            .unwrap();
+        let reviewers = codeowners_path_reviewers(
+            &client,
+            "* @owner\n/site/ @neon-law/site\n/src/site.rs @neon-law/site\n",
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            actors,
+            reviewers,
             vec![serde_json::json!({
-                "actor_id": 42,
-                "actor_type": "User",
-                "bypass_mode": "always"
+                "file_patterns": ["site/**", "src/site.rs"],
+                "minimum_approvals": 1,
+                "reviewer": {"id": 7, "type": "Team"}
             })]
         );
     }
 
     #[tokio::test]
-    async fn email_codeowners_cannot_be_ruleset_bypasses() {
+    async fn user_owned_paths_require_no_review() {
         let server = MockServer::start().await;
         let client = test_client(&server);
-        let error = codeowner_bypass_actors(&client, &["legal@example.com".to_string()])
+        let reviewers = codeowners_path_reviewers(&client, "* @owner\n*.md legal@example.com\n")
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("cannot be represented"), "{error}");
+            .unwrap();
+        assert!(reviewers.is_empty(), "{reviewers:?}");
     }
 
     /// An owner that exists and cannot write here is dropped by GitHub exactly
@@ -3638,7 +3677,7 @@ mod tests {
     /// bypass actor.
     #[test]
     fn branch_ruleset_still_requires_signatures_of_everyone() {
-        let ruleset = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let ruleset = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         assert!(ruleset
             .rules
             .iter()
@@ -3728,6 +3767,7 @@ mod tests {
             TEST_ACTIONS_APP_ID,
             REQUIRED_CHECK,
             &[],
+            &[],
         ))
         .unwrap();
         assert_eq!(value["name"], "production");
@@ -3766,6 +3806,7 @@ mod tests {
         let value = serde_json::to_value(desired_branch_ruleset(
             TEST_ACTIONS_APP_ID,
             REQUIRED_CHECK,
+            &[],
             &[],
         ))
         .unwrap();
@@ -3870,7 +3911,7 @@ mod tests {
             .unwrap()
             .clone();
         assert!(ruleset_matches(&branch, &branch));
-        let ci_only = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let ci_only = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         assert!(!ruleset_matches(&branch, &ci_only));
         let tag = desired_tag_ruleset();
         assert_eq!(
@@ -3976,7 +4017,7 @@ mod tests {
     /// never converges.
     #[test]
     fn rule_order_is_not_drift() {
-        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         let mut permuted = desired.clone();
         permuted.rules.reverse();
         assert!(ruleset_matches(&desired, &permuted));
@@ -3995,7 +4036,7 @@ mod tests {
     /// Reordering is forgiven; a changed rule is not.
     #[test]
     fn a_changed_rule_is_still_drift() {
-        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         let mut weakened = desired.clone();
         weakened
             .rules
@@ -4049,6 +4090,7 @@ mod tests {
             Some(desired_branch_ruleset(
                 TEST_ACTIONS_APP_ID,
                 REQUIRED_CHECK,
+                &[],
                 &[
                     codeql_check(),
                     serde_json::json!({
@@ -4102,6 +4144,7 @@ mod tests {
         let live = vec![Some(desired_branch_ruleset(
             TEST_ACTIONS_APP_ID,
             REQUIRED_CHECK,
+            &[],
             &[],
         ))];
         assert_eq!(
@@ -4644,6 +4687,7 @@ mod tests {
                 serde_json::to_value(desired_branch_ruleset(
                     TEST_ACTIONS_APP_ID,
                     REQUIRED_CHECK,
+                    &[],
                     &[codeql_check()],
                 ))
                 .unwrap(),
@@ -4675,6 +4719,7 @@ mod tests {
             &desired_branch_ruleset(
                 TEST_ACTIONS_APP_ID,
                 REQUIRED_CHECK,
+                &[],
                 &[
                     codeql_check(),
                     serde_json::json!({
@@ -4870,6 +4915,7 @@ mod tests {
             &desired_branch_ruleset(
                 TEST_ACTIONS_APP_ID,
                 REQUIRED_CHECK,
+                &[],
                 &[
                     codeql_check(),
                     serde_json::json!({
@@ -4917,6 +4963,7 @@ mod tests {
             &desired_branch_ruleset(
                 TEST_ACTIONS_APP_ID,
                 REQUIRED_CHECK,
+                &[],
                 &[
                     codeql_check(),
                     serde_json::json!({
@@ -5725,7 +5772,7 @@ mod tests {
     /// names `ci` alone.
     #[test]
     fn a_live_required_check_is_never_dropped_silently() {
-        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         let mut live = desired.clone();
         for live_rule in &mut live.rules {
             if live_rule.kind == "required_status_checks" {
@@ -5752,7 +5799,7 @@ mod tests {
     /// already-converged repository unreconcilable.
     #[test]
     fn matching_required_checks_pass_the_guard() {
-        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]);
+        let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         assert!(assert_no_required_check_dropped(&desired, &desired.clone()).is_ok());
     }
 
@@ -6093,7 +6140,7 @@ mod tests {
         // `required_check_context_in`.
         mount_reads_with_ci(
             &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[]),
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
             Vec::new(),
             &matching,
         )
@@ -6173,7 +6220,7 @@ mod tests {
         // ruleset requires "ci / ci" — see the matching comment above.
         mount_reads_with_ci(
             &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[]),
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
             Vec::new(),
             &live_ci_yml,
         )
@@ -6298,7 +6345,7 @@ mod tests {
         let live_ci_yml = project_repository::workflow_for(ALTERNATE_HOME, "26.7.1");
         mount_reads_with_ci(
             &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[]),
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
             Vec::new(),
             &live_ci_yml,
         )
@@ -6418,7 +6465,7 @@ mod tests {
             .await;
         mount_reads(
             &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]),
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]),
             Vec::new(),
         )
         .await;
@@ -6485,7 +6532,7 @@ mod tests {
         let client = test_client(&server);
         mount_reads(
             &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[]),
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]),
             Vec::new(),
         )
         .await;
