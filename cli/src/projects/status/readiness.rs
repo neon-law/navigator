@@ -265,6 +265,7 @@ fn source_gaps(row: &Value) -> impl Iterator<Item = (&'static str, &str)> {
         "calendar",
         "deadlines",
         "draft_index",
+        "client_update",
         "lawyer_dris",
     ]
     .into_iter()
@@ -475,12 +476,19 @@ fn billing_exceptions(code: &str, billing: &Value, lines: &mut Vec<String>) {
 }
 
 fn client_update_summary(update: &Value) -> String {
-    match update["days_since"].as_i64() {
+    let age = match update["days_since"].as_i64() {
         Some(days) if update["stale"] == true => format!("Overdue · {days} days"),
         Some(days) => format!("{days} days ago"),
         None if update["stale"] == true => "Overdue · no update on file".into(),
         None if update.is_object() && update.get("error").is_none() => "No update on file".into(),
         None => "Unavailable".into(),
+    };
+    match update["last_client_update_at"]
+        .as_str()
+        .and_then(|value| value.parse::<DateTime<Utc>>().ok())
+    {
+        Some(last) => format!("{} · {age}", last.date_naive()),
+        None => age,
     }
 }
 
@@ -674,6 +682,23 @@ fn print(report: &Value, group: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_update_labels_show_the_recorded_date_and_unavailable_reads() {
+        let stale = json!({
+            "last_client_update_at": "2028-07-01T16:30:00Z",
+            "days_since": 8,
+            "stale": true
+        });
+        assert_eq!(
+            client_update_summary(&stale),
+            "2028-07-01 · Overdue · 8 days"
+        );
+        assert_eq!(
+            client_update_summary(&json!({"error": "unavailable"})),
+            "Unavailable"
+        );
+    }
 
     #[test]
     fn calendar_gaps_distinguish_readable_fallback_from_unverified_access() {
