@@ -484,8 +484,7 @@ fn review(folder: &Path, args: &ReviewArgs) -> Result<()> {
     let returned = packet_path(folder, returned)?;
     let hearing = args
         .hearing
-        .map(pacific)
-        .unwrap_or_else(|| "No hearing time supplied".into());
+        .map_or_else(|| "No hearing time supplied".into(), pacific);
     // The packet viewer is local to the private documents directory.
     let source = |path: &Path| -> Result<String> {
         reqwest::Url::from_file_path(path)
@@ -504,6 +503,7 @@ fn review(folder: &Path, args: &ReviewArgs) -> Result<()> {
     Ok(())
 }
 
+#[must_use]
 pub fn run_review(folder: &Path, args: &ReviewArgs) -> ExitCode {
     super::finish(
         "clark review",
@@ -522,6 +522,7 @@ fn pacific(time: DateTime<Utc>) -> String {
         .to_string()
 }
 
+#[must_use]
 pub fn intake(folder: &Path, to: &str) -> ExitCode {
     super::finish(
         "clark intake",
