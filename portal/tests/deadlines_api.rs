@@ -1111,10 +1111,43 @@ async fn a_reviewed_notice_and_a_filed_clerk_email_set_hearings_and_an_order_sup
     }).await;
 }
 
+async fn hearing_board_row(
+    fixture: &Fixture,
+    viewer: &portal::SessionData,
+    id: &str,
+) -> Option<Value> {
+    let uri = format!(
+        "{}?from=2030-07-16&through=2030-07-16",
+        model::hearing_coverage::API_PATH
+    );
+    let (status, board) = send(&fixture.app, "GET", &uri, viewer, Vec::new()).await;
+    assert_eq!(status, 200, "{board}");
+    board["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["deadline_id"] == id)
+        .cloned()
+}
+
+async fn assert_coverage_offer_visible(
+    fixture: &Fixture,
+    substitute: &portal::SessionData,
+    id: &str,
+) {
+    let row = hearing_board_row(fixture, substitute, id).await.unwrap();
+    assert_eq!(row["covering"], json!(substitute.person_id));
+    assert_eq!(row["covering_name"], "Synthetic Substitute");
+    assert_eq!(row["coverage_status"], "Proposed");
+    assert!(hearing_board_row(fixture, &fixture.outsider, id)
+        .await
+        .is_none());
+}
+
 #[tokio::test]
 async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage() {
     with_postgres(async {
-        let fixture = fixture().await;
+        let fixture = fixture_for_calendar(None, true, None).await;
         let guard_db = store::application_store::ApplicationStore::uninitialized();
         let pg = store::postgres::PostgresDb::application().await.unwrap();
         let project_url = format!("/app/api/projects/{}", fixture.project_id);
@@ -1175,6 +1208,7 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
         assert_eq!(status, 200, "{proposed}");
         assert_eq!(proposed["coverage"][0]["substitute"], json!(substitute.id));
         assert!(proposed["coverage"][0]["accepted_at"].is_null());
+        assert_coverage_offer_visible(&fixture, &substitute_session, id).await;
         for (session, expected) in [(&fixture.participant, 403), (&fixture.outsider, 404)] {
             let (status, _) = send(&fixture.app, "POST", &route, session, bytes(&accept)).await;
             assert_eq!(status, expected);
@@ -1189,6 +1223,12 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
         .await;
         assert_eq!(status, 200, "{accepted}");
         assert!(accepted["coverage"][0]["accepted_at"].is_string());
+        let row = hearing_board_row(&fixture, &fixture.participant, id)
+            .await
+            .unwrap();
+        assert_eq!(row["responsible"], json!(fixture.participant.person_id));
+        assert_eq!(row["covering"], json!(substitute.id));
+        assert_eq!(row["coverage_status"], "Accepted");
         let (status, retried) = send(
             &fixture.app,
             "POST",
