@@ -351,12 +351,7 @@ async fn connect_chatgpt(
         ))
         .await
         .unwrap();
-    let cancelled = oauth_browser_destination(cancelled).await;
-    let cancelled: std::collections::HashMap<_, _> = cancelled.query_pairs().collect();
-    assert_eq!(cancelled["iss"], issuer);
-    assert_eq!(cancelled["state"], "sample");
-    assert_eq!(cancelled["error"], "access_denied");
-    assert!(!cancelled.contains_key("code"));
+    assert_chatgpt_consent_cancelled(cancelled, issuer).await;
 
     let response = app
         .clone()
@@ -375,6 +370,15 @@ async fn connect_chatgpt(
     assert_eq!(pairs["iss"], issuer);
     assert_eq!(pairs["state"], "sample");
     exchange_grant(app, &verifier, resource, callback, &pairs["code"]).await
+}
+
+async fn assert_chatgpt_consent_cancelled(response: axum::response::Response, issuer: &str) {
+    let redirect = oauth_browser_destination(response).await;
+    let pairs: std::collections::HashMap<_, _> = redirect.query_pairs().collect();
+    assert_eq!(pairs["iss"], issuer);
+    assert_eq!(pairs["state"], "sample");
+    assert_eq!(pairs["error"], "access_denied");
+    assert!(!pairs.contains_key("code"));
 }
 
 async fn oauth_browser_destination(response: axum::response::Response) -> url::Url {
