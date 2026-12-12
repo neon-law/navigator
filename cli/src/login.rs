@@ -9,11 +9,12 @@
 //! back via `portal::auth::inject_bearer_session`. We never build a parallel
 //! auth system, and the token never touches argv, env, or the logs.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
+use model::persons::Role;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -31,10 +32,41 @@ pub(crate) struct WhoAmI {
     exp: i64,
 }
 
+impl WhoAmI {
+    pub(crate) fn label(&self) -> String {
+        identity_label(self.email.as_deref(), Some(&self.role))
+    }
+}
+
+fn identity_label(email: Option<&str>, role: Option<&str>) -> String {
+    format!(
+        "{} ({})",
+        email.unwrap_or("unknown account"),
+        role.unwrap_or("unknown role"),
+    )
+}
+
+fn requires_identity_confirmation(previous: &HostCredential, next: &WhoAmI) -> bool {
+    let account_changed = previous.person_email.as_deref().is_some_and(|stored| {
+        !next
+            .email
+            .as_deref()
+            .is_some_and(|verified| stored.eq_ignore_ascii_case(verified))
+    });
+    let previous_role = previous.role.as_deref().and_then(Role::parse);
+    let role_reduced = Role::parse(&next.role).is_none_or(|verified| {
+        // Credentials without stored role metadata can still renew a lawyer session.
+        previous_role.map_or(!verified.is_lawyer_tier(), |stored| {
+            verified.authority_rank() < stored.authority_rank()
+        })
+    });
+    account_changed || role_reduced
+}
+
 /// `navigator site login --host <h>` — run the loopback browser flow and
 /// persist the resulting token, host-keyed, at `0o600`.
 pub async fn run_login(host: &str, no_browser: bool) -> ExitCode {
-    match login_inner(host, no_browser, &mut io::stdout()).await {
+    match login(host, no_browser, &mut io::stdout(), true).await {
         Ok(summary) => {
             println!("{summary}");
             ExitCode::SUCCESS
@@ -54,6 +86,15 @@ pub(crate) async fn login_inner(
     host: &str,
     no_browser: bool,
     progress: &mut (impl Write + Send),
+) -> Result<String> {
+    login(host, no_browser, progress, false).await
+}
+
+async fn login(
+    host: &str,
+    no_browser: bool,
+    progress: &mut (impl Write + Send),
+    interactive_change: bool,
 ) -> Result<String> {
     let base = base_url(host);
 
@@ -96,6 +137,22 @@ pub(crate) async fn login_inner(
 
     let path = default_credentials_path();
     let mut creds = credentials::load(&path)?;
+    writeln!(progress, "Verified account for {base}: {}", who.label())?;
+    if let Some(previous) = creds
+        .get(&base)
+        .filter(|previous| requires_identity_confirmation(previous, &who))
+    {
+        confirm_replacement(&base, previous, progress, interactive_change).await?;
+
+        let latest = credentials::load(&path)?;
+        ensure!(
+            latest
+                .get(&base)
+                .is_some_and(|session| session.token == previous.token),
+            "the stored session changed during confirmation; sign in again to review it"
+        );
+        creds = latest;
+    }
     creds.set(
         &base,
         HostCredential {
@@ -115,6 +172,45 @@ pub(crate) async fn login_inner(
         who.role,
         remaining,
     ))
+}
+
+async fn confirm_replacement(
+    base: &str,
+    previous: &HostCredential,
+    progress: &mut (impl Write + Send),
+    interactive_change: bool,
+) -> Result<()> {
+    writeln!(
+        progress,
+        "Stored account: {}",
+        identity_label(previous.person_email.as_deref(), previous.role.as_deref())
+    )?;
+    progress.flush()?;
+    if !interactive_change {
+        return Err(LoginCanceled("account or role changed"))
+            .with_context(|| format!("run `navigator site login --host {base}` to confirm"));
+    }
+    ensure!(
+        io::stdin().is_terminal(),
+        "account or role change requires an interactive terminal; the stored session is unchanged"
+    );
+    write!(
+        progress,
+        "Replace the stored session? Type yes to continue: "
+    )?;
+    progress.flush()?;
+    let confirmed = tokio::task::spawn_blocking(|| {
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        Ok::<_, io::Error>(answer.trim().eq_ignore_ascii_case("yes"))
+    })
+    .await??;
+    if !confirmed {
+        return Err(
+            LoginCanceled("account change declined; the stored session is unchanged").into(),
+        );
+    }
+    Ok(())
 }
 
 /// `navigator site logout [--host <h>]` — drop the stored token for a host (or
@@ -384,9 +480,9 @@ async fn handle_callback_socket(
     let token = token.ok_or_else(|| anyhow!("callback missing `token`"))?;
     let body = callback_page_html(
         base,
-        "Login successful",
-        "Login successful",
-        "<p>You can close this tab and return to the terminal.</p>",
+        "Browser sign-in complete",
+        "Browser sign-in complete",
+        "<p>Return to the terminal to finish signing in.</p>",
     );
     send_response(&mut socket, 200, "OK", "text/html", &body).await;
     Ok(token)
@@ -477,6 +573,47 @@ mod tests {
 
     const TEST_BASE: &str = "https://staging.neonlaw.com";
 
+    #[test]
+    fn a_replacement_requires_consent_for_account_changes_and_reduced_roles() {
+        let previous = HostCredential {
+            token: "original-session".into(),
+            person_email: Some("lawyer@example.com".into()),
+            role: Some("lawyer".into()),
+            expires_at: 1,
+        };
+        for (email, role, expected) in [
+            ("Lawyer@example.com", "lawyer", false),
+            ("lawyer@example.com", "admin", false),
+            ("lawyer@example.com", "client", true),
+            ("other@example.com", "lawyer", true),
+        ] {
+            let next = WhoAmI {
+                email: Some(email.into()),
+                role: role.into(),
+                exp: 2,
+            };
+            assert_eq!(requires_identity_confirmation(&previous, &next), expected);
+        }
+    }
+
+    #[test]
+    fn a_credential_without_identity_metadata_can_renew_as_a_lawyer() {
+        let previous = HostCredential {
+            token: "original-session".into(),
+            person_email: None,
+            role: None,
+            expires_at: 1,
+        };
+        for (role, expected) in [("lawyer", false), ("client", true)] {
+            let next = WhoAmI {
+                email: Some("lawyer@example.com".into()),
+                role: role.into(),
+                exp: 2,
+            };
+            assert_eq!(requires_identity_confirmation(&previous, &next), expected);
+        }
+    }
+
     #[tokio::test]
     async fn fragmented_callback_waits_for_the_complete_request_line() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -524,12 +661,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_browser_is_told_whether_the_login_landed() {
+    async fn the_browser_is_told_to_return_to_the_terminal_or_shown_a_callback_failure() {
         for (query, status, page) in [
             (
                 "/cb?token=sess.blob&state=the-nonce",
                 "HTTP/1.1 200 OK",
-                "Login successful",
+                "Browser sign-in complete",
             ),
             (
                 "/cb?error=%3Cb%3Edenied&state=the-nonce",
@@ -642,9 +779,9 @@ mod tests {
     fn callback_page_carries_the_theme_and_gorp_face_from_base() {
         let html = callback_page_html(
             TEST_BASE,
-            "Login successful",
-            "Login successful",
-            "<p>You can close this tab and return to the terminal.</p>",
+            "Browser sign-in complete",
+            "Browser sign-in complete",
+            "<p>Return to the terminal to finish signing in.</p>",
         );
         assert!(
             html.contains(&format!(r#"href="{TEST_BASE}/public/css/theme.css""#)),
