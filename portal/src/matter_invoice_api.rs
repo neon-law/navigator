@@ -31,6 +31,8 @@ use crate::api::{ApiError, ApiState, LawyerSession};
 use crate::billing::{InvoiceLine, InvoiceRequest};
 use crate::project_billing_api::{self as billing_api, InvoiceGenerationError};
 
+pub(crate) mod dispatch;
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InvoiceError {
     #[error("{0}")]
@@ -676,9 +678,13 @@ pub(crate) async fn send(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
+    dispatch: Option<Extension<dispatch::Workflow>>,
     Path((project, id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &session, project).await?;
+    if let Some(Extension(workflow)) = dispatch {
+        return Ok(dispatch::send(&workflow, project, id).await);
+    }
     let result = send_invoice(&state.application_store, kms.as_ref(), project, id).await;
     Ok(reply(result, false, "send_invoice", project))
 }
@@ -689,6 +695,28 @@ pub(crate) async fn send_invoice(
     project: Uuid,
     id: Uuid,
 ) -> Result<MatterInvoice, InvoiceError> {
+    let submitted = dispatch_to_stripe(store, kms, project, id, None).await?;
+    publish_dispatch(project, id, submitted).await
+}
+
+async fn publish_dispatch(
+    project: Uuid,
+    id: Uuid,
+    submitted: Option<bool>,
+) -> Result<MatterInvoice, InvoiceError> {
+    match submitted {
+        Some(sent) => Ok(matter_invoices::confirm_stripe_send(project, id, sent).await?),
+        None => Ok(stripe_invoice(project, id).await?.0),
+    }
+}
+
+async fn dispatch_to_stripe(
+    store: &store::application_store::ApplicationStore,
+    kms: &dyn cloud::RuntimeKms,
+    project: Uuid,
+    id: Uuid,
+    approved_at: Option<chrono::DateTime<Utc>>,
+) -> Result<Option<bool>, InvoiceError> {
     let (invoice, stripe_id) = stripe_invoice(project, id).await?;
     let replacement = matter_invoices::require_replacement_review(id).await?;
     // A draft sends. So does a Navigator-composed invoice that Stripe finalized but the client was never sent: an
@@ -696,7 +724,7 @@ pub(crate) async fn send_invoice(
     let unfinished =
         invoice.status == Status::Sent && !invoice.client_visible && invoice.destination.is_some();
     if invoice.status != Status::Draft && !unfinished {
-        return Ok(invoice);
+        return Ok(None);
     }
     matter_invoices::require_current_credit(project, id).await?;
     let mut key = None;
@@ -707,6 +735,36 @@ pub(crate) async fn send_invoice(
         .ok_or(InvoiceError::Invalid(
             "Stripe no longer has this draft; refresh it from Stripe",
         ))?;
+    if let Some(approved_at) = approved_at {
+        if current.total != invoice.amount_cents {
+            return Err(InvoiceError::Ledger(MatterInvoiceError::Conflict(
+                "Stripe balance differs from the reviewed invoice",
+            )));
+        }
+        if current.status == "paid" && current.total == 0 && invoice.amount_cents == 0 {
+            return Ok(Some(false));
+        }
+        if matches!(current.status.as_str(), "open" | "paid")
+            && current.total == invoice.amount_cents
+        {
+            let account = match invoice.stripe_account_id.as_deref() {
+                Some(account) => account.to_owned(),
+                None => stripe.account_id().await?,
+            };
+            if stripe
+                .invoice_was_sent(&account, &stripe_id, invoice.inserted_at.timestamp())
+                .await?
+            {
+                return Ok(Some(true));
+            }
+        }
+        // The provider can forget an idempotency key after 24 hours.
+        if Utc::now() - approved_at >= chrono::TimeDelta::hours(23) {
+            return Err(InvoiceError::Ledger(MatterInvoiceError::Conflict(
+                "invoice send approval expired; verify Stripe delivery before retrying",
+            )));
+        }
+    }
     let sent =
         match current.status.as_str() {
             "draft" => {
@@ -714,7 +772,7 @@ pub(crate) async fn send_invoice(
                     .finalize_and_send(
                         invoice.id,
                         &stripe_id,
-                        replacement.then_some(invoice.amount_cents),
+                        (replacement || approved_at.is_some()).then_some(invoice.amount_cents),
                     )
                     .await?
             }
@@ -725,7 +783,7 @@ pub(crate) async fn send_invoice(
                 "Stripe shows this invoice as already settled or closed; refresh it from Stripe",
             )),
         };
-    Ok(matter_invoices::confirm_stripe_send(project, id, sent.total != 0).await?)
+    Ok(Some(sent.total != 0))
 }
 
 #[derive(Deserialize)]
@@ -1977,6 +2035,7 @@ mod tests {
                 State(state.clone()),
                 lawyer(Some(lawyer_id)),
                 kms(),
+                None,
                 Path((project, Uuid::now_v7())),
             )
             .await
@@ -1986,6 +2045,7 @@ mod tests {
                 State(state.clone()),
                 lawyer(Some(lawyer_id)),
                 kms(),
+                None,
                 Path((project, check.id)),
             )
             .await
@@ -1995,6 +2055,7 @@ mod tests {
                 State(state.clone()),
                 lawyer(Some(lawyer_id)),
                 kms(),
+                None,
                 Path((project, stripe.id)),
             )
             .await
@@ -2377,6 +2438,7 @@ mod tests {
                 State(state.clone()),
                 lawyer_session(lawyer),
                 Extension(kms.clone()),
+                None,
                 Path((project, finalized)),
             )
             .await
@@ -2405,6 +2467,144 @@ mod tests {
                     .unwrap_err(),
                 InvoiceError::Invalid(_)
             ));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn durable_invoice_send_joins_requests_and_recovers_a_lost_stripe_response() {
+        use sqlx::ConnectOptions;
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(workflows::dbos_engine::config(
+                url.as_str(),
+                "invoice-dispatch",
+            ));
+            let workflow = dispatch::register(
+                &dbos,
+                store::application_store::ApplicationStore::from(pg),
+                kms.clone(),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+
+            let draft = operating_draft(project, firm, lawyer, "in_durable_draft").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_durable_draft",
+                200,
+                stripe_invoice_body("in_durable_draft", "draft", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
+                "/v1/invoices/in_durable_draft/finalize",
+                200,
+                stripe_invoice_body("in_durable_draft", "open", 2_500),
+            )
+            .await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path(
+                    "/v1/invoices/in_durable_draft/send",
+                ))
+                .and(wiremock::matchers::header(
+                    "Idempotency-Key",
+                    format!("{draft}/send"),
+                ))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_delay(std::time::Duration::from_millis(200))
+                        .set_body_json(stripe_invoice_body("in_durable_draft", "open", 2_500)),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let (a, b) = tokio::join!(
+                send(
+                    State(state.clone()),
+                    lawyer_session(lawyer),
+                    Extension(kms.clone()),
+                    Some(Extension(workflow.clone())),
+                    Path((project, draft))
+                ),
+                send(
+                    State(state.clone()),
+                    lawyer_session(lawyer),
+                    Extension(kms.clone()),
+                    Some(Extension(workflow.clone())),
+                    Path((project, draft))
+                ),
+            );
+            assert_eq!(a.unwrap().status(), StatusCode::OK);
+            assert_eq!(b.unwrap().status(), StatusCode::OK);
+
+            // Stripe already emailed this invoice, but the local checkpoint and
+            // publication did not survive the lost response.
+            let interrupted = operating_draft(project, firm, lawyer, "in_lost_response").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_lost_response",
+                200,
+                stripe_invoice_body("in_lost_response", "open", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "GET",
+                "/v1/events",
+                200,
+                serde_json::json!({
+                    "data": [{
+                        "id": "evt_synthetic", "type": "invoice.sent", "livemode": false,
+                        "data": {"object": {"id": "in_lost_response", "livemode": false}}
+                    }],
+                    "has_more": false
+                }),
+            )
+            .await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path(
+                    "/v1/invoices/in_lost_response/send",
+                ))
+                .respond_with(wiremock::ResponseTemplate::new(500))
+                .expect(0)
+                .mount(&server)
+                .await;
+            let recovered = send(
+                State(state),
+                lawyer_session(lawyer),
+                Extension(kms),
+                Some(Extension(workflow)),
+                Path((project, interrupted)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(recovered.status(), StatusCode::OK);
+            for id in [draft, interrupted] {
+                let saved = matter_invoices::find(project, id).await.unwrap().unwrap();
+                assert_eq!(saved.status, Status::Sent);
+                assert!(saved.client_visible);
+            }
+            server.verify().await;
+            dbos.shutdown().await;
         })
         .await;
     }
