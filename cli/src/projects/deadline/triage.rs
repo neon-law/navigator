@@ -131,6 +131,14 @@ pub(crate) async fn run(
     }
 }
 
+struct Planned<'a> {
+    project: &'a Project,
+    row: &'a Deadline,
+    already: bool,
+    confirmation_needed: bool,
+    deferral: Option<DeferralPlan>,
+}
+
 async fn apply(
     host: Option<&str>,
     project: Option<&str>,
@@ -204,64 +212,89 @@ async fn apply(
             "Deadline {} requires --confirm; use --dry-run to review the complete plan",
             short_id(row.id),
         );
-        planned.push((project, row, already, confirmation_needed, deferral));
+        planned.push(Planned {
+            project,
+            row,
+            already,
+            confirmation_needed,
+            deferral,
+        });
     }
 
     let mut results = Vec::new();
-    for (project, row, already, confirmation_needed, deferral) in planned {
-        let mut result = json!({"id": row.id, "short_id": short_id(row.id), "project_code": project.code,
-            "title": row.title, "authority_kind": row.authority_kind, "due_at": row.due_at,
-            "current_status": row.status, "target_status": action.target(),
-            "confirmation_needed": confirmation_needed && !confirmed});
-        if let Some(plan) = &deferral {
-            result["target_due_on"] = json!(plan.target_due_on);
-            result["target_due_at"] = json!(plan.target_due_at);
-            result["requires_court_review"] = json!(plan.requires_court_review);
-        }
-        result["outcome"] = if already {
-            json!("already_applied")
-        } else if dry_run {
-            json!("planned")
-        } else {
-            let mut body = json!({"action": action.verb(), "confirmed": confirmed});
-            if let Some(plan) = &deferral {
-                body["expected_due_at"] = json!(row.due_at);
-                body["target_due_on"] = json!(plan.target_due_on);
-            }
-            let request = client
-                .post(triage_url(&base, project, row))
-                .bearer_auth(&token)
-                .json(&body);
-            match super::call(request, action.verb()).await {
-                Ok(saved)
-                    if saved["id"] == json!(row.id)
-                        && saved["status"] == action.target()
-                        && deferral.as_ref().is_none_or(|plan| {
-                            saved["due_at"]
-                                .as_str()
-                                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                                == Some(plan.target_due_at)
-                        }) =>
-                {
-                    result["deadline"] = saved;
-                    json!("applied")
-                }
-                Ok(_) => {
-                    result["error"] =
-                        json!("the response did not verify the requested Deadline change");
-                    json!("failed")
-                }
-                Err(error) => {
-                    result["error"] = json!(format!("{error:#}"));
-                    json!("failed")
-                }
-            }
-        };
-        results.push(result);
+    for plan in planned {
+        results.push(apply_plan(&client, &base, &token, plan, dry_run, confirmed, action).await);
     }
     Ok(
         json!({"dry_run": dry_run, "complete": results.iter().all(|row| row["outcome"] != "failed"), "results": results}),
     )
+}
+
+async fn apply_plan(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    plan: Planned<'_>,
+    dry_run: bool,
+    confirmed: bool,
+    action: Action,
+) -> Value {
+    let Planned {
+        project,
+        row,
+        already,
+        confirmation_needed,
+        deferral,
+    } = plan;
+    let mut result = json!({"id": row.id, "short_id": short_id(row.id), "project_code": project.code,
+        "title": row.title, "authority_kind": row.authority_kind, "due_at": row.due_at,
+        "current_status": row.status, "target_status": action.target(),
+        "confirmation_needed": confirmation_needed && !confirmed});
+    if let Some(plan) = &deferral {
+        result["target_due_on"] = json!(plan.target_due_on);
+        result["target_due_at"] = json!(plan.target_due_at);
+        result["requires_court_review"] = json!(plan.requires_court_review);
+    }
+    result["outcome"] = if already {
+        json!("already_applied")
+    } else if dry_run {
+        json!("planned")
+    } else {
+        let mut body = json!({"action": action.verb(), "confirmed": confirmed});
+        if let Some(plan) = &deferral {
+            body["expected_due_at"] = json!(row.due_at);
+            body["target_due_on"] = json!(plan.target_due_on);
+        }
+        let request = client
+            .post(triage_url(base, project, row))
+            .bearer_auth(token)
+            .json(&body);
+        match super::call(request, action.verb()).await {
+            Ok(saved)
+                if saved["id"] == json!(row.id)
+                    && saved["status"] == action.target()
+                    && deferral.as_ref().is_none_or(|plan| {
+                        saved["due_at"]
+                            .as_str()
+                            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                            == Some(plan.target_due_at)
+                    }) =>
+            {
+                result["deadline"] = saved;
+                json!("applied")
+            }
+            Ok(_) => {
+                result["error"] =
+                    json!("the response did not verify the requested Deadline change");
+                json!("failed")
+            }
+            Err(error) => {
+                result["error"] = json!(format!("{error:#}"));
+                json!("failed")
+            }
+        }
+    };
+    result
 }
 
 fn resolve<'a>(

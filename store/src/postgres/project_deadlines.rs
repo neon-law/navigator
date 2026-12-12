@@ -446,6 +446,37 @@ pub(crate) async fn lock_project(
     Ok(())
 }
 
+async fn resolve_effort(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    deadline: &Normalized,
+    prior: Option<&Deadline>,
+    reviewed: bool,
+) -> Result<(i32, Option<crate::project_deadlines::EffortSource>), DeadlineError> {
+    use crate::project_deadlines::EffortSource;
+    let (minutes, source) = match (deadline.effort_minutes, prior) {
+        (Some(minutes), _) => (
+            minutes,
+            Some(if reviewed {
+                EffortSource::Reviewed
+            } else {
+                EffortSource::Entered
+            }),
+        ),
+        (None, Some(row)) => (row.effort_minutes, row.effort_source),
+        (None, None) => (
+            default_effort(conn, project, deadline.category.as_deref()).await?,
+            Some(EffortSource::CategoryDefault),
+        ),
+    };
+    if minutes < 0 {
+        return Err(DeadlineError::Invalid(
+            "effort minutes must be nonnegative".into(),
+        ));
+    }
+    Ok((minutes, source))
+}
+
 pub(crate) async fn persist_on(
     conn: &mut sqlx::PgConnection,
     requested_id: Uuid,
@@ -490,25 +521,7 @@ pub(crate) async fn persist_on(
     } else {
         stored.status
     };
-    let effort = match n
-        .effort_minutes
-        .or_else(|| old.as_ref().map(|row| row.effort_minutes))
-    {
-        Some(minutes) => minutes,
-        None => default_effort(conn, project, n.category.as_deref()).await?,
-    };
-    use model::project_deadlines::EffortSource;
-    let effort_source = match (n.effort_minutes, old.as_ref()) {
-        (Some(_), _) if reviewed => Some(EffortSource::Reviewed),
-        (Some(_), _) => Some(EffortSource::Entered),
-        (None, Some(existing)) => existing.effort_source,
-        (None, None) => Some(EffortSource::CategoryDefault),
-    };
-    if effort < 0 {
-        return Err(DeadlineError::Invalid(
-            "effort minutes must be nonnegative".into(),
-        ));
-    }
+    let (effort, effort_source) = resolve_effort(conn, project, n, old.as_ref(), reviewed).await?;
     // Identical retries do not create another calendar notification revision.
     if let Some(existing) = old.as_ref().filter(|row| {
         row.calendar_review_pending == pending

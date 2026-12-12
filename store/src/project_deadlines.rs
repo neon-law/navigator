@@ -1269,6 +1269,37 @@ fn validate_preparation_review(
     Ok(())
 }
 
+fn reviewed_source(
+    draft: &model::deadline_proposals::Draft,
+    citations: &[String],
+) -> (AuthorityKind, String, Option<Uuid>) {
+    use model::deadline_proposals::{Kind, Role};
+    let setting = draft.hearing_setting_role();
+    let kind = if setting.is_some() {
+        AuthorityKind::CourtSetting
+    } else {
+        draft
+            .calculation
+            .as_ref()
+            .map_or(AuthorityKind::CourtOrder, |rule| rule.authority_kind)
+    };
+    let authority = setting
+        .and_then(Role::hearing_setting_label)
+        .map_or_else(|| citations.join("; "), str::to_owned);
+    let source_role = match draft.kind {
+        Kind::SignedOrder => Some(Role::SignedOrder),
+        Kind::Calculated => Some(Role::Trigger),
+        Kind::CourtSetting => setting.filter(|role| *role != Role::ClerkConfirmation),
+        Kind::Reported => None,
+    };
+    let source_document_id = draft
+        .evidence
+        .iter()
+        .find(|e| Some(e.role) == source_role)
+        .map(|e| e.id);
+    (kind, authority, source_document_id)
+}
+
 /// Persist the reviewed revision using the same normalization, identity, lifecycle and
 /// calendar sequence rules as an ordinary Deadline command. Its caller commits the receipt.
 pub(crate) async fn publish_reviewed(
@@ -1278,7 +1309,6 @@ pub(crate) async fn publish_reviewed(
     reviewer: Option<Uuid>,
 ) -> Result<Deadline, DeadlineError> {
     use crate::postgres::matter::MatterAuthorityError as PgError;
-    use model::deadline_proposals::{Kind, Role};
     let draft = &proposal.draft;
     let (due_at, due_on) = draft
         .reviewed_due()
@@ -1325,30 +1355,7 @@ pub(crate) async fn publish_reviewed(
             }
         })
         .to_string();
-    let setting = draft.hearing_setting_role();
-    let kind = if setting.is_some() {
-        AuthorityKind::CourtSetting
-    } else {
-        draft
-            .calculation
-            .as_ref()
-            .map_or(AuthorityKind::CourtOrder, |rule| rule.authority_kind)
-    }
-    .to_string();
-    let authority = setting
-        .and_then(Role::hearing_setting_label)
-        .map_or_else(|| citations.join("; "), str::to_owned);
-    let source_role = match draft.kind {
-        Kind::SignedOrder => Some(Role::SignedOrder),
-        Kind::Calculated => Some(Role::Trigger),
-        Kind::CourtSetting => setting.filter(|role| *role != Role::ClerkConfirmation),
-        Kind::Reported => None,
-    };
-    let source_document_id = draft
-        .evidence
-        .iter()
-        .find(|e| Some(e.role) == source_role)
-        .map(|e| e.id);
+    let (kind, authority, source_document_id) = reviewed_source(draft, citations);
     let normalized = normalize(&DeadlineInput {
         due_at: &due_at,
         due_on: due_on.as_ref(),
@@ -1358,7 +1365,7 @@ pub(crate) async fn publish_reviewed(
         title: Some(&draft.title),
         description: prior.and_then(|d| d.description.as_deref()),
         source: prior.map_or("lawyer", |d| d.source.as_str()),
-        authority_kind: &kind,
+        authority_kind: &kind.to_string(),
         authority: &authority,
         calendar_role: &role,
         category: Some(&category_text),
