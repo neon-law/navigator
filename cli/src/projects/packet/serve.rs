@@ -83,10 +83,13 @@ pub fn matrix(manifest: &Manifest, papers: &[&Paper]) -> Result<Matrix> {
         }
         for (column, title) in titles.iter().enumerate() {
             if recipient.papers.is_empty() || recipient.papers.iter().any(|paper| paper == title) {
-                row.cells[column].push(Delivery {
+                let delivery = Delivery {
                     method: recipient.method,
                     address: recipient.address.clone(),
-                });
+                };
+                if !row.cells[column].contains(&delivery) {
+                    row.cells[column].push(delivery);
+                }
             }
         }
     }
@@ -113,6 +116,7 @@ fn manifest_conflicts(manifest: &Manifest) -> Vec<String> {
             .filter(|other| other.name == recipient.name)
             .map(|other| format!("{} ({})", other.address, other.method.as_str()))
             .collect();
+        addresses.sort_unstable();
         addresses.dedup();
         if addresses.len() > 1 {
             conflicts.push(format!(
@@ -158,10 +162,13 @@ impl Matrix {
         &self,
         manifest: &Manifest,
         profile: &Profile,
-        served_on: NaiveDate,
+        served_on: Option<NaiveDate>,
     ) -> Option<String> {
         let declarant = manifest.declarant.as_ref()?;
-        let date = served_on.format("%B %-d, %Y");
+        let date = served_on.map_or_else(
+            || "__________".into(),
+            |date| date.format("%B %-d, %Y").to_string(),
+        );
         let mut out = String::new();
         let _ = writeln!(out, "## DECLARATION OF SERVICE\n");
         let _ = writeln!(
@@ -204,7 +211,7 @@ impl Matrix {
         let _ = writeln!(
             out,
             "\nI declare under penalty of perjury under the laws of {} that the foregoing is true and correct. \
-             Executed on {date} at {}.\n",
+             Executed on __________ at {}.\n",
             profile.jurisdiction, declarant.executed_at
         );
         let _ = writeln!(out, "{}\n", declarant.name);
@@ -283,12 +290,10 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
     for conflict in &matrix.conflicts {
         println!("conflict: {conflict}");
     }
-    let served_on = match (request.served_on, request.dry_run) {
-        (Some(date), _) => date,
-        (None, true) => chrono::Local::now().date_naive(),
-        (None, false) => bail!("pass --served-on YYYY-MM-DD: the date service was made"),
-    };
-    match matrix.declaration(&manifest, &profile, served_on) {
+    if !request.dry_run && request.served_on.is_none() {
+        bail!("pass --served-on YYYY-MM-DD: the date service was made");
+    }
+    match matrix.declaration(&manifest, &profile, request.served_on) {
         Some(declaration) => match request.out {
             Some(out) => {
                 std::fs::write(out, &declaration)?;
@@ -305,6 +310,9 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
         println!("dry run: no service was recorded");
         return Ok(ExitCode::SUCCESS);
     }
+    let served_on = request
+        .served_on
+        .ok_or_else(|| anyhow!("pass --served-on YYYY-MM-DD: the date service was made"))?;
     if !matrix.conflicts.is_empty() {
         bail!(
             "settle each address conflict in {} before recording service",
@@ -426,12 +434,18 @@ mod tests {
             .declaration(
                 &manifest,
                 &Profile::named(None).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 10),
             )
             .unwrap();
         assert!(declaration.contains("**Opposing Counsel**, counsel for Respondent"));
         assert!(declaration.contains("by electronic service to counsel@example.com: Declaration of Petitioner; Motion to Modify;"));
-        assert!(declaration.contains("Executed on December 10, 2026 at Sampleton."));
+        assert!(declaration.contains("On December 10, 2026, I served"));
+        assert!(declaration.contains("Executed on __________ at Sampleton."));
+        let planned = matrix
+            .declaration(&manifest, &Profile::named(None).unwrap(), None)
+            .unwrap();
+        assert!(planned.contains("On __________, I served"));
+        assert!(planned.contains("Executed on __________ at Sampleton."));
     }
 
     #[test]
@@ -441,6 +455,17 @@ mod tests {
         manifest.recipients[0].papers = vec!["no-such-paper".into()];
         let papers = scan(dir.path()).unwrap();
         assert!(matrix(&manifest, &filed_papers(&papers)).is_err());
+    }
+
+    #[test]
+    fn separated_duplicate_addresses_count_once_in_the_service_matrix() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.recipients.push(manifest.recipients[0].clone());
+        let papers = scan(dir.path()).unwrap();
+        let matrix = matrix(&manifest, &filed_papers(&papers)).unwrap();
+        assert_eq!(matrix.rows[0].cells[0].len(), 2);
+        assert!(matrix.conflicts[0].starts_with("Opposing Counsel is listed at 2 addresses"));
     }
 
     #[test]
