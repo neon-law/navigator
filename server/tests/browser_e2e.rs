@@ -1427,6 +1427,16 @@ async fn project_show_opens_and_exits_the_client_preview() {
                 .await
                 .unwrap();
             wait_for_text(&browser, "This visit is logged.", Duration::from_secs(10)).await;
+            if origin != primary {
+                let exit = format!(".client-preview a.preview-exit[href='{workbench}']");
+                browser
+                    .wait()
+                    .for_element(Locator::Css(&exit))
+                    .await
+                    .unwrap();
+                scroll_and_js_click(&browser, &exit).await;
+                browser.wait().for_url(&workbench).await.unwrap();
+            }
             browser.close_window().await.unwrap();
             browser
                 .switch_to_window(workbench_tab.clone())

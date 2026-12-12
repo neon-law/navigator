@@ -130,6 +130,24 @@ pub fn ClientPreviewToggle(path: String) -> Element {
     }
 }
 
+/// Resolve the exit link for a preview opened on a practice Brand's host.
+#[cfg(feature = "server")]
+pub(crate) async fn workbench_href(preview: Option<ClientPreview>, code: &str) -> Option<String> {
+    use dioxus_fullstack_core::FullstackContext;
+    use views::brand::{project_origin_for_request, BrandKey};
+
+    preview?;
+    if crate::app_chrome::request_brand().await == BrandKey::Neon {
+        return None;
+    }
+    let headers = FullstackContext::extract::<axum::http::HeaderMap, _>()
+        .await
+        .ok()?;
+    let authority = headers.get(axum::http::header::HOST)?.to_str().ok()?;
+    let origin = project_origin_for_request(BrandKey::Neon.as_str(), Some(authority))?;
+    Some(format!("{origin}/app/projects/{code}"))
+}
+
 /// The frame of a matter page. A client's page, and a firm-side reader's
 /// preview of it, wear the client's own frame,
 /// [`crate::client_workspace::ClientShell`]; the reader's own workbench page
@@ -143,6 +161,7 @@ pub fn MatterFrame(
     #[props(default)] code: String,
     #[props(default)] logo: Option<crate::components::AppLogo>,
     #[props(default)] firm_name: String,
+    #[props(default)] workbench_href: Option<String>,
     children: Element,
 ) -> Element {
     if preview.is_none() && !client {
@@ -156,6 +175,7 @@ pub fn MatterFrame(
             active: crate::client_workspace::ClientPage::Matters,
             logo,
             firm_name,
+            workbench_href,
             {children}
         }
     }
