@@ -22,9 +22,11 @@ sections, in this order:
 7. Each side's duties.
 8. The client file.
 9. Confidentiality and the Firm's use of technology, including AI.
-10. Arbitration, through the `engagement_arbitration` Clause the scaffold binds (`{{> arbitration}}`).
-11. Ending the engagement.
-12. Signatures: `By: {{firm.signature}}` / `Date: {{firm.date}}`, then `By: {{client.signature}}` /
+10. Conflicts of interest. Keep the scaffold's shared `engagement_conflicts@1` reference (`{{> conflicts}}`) so
+    the letter calls for informed consent confirmed in writing when the applicable rules permit proceeding.
+11. Arbitration, through the `engagement_arbitration` Clause the scaffold binds (`{{> arbitration}}`).
+12. Ending the engagement.
+13. Signatures: `By: {{firm.signature}}` / `Date: {{firm.date}}`, then `By: {{client.signature}}` /
     `Date: {{client.date}}`.
 
 The workflow ends `generate_pdf__engagement_pdf` → `pdf_persisted: sent_for_signature__pending`, and that state ends
@@ -95,5 +97,6 @@ approval to void a specific eligible envelope or dispatch an approved signing co
 approved action. Keep the exact approved PDF and Clause versions in the private Project. Use Navigator for filing any
 authorized original or proof.
 
-Use Gmail MCP for Gmail operations and the designated Outlook mailbox for Microsoft 365 matters. Leave composed
-correspondence as an unsent draft for the lawyer.
+Use Gmail MCP exclusively for Gmail search, reading, attachment downloads, label management, and draft creation.
+
+Use the designated Outlook mailbox for Microsoft 365 matters. Keep composed email unsent for the lawyer.
