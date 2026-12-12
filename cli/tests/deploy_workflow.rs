@@ -1738,38 +1738,59 @@ fn the_cli_image_uses_the_published_archive_and_joins_the_digest_manifest() {
     assert!(attached.contains("navigator-image-digests.json"));
 }
 
-/// `publish-service` compiles cold, and a cold `neon-server` compile outlives
-/// the hour the registry token lasts: 26.10.27's ran 68 minutes and its push
-/// got 401 Unauthorized. So the job compiles in `build` without pushing,
-/// refreshes the token, and only then runs `build and push`, which replays the
-/// builder's cached layers and pushes on the fresh token.
 #[test]
-fn publish_service_pushes_on_a_token_minted_after_the_compile() {
+fn image_publishers_push_on_a_fresh_token_and_retry_the_cached_push() {
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
-    let steps = workflow["jobs"]["publish-service"]["steps"]
-        .as_sequence()
-        .expect("publish-service declares steps");
-    let position = |name: &str| {
-        steps
-            .iter()
-            .position(|step| step["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("publish-service must have a `{name}` step"))
-    };
-    let build = position("build");
-    let refresh = position("refresh the registry token");
-    let login = position("log in to the image registry again");
-    let push = position("build and push");
-    assert!(
-        build < refresh && refresh < login && login < push,
-        "publish-service must compile, refresh the token, log in again, then push"
-    );
-    assert_eq!(steps[build]["with"]["push"].as_bool(), Some(false));
-    assert_eq!(steps[push]["with"]["push"].as_bool(), Some(true));
-    for key in ["file", "platforms", "build-args", "cache-from"] {
+    for job in ["publish-service", "publish-triggers"] {
+        let steps = workflow["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("{job} declares steps"));
+        let position = |name: &str| {
+            steps
+                .iter()
+                .position(|step| step["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{job} must have a `{name}` step"))
+        };
+        let build = position("build");
+        let refresh = position("refresh the registry token");
+        let login = position("log in to the image registry again");
+        let push = position("build and push");
+        let retry_refresh = position("refresh the registry token for retry");
+        let retry_login = position("log in to the image registry for retry");
+        let retry = position("retry image push");
+        assert!(build < refresh && refresh < login && login < push);
+        assert!(push < retry_refresh && retry_refresh < retry_login && retry_login < retry);
+        assert_eq!(steps[build]["with"]["push"].as_bool(), Some(false));
+        assert_eq!(steps[push]["with"]["push"].as_bool(), Some(true));
+        for key in ["context", "file", "platforms", "build-args", "cache-from"] {
+            assert_eq!(
+                steps[build]["with"][key], steps[push]["with"][key],
+                "{job} must share `{key}` so the push reuses the compile"
+            );
+        }
+        assert_eq!(steps[push]["continue-on-error"].as_bool(), Some(true));
+        for step in [retry_refresh, retry_login, retry] {
+            assert_eq!(
+                steps[step]["if"].as_str(),
+                Some("${{ steps.build-push.outcome == 'failure' }}")
+            );
+        }
+        assert_eq!(steps[retry_refresh]["with"], steps[refresh]["with"]);
         assert_eq!(
-            steps[build]["with"][key], steps[push]["with"][key],
-            "`build` and `build and push` must share `{key}` so the push replays the compile"
+            steps[retry_login]["with"]["password"].as_str(),
+            Some("${{ steps.gcp-retry.outputs.access_token }}")
+        );
+        assert_eq!(steps[retry]["uses"], steps[push]["uses"]);
+        assert_eq!(steps[retry]["with"], steps[push]["with"]);
+        assert_ne!(steps[retry]["continue-on-error"].as_bool(), Some(true));
+        let digest = steps
+            .iter()
+            .find(|step| step["id"].as_str() == Some("digest"))
+            .expect("publish records the digest before signing and mirroring");
+        assert_eq!(
+            digest["env"]["IMAGE_DIGEST"].as_str(),
+            Some("${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}")
         );
     }
 }
