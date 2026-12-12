@@ -273,6 +273,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "rate",
             "reconcile-retainer",
             "reference",
+            "rename",
             "reopen",
             "repository",
             "scaffold",
