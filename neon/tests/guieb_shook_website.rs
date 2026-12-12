@@ -191,13 +191,12 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
     }
 
     let vesta_host = "www.vestaestateplanning.com";
-    let home = get(vesta_host, "/").await.unwrap();
-    assert_eq!(home.status(), 200);
-    let bytes = axum::body::to_bytes(home.into_body(), 600_000)
+    let vesta = get(vesta_host, "/probate").await.unwrap();
+    assert_eq!(vesta.status(), 200);
+    let bytes = axum::body::to_bytes(vesta.into_body(), 300_000)
         .await
         .unwrap();
     let html = std::str::from_utf8(&bytes).unwrap();
-    assert!(html.contains(r#"id="estate-plan""#));
     for href in [
         "/#estate-plan",
         "/probate#probate",
@@ -209,12 +208,6 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
         );
     }
 
-    let vesta = get(vesta_host, "/probate").await.unwrap();
-    assert_eq!(vesta.status(), 200);
-    let bytes = axum::body::to_bytes(vesta.into_body(), 300_000)
-        .await
-        .unwrap();
-    let html = std::str::from_utf8(&bytes).unwrap();
     for (anchor, copy) in [
         ("probate", "creditor claims"),
         ("trust-administration", "successor trustee"),
@@ -352,6 +345,13 @@ async fn assert_vesta_one_page(app: axum::Router) {
         .unwrap();
     let html = std::str::from_utf8(&bytes).unwrap();
     let hero = html.find(r#"id="vesta-title""#).expect("home hero");
+    assert!(html.contains(r#"id="estate-plan""#));
+    let plan_title = html
+        .split_once(r#"id="vesta-plan-title""#)
+        .and_then(|(_, after)| after.split_once("</h2>"))
+        .expect("estate planning section title")
+        .0;
+    assert!(plan_title.contains("Estate Planning"), "{plan_title}");
     let pricing = html.find(r#"id="prices""#).expect("fee schedule");
     let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
     assert!(hero < pricing && pricing < reduced_fees);
