@@ -533,14 +533,8 @@ impl PacketDraft {
         )
     }
 
-    /// The DocuSign envelope body, held as an unsent draft, or the reason
-    /// the packet is refused.
-    fn envelope_body(&self) -> Result<serde_json::Value, String> {
+    fn validated_document(&self) -> Result<(Vec<u8>, usize), String> {
         use base64::Engine as _;
-        let subject = self.subject.trim();
-        if subject.is_empty() || subject.chars().count() > SUBJECT_MAX {
-            return Err(format!("Give a subject of 1 to {SUBJECT_MAX} characters"));
-        }
         let pdf = base64::engine::general_purpose::STANDARD
             .decode(&self.document_base64)
             .map_err(|_| "document_base64 is not base64".to_owned())?;
@@ -549,6 +543,17 @@ impl PacketDraft {
         }
         pdf::validate_pdf(&pdf).map_err(|e| e.to_string())?;
         let pages = pdf::page_count(&pdf).map_err(|e| e.to_string())?;
+        Ok((pdf, pages))
+    }
+
+    /// The DocuSign envelope body, held as an unsent draft, or the reason
+    /// the packet is refused.
+    fn envelope_body(&self) -> Result<serde_json::Value, String> {
+        let subject = self.subject.trim();
+        if subject.is_empty() || subject.chars().count() > SUBJECT_MAX {
+            return Err(format!("Give a subject of 1 to {SUBJECT_MAX} characters"));
+        }
+        let (pdf, pages) = self.validated_document()?;
         if self.signers.is_empty() {
             return Err("Declare at least one signer".into());
         }
