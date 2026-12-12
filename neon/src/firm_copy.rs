@@ -293,6 +293,7 @@ mod firm_copy_tests {
             heading,
             description,
             items,
+            tabs,
             ..
         } = band
         else {
@@ -300,6 +301,7 @@ mod firm_copy_tests {
         };
         let steps = items
             .iter()
+            .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
             .map(|s| {
                 format!(
                     "{} {} {} {}",
