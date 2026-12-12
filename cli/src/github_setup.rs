@@ -221,16 +221,8 @@ fn is_deploy_repository_within<F: Fn(&str) -> Option<String>>(slug: &str, get: F
 /// behind it differs.
 const ACTIONS_APP_SLUG: &str = "github-actions";
 
-/// The status check GitHub's code-scanning App posts for `CodeQL` results.
-///
-/// It is distinct from the `Analyze (<language>)` jobs in `codeql.yml`, which
-/// pass whenever the analysis ran. This check fails only on new alerts in code a
-/// pull request changed, so alerts already open on `main` do not block merges.
-const CODE_SCANNING_CHECK: &str = "CodeQL";
-/// The id of the `github-advanced-security` App that posts
-/// [`CODE_SCANNING_CHECK`]. Fixed on github.com, unlike the Actions App id,
-/// which is read from the host.
-const CODE_SCANNING_APP_ID: u64 = 57789;
+/// The Actions check run emitted for every pull request by Navigator's CodeQL job.
+const CODEQL_CHECK: &str = "codeql";
 /// Workflow files that may terminate in the [`REQUIRED_CHECK`] job, in the
 /// order they are looked for.
 ///
@@ -850,8 +842,8 @@ fn desired_rulesets(
     let mut rulesets = Vec::new();
     if policy.branch_protections {
         let code_scanning = [serde_json::json!({
-            "context": CODE_SCANNING_CHECK,
-            "integration_id": CODE_SCANNING_APP_ID
+            "context": CODEQL_CHECK,
+            "integration_id": actions_app_id
         })];
         rulesets.push(desired_branch_ruleset(
             actions_app_id,
@@ -3211,11 +3203,11 @@ mod tests {
     const TEST_ACTIONS_APP_ID: u64 = 4242;
     const TEST_EXTRA_CHECK_INTEGRATION_ID: u64 = 1234;
 
-    /// The `CodeQL` check Navigator's own gate also requires.
+    /// The CodeQL job Navigator’s own gate also requires.
     fn codeql_check() -> serde_json::Value {
         serde_json::json!({
-            "context": CODE_SCANNING_CHECK,
-            "integration_id": CODE_SCANNING_APP_ID
+            "context": CODEQL_CHECK,
+            "integration_id": TEST_ACTIONS_APP_ID
         })
     }
     const TEST_OTHER_APP_ID: u64 = 9931;
@@ -3863,10 +3855,8 @@ mod tests {
         assert_eq!(contexts, vec![serde_json::json!("ci / ci")]);
     }
 
-    /// Navigator's own `main` also waits on code scanning: the `CodeQL` check
-    /// the GitHub code-scanning App posts, which counts only the alerts a pull
-    /// request introduces. Every other repository keeps the `ci` check alone,
-    /// because none of them is promised a `CodeQL` workflow.
+    /// Navigator's own `main` waits for the analysis job in its CI workflow.
+    /// Other repositories keep the standard `ci` requirement.
     #[test]
     fn only_navigator_also_requires_the_codeql_check() {
         let checks = |policy| {
@@ -3887,19 +3877,24 @@ mod tests {
             vec![
                 serde_json::json!({"context": "ci", "integration_id": TEST_ACTIONS_APP_ID}),
                 serde_json::json!({
-                    "context": CODE_SCANNING_CHECK,
-                    "integration_id": CODE_SCANNING_APP_ID
+                    "context": CODEQL_CHECK,
+                    "integration_id": TEST_ACTIONS_APP_ID
                 }),
             ]
         );
-        assert_eq!(CODE_SCANNING_CHECK, "CodeQL");
+        assert!(
+            workflow_job_check_names(include_str!("../../.github/workflows/ci.yml"))
+                .unwrap()
+                .iter()
+                .any(|name| name == CODEQL_CHECK)
+        );
         assert_eq!(
             checks(COMMON_POLICY),
             vec![serde_json::json!({"context": "ci", "integration_id": TEST_ACTIONS_APP_ID})]
         );
     }
 
-    /// A live `production` ruleset that lacks the `CodeQL` check is drift:
+    /// A live `production` ruleset that lacks the `codeql` check is drift:
     /// `navigator github setup` plans an update (and its dry run reports it), rather
     /// than treating a `ci`-only gate as converged.
     #[test]
