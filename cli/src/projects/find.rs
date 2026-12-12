@@ -178,6 +178,7 @@ pub async fn run(query: &str, host: Option<&str>, dir: Option<&Path>, json: bool
 
 #[derive(serde::Deserialize)]
 struct ListedProject {
+    id: Option<uuid::Uuid>,
     code: String,
     status: String,
     inserted_at: Option<String>,
@@ -186,6 +187,8 @@ struct ListedProject {
 
 #[derive(Serialize)]
 struct ListRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<uuid::Uuid>,
     code: String,
     status: String,
     opened_on: Option<chrono::NaiveDate>,
@@ -227,6 +230,7 @@ pub async fn list(
                 continue;
             }
             rows.push(ListRow {
+                id: project.id,
                 local_checkout: checkouts.contains(&project.code),
                 code: project.code,
                 status: project.status,
