@@ -3969,39 +3969,8 @@ async fn project_status_door(
     missing.extend(evidence.missing.iter().cloned());
     let integrations = firm_integrations(project.firm_id).await?;
     let drive_folder_id = linked_drive_folder(&project);
-    let drive_folders = if integrations.drive {
-        match verified_drive_folders(id).await {
-            Ok(folders) => folders,
-            Err(error) => {
-                tracing::warn!(?error, "Project Folder status read failed");
-                serde_json::json!({"error": "Verified Drive folders are unavailable"})
-            }
-        }
-    } else {
-        serde_json::json!({"enabled": false})
-    };
-    if project.status == "open" && drive_folders["enabled"] == true {
-        if drive_folders["working_root"].is_null() {
-            if drive_folder_id.is_some() {
-                missing.push("Verify the recorded Drive working root.".to_owned());
-            } else {
-                missing.push(format!(
-                    "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
-                    project.code
-                ));
-            }
-        }
-        if drive_folders["client_submissions"].is_null() {
-            missing.push("Verify the separate Client Submissions folder.".to_owned());
-        }
-    }
-    let lawyer_dris = match store::projects::lawyer_dri_people(&state.application_store, id).await {
-        Ok(people) => serde_json::json!(people
-            .into_iter()
-            .map(|person| person.name)
-            .collect::<Vec<_>>()),
-        Err(_) => serde_json::json!({"error": "Lawyer DRI is unavailable"}),
-    };
+    let drive_folders = project_drive_status(&project, integrations.drive, &mut missing).await;
+    let lawyer_dris = project_lawyer_dris(&state, id).await;
     let remotes = repository_remotes(&state, &project, &lawyer.0).await?;
     let (envelopes, adopted_envelopes) = stored_project_envelopes(&state, id).await?;
     // The live onboarding notation's envelope; a superseded one never stands for the matter.
@@ -4067,6 +4036,51 @@ async fn closeout_checks(state: &ApiState, id: Uuid) -> serde_json::Value {
     match checks.map(|mut all| all.remove(&id)) {
         Ok(Some(checks)) => serde_json::json!(checks),
         Ok(None) | Err(_) => serde_json::json!({"error": "Closeout Checks are unavailable"}),
+    }
+}
+
+async fn project_drive_status(
+    project: &store::projects::Project,
+    enabled: bool,
+    missing: &mut Vec<String>,
+) -> serde_json::Value {
+    let drive_folder_id = linked_drive_folder(project);
+    let drive_folders = if enabled {
+        match verified_drive_folders(project.id).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                tracing::warn!(?error, "Project Folder status read failed");
+                serde_json::json!({"error": "Verified Drive folders are unavailable"})
+            }
+        }
+    } else {
+        serde_json::json!({"enabled": false})
+    };
+    if project.status == "open" && drive_folders["enabled"] == true {
+        if drive_folders["working_root"].is_null() {
+            if drive_folder_id.is_some() {
+                missing.push("Verify the recorded Drive working root.".to_owned());
+            } else {
+                missing.push(format!(
+                    "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
+                    project.code
+                ));
+            }
+        }
+        if drive_folders["client_submissions"].is_null() {
+            missing.push("Verify the separate Client Submissions folder.".to_owned());
+        }
+    }
+    drive_folders
+}
+
+async fn project_lawyer_dris(state: &ApiState, id: Uuid) -> serde_json::Value {
+    match store::projects::lawyer_dri_people(&state.application_store, id).await {
+        Ok(people) => serde_json::json!(people
+            .into_iter()
+            .map(|person| person.name)
+            .collect::<Vec<_>>()),
+        Err(_) => serde_json::json!({"error": "Lawyer DRI is unavailable"}),
     }
 }
 

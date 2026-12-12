@@ -103,26 +103,7 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
         })
     });
-    let personal = if rows.iter().any(personal_calendar_is_fallback) {
-        read_result(
-            calendar::post(
-                base,
-                token,
-                "/app/api/calendars/access/report",
-                json!({"personal": true}),
-            )
-            .await,
-        )
-    } else {
-        Value::Null
-    };
-    let calendar_gaps: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            let gap = calendar_gap(row, &personal)?;
-            Some(json!({"firm_id": row["firm_id"], "project_code": row["code"], "reason": gap}))
-        })
-        .collect();
+    let calendar_gaps = calendar_access_gaps(base, token, &rows).await;
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
     let mut week = Vec::new();
@@ -178,6 +159,28 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
         "calendar_gaps": calendar_gaps,
         "projects": rows,
     }))
+}
+
+async fn calendar_access_gaps(base: &str, token: &str, rows: &[Value]) -> Vec<Value> {
+    let personal = if rows.iter().any(personal_calendar_is_fallback) {
+        read_result(
+            calendar::post(
+                base,
+                token,
+                "/app/api/calendars/access/report",
+                json!({"personal": true}),
+            )
+            .await,
+        )
+    } else {
+        Value::Null
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let gap = calendar_gap(row, &personal)?;
+            Some(json!({"firm_id": row["firm_id"], "project_code": row["code"], "reason": gap}))
+        })
+        .collect()
 }
 
 async fn read_project(
@@ -854,26 +857,30 @@ mod tests {
                 report["projects"][1]["status"]["onboarding"]["status"],
                 "pitch"
             );
-            let owners = &report["projects"][1]["lawyer_dris"];
-            assert_eq!(owners, &json!(["Synthetic Lawyer"]));
-            assert_eq!(owner_summary(owners), "Synthetic Lawyer");
-            assert_eq!(owner_summary(&json!([])), "Unassigned");
-            assert_eq!(owner_summary(&Value::Null), "Unavailable");
-            let scopes = &report["projects"][1]["status"]["agreements"];
-            assert_eq!(scopes[0]["document_id"], agreement.to_string());
-            assert_eq!(scopes[0]["state"], "executed");
-            assert_eq!(scopes[1]["state"], "lawyer_review");
-            let draft = &report["projects"][1]["draft_index"][0];
-            assert_eq!(draft["notation_id"], proposed.to_string());
-            assert_eq!(draft["current_state"], "lawyer_review");
-            assert_eq!(draft["last_transition_at"], "2028-07-12T16:00:00Z");
-            assert_eq!(draft["signature_state"], "sent");
-            assert_eq!(
-                draft["template_source_commit_sha"],
-                "0000000000000000000000000000000000000001"
-            );
+            assert_project_readiness_evidence(&report["projects"][1], agreement, proposed);
         }
         assert_eq!(server.received_requests().await.unwrap().len(), 16);
+    }
+
+    fn assert_project_readiness_evidence(project: &Value, agreement: Uuid, proposed: Uuid) {
+        let owners = &project["lawyer_dris"];
+        assert_eq!(owners, &json!(["Synthetic Lawyer"]));
+        assert_eq!(owner_summary(owners), "Synthetic Lawyer");
+        assert_eq!(owner_summary(&json!([])), "Unassigned");
+        assert_eq!(owner_summary(&Value::Null), "Unavailable");
+        let scopes = &project["status"]["agreements"];
+        assert_eq!(scopes[0]["document_id"], agreement.to_string());
+        assert_eq!(scopes[0]["state"], "executed");
+        assert_eq!(scopes[1]["state"], "lawyer_review");
+        let draft = &project["draft_index"][0];
+        assert_eq!(draft["notation_id"], proposed.to_string());
+        assert_eq!(draft["current_state"], "lawyer_review");
+        assert_eq!(draft["last_transition_at"], "2028-07-12T16:00:00Z");
+        assert_eq!(draft["signature_state"], "sent");
+        assert_eq!(
+            draft["template_source_commit_sha"],
+            "0000000000000000000000000000000000000001"
+        );
     }
 
     #[tokio::test]
