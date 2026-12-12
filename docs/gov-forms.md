@@ -262,6 +262,52 @@ CI stays offline; the network truth is checked at vendor time:
 - **`hudson forms sync` (network)** — asserts the bucket's actual bytes match the repo pins; `hudson
   forms fields` reads the field names off those exact bytes. A re-vendor that changes the bytes without updating the pin
   fails here, and the fill path refuses the same bytes in production.
+- **`hudson forms verify-source` (network, opt-in)** — the source-pin half (ENG-1513): for every form with a
+  `<code>.source.sha256` pin beside its template, fetch the official blank at the recorded `origin_url`, verify the pin
+  (`{code}: official revision changed; review before re-vendoring` on mismatch), and assert every `.fields.toml` rule
+  name is a real `/T` field on those bytes. Forms without a pin are reported `no source pin` and skipped — never
+  guessed. Run it from the Actions tab (`forms verify-source`, `workflow_dispatch` only: nothing here runs on a clock).
+
+Two pins, two truths: `CourtForm.sha256` pins the vendored re-authored asset the workflows fill; the `.source.sha256`
+pin records the official blank the map was authored against. A court blank's bytes are never checked in — pins only.
+
+### Source pins for the court forms (provenance)
+
+Recorded 2026-12-12. **live** — fetched from the court's own `origin_url` when it serves the blank without a bot
+challenge; **archive** — the live host refuses automated fetches, so the pin was taken from the Internet Archive
+capture of that same URL (the NY survey precedent); **none** — no honest source found, so the form ships without a
+pin and `verify-source` reports it. The WA family, IRS, and MC-050 pins predate this table and carry their survey-time
+provenance.
+
+| Form | Mode | Official source |
+| --- | --- | --- |
+| `ca__civil_case_cover_sheet` | live | `www.courts.ca.gov/documents/CM010.pdf` |
+| `ca__gender_identity_name_change_decree` | live | `www.courts.ca.gov/documents/NC230.pdf` |
+| `ca__gender_identity_name_change_order_to_show_cause` | live | `www.courts.ca.gov/documents/NC225.pdf` |
+| `ca__gender_identity_name_change_petition` | live | `www.courts.ca.gov/documents/NC200.pdf` |
+| `ca__gender_recognition_order` | live | `www.courts.ca.gov/documents/NC330.pdf` |
+| `ca__gender_recognition_petition` | live | `www.courts.ca.gov/documents/NC300.pdf` |
+| `ca__name_change_attachment` | live | `www.courts.ca.gov/documents/NC110.pdf` |
+| `ca__name_change_decree` | live | `www.courts.ca.gov/documents/NC130.pdf` |
+| `ca__name_change_order_to_show_cause` | live | `www.courts.ca.gov/documents/NC120.pdf` |
+| `ca__name_change_petition` | live | `www.courts.ca.gov/documents/NC100.pdf` |
+| `nv__adult_name_change_petition` | archive | `web.archive.org/web/20250305031837id_/selfhelp.nvcourts...` |
+| `nv__dv_protection_order_application` | archive | `web.archive.org/web/20250305031837id_/selfhelp.nvcourts...` |
+| `nv__las_vegas_small_claims_complaint` | live | `www.civillawselfhelpcenter.org/images/small-claims/comp...` |
+| `nv__las_vegas_small_claims_counterclaim` | live | `www.civillawselfhelpcenter.org/images/small-claims/coun...` |
+| `nv__washoe_adult_name_change_petition` | none | `www.washoecourts.com/Forms/Family/10.%20Name%20Changes/...` |
+| `nv__washoe_fee_waiver_application` | none | `www.washoecourts.com/Forms/Family/1.%20All%20Other%20Fa...` |
+| `ny__civ_sc50_statement_of_claim` | archive | `web.archive.org/web/20261207024729id_/www.nycourts.gov/...` |
+| `ny__nc1_adult_name_change_petition` | archive | `web.archive.org/web/20251225234345id_/www.nycourts.gov/...` |
+| `ny__nc2_minor_name_change_petition` | archive | `web.archive.org/web/20260422021529id_/www.nycourts.gov/...` |
+| `ny__nc3_lip_name_change_petition` | archive | `web.archive.org/web/20251225234345id_/www.nycourts.gov/...` |
+| `ny__nc4_family_name_change_petition` | archive | `web.archive.org/web/20260422021529id_/www.nycourts.gov/...` |
+| `ny__nc5_family_name_change_supplement` | archive | `web.archive.org/web/20261207024729id_/www.nycourts.gov/...` |
+| `ny__probate_petition` | archive | `web.archive.org/web/20251228004043id_/www.nycourts.gov/...` |
+| `wa__adult_name_change_petition` | live | `cdn.kingcounty.gov/-/media/king-county/courts/district-...` |
+| `wa__minor_name_change_petition` | live | `cdn.kingcounty.gov/-/media/king-county/courts/district-...` |
+| `wa__small_claims_notice` | live | `cdn.kingcounty.gov/-/media/king-county/courts/district-...` |
+| `wa__small_claims_plaintiff_packet` | live | `cdn.kingcounty.gov/-/media/king-county/courts/district-...` |
 
 ## Sequenced Follow-Ons
 
