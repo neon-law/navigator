@@ -8,7 +8,20 @@ description: >-
 
 # Onboarding retainer
 
-## Onboard every Project the same way
+## Choose the payer
+
+| Payer | Letter |
+| --- | --- |
+| Client | State the lawyer-approved fee, what it covers, and when payment is due. |
+| ARAG | Use the ARAG plan terms and the verified CaseAssist number. |
+| LegalEASE | Use the LegalEASE plan terms and the verified case number. |
+
+Read `navigator project legal-plan show` for the matched Project. For a plan letter, put the plan name and exact Plan
+Case Number in the letter's subject and the first sentence under fees. Compare both with the Project and the plan's
+authorization before the lawyer approves the letter. Follow the [shared plan workflow](../legal-plan-workflows/SKILL.md)
+and the applicable provider skill to confirm coverage. Hold the letter for lawyer review if the payers or terms differ.
+
+## Prepare the onboarding letter
 
 Every engagement letter is the Project's `drafts/onboarding__letter.md`, a `kind: onboarding` Draft. Write it in these
 sections, in this order:
@@ -16,12 +29,14 @@ sections, in this order:
 1. Jurisdiction and the responsible lawyer.
 2. Scope, with what the engagement excludes.
 3. Who the Firm represents, and who it does not.
-4. Fee. For a legal-plan matter, quote the plan's terms verbatim from the verified authorization.
-5. Costs.
+4. Fee. State who pays, the amount or approved rate, when the client is billed, and how plan limits affect additional
+   work. Quote the verified authorization. The lawyer approves any separate fee agreement.
+5. Costs. List pass-through expenses, who pays them, and the amount above which the client must approve them. Use the
+   lawyer-approved terms even when the plan pays the fee in full.
 6. The client's options, including other counsel and not engaging.
 7. Each side's duties.
 8. The client file.
-9. Confidentiality and the Firm's use of technology, including AI.
+9. Confidentiality and technology use, including AI. Keep the pinned technology Clause (`{{> technology}}`).
 10. Conflicts of interest. Keep the scaffold's shared `engagement_conflicts@1` reference (`{{> conflicts}}`) so
     the letter calls for informed consent confirmed in writing when the applicable rules permit proceeding.
 11. Arbitration, through the `engagement_arbitration` Clause the scaffold binds (`{{> arbitration}}`).
@@ -97,6 +112,6 @@ approval to void a specific eligible envelope or dispatch an approved signing co
 approved action. Keep the exact approved PDF and Clause versions in the private Project. Use Navigator for filing any
 authorized original or proof.
 
-Use Gmail MCP exclusively for Gmail search, reading, attachment downloads, label management, and draft creation.
+Use Gmail MCP as the only mailbox path for Gmail search, reading, attachments, labels, drafts, and archive.
 
 Use the designated Outlook mailbox for Microsoft 365 matters. Keep composed email unsent for the lawyer.

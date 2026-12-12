@@ -10,13 +10,7 @@ description: >-
 Use the Gmail MCP connector as the only mailbox path for Gmail: search, reading, attachments, labels, drafts, and
 archive. Leave every email as an unsent draft for the lawyer to send.
 
-## Sign in
-
-Open the portal with `navigator legal-plans --firm "$firm" portal --plan ARAG open`. It reuses a signed-in browser
-session. When the portal asks for sign-in, the lawyer's password manager offers the enrolled account on the approved
-origins only. The lawyer enrolls or rotates the account once with `portal --plan ARAG enroll --account <username>`
-(`--replace` to rotate) and types the password at the hidden prompt. Never handle, read, or print the password. The
-lawyer completes MFA and CAPTCHA.
+Use the shared [portal sign-in](../legal-plan-workflows/SKILL.md#sign-in) with `ARAG`.
 
 ## Verify the case
 
@@ -48,10 +42,7 @@ Check the current provider instructions on certification, deadlines, and permitt
 proposed filing and personally certifies and selects **Submit Claim** in the portal. [ARAG Network Attorney
 information](https://www.araglegal.com/attorneys/).
 
-Before the lawyer submits, run `navigator project billing review --claim "$claim"`; add `--by-complaint` when the case
-proceeds by complaint without a separate citation, or `--citation <number>`. Resolve each `needs_evidence` item and show
-the lawyer the verified amount, fee shape, time difference, other claims on the case, and the evidence ready to attach.
-Stop before accepting terms, certifying, signing, or submitting.
+Use the shared [claim review](../legal-plan-workflows/SKILL.md#review-before-submission) before submission.
 
 After the lawyer submits, save the original confirmation (the email as `.eml`, the downloaded file, or the browser-only
 page as a PDF or screenshot) and file it on the claim:
@@ -64,13 +55,7 @@ navigator project billing receipt --claim "$claim" --on "$filed_on" \
 It records or matches the submission, links the receipt, and completes the filing Deadline. A retry with the same
 reference returns the earlier filing. Approval and payment are separate entries.
 
-## Disengagement
-
-Once the lawyer confirms the covered work is complete, draft the letter with `navigator project offboard --outcome
-"<verified outcome>" --obligation "<remaining client obligation>"` (or `--no-obligations`). The lawyer edits and sends
-it. File the exact sent copy and delivery evidence with `navigator project offboard --sent-letter <pdf>
---delivery-evidence <file> --sent-message <id> --delivered-on <date>`. `navigator project offboard --status` shows the
-draft, sent copy, delivery, claims, and closure separately. The matter closes only after delivery is filed.
+For closure, use the shared [disengagement steps](../legal-plan-workflows/SKILL.md#disengagement).
 
 ## Remittances
 
