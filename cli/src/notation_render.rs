@@ -1225,6 +1225,13 @@ pub enum RenderCmd {
 #[must_use]
 pub fn run(action: RenderCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
+    let pdf_answers = |file: &Path, path: Option<&Path>, from: Option<&str>, overrides| {
+        if let Some(path) = path {
+            answers_file::pdf_answers(path, overrides)
+        } else {
+            runtime().block_on(remote::pdf_project_answers(file, from, overrides))
+        }
+    };
     match action {
         RenderCmd::Frame { file } => frame(&file),
         RenderCmd::Preview {
@@ -1237,17 +1244,22 @@ pub fn run(action: RenderCmd) -> ExitCode {
             let out = out.unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("navigator-preview-{}.pdf", uuid::Uuid::now_v7()))
             });
-            let answers = match answers_file {
-                Some(path) => match answers_file::pdf_answers(&path, answers) {
-                    Ok(answers) => answers,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => answers,
+            let answers = match pdf_answers(&file, answers_file.as_deref(), None, answers) {
+                Ok(answers) => answers,
+                Err(error) => {
+                    eprintln!("navigator: {error:#}");
+                    return ExitCode::FAILURE;
+                }
             };
-            let result = run_render(&file, &out, &answers, "pdf", true, false);
+            let result = run_render_with_sources(
+                &file,
+                &out,
+                &answers.values,
+                "pdf",
+                true,
+                false,
+                Some(&answers.sources),
+            );
             if result == ExitCode::SUCCESS && !no_open {
                 crate::login::open_in_browser(out.to_string_lossy().as_ref());
             }
@@ -1263,27 +1275,27 @@ pub fn run(action: RenderCmd) -> ExitCode {
             preview,
             ci,
         } => {
-            let (answers, sources) = match answers_file {
-                Some(path) => match answers_file::pdf_answers(&path, answers) {
-                    Ok(answers) => (answers, None),
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        return ExitCode::from(2);
-                    }
-                },
-                None => match runtime().block_on(remote::pdf_project_answers(
-                    &file,
-                    answers_from.as_deref(),
-                    answers,
-                )) {
-                    Ok(answers) => (answers.values, answers.sources),
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        return ExitCode::from(2);
-                    }
-                },
+            let answers = match pdf_answers(
+                &file,
+                answers_file.as_deref(),
+                answers_from.as_deref(),
+                answers,
+            ) {
+                Ok(answers) => answers,
+                Err(error) => {
+                    eprintln!("navigator: {error:#}");
+                    return ExitCode::from(2);
+                }
             };
-            run_render_with_sources(&file, &out, &answers, "pdf", preview, ci, sources.as_ref())
+            run_render_with_sources(
+                &file,
+                &out,
+                &answers.values,
+                "pdf",
+                preview,
+                ci,
+                Some(&answers.sources),
+            )
         }
         RenderCmd::Word {
             file,

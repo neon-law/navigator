@@ -592,9 +592,8 @@ async fn local_render_verbs_write_the_document_each_one_names() {
     let previewed = navigator_in(dir.path(), &preview, &[]).await;
     previewed.succeeded();
     assert!(
-        previewed
-            .stderr
-            .contains("an explicit --answer overrides a YAML field"),
+        previewed.stderr.contains("beneficiary — --answer override")
+            && !previewed.stderr.contains("recipient"),
         "{}",
         previewed.stderr
     );
