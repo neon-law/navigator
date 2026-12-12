@@ -7,7 +7,15 @@
       "extensions": {
         "com.openai": {
           "auth": {
-            "type": "oauth"
+            "type": "oauth",
+            "authorizationUrl": "https://www.neonlaw.com/auth/mcp/authorize",
+            "tokenUrl": "https://www.neonlaw.com/auth/mcp/token",
+            "client": {
+              "mode": "provided",
+              "clientId": "navigator-chatgpt",
+              "tokenEndpointAuthMethod": "none"
+            },
+            "baseScopes": ["navigator.formation"]
           }
         }
       }

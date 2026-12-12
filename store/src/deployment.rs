@@ -262,6 +262,8 @@ pub static WEB_REQUIREMENTS: &[Requirement] = &[
     // to trigger on, so the key is its own trigger. A row without it declines
     // the door and `ops ship` renders its Secret Manager reference out.
     required!(integration "NAVIGATOR_IDENTITY_PLATFORM_API_KEY" if "NAVIGATOR_IDENTITY_PLATFORM_API_KEY"),
+    // An installation serves the OpenAI domain challenge only when it has a token.
+    required!(integration "NAVIGATOR_OPENAI_APP_CHALLENGE" if "NAVIGATOR_OPENAI_APP_CHALLENGE"),
     // The social dashboard's leads by platform read Plausible's Stats API.
     // `webapp::lead_sources` reads an absent key as "not connected", so the
     // key is its own trigger and a row without it declines the section.
