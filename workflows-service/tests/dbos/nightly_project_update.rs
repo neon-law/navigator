@@ -7,6 +7,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use cloud::forge::{FakeForge, ForgeService};
+use cloud::forgejo_governance::GovernedForge;
 use tokio::sync::{Mutex, Notify};
 use tower::ServiceExt;
 use workflows::dbos_engine;
@@ -15,8 +17,9 @@ use workflows_service::dbos_ingress::{NightlyIngress, WorkerIngress};
 use workflows_service::dbos_nightly_project_update::{
     self as nightly, Context, NightlyError, Providers,
 };
-use workflows_service::nightly_project_update::repository::RepositoryForge;
+use workflows_service::nightly_project_update::repository::{FirmForges, RepositoryForge};
 use workflows_service::nightly_project_update::NightlyProjectUpdateReport;
+use workflows_service::workflow_step_error::WorkflowStepError;
 
 use crate::support::application_process::database;
 use crate::support::{APP_VERSION, DEADLINE};
@@ -180,6 +183,91 @@ async fn seed_project(
     .await
     .expect("link synthetic Slack identity");
     project.id
+}
+
+struct RetryOnceFirmForge {
+    forge: FakeForge,
+    attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl FirmForges for RetryOnceFirmForge {
+    async fn for_project(
+        &self,
+        _store: &store::application_store::ApplicationStore,
+        _project_id: uuid::Uuid,
+    ) -> Result<Arc<dyn GovernedForge>, WorkflowStepError> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(WorkflowStepError::retryable(anyhow::anyhow!(
+                "synthetic transient forge failure"
+            )))
+        } else {
+            Ok(Arc::new(self.forge.clone()))
+        }
+    }
+}
+
+#[tokio::test]
+async fn registered_nightly_retry_adopts_one_repository_in_the_same_run() {
+    let Some(db) = database().await else { return };
+    let application_store = store::application_store::ApplicationStore::uninitialized();
+    let (project, _) = crate::support::native_project::matter(&application_store).await;
+    let provider = Arc::new(RetryOnceFirmForge {
+        forge: FakeForge::new(),
+        attempts: AtomicUsize::new(0),
+    });
+    // A preceding provider call accepted the repository before the Project
+    // link was saved. The worker has to adopt that same provider identity.
+    let accepted = provider
+        .forge
+        .ensure_repository(&project.code)
+        .await
+        .unwrap();
+    assert!(project.repository_url.is_none());
+
+    let context = Context::new(
+        application_store.clone(),
+        Arc::new(workflows_service::firm_slack::SharedSlackBot(Arc::new(
+            CapturingSlackBot::new(),
+        ))),
+        true,
+        Providers {
+            repository_forge: RepositoryForge::Forgejo(provider.clone()),
+            runtime_version: "26.10.22".into(),
+            portal_origin: None,
+        },
+    );
+    let executor = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
+    let workflow = nightly::register(&executor, context).unwrap();
+    executor.launch().await.unwrap();
+    let run_id = nightly::workflow_id("2026-10-24");
+    let handle = workflow
+        .start_with(
+            (),
+            dbos::StartOptions {
+                workflow_id: Some(&run_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let report = tokio::time::timeout(DEADLINE, handle.result())
+        .await
+        .unwrap()
+        .unwrap();
+    executor.shutdown().await;
+
+    let project = store::projects::find_by_id(&application_store, project.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.repositories_synced, 1);
+    assert_eq!(provider.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.forge.repository_count(), 1);
+    assert_eq!(
+        project.repository_url.as_deref(),
+        Some(accepted.url.as_str())
+    );
 }
 
 #[tokio::test]
