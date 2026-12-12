@@ -33,28 +33,36 @@ async fn docket(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+async fn participate_as_lawyer(
+    source: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+) -> store::persons::Person {
+    let lawyer = store::persons::create(
+        source,
+        &NewPerson::with_role("Example Lawyer", "docket@example.test", Role::Lawyer),
+    )
+    .await
+    .unwrap();
+    store::participation::add_participant(
+        source,
+        &store::participation::AddParticipantCommand {
+            project_id,
+            person_id: lawyer.id,
+            dri: store::participation::DriRequest::Unchanged,
+            actor: store::participation::DriActor::System,
+        },
+    )
+    .await
+    .unwrap();
+    lawyer
+}
+
 #[tokio::test]
 async fn replaying_a_numbered_docket_entry_links_its_first_filed_copy() {
     with_postgres(async {
         let source = store::test_support::uninitialized_store();
         let project = seed_project_on_firm(&source, None, "Synthetic docket project").await;
-        let lawyer = store::persons::create(
-            &source,
-            &NewPerson::with_role("Example Lawyer", "docket@example.test", Role::Lawyer),
-        )
-        .await
-        .unwrap();
-        store::participation::add_participant(
-            &source,
-            &store::participation::AddParticipantCommand {
-                project_id: project.id,
-                person_id: lawyer.id,
-                dri: store::participation::DriRequest::Unchanged,
-                actor: store::participation::DriActor::System,
-            },
-        )
-        .await
-        .unwrap();
+        let lawyer = participate_as_lawyer(&source, project.id).await;
         let state = portal::test_support::app_state(source.clone()).await;
         let app = portal::api::routes().with_state(ApiState {
             jev: None,
