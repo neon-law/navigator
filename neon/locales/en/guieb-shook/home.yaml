@@ -46,6 +46,9 @@ practices:
 
 website:
   testimonials_heading: Client testimonials
+  testimonials_previous: Previous testimonial
+  testimonials_next: Next testimonial
+  testimonials_invitation: Open your matter to share a testimonial.
   contact_booking_label: Book a consultation
   practice:
   - path: /practice/dispute-resolution

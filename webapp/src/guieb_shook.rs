@@ -5,6 +5,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde::Deserialize;
 
+use crate::components::{Icon, IconName, TestimonialCard};
 use crate::lead_capture::{HCaptchaWidget, LeadCaptureContext};
 use crate::public_chrome::{copy_from_request_or_context, ChromeNavLink, PublicUtility};
 
@@ -27,6 +28,9 @@ pub struct Website {
     pub legal: Vec<LegalCopy>,
     pub contact_booking_label: String,
     pub testimonials_heading: String,
+    pub testimonials_previous: String,
+    pub testimonials_next: String,
+    pub testimonials_invitation: String,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -222,7 +226,13 @@ pub fn WebsitePage(
                     Page::Testimonials => rsx! {
                         section { class: "wrap legal-head firm-testimonials",
                             h1 { "{site.testimonials_heading}" }
-                            FirmTestimonials {}
+                            FirmTestimonials {
+                                previous: site.testimonials_previous.clone(),
+                                next: site.testimonials_next.clone(),
+                            }
+                            p { class: "firm-testimonials__invitation",
+                                a { href: "/app/projects", "{site.testimonials_invitation}" }
+                            }
                         }
                     },
                     Page::Practice(index) => rsx! { Practice { site: site.clone(), index, phone: phone.clone() } },
@@ -246,7 +256,7 @@ pub fn WebsitePage(
 }
 
 #[server]
-async fn firm_testimonials() -> Result<Vec<crate::components::TestimonialCard>, ServerFnError> {
+async fn firm_testimonials() -> Result<Vec<TestimonialCard>, ServerFnError> {
     crate::server_store::with_request_store(async {
         store::testimonials::published_for_brand_owner(views::brand::BrandKey::GuiebShook.as_str())
             .await
@@ -261,13 +271,56 @@ async fn firm_testimonials() -> Result<Vec<crate::components::TestimonialCard>, 
 }
 
 #[component]
-fn FirmTestimonials() -> Element {
+fn FirmTestimonials(previous: String, next: String) -> Element {
     let resource = use_server_future(firm_testimonials)?;
     let cards = resource.read();
     let Some(Ok(cards)) = cards.as_ref() else {
         return rsx! {};
     };
-    rsx! { crate::components::TestimonialCards { cards: cards.clone() } }
+    rsx! { FirmTestimonialGallery { cards: cards.clone(), previous, next } }
+}
+
+#[component]
+fn FirmTestimonialGallery(cards: Vec<TestimonialCard>, previous: String, next: String) -> Element {
+    let Some(first) = cards.first() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { "data-testimonial-carousel": "true",
+            div { class: "firm-testimonials__spotlight",
+                div { "aria-live": "polite", "aria-atomic": "true",
+                    figure {
+                        blockquote { "data-testimonial-feature": "true", "{first.quote}" }
+                        figcaption { hidden: first.attribution.is_empty(),
+                            "data-testimonial-attribution": "true", "{first.attribution}"
+                        }
+                    }
+                }
+                if cards.len() > 1 {
+                    div { class: "firm-testimonials__controls", "data-testimonial-controls": "true", hidden: true,
+                        button { class: "nav-btn", r#type: "button", "data-testimonial-previous": "true", aria_label: "{previous}",
+                            Icon { name: IconName::ArrowLeft }
+                        }
+                        button { class: "nav-btn", r#type: "button", "data-testimonial-next": "true", aria_label: "{next}",
+                            Icon { name: IconName::ArrowLeft }
+                        }
+                    }
+                }
+            }
+            if cards.len() > 1 {
+                div { class: "firm-testimonials__grid",
+                    for (index, card) in cards.iter().enumerate() {
+                        figure { class: "firm-testimonials__quote", "data-testimonial-card": "true", hidden: index == 0,
+                            blockquote { "{card.quote}" }
+                            if !card.attribution.is_empty() {
+                                figcaption { "{card.attribution}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -732,5 +785,40 @@ fn Contact(phone: String, consent: String, lead: LeadCaptureContext) -> Element 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn testimonials_render_a_feature_and_independent_quote_cards_without_script() {
+        fn app() -> Element {
+            let card = |quote: &str, attribution: &str| TestimonialCard {
+                quote: quote.into(),
+                attribution: attribution.into(),
+                detail: None,
+                profile_image_url: None,
+                product_label: None,
+            };
+            rsx! {
+                FirmTestimonialGallery {
+                    cards: vec![card("First synthetic quote", ""), card("Second synthetic quote", "Example Client")],
+                    previous: "Previous testimonial".to_string(),
+                    next: "Next testimonial".to_string(),
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let (spotlight, grid) = html.split_once("firm-testimonials__grid").unwrap();
+        assert!(spotlight.contains("First synthetic quote"));
+        assert!(spotlight.contains("Previous testimonial"));
+        assert!(spotlight.contains("Next testimonial"));
+        assert!(grid.contains("Second synthetic quote"));
+        assert!(grid.contains("Example Client"));
     }
 }

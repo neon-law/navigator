@@ -161,21 +161,18 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData | BrandKey::Daybridge => ["/", "/contact", "/testimonials"]
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect(),
+        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Vesta => {
+            ["/", "/contact", "/testimonials"]
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect()
+        }
         BrandKey::Abhaya | BrandKey::DeleteYourDebt => {
             ["/", "/services", "/contact", "/testimonials"]
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect()
         }
-        BrandKey::Vesta => ["/", "/services", "/contact", "/testimonials"]
-            .into_iter()
-            .chain(key.explainer_pages().iter().map(|(path, _)| *path))
-            .map(str::to_string)
-            .collect(),
         BrandKey::GuiebShook => guieb_shook::public_pages()
             .map(|(path, _)| path.to_string())
             .chain(
@@ -225,7 +222,7 @@ pub fn sitemap_for(
     }
 }
 
-/// The `llms.txt` index for a practice brand: its home, services, and explainers,
+/// The `llms.txt` index for a practice brand: its home and services,
 /// described in its own compiled `Branding`.
 ///
 /// Lifted out of [`llms_txt`] because every practice brand answers this the
@@ -250,18 +247,10 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
             },
         ]
         .into_iter()
-        .chain(
-            key.explainer_pages()
-                .iter()
-                .map(|(path, _)| portal::LlmsTxtLink {
-                    title: "Explainer".to_string(),
-                    path: (*path).to_string(),
-                    description: "Plain-language preparation and process guide.".to_string(),
-                }),
-        )
         .filter(|page| {
             key.publishes_firm_path(&page.path)
-                && !(key == BrandKey::Daybridge && page.path == "/services")
+                && !(matches!(key, BrandKey::Daybridge | BrandKey::Vesta)
+                    && page.path == "/services")
         })
         .collect(),
         sections: Vec::new(),

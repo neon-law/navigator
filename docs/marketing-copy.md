@@ -35,11 +35,11 @@ shows Uncontested and Contested as separate starting points that lead to final j
 
 Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
 also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income
-qualifies. Daybridge explains reduced fees below the price list on its homepage. Vesta links to its `/ppp` explainer.
-Daybridge publishes consented endorsements on `/testimonials`, where clients can open their matter to share feedback.
-Guieb & Shook’s `/testimonials` displays the owning Firm’s published, consented endorsements across its Projects. A
-client's agreed fee is recorded on their matter as a [Matter Flat Fee](glossary/matter-flat-fee.md). An invoice discount
-carries its reason. A discount is never published.
+qualifies. Daybridge and Vesta explain reduced fees below the price list on their homepages. Vesta features its
+published testimonials on the homepage. Daybridge publishes consented endorsements on `/testimonials`, where clients can
+open their matter to share feedback. The firm's `/testimonials` page features consented endorsements across its
+Projects. A client's agreed fee is recorded on their matter as a [Matter Flat Fee](glossary/matter-flat-fee.md). An
+invoice discount carries its reason. A discount is never published.
 
 ## Catalog files
 
@@ -123,17 +123,17 @@ explains that Nevada Asset Protection Trust planning may fit after reviewing the
 law. Services and fees are agreed in writing. The basic plan for one person includes a will, financial power of
 attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and review, one
 round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, and later
-updates require a separate quote. The services page prices a basic plan at $1,111, beneficiaries and conditions
-included, plus $300 for each titled real property, titled car, or collection of images. The home page puts an optional
-astrology reading during the get-to-know-you session, followed by written engagement, the planning meeting, document
-preparation, and a return meeting for signing with required witnesses and notarization. Readings are optional personal
-reflection; the person's wishes guide the legal plan. The homepage features published Vesta testimonials when available.
-The homepage and services page direct visitors to the Vesta contact page, which offers booking, phone, and email. The
-services page describes estate planning and Nevada trust planning under written terms. Navigator access is not an
-appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and execution-formality limits.
-Blockchain recording is fulfilled on request while the automated backend in
-[`solana-attestation`](solana-attestation.md) remains unshipped; a record does not replace required signing or
-notarization.
+updates require a separate quote. The homepage prices a basic plan at $1,111, beneficiaries and conditions included,
+plus $300 for each titled real property, titled car, or collection of images. The home page puts an optional astrology
+reading during the get-to-know-you session, followed by written engagement, the planning meeting, document preparation,
+and a return meeting for signing with required witnesses and notarization. Readings are optional personal reflection;
+the person's wishes guide the legal plan. The homepage features published Vesta testimonials when available. The
+homepage offers a contact dialog and consultation booking. The contact page also offers phone and email options. The
+estate plan, fee schedule, income-based reductions, and Nevada trust planning are sections on the same homepage. The
+`/services` and `/ppp` URLs redirect to the fee schedule and income-based reductions. The copy preserves the
+Nevada-qualified-trustee, tax, conflict, and execution-formality limits. Blockchain recording is fulfilled on request
+while the automated backend in [`solana-attestation`](solana-attestation.md) remains unshipped; a record does not
+replace required signing or notarization.
 
 Neon's estate-planning gateway introduces Vesta's estate planning and Nevada trust work. The gateway directs visitors to
 Vesta for the service details and written engagement terms.
@@ -162,9 +162,9 @@ certified specialization. Firm identification appears in the shared footer, and 
 
 ### Vesta administration
 
-Vesta's home and services pages offer neither [Estate Administration](glossary/estate-administration.md) nor [Trust
-Administration](glossary/trust-administration.md). Guieb & Shook P.C. handles that work, and probate, under its own
-name. Administration and an individual trustee appointment each have separate scope and terms.
+The firm handles [Estate Administration](glossary/estate-administration.md), [Trust
+Administration](glossary/trust-administration.md), and probate under its own name. Administration and an individual
+trustee appointment each have separate scope and terms.
 
 Source review dated September 28, 2026: [Jeffrey Burr](https://jeffreyburr.com/trust-administration/) groups its work
 around successor-trustee guidance and carrying out the trust. [Short &

@@ -4,19 +4,7 @@ meta_description: >-
   planning when appropriate under applicable law. Attorney advertisement.
 title: Estate planning
 hero_mark: gavel
-tagline: Your life, your meaning, your legacy
-hero_lines:
-  - text: A legacy that reaches beyond your lifetime.
-    accent_words: 0
 hero_lead: >-
-  Bring your spiritual beliefs and the story of your life to estate planning.
-  We explore your wishes for your care, your property, and the people you love.
-  Your get-to-know-you session can begin with an optional astrology reading
-  to reflect on purpose, relationships, and what you want to carry forward.
-  Readings are for personal reflection; your choices guide the legal plan.
-  A Nevada asset protection trust may be the right path; we assess that
-  with you under the laws that apply. We work with people across the
-  country when the matter and applicable law permit.
   Guieb & Shook P.C. is the law firm you retain. Attorney responsible for this
   page: Nicholas Shook.
 hero_cta:
@@ -24,6 +12,74 @@ hero_cta:
   label: Contact us to learn more
 skin: practice
 bands:
+  - kind: steps
+    anchor: prices
+    overline: 2027 prices
+    heading: Estate plans, priced
+    description: >-
+      Start with the basic plan and add each asset you want it to cover.
+      These are our 2027 prices. We publish each year's prices by September 30 of the year
+      before. We confirm the services and fee in writing before you engage us.
+      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
+    items:
+      - title: A basic estate plan
+        id: plan
+        price: "$1,111"
+        cadence: flat fee
+        body:
+          - - text: >-
+                For one person: a will, financial power of attorney, health-care directive, and health-care
+                power of attorney, with a planning meeting, attorney preparation and review,
+                one round of revisions, and signing guidance. Naming your beneficiaries and
+                the conditions on what each receives are included.
+          - - text: How income-based fee reductions work
+              href: "#ppp"
+      - title: Real property with a title
+        id: property
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A home or land with a recorded title, planned into your estate.
+      - title: A car with a title
+        id: car
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A car or other titled vehicle, planned into your estate.
+      - title: A collection of images
+        id: images
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A collection of photos or digital images, with your wishes for who keeps
+                them.
+      - title: Living trusts and Nevada asset protection trusts
+        body:
+          - - text: >-
+                We quote a flat fee in writing after we review your property, goals, and the
+                laws that apply.
+  - kind: cards
+    anchor: ppp
+    overline: ""
+    heading: Income-based legal fees
+    description: >-
+      Purchasing power parity (PPP) is our income-based discount on legal fees.
+      If your income qualifies, we reduce the published fee by 50%, 90%, or 100%.
+    items:
+      - title: Eligibility and fees
+        body:
+          - - text: >-
+                We discuss eligibility with you and confirm the work and the
+                legal fee in writing before you hire us. Court fees and other
+                third-party expenses are separate.
+        href: /contact
+        href_label: Ask about a reduced fee
   - kind: cards
     anchor: nevada-trusts
     overline: Nevada asset protection trusts
@@ -74,74 +130,3 @@ bands:
       - title: Your changes
         body:
           - - text: Return as your life changes to discuss updates to your plan.
-  - kind: steps
-    anchor: prices
-    overline: 2027 prices
-    heading: Estate plans, priced
-    description: >-
-      Start with the basic plan and add each asset you want it to cover.
-      These are our 2027 prices. We publish each year's prices by September 30 of the year
-      before. We confirm the services and fee in writing before you engage us.
-      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
-    items:
-      - title: A basic estate plan
-        id: plan
-        price: "$1,111"
-        cadence: flat fee
-        body:
-          - - text: >-
-                For one person: a will, financial power of attorney, health-care directive, and health-care
-                power of attorney, with a planning meeting, attorney preparation and review,
-                one round of revisions, and signing guidance. Naming your beneficiaries and
-                the conditions on what each receives are included.
-          - - text: How income-based fee reductions work
-              href: /ppp
-      - title: Real property with a title
-        id: property
-        after: [plan]
-        price: "$300"
-        cadence: each
-        body:
-          - - text: >-
-                A home or land with a recorded title, planned into your estate.
-      - title: A car with a title
-        id: car
-        after: [plan]
-        price: "$300"
-        cadence: each
-        body:
-          - - text: >-
-                A car or other titled vehicle, planned into your estate.
-      - title: A collection of images
-        id: images
-        after: [plan]
-        price: "$300"
-        cadence: each
-        body:
-          - - text: >-
-                A collection of photos or digital images, with your wishes for who keeps
-                them.
-      - title: Living trusts and Nevada asset protection trusts
-        body:
-          - - text: >-
-                We quote a flat fee in writing after we review your property, goals, and the
-                laws that apply.
-  - kind: cards
-    anchor: record
-    overline: Optional blockchain record
-    heading: A blockchain record of one version
-    description: >-
-      Available by request. Preserve evidence of a signed version you expect
-      to keep. An earlier record stays on the chain if you change your plan
-      and record a new version.
-    items:
-      - title: Signing still matters
-        body:
-          - - text: >-
-                A blockchain record does not replace required signatures,
-                witnesses, or notarization. It does not make your plan
-                unchangeable.
-      - title: Explore your plan
-        body:
-          - - text: See the lifetime plan and how to get started.
-              href: /#your-plan

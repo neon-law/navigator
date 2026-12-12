@@ -3,7 +3,9 @@
 The browser UI is the **Dioxus Components** theme: Rust components in `webapp/src/components/`, styled by
 `server/public/css/theme.css`, rendered server-side by `portal` and hydrated by the same-origin wasm bundle.
 [`workspace-layout.md`](workspace-layout.md) maps the crates. `/design` is the living gallery — every block on it is the
-production component, so the page cannot drift from what ships.
+production component, so the page cannot drift from what ships. The brand design cards show the registered marks,
+typefaces, and light palettes for Vesta Estate Planning, Daybridge Divorce, Neon Law, and the firm. Each card links to
+its site.
 
 ## Summary
 

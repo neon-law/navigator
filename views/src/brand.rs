@@ -771,9 +771,10 @@ pub static VESTA_BRANDING: Branding = Branding {
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",
         nav: &[
-            NavLink::leaf("Estates", "/services"),
-            NavLink::leaf("Pricing", "/services#prices"),
-            NavLink::leaf("Reduced fees", "/ppp"),
+            NavLink::leaf("Estates", "/#estate-plan"),
+            NavLink::leaf("Pricing", "/#prices"),
+            NavLink::leaf("Reduced fees", "/#ppp"),
+            NavLink::leaf("Testimonials", "/testimonials"),
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -1067,7 +1068,7 @@ impl BrandKey {
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
-            Self::Vesta => &["home", "services", "explainer-ppp", "free-resources"],
+            Self::Vesta => &["home", "services", "free-resources"],
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
@@ -1104,11 +1105,7 @@ impl BrandKey {
             return self == Self::Daybridge;
         }
         if path == "/ppp" {
-            return self == Self::Daybridge
-                || self
-                    .explainer_pages()
-                    .iter()
-                    .any(|(route, _)| *route == path);
+            return matches!(self, Self::Daybridge | Self::Vesta);
         }
         // Every house-brand home accepts contact requests through `/leads`.
         if path == "/contact/sent" {
@@ -1150,15 +1147,6 @@ impl BrandKey {
             | Self::DeleteYourDebt => {
                 matches!(path, "/" | "/services" | "/contact" | "/testimonials")
             }
-        }
-    }
-
-    /// The routes and catalog stems for this brand's plain-language explainers.
-    #[must_use]
-    pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Vesta => &[("/ppp", "explainer-ppp")],
-            _ => &[],
         }
     }
 
