@@ -24,7 +24,8 @@ async fn lists_readable_projects_with_checkout_status_and_filters() {
         .and(path("/app/api/projects"))
         .and(header("Authorization", "Bearer test-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"code": "sample-pitch", "status": "pitch", "description": "Review\n the documents",
+            {"id": "11111111-1111-4111-8111-111111111111",
+             "code": "sample-pitch", "status": "pitch", "description": "Review\n the documents",
              "inserted_at": "2026-11-20T00:55:00Z", "private_notion_page_url": "https://private.invalid"},
             {"code": "sample-closed", "status": "closed", "inserted_at": "2026-10-01T12:00:00Z"}
         ])))
@@ -49,7 +50,8 @@ async fn lists_readable_projects_with_checkout_status_and_filters() {
         json!([
             {"code": "sample-closed", "status": "closed", "opened_on": "2026-10-01",
              "summary": "No summary", "local_checkout": false},
-            {"code": "sample-pitch", "status": "pitch", "opened_on": "2026-11-20",
+            {"id": "11111111-1111-4111-8111-111111111111",
+             "code": "sample-pitch", "status": "pitch", "opened_on": "2026-11-20",
              "summary": "Review the documents", "local_checkout": true}
         ]),
     );
