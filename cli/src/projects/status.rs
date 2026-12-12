@@ -250,6 +250,36 @@ fn envelope_heading(entry: &serde_json::Value) -> String {
     )
 }
 
+/// The Closeout Checks as lines: billing settled, then a testimonial on file. An older server sends none.
+pub(crate) fn closeout_lines(value: &serde_json::Value) -> Vec<String> {
+    let checks = &value["closeout"];
+    if let Some(error) = checks["error"].as_str() {
+        return vec![format!("closeout: {error}")];
+    }
+    let (Some(billing), Some(testimonial)) = (
+        checks["billing_complete"].as_bool(),
+        checks["testimonial_complete"].as_bool(),
+    ) else {
+        return Vec::new();
+    };
+    let open = checks["billing_open"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>();
+    let mark = |done: bool| if done { "complete" } else { "not complete" };
+    let held = if open.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", open.join("; "))
+    };
+    vec![
+        format!("billing: {}{held}", mark(billing)),
+        format!("testimonial: {}", mark(testimonial)),
+    ]
+}
+
 fn print_status(value: &serde_json::Value) {
     if let Some(archive) = value.get("repository_archive") {
         if let Some(error) = archive["error"].as_str() {
@@ -271,6 +301,9 @@ fn print_status(value: &serde_json::Value) {
     }
     if let Some(description) = value["description"].as_str() {
         println!("Description: {description}");
+    }
+    for line in closeout_lines(value) {
+        println!("{line}");
     }
     println!("{}\n{}", ownership_line(value), integrations_line(value));
     match value["drive_folder_id"].as_str() {
@@ -507,6 +540,23 @@ mod ownership_tests {
             integrations_line(&json!({})),
             "Firm Integrations: Google Calendar unknown; Google Drive unknown"
         );
+    }
+
+    #[test]
+    fn closeout_checks_name_what_holds_billing_open_and_an_older_server_prints_nothing() {
+        let value = serde_json::json!({"closeout": {
+            "billing_complete": false,
+            "testimonial_complete": true,
+            "billing_open": ["$240.00 approved on claims but not received"],
+        }});
+        assert_eq!(
+            closeout_lines(&value),
+            [
+                "billing: not complete ($240.00 approved on claims but not received)",
+                "testimonial: complete",
+            ]
+        );
+        assert!(closeout_lines(&serde_json::json!({})).is_empty());
     }
 
     #[test]
