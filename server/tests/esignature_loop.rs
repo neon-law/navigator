@@ -613,11 +613,11 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .select(&links)
                 .any(|link| link.value().attr("href") == Some("#signature-send")));
             let rows = scraper::Selector::parse("tbody tr").unwrap();
-            let cells = scraper::Selector::parse("td").unwrap();
+            let field_columns = scraper::Selector::parse("td").unwrap();
             let rendered: Vec<Vec<String>> = section
                 .select(&rows)
                 .map(|row| {
-                    row.select(&cells)
+                    row.select(&field_columns)
                         .map(|cell| cell.text().collect())
                         .collect()
                 })
