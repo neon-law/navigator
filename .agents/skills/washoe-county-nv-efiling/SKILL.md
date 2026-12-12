@@ -28,8 +28,9 @@ Schedule](https://www.washoecourts.com/FilingOffice/FeeSchedule) (effective 2025
 2026-08-21), the eFlex [User Guide][guide] (Tybera, rev. 2016-04-18, old), [Administrative
 Orders](https://www.washoecourts.com/Main/AdminOrders) 2026-11 to -13,
 [WDCR](https://www.leg.state.nv.us/courtrules/seconddcr.html), and
-[NEFCR](https://www.leg.state.nv.us/courtrules/NEFCR.html). If a screen or rule differs, follow the court and update
-this skill.
+[NEFCR](https://www.leg.state.nv.us/courtrules/NEFCR.html). Account sign-up, first-filing, and post-submit behavior
+observed in eFlex itself, 2026-12; the acceptance email's subject is still unconfirmed. If a screen or rule differs,
+follow the court and update this skill.
 
 [guide]: <https://www.washoecourts.com/OtherDocs/eFiling/Filer%20Interface%20User%20Guide%2001172014%20rev%20041816.pdf>
 
@@ -52,8 +53,13 @@ this skill.
 - **Account:** the signing lawyer's own. The court offers **no firm accounts**; every attorney listed on a case must be
   an e-filer ([FAQ](https://www.washoecourts.com/Efiling/FAQs)). Standard account is free and sees only the lawyer's own
   cases; Subscription is $300 a year and sees public documents in all public cases. Sign-up is an **ink-signed** User
-  Agreement plus "Request an Account" on eFlex; approval takes up to 3 business days, so confirm the lawyer holds an
-  account before relying on this route. The agent never signs in, never sees the password, never stores it.
+  Agreement plus **Request Account** on eFlex. Request Account sends an automatic "requires approval" email, and the
+  account stays inactive until the clerk processes the agreement; a signature placed in a PDF editor is refused. After a
+  reply on the clerk's email thread with the ink-signed PDF, approval can arrive the same day, in about 15 minutes;
+  handing the ink-signed original to the Resource Center is approved on the spot. The published figure is up to 3
+  business days, so confirm the lawyer holds an account before relying on this route. The agent never signs in, never
+  sees the password, never stores it. The profile's **primary eFlex email receives every notice and receipt**; set it to
+  the address the lawyer's own filings list.
 
 ## 2. What counsel does not e-file the ordinary way
 
@@ -75,6 +81,7 @@ this skill.
 ## 3. Check the document before the submission
 
 - Final, no placeholders, **dated the day it will be submitted**, certificate of service included.
+  For service by mail, use the [certified mail skill](../certified-mail/SKILL.md) for the signature request.
 - **WDCR 10 format:** 8.5 x 11, numbered lines, double spaced, 12-point, pages numbered at the bottom, portrait, a PDF,
   right side up. **Top left from line 1: the document code** from the Code List, then party, bar number, and the
   attorney's mailing address, email, and phone (WDCR 10(11)(a)). Codes include `2520` Notice of Appearance, `2540`
@@ -109,14 +116,22 @@ Use the lawyer's real Chrome through Claude in Chrome, in a new tab.
 
 1. Open `https://wceflex.washoecourts.com`. On a sign-in page, hand the tab to the lawyer and wait. Never type a
    username, password, code, or payment detail; never solve a CAPTCHA.
-2. **eFile > Existing Case** (or Cases). Pick the case from My Cases, or enter the case number if the lawyer is not yet
-   on it. Confirm the yellow existing-case banner and the caption.
-3. On **Add a Document**: optional Document Category, then the **Document Type** matching the code on page 1;
-   **Additional Text** in ALL CAPS if it helps the clerk; Browse to the file; **Add**. Repeat once per document, each
-   exhibit separately. Copy each PDF into the session scratchpad first and check its sha256 against the Navigator copy.
-4. Check the case's **Service List** (My Cases) to see who is served electronically and who needs paper (§5).
-5. Open **Review and Approve**, screenshot it, and show the lawyer: case, department, each document type and file,
-   page counts, and the fee.
+2. **Home > Existing Cases.** Type the case number — a value set by script leaves the buttons disabled — pick the
+   court, then choose **File based on Case Number (upon verification)**. A case already in My Cases opens from the list.
+   Confirm the yellow existing-case banner and the caption.
+3. On **Add a Document**: optional Document Category, then the **Document Type** matching the code on page 1, chosen
+   **by its label** — the option values change with the case type, so never pick by value; `2520` is the label "Notice
+   of Appearance". **Additional Text** in ALL CAPS if it helps the clerk; Browse to the file; **Add**. Repeat once per
+   document, each exhibit separately. Copy each PDF into the session scratchpad first and check its sha256 against the
+   Navigator copy.
+4. Check the case's **Service List** (My Cases) to see who is served electronically and who needs paper (§5) — but
+   only once the lawyer is a participant. **Before the lawyer's first filing in a case, a Standard account cannot see
+   that case's History or Service List** ("You must be a participant on this case"); the notice of appearance is what
+   makes the lawyer a participant. Its certificate of service comes from the court's own papers: counsel in the caption
+   block of the latest order or decree, and the address in the court's certificate of mailing.
+5. Open **Review and Submit Filing**, screenshot it, and show the lawyer: case, department, each document type and
+   file, page counts, and the fee. The page offers four fee choices: **Order Granting Fee Waiver Approved**, **No Fee
+   Required**, **First Appearance Fee Already Paid**, and **Pay at Window**.
 6. **Stop there.** The lawyer clicks **Submit the Filing**, and enters or confirms any card personally. The agent never
    clicks Submit, Confirm, Pay, Add Credit Card, or a waiver option, and never opens an account, profile, or payment
    page. **Move to Draft** is allowed to stop midway. Avoid the browser Back arrow; sessions time out after about 20
@@ -133,9 +148,12 @@ still attorney of record for a post-decree motion; check the Service List and WD
 
 ## 6. After Submit
 
-- Status reads **Awaiting Approval**, then **Accepted** (User Guide). The stamp reads "FILED Electronically", the date
-  and time, the clerk, and a **Transaction #** (NEFCR 9(c); seen on the court's own filed orders). **Unconfirmed:** the
-  NEF and acceptance email sender and subject after the 2026 change; search Gmail for the case number.
+- My Filings shows a **Filing ID** and **Awaiting Approval**, then **Accepted** (User Guide). The stamp reads "FILED
+  Electronically", the date and time, the clerk, and a **Transaction #** (NEFCR 9(c); seen on the court's own filed
+  orders). Within seconds of Submit, the court's eFlex system (the washoecourts.us domain) emails **"Received Notice:
+  Your filing, Re: <case> - <case type>, was received"** — that email is a receipt, not acceptance. **Unconfirmed:** the
+  acceptance email's sender and subject; capture it on the next accepted filing, and search Gmail for the case number
+  meanwhile.
 - A nonconforming document can be cured within 7 days of the clerk's notice (NEFCR 9(b)(2)). Keep the deadline open.
 - From the matter repository:
 
@@ -145,6 +163,10 @@ navigator project efiling record "mail/<YYYY.MM.DD_subject>.eml" \
   --efsp eFlex --court "Second Judicial District Court" --case-number <case-number> \
   --filed-on <YYYY-MM-DD> --host <host>
 ```
+
+Pass `mail save` a bare Gmail **message id** (from `navigator mail search`) or a `mail.google.com` message URL. The
+conversation view's `#all/thread-f:…|msg-f:…` URL is refused as "neither a Gmail web URL nor a Gmail message id"; do not
+retry with it.
 
 - **Unconfirmed:** whether `efiling record` reads an eFlex email's transaction number. If it refuses, keep the `.eml`,
   say so, and do not retry with invented flags. File a hand-downloaded stamped copy with `navigator project efiling pair
@@ -170,7 +192,8 @@ Thursday and 8:00-noon Friday. The court issues an administrative order for each
 
 - **Case & Calendar Inquiry**, `https://caseinfo.washoecourts.com/` (free): Case Search, Calendar Search, Attorney
   Search. Old `washoecourts.com/Query/CaseInformation/<case>` links now redirect there. **Unconfirmed:** what the new
-  portal shows for a family case, and whether it shows document images.
+  portal shows for a family case and whether it shows document images; it did not load on two checks a few days apart,
+  so confirm it is back before relying on it.
 - **eFlex My Cases > History** shows the lawyer's own cases; a Subscription opens any public case's documents.
 - Motion clock (WDCR 12): opposition 14 days after service; reply 7 days after the opposition; then either party files
   a Request for Submission (`3860`), and the motion is decided without argument unless the court orders a hearing.

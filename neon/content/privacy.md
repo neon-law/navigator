@@ -80,11 +80,11 @@ asked us to text you.
 share them for anyone's marketing or promotional purposes.** Text-messaging opt-in data and consent are excluded from
 every category of sharing described in this policy. We use them only to communicate with you as described here.
 
-## AI Assistance (Navigator)
+## Navigator Assistant
 
-When you use our Navigator assistant, your messages may be processed by a third-party AI provider to generate a
-response. We do not use your conversations to train third-party models. If you would rather not use Navigator, you can
-contact us directly instead.
+When you use the Navigator assistant, a third-party provider may process your messages with a large language model (LLM)
+to generate a response. We do not use your conversations to train third-party models. You can contact us directly
+instead.
 
 ## Who We Share Information With
 

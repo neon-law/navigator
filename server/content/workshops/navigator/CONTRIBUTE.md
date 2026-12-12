@@ -23,8 +23,8 @@ Pick the path that fits the time and craft you have:
 Neon Law Navigator includes original work copyright Neon Law IP LLC and contributions copyright their holders. Its
 first-party source is MIT OR Apache-2.0. This workshop covers the product repository: templates, government form
 mappings, tests, and the shared corpus. Accepted contributions use the same license; contributors retain copyright and
-no separate CLA is required. AI-assisted contributions have no mandatory human-review gate; see CONTRIBUTORS.md for
-recommended practices.
+no separate CLA is required. Contributions made with help from language models have no mandatory human-review gate. See
+CONTRIBUTORS.md for recommended practices.
 
 The source is public at [neon-law/navigator](https://github.com/neon-law/navigator), so anyone can read, run, and fork
 it. Outside pull requests are closed for now, so the ways below run through conversation and use rather than the merge
@@ -49,7 +49,7 @@ authorized lawyers contribute inside the firm. The most useful corpus contributi
 The web app, CLI, and durable workflows share the MIT OR Apache-2.0 license. Authorized contributors can use the
 [Operating Neon Law Navigator](/workshops/deploy-the-navigator) workshop or the local KIND loop. Accepted contributions
 retain their authors' copyright and are licensed under MIT OR Apache-2.0 without a separate CLA. We recommend checking
-copied material, AI-generated output, dependency terms, and notices. Merge does not promise review or correctness.
+copied material, model-generated output, dependency terms, and notices. Merge does not promise review or correctness.
 Outside pull requests remain closed for now; write to support@neonlaw.com with a contribution inquiry and use
 SECURITY.md for private vulnerability reports.
 

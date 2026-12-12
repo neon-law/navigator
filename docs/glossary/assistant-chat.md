@@ -3,13 +3,13 @@ title: "Assistant Chat"
 description: "An Assistant Chat is one signed-in Person's private exchange with Navigator's assistant."
 ---
 
-One signed-in [Person](person.md)'s private exchange with Navigator's assistant, a Claude model reached through Vertex
-AI. It is owned by that one Person, and nobody else can read it: another caller asking for it gets the same answer as
-for a chat that does not exist. Its entries are [Assistant Turns](assistant-turn.md). A [Conversation](conversation.md)
-records correspondence with an external account. A chat becomes unavailable 30 days after it starts. A daily DBOS job
-deletes expired chats and their turns from the live database. Logical exports omit both. Restricted disaster recovery
-backups can temporarily retain copies. Navigator purges expired chats before serving requests against a restored
-database. See [point-in-time recovery](../postgres-kubernetes.md#backups-and-point-in-time-recovery).
+One signed-in [Person](person.md)'s private exchange with Navigator's assistant, a Claude [LLM](llm.md) hosted on Google
+Cloud. Only that Person can read it. Other callers receive the response for a chat that does not exist. Its entries are
+[Assistant Turns](assistant-turn.md). A [Conversation](conversation.md) records correspondence with an external account.
+A chat becomes unavailable 30 days after it starts. A daily DBOS job deletes expired chats and their turns from the live
+database. Logical exports omit both. Restricted disaster recovery backups can temporarily retain copies. Navigator
+purges expired chats before serving requests against a restored database. See [point-in-time
+recovery](../postgres-kubernetes.md#backups-and-point-in-time-recovery).
 
 A chat runs at one [Firm](firm.md). It can search the Projects its owner can read at that Firm, or narrow to one
 [Project](project.md).

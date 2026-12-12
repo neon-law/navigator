@@ -126,6 +126,7 @@ screen differs, follow the screen and update this skill.
 - E-service is complete on transmission to the serving party's EFSP (21a(b)(3)); mail adds three days to the
   recipient's response period (21a(c)).
 - **Certificate of service** on every filed paper, over signature (21(d), 21a(e)), naming the method and the date.
+  For service by mail, use the [certified mail skill](../certified-mail/SKILL.md) for the signature request.
 - A hearing or application notice must reach all parties at least three days before the setting (21(b)).
 
 ## 6. After Submit

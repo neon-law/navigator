@@ -240,6 +240,9 @@ fn findings(
         {
             found.push(Finding::open("the GR 30 signature block names no WSBA No."));
         }
+        if has_signature {
+            found.extend(declaration_signature_findings(&text));
+        }
     }
 
     if profile.page_count_corner {
@@ -322,6 +325,45 @@ fn findings(
     found
 }
 
+/// A Washington declaration's signature block, checked against GR 30(d)(2)(A)
+/// and GR 13(a): contact information with the signature, and the penalty-of-
+/// perjury statement's date and place of signing. A declaration PDF that
+/// declares under penalty of perjury but carries a bare signature reports
+/// what its block lacks before an envelope is prepared. The `s/ Name` line
+/// that made the paper signed is its printed name.
+fn declaration_signature_findings(text: &str) -> Vec<Finding> {
+    if !text.to_ascii_lowercase().contains("penalty of perjury") {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    let contact = Regex::new(
+        r"(?i)(\S+@\S+\.\S+|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}|\b\d+\s+\S+\s+(street|st|avenue|ave|road|rd|lane|ln|drive|dr|boulevard|blvd|way|box)\b)",
+    )
+    .expect("valid pattern");
+    if !contact.is_match(text) {
+        findings.push(Finding::open(
+            "the declaration's signature block carries no contact line (GR 30(d)(2)(A))",
+        ));
+    }
+    let date = Regex::new(r"(?im)^(\s*(date|dated)\s*:\s*\S|\s*(executed|signed)\s+on\s+\S)")
+        .expect("valid pattern");
+    if !date.is_match(text) {
+        findings.push(Finding::open(
+            "the declaration's signature block carries no date of signing (GR 13)",
+        ));
+    }
+    let place = Regex::new(
+        r"(?im)^(\s*(place|city|location)\s+of\s+(signing|execution)\s*:?\s*\S|\s*place\s*:\s*\S)|(?i)\b(executed|signed)\s+on\s+[^\n]*\bat\s+\S",
+    )
+    .expect("valid pattern");
+    if !place.is_match(text) {
+        findings.push(Finding::open(
+            "the declaration's signature block carries no place of signing (GR 13)",
+        ));
+    }
+    findings
+}
+
 /// Whether a caption value is still a blank: empty, underscores, or a
 /// bracketed placeholder.
 fn is_blank(value: &str) -> bool {
@@ -387,7 +429,7 @@ pub fn run(folder: &Path, json: bool) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{packet, Pdf};
+    use super::super::fixtures::{packet, paper_lines, paper_pdf, Pdf};
     use super::*;
 
     #[test]
@@ -492,5 +534,67 @@ mod tests {
             "{:?}",
             report.findings
         );
+    }
+
+    #[test]
+    fn a_declaration_with_a_bare_signature_reports_what_its_block_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lines = paper_lines("Declaration of Client", "00-0-00000-00", true);
+        lines.insert(
+            3,
+            "I declare under penalty of perjury under the laws of the State of Washington that the foregoing is true"
+                .into(),
+        );
+        let path = dir.path().join("2026.12.09_declaration-of-client.pdf");
+        paper_pdf(&lines).write(&path);
+        let report = check_paper(
+            &Paper {
+                path,
+                stage: Stage::FileReady,
+                title: "declaration-of-client".into(),
+            },
+            &Manifest::default(),
+            &Profile::named(None).unwrap(),
+        );
+        let messages: Vec<String> = report.findings.iter().map(|f| f.message.clone()).collect();
+        for expected in ["no contact line", "no date", "no place"] {
+            assert!(
+                messages.iter().any(|message| message.contains(expected)),
+                "{expected}: {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_declaration_with_a_complete_signature_block_passes_the_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines: Vec<String> = [
+            "SUPERIOR COURT OF THE STATE",
+            "Case No. 00-0-00000-00",
+            "DECLARATION OF CLIENT",
+            "I declare under penalty of perjury under the laws of the State of Washington that the foregoing is true",
+            "s/ Pat Sample",
+            "Pat Sample",
+            "300 Sample Road, Sampleton",
+            "pat@example.test",
+            "(360) 555-0100",
+            "Date: December 9, 2026",
+            "Place of signing: Vancouver, Washington",
+        ]
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+        let path = dir.path().join("2026.12.09_declaration-of-client.pdf");
+        paper_pdf(&lines).write(&path);
+        let report = check_paper(
+            &Paper {
+                path,
+                stage: Stage::FileReady,
+                title: "declaration-of-client".into(),
+            },
+            &Manifest::default(),
+            &Profile::named(None).unwrap(),
+        );
+        assert_eq!(report.open(), 0, "{:?}", report.findings);
     }
 }

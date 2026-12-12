@@ -150,10 +150,10 @@ relationship; or combine it with data from other sources except as applicable la
 level of privacy protection required by applicable law and cooperate with Customer’s reasonable monitoring and
 remediation. Data disclosed under this addendum is supplied only for the limited purposes in the processing schedule.
 
-Provider may not train a general-purpose AI model on Customer personal data or make a legally significant decision about
-an individual unless separately instructed in writing with a lawful basis and necessary safeguards. De-identified data
-use requires written instructions, reasonable measures against reidentification, and any required public commitment and
-downstream restrictions.
+Provider may not train a general-purpose machine learning model on Customer personal data or make a legally significant
+decision about an individual unless separately instructed in writing with a lawful basis and necessary safeguards.
+De-identified data use requires written instructions, reasonable measures against reidentification, and any required
+public commitment and downstream restrictions.
 
 ## VII. Return, deletion, and priority
 

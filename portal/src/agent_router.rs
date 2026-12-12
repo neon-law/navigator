@@ -109,7 +109,7 @@ pub enum RouterError {
     /// No router configured (KIND / local dev). Surfaced to A2A
     /// callers as a Task with a helpful text part — *not* a JSON-RPC
     /// error envelope.
-    #[error("agent router not configured (set NAVIGATOR_GCP_PROJECT_ID + NAVIGATOR_GCP_LOCATION to enable Vertex AI routing)")]
+    #[error("agent router not configured (set NAVIGATOR_GCP_PROJECT_ID + NAVIGATOR_GCP_LOCATION to enable model routing)")]
     NotConfigured,
     /// Router answered but couldn't pick any skill for the input.
     #[error("router could not pick a skill for: {0}")]
