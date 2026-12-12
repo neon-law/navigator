@@ -4902,15 +4902,22 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
           "post": {
-            "summary": "Complete or cancel an overdue Deadline",
-            "description": "Changes one overdue row's status. A court-order or contract Deadline requires confirmation. Repeating a transition to the same status returns the saved row.",
+            "summary": "Complete, cancel, or defer an overdue Deadline",
+            "description": "Verifies one overdue row before applying a triage action. Deferral uses the expected due time and new civil date. A changed court date requires Court date review.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "required": ["action"], "additionalProperties": false,
-              "properties": { "action": { "type": "string", "enum": ["complete", "cancel"] }, "confirmed": { "type": "boolean", "default": false } }
+              "properties": {
+                "action": { "type": "string", "enum": ["complete", "cancel", "defer"] },
+                "confirmed": { "type": "boolean", "default": false },
+                "expected_due_at": { "type": "string", "format": "date-time" },
+                "target_due_on": { "type": "string", "format": "date" },
+                "relative_days": { "type": "integer", "minimum": 1, "description": "Days from today in the Deadline's zone, for preview" },
+                "preview": { "type": "boolean", "default": false }
+              }
             } } } },
             "responses": {
               "200": { "description": "The stored Deadline", "content": { "application/json": { "schema": { "type": "object" } } } },

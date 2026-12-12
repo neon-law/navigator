@@ -1551,6 +1551,16 @@ async fn update_as(
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
+    update_existing(application_store, project_id, existing, patch, lawyer).await
+}
+
+async fn update_existing(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    existing: Deadline,
+    patch: &DeadlinePatch,
+    lawyer: bool,
+) -> Result<Deadline, DeadlineError> {
     let due_on = patched_due_on(&existing, patch);
     let title = patch.title.clone().unwrap_or(existing.title);
     let description = patch.description.clone().unwrap_or(existing.description);
@@ -1808,6 +1818,179 @@ pub async fn triage_overdue(
         next,
         false,
         Some(confirmed),
+    )
+    .await
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DeferralTarget {
+    Date(chrono::NaiveDate),
+    AfterDays(u64),
+}
+
+#[derive(Serialize)]
+pub struct DeferralPlan {
+    pub target_due_on: chrono::NaiveDate,
+    pub target_due_at: DateTime<FixedOffset>,
+    pub already_applied: bool,
+    pub requires_court_review: bool,
+    pub confirmation_needed: bool,
+}
+
+async fn deferral_plan(
+    application_store: &ApplicationStore,
+    existing: &Deadline,
+    expected_due: DateTime<FixedOffset>,
+    target: DeferralTarget,
+    now: DateTime<Utc>,
+) -> Result<(DeferralPlan, Option<DueOn>), DeadlineError> {
+    use chrono::TimeZone;
+    let invalid = |message: &str| DeadlineError::Invalid(message.into());
+    if existing.status != STATUS_OPEN {
+        return Err(invalid("only an open Deadline can be deferred"));
+    }
+    let current = DateTime::parse_from_rfc3339(&existing.due_at)
+        .map_err(|_| invalid("the stored due time is unreadable"))?;
+    let zone = if let Some(due) = &existing.due_on {
+        due.timezone
+    } else {
+        let project = crate::projects::find_by_id(application_store, existing.project_id)
+            .await?
+            .ok_or(DeadlineError::NotFound)?;
+        crate::projects::calendar_timezone(application_store, &project).await?
+    };
+    let current_local = current.with_timezone(&zone);
+    let date = match target {
+        DeferralTarget::Date(date) => date,
+        DeferralTarget::AfterDays(days) if days > 0 => now
+            .with_timezone(&zone)
+            .date_naive()
+            .checked_add_days(chrono::Days::new(days))
+            .ok_or_else(|| invalid("the deferred date is out of range"))?,
+        DeferralTarget::AfterDays(_) => return Err(invalid("use a positive number of days")),
+    };
+    let already_applied = existing
+        .due_on
+        .as_ref()
+        .map_or_else(|| current_local.date_naive(), |day| day.date)
+        == date;
+    let requires_court_review = model::project_deadlines::requires_court_review(
+        &existing.calendar_role,
+        &existing.authority_kind,
+        existing.category.as_deref(),
+    );
+    let confirmation_needed =
+        !already_applied && (requires_court_review || existing.authority_kind == "contract");
+    if already_applied {
+        return Ok((
+            DeferralPlan {
+                target_due_on: date,
+                target_due_at: current,
+                already_applied,
+                requires_court_review,
+                confirmation_needed,
+            },
+            None,
+        ));
+    }
+    if current != expected_due {
+        return Err(DeadlineError::Conflict);
+    }
+    if current >= now {
+        return Err(invalid("the Deadline is not overdue"));
+    }
+    let civil = existing.due_on.clone().map(|mut due| {
+        due.date = date;
+        due
+    });
+    let next = if let Some(day) = &civil {
+        day.instant().map_err(invalid)?
+    } else {
+        zone.from_local_datetime(&date.and_time(current_local.time()))
+            .single()
+            .ok_or_else(|| invalid("the clock changes on that date; choose an explicit time"))?
+            .fixed_offset()
+    };
+    if next <= now {
+        return Err(invalid("the deferred date must still be ahead"));
+    }
+    Ok((
+        DeferralPlan {
+            target_due_on: date,
+            target_due_at: next,
+            already_applied,
+            requires_court_review,
+            confirmation_needed,
+        },
+        civil,
+    ))
+}
+
+/// Preview the date in its Project zone without changing a Deadline or its Calendar.
+pub async fn preview_deferral(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    expected_due: DateTime<FixedOffset>,
+    target: DeferralTarget,
+) -> Result<DeferralPlan, DeadlineError> {
+    let existing = find(application_store, project_id, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    deferral_plan(
+        application_store,
+        &existing,
+        expected_due,
+        target,
+        Utc::now(),
+    )
+    .await
+    .map(|(plan, _)| plan)
+}
+
+/// Move an overdue Deadline against the expected date. Court dates retain the evidence review path.
+pub async fn defer_overdue(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    expected_due: DateTime<FixedOffset>,
+    date: chrono::NaiveDate,
+    confirmed: bool,
+) -> Result<Deadline, DeadlineError> {
+    let existing = find(application_store, project_id, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    let (plan, due_on) = deferral_plan(
+        application_store,
+        &existing,
+        expected_due,
+        DeferralTarget::Date(date),
+        Utc::now(),
+    )
+    .await?;
+    if plan.already_applied {
+        return Ok(existing);
+    }
+    if plan.requires_court_review {
+        return Err(DeadlineError::Invalid(
+            "queue the revised court date for evidence-backed Lawyer Review".into(),
+        ));
+    }
+    if plan.confirmation_needed && !confirmed {
+        return Err(DeadlineError::Invalid(
+            "confirm before moving a contract Deadline".into(),
+        ));
+    }
+    update_existing(
+        application_store,
+        project_id,
+        existing,
+        &DeadlinePatch {
+            due_at: Some(plan.target_due_at.to_rfc3339()),
+            due_on,
+            ..DeadlinePatch::default()
+        },
+        false,
     )
     .await
 }

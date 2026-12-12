@@ -17,6 +17,8 @@ pub(crate) mod appearance;
 pub(crate) mod hearing_work;
 pub(crate) mod triage;
 
+pub use triage::DeferTarget;
+
 use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};
 use crate::{
     projects::{ics, manifest, surfaces},

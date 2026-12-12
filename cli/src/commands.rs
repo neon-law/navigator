@@ -3066,6 +3066,25 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Defer overdue civil Deadlines while preserving their history.
+    Defer {
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// ISO date or a number of days from today, such as +3d.
+        #[arg(long)]
+        to: projects::deadline::DeferTarget,
+        /// Preview target dates without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm the deferral of a contract Deadline.
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Set status to complete and print the stored row.
     Complete {
         /// Deadline IDs or unambiguous short IDs from deadline list.
@@ -4403,6 +4422,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     reminders,
                     ics.as_deref(),
                     location.as_deref(),
+                )
+                .await
+            }
+            DeadlineCmd::Defer {
+                host,
+                project,
+                ids,
+                to,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Defer(to),
                 )
                 .await
             }

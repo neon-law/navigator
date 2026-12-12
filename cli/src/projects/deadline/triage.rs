@@ -3,7 +3,7 @@
 use std::{collections::HashSet, path::Path, process::ExitCode};
 
 use anyhow::{anyhow, ensure, Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -20,6 +20,57 @@ pub(super) fn short_id(id: Uuid) -> String {
 pub(crate) enum Action {
     Complete,
     Cancel,
+    Defer(DeferTarget),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DeferTarget {
+    On(NaiveDate),
+    After(u64),
+}
+
+impl std::str::FromStr for DeferTarget {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if let Ok(date) = value.parse() {
+            return Ok(Self::On(date));
+        }
+        value
+            .strip_prefix('+')
+            .and_then(|days| days.strip_suffix('d'))
+            .and_then(|days| days.parse::<u64>().ok())
+            .filter(|days| *days > 0)
+            .map(Self::After)
+            .ok_or_else(|| "use YYYY-MM-DD or a positive relative date such as +3d".into())
+    }
+}
+
+impl DeferTarget {
+    fn preview(self, expected: &str) -> Value {
+        let mut request = json!({"action":"defer", "expected_due_at":expected, "preview":true});
+        match self {
+            Self::On(date) => request["target_due_on"] = json!(date),
+            Self::After(days) => request["relative_days"] = json!(days),
+        }
+        request
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DeferralPlan {
+    target_due_on: NaiveDate,
+    target_due_at: DateTime<FixedOffset>,
+    already_applied: bool,
+    requires_court_review: bool,
+    confirmation_needed: bool,
+}
+
+fn triage_url(base: &str, project: &Project, row: &Deadline) -> String {
+    format!(
+        "{base}/app/api/projects/{}/deadlines/{}/triage",
+        project.id, row.id
+    )
 }
 
 impl Action {
@@ -27,6 +78,7 @@ impl Action {
         match self {
             Self::Complete => "complete",
             Self::Cancel => "cancel",
+            Self::Defer(_) => "defer",
         }
     }
 
@@ -34,6 +86,7 @@ impl Action {
         match self {
             Self::Complete => "complete",
             Self::Cancel => "cancelled",
+            Self::Defer(_) => "open",
         }
     }
 }
@@ -53,10 +106,11 @@ pub(crate) async fn run(
                 && !confirmed
                 && (project.is_some() || local.as_ref().is_some_and(|row| row.project.is_some()))
             {
-                return match action {
-                    Action::Complete => super::complete(host, project, id).await,
-                    Action::Cancel => super::cancel(host, project, id).await,
-                };
+                match action {
+                    Action::Complete => return super::complete(host, project, id).await,
+                    Action::Cancel => return super::cancel(host, project, id).await,
+                    Action::Defer(_) => {}
+                }
             }
         }
     }
@@ -106,54 +160,95 @@ async fn apply(
         if !seen.insert(row.id) {
             continue;
         }
-        let next = action.target();
-        let already = row.status == next;
+        let deferral = if let Action::Defer(target) = action {
+            let request = client
+                .post(triage_url(&base, project, row))
+                .bearer_auth(&token)
+                .json(&target.preview(&row.due_at));
+            let plan: DeferralPlan =
+                serde_json::from_value(super::call(request, "preview deferral").await?)
+                    .context("read the deferral preview")?;
+            Some(plan)
+        } else {
+            None
+        };
+        let already = deferral
+            .as_ref()
+            .map_or(row.status == action.target(), |plan| plan.already_applied);
         ensure!(
             already
                 || (row.status == "open"
                     && deadline_brief::due_utc(row).is_some_and(|due| due < now)),
             "Deadline {} is not open and overdue",
-            short_id(row.id)
+            short_id(row.id),
         );
-        let confirmation_needed = !already
-            && matches!(
-                row.authority_kind.as_str(),
-                "court_order" | "court_setting" | "contract"
-            );
+        let confirmation_needed = deferral.as_ref().map_or_else(
+            || {
+                !already
+                    && matches!(
+                        row.authority_kind.as_str(),
+                        "court_order" | "court_setting" | "contract"
+                    )
+            },
+            |plan| plan.confirmation_needed,
+        );
+        let court_review = deferral
+            .as_ref()
+            .is_some_and(|plan| plan.requires_court_review);
+        ensure!(
+            dry_run || already || !court_review,
+            "queue the revised court date for evidence-backed Lawyer Review"
+        );
         ensure!(
             dry_run || confirmed || !confirmation_needed,
             "Deadline {} requires --confirm; use --dry-run to review the complete plan",
-            short_id(row.id)
+            short_id(row.id),
         );
-        planned.push((project, row, already, confirmation_needed));
+        planned.push((project, row, already, confirmation_needed, deferral));
     }
 
     let mut results = Vec::new();
-    for (project, row, already, confirmation_needed) in planned {
+    for (project, row, already, confirmation_needed, deferral) in planned {
         let mut result = json!({"id": row.id, "short_id": short_id(row.id), "project_code": project.code,
             "title": row.title, "authority_kind": row.authority_kind, "due_at": row.due_at,
             "current_status": row.status, "target_status": action.target(),
             "confirmation_needed": confirmation_needed && !confirmed});
+        if let Some(plan) = &deferral {
+            result["target_due_on"] = json!(plan.target_due_on);
+            result["target_due_at"] = json!(plan.target_due_at);
+            result["requires_court_review"] = json!(plan.requires_court_review);
+        }
         result["outcome"] = if already {
             json!("already_applied")
         } else if dry_run {
             json!("planned")
         } else {
+            let mut body = json!({"action": action.verb(), "confirmed": confirmed});
+            if let Some(plan) = &deferral {
+                body["expected_due_at"] = json!(row.due_at);
+                body["target_due_on"] = json!(plan.target_due_on);
+            }
             let request = client
-                .post(format!(
-                    "{base}/app/api/projects/{}/deadlines/{}/triage",
-                    project.id, row.id
-                ))
+                .post(triage_url(&base, project, row))
                 .bearer_auth(&token)
-                .json(&json!({"action": action.verb(), "confirmed": confirmed}));
+                .json(&body);
             match super::call(request, action.verb()).await {
-                Ok(saved) if saved["id"] == json!(row.id) && saved["status"] == action.target() => {
+                Ok(saved)
+                    if saved["id"] == json!(row.id)
+                        && saved["status"] == action.target()
+                        && deferral.as_ref().is_none_or(|plan| {
+                            saved["due_at"]
+                                .as_str()
+                                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                                == Some(plan.target_due_at)
+                        }) =>
+                {
                     result["deadline"] = saved;
                     json!("applied")
                 }
                 Ok(_) => {
                     result["error"] =
-                        json!("the response did not verify the requested Deadline and status");
+                        json!("the response did not verify the requested Deadline change");
                     json!("failed")
                 }
                 Err(error) => {
@@ -194,4 +289,20 @@ fn resolve<'a>(
         "ambiguous Deadline ID `{input}`; use the full UUID"
     );
     Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferral_preview_sends_the_target_without_local_time_zone_conversions() {
+        let start = "2030-12-31T16:00:00-05:00";
+        let relative = "+2d".parse::<DeferTarget>().unwrap();
+        assert_eq!(relative.preview(start)["relative_days"], 2);
+        let absolute = "2031-02-01".parse::<DeferTarget>().unwrap();
+        assert_eq!(absolute.preview(start)["target_due_on"], "2031-02-01");
+        assert!("+0d".parse::<DeferTarget>().is_err());
+        assert!("-2d".parse::<DeferTarget>().is_err());
+    }
 }

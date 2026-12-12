@@ -200,6 +200,78 @@ async fn send(
 }
 
 #[tokio::test]
+async fn deferring_an_overdue_contract_is_confirmed_and_replay_keeps_one_history_change() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let deadlines = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let create = json!({
+            "title":"Synthetic review",
+            "due_on":{"date":"2001-01-01","timezone":"America/New_York"},
+            "authority_kind":"contract","calendar_role":"firm","category":"internal",
+            "replay_key":"sample-overdue"
+        });
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
+        let (status, original) = send(&fixture.app,"POST",&deadlines,&fixture.participant,bytes(&create)).await;
+        assert_eq!(status,201,"{original}");
+        let id = original["id"].as_str().unwrap();
+        let triage = format!("{deadlines}/{id}/triage");
+        let future = chrono::Utc::now().date_naive().checked_add_days(chrono::Days::new(14)).unwrap();
+        let mut request = json!({"action":"defer","target_due_on":future,"expected_due_at":original["due_at"]});
+        let (status, refused) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,400,"{refused}");
+        assert_eq!(refused["message"],"confirm before moving a contract Deadline");
+        request["confirmed"] = json!(true);
+        let (status, saved) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,200,"{saved}");
+        assert_eq!(saved["id"],original["id"]);
+        assert_eq!(saved["replay_key"],"sample-overdue");
+        assert_eq!(saved["due_on"]["date"],json!(future));
+        let (status, reapplied) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,200,"{reapplied}");
+        assert_eq!(reapplied["calendar_sequence"],saved["calendar_sequence"]);
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let changes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_deadline_events WHERE deadline_id=$1 AND before_state IS NOT NULL",
+        ).bind(id.parse::<Uuid>().unwrap()).fetch_one(pg.pool()).await.unwrap();
+        assert_eq!(changes,1);
+        request["target_due_on"] = json!(future.checked_add_days(chrono::Days::new(1)).unwrap());
+        let (status, _) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,409);
+    }).await;
+}
+
+#[tokio::test]
+async fn timed_deferral_preview_preserves_the_local_start_and_does_not_write() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let deadlines = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let create = json!({
+            "title":"Synthetic consultation",
+            "due_at":"2001-01-01T10:00:00-05:00",
+            "authority_kind":"internal","calendar_role":"firm","category":"consult",
+            "replay_key":"sample-timed-overdue"
+        });
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
+        let (status, original) = send(&fixture.app,"POST",&deadlines,&fixture.participant,bytes(&create)).await;
+        assert_eq!(status,201,"{original}");
+        let id = original["id"].as_str().unwrap();
+        let triage = format!("{deadlines}/{id}/triage");
+        let body = json!({"action":"defer","relative_days":5,"expected_due_at":original["due_at"],"preview":true});
+        let (status, plan) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&body)).await;
+        assert_eq!(status,200,"{plan}");
+        let target = chrono::DateTime::parse_from_rfc3339(plan["target_due_at"].as_str().unwrap()).unwrap();
+        assert_eq!(target.format("%H:%M").to_string(),"10:00");
+        let (_, latest) = send(&fixture.app,"GET",&deadlines,&fixture.participant,Vec::new()).await;
+        assert_eq!(latest[0]["due_at"],original["due_at"]);
+        let body = json!({"action":"defer","target_due_on":plan["target_due_on"],"expected_due_at":original["due_at"]});
+        let (status, moved) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&body)).await;
+        assert_eq!(status,200,"{moved}");
+        assert!(moved["due_on"].is_null());
+        assert_eq!(chrono::DateTime::parse_from_rfc3339(moved["due_at"].as_str().unwrap()).unwrap(),target);
+    }).await;
+}
+
+#[tokio::test]
 async fn calendar_sync_names_the_owning_firm_only_for_an_authorized_project() {
     with_postgres(async {
         let fixture = fixture_for_calendar(None, true, None).await;
@@ -1038,7 +1110,6 @@ async fn a_reviewed_notice_and_a_filed_clerk_email_set_hearings_and_an_order_sup
         assert!(deadlines.as_array().unwrap().iter().any(|row| row["authority"] == "Confirmed by clerk"));
     }).await;
 }
-
 
 #[tokio::test]
 async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage() {

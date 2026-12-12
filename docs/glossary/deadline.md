@@ -59,6 +59,10 @@ project deadline complete` or `navigator project deadline cancel` with `--dry-ru
 participating Projects on the selected host. Use `--confirm` for court-order, court-setting and contract Deadlines. The
 shorter IDs can collide. Use the full `id` from `deadline list --json` to resolve a collision.
 
+Run `navigator project deadline defer <id> --to YYYY-MM-DD --dry-run` to preview a move. Use an ISO date or `+3d` from
+the current day in each Deadline’s time zone. Timed entries keep the same local clock time. Drop `--dry-run` to apply.
+The Deadline keeps its ID, history and replay key. Confirm contract deferrals and submit court dates for Lawyer Review.
+
 **Stored, never derived.** The due date is written down, not recomputed at read time. A rule can change — a statute is
 amended, a court rule is revised — and recomputing would silently move a date the firm already docketed and relied on.
 The stored date is the one malpractice exposure attaches to; `authority` records the rule that produced it, so the
