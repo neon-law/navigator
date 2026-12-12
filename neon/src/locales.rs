@@ -609,7 +609,8 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             description,
             items,
             on_ramp,
-        } => steps_band(anchor, overline, heading, description, items, on_ramp),
+            tabs,
+        } => steps_band(anchor, overline, heading, description, items, on_ramp, tabs),
         copy @ BandCopy::Stats { .. } => stats_band(copy),
         copy @ BandCopy::Testimonials { .. } => testimonials_band(copy),
         copy @ BandCopy::ProjectNetwork { .. } => project_network_band(copy),
@@ -656,6 +657,7 @@ fn steps_band(
     description: Option<String>,
     items: Vec<StepCopy>,
     on_ramp: Option<views::locales::OnRampCopy>,
+    tabs: Vec<views::locales::StepsTabCopy>,
 ) -> Band {
     Band::Steps {
         anchor,
@@ -663,6 +665,13 @@ fn steps_band(
         heading,
         description,
         items: items.into_iter().map(step).collect(),
+        tabs: tabs
+            .into_iter()
+            .map(|tab| webapp::marketing_page::StepsTab {
+                label: tab.label,
+                items: tab.items.into_iter().map(step).collect(),
+            })
+            .collect(),
         on_ramp: on_ramp.map(|ramp| webapp::marketing_page::OnRamp {
             title: ramp.title,
             lead: paragraphs_to_marketing(ramp.lead),
@@ -1950,10 +1959,12 @@ mod tests {
                     heading,
                     description,
                     items,
+                    tabs,
                     ..
                 } => {
                     let steps = items
                         .iter()
+                        .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
                         .map(|s| format!("{} {}", s.title, paragraphs(&s.body)))
                         .collect::<Vec<_>>()
                         .join(" ");

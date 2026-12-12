@@ -747,6 +747,56 @@
   margin-inline: auto;
 }
 
+/* A steps band with tabs: radio inputs pick the list, so the toggle needs no
+   script. Panel n follows the toggle, so it is child n + 1 of `.fm-tabs`. */
+.fm-tabs__toggle {
+  display: flex;
+  justify-content: center;
+  gap: 0.25rem;
+  width: fit-content;
+  margin: 0 auto 1.5rem;
+  padding: 0.25rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: 999px;
+  background: var(--nav-color-surface);
+}
+
+.fm-tabs__input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fm-tabs__button {
+  padding: 0.5rem 1.25rem;
+  border-radius: 999px;
+  color: var(--nav-color-text);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 200ms ease, color 200ms ease;
+}
+
+.fm-tabs__input:checked + .fm-tabs__button {
+  background: var(--nav-color-primary);
+  color: var(--nav-color-on-primary);
+}
+
+.fm-tabs__input:focus-visible + .fm-tabs__button {
+  outline: 2px solid var(--nav-color-primary);
+  outline-offset: 2px;
+}
+
+.fm-tabs__panel {
+  display: none;
+}
+
+.fm-tabs:has(.fm-tabs__input:nth-of-type(1):checked) > .fm-tabs__panel:nth-child(2),
+.fm-tabs:has(.fm-tabs__input:nth-of-type(2):checked) > .fm-tabs__panel:nth-child(3),
+.fm-tabs:has(.fm-tabs__input:nth-of-type(3):checked) > .fm-tabs__panel:nth-child(4),
+.fm-tabs:has(.fm-tabs__input:nth-of-type(4):checked) > .fm-tabs__panel:nth-child(5) {
+  display: block;
+}
+
 .fm-step {
   counter-increment: fm-step;
   display: grid;
