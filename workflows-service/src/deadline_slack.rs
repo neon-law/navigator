@@ -438,7 +438,6 @@ impl Delivery {
 /// The Mark complete button's payload and its wire codec live in
 /// [`workflows::deadline_action`], shared with the portal's interactivity
 /// door so the action id and value shape cannot drift between them.
-
 pub(crate) async fn post_review_notice(
     slack: &dyn SlackBot,
     channel: &str,

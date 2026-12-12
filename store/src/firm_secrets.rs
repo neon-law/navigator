@@ -181,7 +181,7 @@ impl IntegrationSecretKind {
     pub const fn provider(self) -> IntegrationProvider {
         match self {
             Self::MercuryReadToken => IntegrationProvider::Mercury,
-            Self::SlackBotToken => IntegrationProvider::Slack,
+            Self::SlackBotToken | Self::SlackSigningSecret => IntegrationProvider::Slack,
             Self::NotionToken => IntegrationProvider::Notion,
             Self::GitHubAppPrivateKey => IntegrationProvider::GitHub,
             Self::ForgejoAccessToken => IntegrationProvider::Forgejo,
@@ -194,7 +194,6 @@ impl IntegrationSecretKind {
             | Self::StripeOperatingPublishableKey
             | Self::StripeNevadaWebhookSecret
             | Self::StripeOperatingWebhookSecret => IntegrationProvider::Stripe,
-            Self::SlackSigningSecret => IntegrationProvider::Slack,
         }
     }
 }

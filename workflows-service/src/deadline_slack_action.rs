@@ -9,6 +9,7 @@
 //! a retried delivery or a second click on the same reminder joins the first
 //! run and records one completion.
 
+use std::fmt::Write;
 use std::sync::Arc;
 
 use dbos::{StepOptions, WorkflowRef, DBOS};
@@ -82,7 +83,7 @@ fn completed_message(request: &Request) -> String {
         slack_plain_text(&request.actor_name)
     );
     if let Some(url) = review_url(request.portal_origin.as_deref(), &request.project_code) {
-        text.push_str(&format!(" · <{url}|Review in Navigator>"));
+        write!(text, " · <{url}|Review in Navigator>").expect("a String write never fails");
     }
     text
 }
