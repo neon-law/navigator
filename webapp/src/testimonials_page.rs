@@ -10,6 +10,7 @@ use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 #[derive(Clone, Default)]
 pub struct InjectedTestimonials {
     pub brand_key: String,
+    pub invitation: Option<String>,
 }
 
 /// The public page's resolved data.
@@ -17,6 +18,7 @@ pub struct InjectedTestimonials {
 pub struct TestimonialsPageView {
     pub chrome: PublicChrome,
     pub testimonials: Vec<crate::components::TestimonialCard>,
+    pub invitation: Option<String>,
 }
 
 /// Resolve the public testimonials that belong to the current house brand.
@@ -48,6 +50,7 @@ async fn testimonials_page_data() -> Result<TestimonialsPageView, ServerFnError>
     Ok(TestimonialsPageView {
         chrome: crate::public_chrome::firm_public_chrome_from_context().await,
         testimonials,
+        invitation: injected.invitation,
     })
 }
 
@@ -73,7 +76,11 @@ pub fn TestimonialsPageEntry() -> Element {
         _ => return rsx! {},
     };
     rsx! {
-        TestimonialsPage { chrome: view.chrome, testimonials: view.testimonials }
+        TestimonialsPage {
+            chrome: view.chrome,
+            testimonials: view.testimonials,
+            invitation: view.invitation,
+        }
     }
 }
 
@@ -83,6 +90,7 @@ pub fn TestimonialsPageEntry() -> Element {
 pub fn TestimonialsPage(
     chrome: PublicChrome,
     #[props(default)] testimonials: Vec<crate::components::TestimonialCard>,
+    #[props(default)] invitation: Option<String>,
 ) -> Element {
     let header = rsx! {
         PublicHeader { chrome: chrome.clone() }
@@ -103,6 +111,9 @@ pub fn TestimonialsPage(
             section { class: "testimonials-page", "aria-labelledby": "testimonials-title",
                 h1 { id: "testimonials-title", "Testimonials" }
                 TestimonialCards { cards: testimonials }
+                if let Some(invitation) = invitation {
+                    p { a { href: "/app/projects", "{invitation}" } }
+                }
             }
         }
     }

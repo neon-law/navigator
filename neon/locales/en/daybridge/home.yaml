@@ -2,22 +2,24 @@ head_title: "{site_name} | Divorce representation"
 meta_description: >-
   Talk with a lawyer about your next steps in an agreed or contested divorce.
   Attorney advertisement.
-heading: Talk through your next steps in a divorce.
+heading: A brighter way through divorce.
 lead: >-
-  Daybridge Divorce is an affordable option for individuals and couples who
-  yearn to separate.
+  You can talk with a lawyer about the decisions ahead. Where both of you agree,
+  joint representation may be permitted after conflict review and informed written
+  consent.
+tagline: "{site_name} by"
 contact_label: Contact us to learn more
-lead_heading: Prefer to write first?
+lead_heading: Contact Daybridge Divorce
 lead_intro: >-
   Leave your email so we can reply about your divorce. A phone number is optional.
 practices_heading: ""
 practices: []
-pricing:
-  service_ids: [uncontested, contested]
-  link_label: See full divorce pricing
-  note: Additional stages, court fees, document production, and discovery expenses are separate.
 daybridge:
-  testimonials_heading: What our clients say
+  booking_label: Book a consultation
+  next_step_heading: Talk with a divorce lawyer
+  next_step_body: >-
+    Send us your contact information so we can follow up, or book a time to talk.
+  testimonial_invitation: Open your matter to share a testimonial.
   signup_label: Create your account
   signin_label: Sign in
   sibling_practices:

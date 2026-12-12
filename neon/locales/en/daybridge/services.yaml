@@ -4,15 +4,6 @@ meta_description: >-
   with up to 5 remote hearings. Every later stage has a published price, with PPP discounts for
   qualifying incomes. Attorney advertisement.
 title: Divorce services
-tagline: A brighter way through divorce.
-hero_artwork: /public/brand/daybridge/crossing.svg
-hero_lead: >-
-  You can talk with a lawyer about the decisions ahead. Where both of you agree, joint representation may be
-  permitted after conflict review and informed written consent. Guieb & Shook P.C. is the law
-  firm you would retain.
-hero_cta:
-  href: /contact
-  label: Contact us to learn more
 skin: practice
 bands:
   - kind: steps
@@ -52,7 +43,7 @@ bands:
           - - text: >-
                 You and your spouse agree on the terms of your divorce.
           - - text: How income-based fee reductions work
-              href: /ppp
+              href: "#ppp"
       - title: Contested
         id: contested
         price: "$10,000"
@@ -154,6 +145,29 @@ bands:
                 We pass through what Google charges us for model inference, with no markup.
                 Using the workspace is optional.
   - kind: cards
+    anchor: ppp
+    overline: ""
+    heading: Income-based legal fees
+    description: >-
+      Purchasing power parity (PPP) is our income-based discount on legal fees.
+      If your income qualifies, we reduce the published fee by 50%, 90%, or 100%.
+    items:
+      - title: What you would pay
+        body:
+          - - text: >-
+                On a $500 legal fee, a 50% discount leaves $250 to pay.
+                A 90% discount leaves $50. A 100% discount covers the full legal fee.
+          - - text: >-
+                Court fees and other third-party expenses are separate.
+                A court decides whether to waive its filing fees.
+      - title: How to ask about eligibility
+        body:
+          - - text: >-
+                Ask for an income-based fee when you contact us. We will discuss
+                eligibility and confirm your scope and fee in writing before you hire us.
+        href: /contact
+        href_label: Ask about a reduced fee
+  - kind: cards
     anchor: work
     overline: The work
     heading: Build on what you agree on
@@ -237,10 +251,3 @@ bands:
                 reads and writes. We pass that charge on as a cost at what Google
                 charges us, with no markup, and itemize it on your statement.
                 Using the workspace is optional.
-  - kind: cta
-    heading: Start with your common ground
-    body: >-
-      Tell us where you are, what you have agreed on, and whether a case has
-      been filed. We will explain whether joint representation is available
-      and what we need to begin.
-    email: "{firm_email}"

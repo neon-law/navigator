@@ -884,8 +884,8 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         logo_href: "/public/brand/daybridge/logo.svg",
         social_image: "/public/brand/daybridge/logo.png",
         nav: &[
-            NavLink::leaf("Pricing", "/services#prices"),
-            NavLink::leaf("Reduced fees", "/ppp"),
+            NavLink::leaf("Pricing", "/#prices"),
+            NavLink::leaf("Reduced fees", "/#ppp"),
             NavLink::leaf("Testimonials", "/testimonials"),
         ],
         is_law_firm: true,
@@ -1068,12 +1068,13 @@ impl BrandKey {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "explainer-ppp", "free-resources"],
-            Self::Daybridge => &["home", "services", "explainer-ppp"],
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
             Self::GuiebShook => &["home", "services", "team"],
-            Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => &["home", "services"],
+            Self::Daybridge | Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => {
+                &["home", "services"]
+            }
         }
     }
 
@@ -1099,11 +1100,15 @@ impl BrandKey {
         if path == "/blog" || path.starts_with("/blog/") {
             return true;
         }
+        if path == "/pricing" {
+            return self == Self::Daybridge;
+        }
         if path == "/ppp" {
-            return self
-                .explainer_pages()
-                .iter()
-                .any(|(route, _)| *route == path);
+            return self == Self::Daybridge
+                || self
+                    .explainer_pages()
+                    .iter()
+                    .any(|(route, _)| *route == path);
         }
         // Every house-brand home accepts contact requests through `/leads`.
         if path == "/contact/sent" {
@@ -1138,11 +1143,11 @@ impl BrandKey {
         match self {
             Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
             Self::DeleteYourData => matches!(path, "/" | "/contact" | "/testimonials"),
-            // Guieb & Shook publishes its services page: the homepage's
-            // practice cards link there, so the route must resolve on this
-            // host. The team directory is admitted above.
-            Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
-            Self::Vesta | Self::Abhaya | Self::DeleteYourDebt | Self::Daybridge => {
+            Self::GuiebShook
+            | Self::Daybridge
+            | Self::Vesta
+            | Self::Abhaya
+            | Self::DeleteYourDebt => {
                 matches!(path, "/" | "/services" | "/contact" | "/testimonials")
             }
         }
@@ -1152,7 +1157,7 @@ impl BrandKey {
     #[must_use]
     pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Daybridge | Self::Vesta => &[("/ppp", "explainer-ppp")],
+            Self::Vesta => &[("/ppp", "explainer-ppp")],
             _ => &[],
         }
     }

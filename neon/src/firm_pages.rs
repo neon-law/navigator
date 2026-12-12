@@ -1564,6 +1564,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     let testimonials_copy = branded_map(branding, "/testimonials", |resolved| {
         webapp::testimonials_page::InjectedTestimonials {
             brand_key: resolved.brand_key.as_str().to_string(),
+            invitation: locales::daybridge_testimonial_invitation(resolved),
         }
     });
     routers.push(with_guieb_shook(with_branded(
@@ -1653,11 +1654,14 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    let services_copy = branded_map(branding, dioxus_app::FIRM_SERVICES_PATH, |resolved| {
-        webapp::marketing_page::InjectedMarketingPage {
-            path: dioxus_app::FIRM_SERVICES_PATH.to_string(),
-            content: firm_copy::legal_services(resolved),
-        }
+    routers.push(moved_permanently("/pricing", "/#prices"));
+    let services_copy = branded_optional_map(branding, |resolved| {
+        let path = dioxus_app::FIRM_SERVICES_PATH;
+        (resolved.brand_key.publishes_firm_path(path) && resolved.brand_key != BrandKey::Daybridge)
+            .then(|| webapp::marketing_page::InjectedMarketingPage {
+                path: path.to_string(),
+                content: firm_copy::legal_services(resolved),
+            })
     });
     // Vesta's retired probate explainer: probate is Guieb & Shook P.C.'s own
     // work, so its published `/probate` link lands on that page. Only Vesta
@@ -1891,7 +1895,22 @@ async fn reject_unpublished_firm_path(req: Request, next: Next) -> Response {
         .get::<BrandKey>()
         .copied()
         .unwrap_or_default();
-    if key.publishes_firm_path(req.uri().path()) {
+    let path = req.uri().path();
+    if key == BrandKey::Daybridge {
+        let destination = match path {
+            "/services" => Some("/#prices"),
+            "/ppp" => Some("/#ppp"),
+            _ => None,
+        };
+        if let Some(destination) = destination {
+            return (
+                StatusCode::MOVED_PERMANENTLY,
+                [(axum::http::header::LOCATION, destination)],
+            )
+                .into_response();
+        }
+    }
+    if key.publishes_firm_path(path) {
         next.run(req).await
     } else if key == BrandKey::Neon && req.uri().path().trim_end_matches('/') == "/services" {
         // Neon's fee schedule is retired; its published links land on the

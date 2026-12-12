@@ -35,10 +35,11 @@ shows Uncontested and Contested as separate starting points that lead to final j
 
 Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
 also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income
-qualifies. Daybridge and Vesta link to the shared `/ppp` explainer from their price lists. Each brand features its own
-published testimonials on its homepage. Guieb & Shook’s `/testimonials` displays the owning Firm’s published, consented
-endorsements across its Projects. A client's agreed fee is recorded on their matter as a [Matter Flat
-Fee](glossary/matter-flat-fee.md), and an invoice discount carries its reason. A discount is never published.
+qualifies. Daybridge explains reduced fees below the price list on its homepage. Vesta links to its `/ppp` explainer.
+Daybridge publishes consented endorsements on `/testimonials`, where clients can open their matter to share feedback.
+Guieb & Shook’s `/testimonials` displays the owning Firm’s published, consented endorsements across its Projects. A
+client's agreed fee is recorded on their matter as a [Matter Flat Fee](glossary/matter-flat-fee.md). An invoice discount
+carries its reason. A discount is never published.
 
 ## Catalog files
 
@@ -81,19 +82,19 @@ Daybridge Divorce (`daybridge/`):
 | File | Page |
 | --- | --- |
 | `neon/locales/en/daybridge/home.yaml` | `/` agreed and contested divorce |
-| `neon/locales/en/daybridge/services.yaml` | `/services` scope, timing, and representation disclosures |
+| `neon/locales/en/daybridge/services.yaml` | Homepage pricing, reduced fees, and representation disclosures |
 
-Daybridge's homepage and services page invite visitors to contact the firm about agreed or contested divorce. The
-contact page offers booking, phone, and email. The homepage features published Daybridge testimonials when available and
-links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
-limits on joint representation and identifies expenses that are separate from the written retainer. It opens with the
-2027 price graph: $500 if the spouses agree, $10,000 if they do not (through the final judgment, written discovery, the
-parenting plan, and up to 5 remote hearings; document production costs are separate), then mediation, trial preparation,
-trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past five, depositions,
-emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it. Annulments are
-priced as divorces, the graph shows a settlement branch reachable from every contested stage, and a court fee-waiver
-application is prepared at no charge. It also describes the client's matter workspace: language models on Google Cloud,
-grounded in the client's file, with model charges passed through as an itemized cost without markup.
+Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
+page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a
+separate engagement. The service sections explain the limits on joint representation and identify expenses that are
+separate from the written retainer. The 2027 price graph shows $500 if the spouses agree and $10,000 if they do not. The
+contested fee covers the final judgment, written discovery, the parenting plan, and up to five remote hearings. Document
+production costs are separate. The graph also shows mediation, trial preparation, trial days, a QDRO for each retirement
+plan, and post-judgment motions. Remote hearings past five, depositions, emergency motions, protection orders, and
+one-motion engagements are listed with their prices beneath it. Annulments are priced as divorces, the graph shows a
+settlement branch reachable from every contested stage, and a court fee-waiver application is prepared at no charge. It
+also describes the client's matter workspace: language models on Google Cloud, grounded in the client's file, with model
+charges passed through as an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.
