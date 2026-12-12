@@ -193,8 +193,9 @@ Individual appointments require trust-specific authority, eligibility, tax, comp
 catalog promises that review and separate written terms; it grants no appointment or blanket ethics clearance. The
 existing qualified-Nevada-trustee and life-insurance limitations remain in the services catalog.
 
-Vesta's `/probate` answers a 301 to Guieb & Shook's `/practice/probate` page. The estate-plan fee note starts with
-"Fees"; the price itself appears once in the offer heading.
+Guieb & Shook's `/practice/probate` introduces both estate planning and work after a death. It links to Vesta's
+`/probate` for trust administration and probate guidance. The estate-plan fee note starts with "Fees"; the price itself
+appears once in the offer heading.
 
 Vesta is registered by the canonical brand seed on each deployment boot, including staging's persistent runtime profile.
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is

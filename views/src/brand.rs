@@ -155,10 +155,8 @@ const FIRM_NAV: &[NavLink] = &[
 /// Guieb & Shook's public contact page.
 pub const GUIEB_SHOOK_CONTACT_URL: &str = "https://guiebshook.com/contact";
 
-/// Guieb & Shook's probate page. Probate is the firm's own work under its own
-/// name; Vesta Estate Planning is estate planning only, so its `/probate` 301s
-/// here.
-pub const GUIEB_SHOOK_PROBATE_URL: &str = "https://www.guiebshook.com/practice/probate";
+/// Trust administration and probate guidance on Vesta.
+pub const VESTA_PROBATE_PATH: &str = "/probate";
 
 /// Neon's header names its pages: Notations, the document format; and Lawyers,
 /// the connected Project.
@@ -771,6 +769,7 @@ pub static VESTA_BRANDING: Branding = Branding {
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",
         nav: &[
+            NavLink::leaf("Trust Administration & Probate", VESTA_PROBATE_PATH),
             NavLink::leaf("Estates", "/#estate-plan"),
             NavLink::leaf("Pricing", "/#prices"),
             NavLink::leaf("Reduced fees", "/#ppp"),
@@ -794,8 +793,8 @@ pub static VESTA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "vestaestateplanning.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook P.C. We create estate plans tailored to your life and assess whether Nevada asset protection planning fits. A licensed attorney prepares and reviews the work. Attorney advertisement.",
-    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook P.C. We assess whether a Nevada asset protection trust fits your circumstances and applicable law.",
+    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook P.C. We create estate plans tailored to your life and guide trustees and personal representatives after a death. A licensed attorney prepares and reviews the work. Attorney advertisement.",
+    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook P.C. We also help with trust administration and probate.",
     portal_only: false,
     brand_key: BrandKey::Vesta,
 };
@@ -832,7 +831,7 @@ pub static ABHAYA_BRANDING: Branding = Branding {
     primary_domain: "abhayaimmigration.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
     mission_description: "Abhaya Immigration is a practice of Guieb & Shook P.C. A licensed attorney handles work visas, family petitions, green cards, naturalization, consular processing, employer sponsorship, and USCIS notice responses for a flat fee quoted before work begins. Government filing fees are separate. We cannot promise approval or a government timeline; the relevant agency decides. This is an attorney advertisement.",
-    service_description: "Immigration work from Abhaya Immigration, a practice of Guieb & Shook P.C. Flat fees quoted before work begins, with USCIS filing fees separate and government-set.",
+    service_description: "Immigration work from Abhaya Immigration, a practice of Guieb & Shook P.C. Explore common eligibility paths and flat attorney fees for standard filings. Government fees are separate.",
     portal_only: false,
     brand_key: BrandKey::Abhaya,
 };
@@ -976,13 +975,10 @@ impl BrandKey {
         Self::DeleteYourData,
         Self::DeleteYourDebt,
         Self::Vesta,
+        Self::Abhaya,
         Self::Daybridge,
         Self::GuiebShook,
     ];
-
-    /// Brands taken off the public hosts, the certificate, and the ingress.
-    /// Their copy stays compiled for local previews.
-    pub const RETIRED: &'static [Self] = &[Self::Abhaya];
 
     /// Whether Guieb & Shook P.C. is the firm behind this key.
     #[must_use]
@@ -1068,7 +1064,7 @@ impl BrandKey {
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
-            Self::Vesta => &["home", "services", "free-resources"],
+            Self::Vesta => &["home", "services", "free-resources", "probate"],
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
@@ -1089,8 +1085,7 @@ impl BrandKey {
     /// its footer link; other firm paths 404 on the holding host.
     #[must_use]
     pub fn publishes_firm_path(self, path: &str) -> bool {
-        // Vesta's retired `/probate` answers a 301 to `GUIEB_SHOOK_PROBATE_URL`.
-        if path == "/probate" || is_vesta_plan_path(path) {
+        if path == VESTA_PROBATE_PATH || is_vesta_plan_path(path) {
             return self == Self::Vesta;
         }
         // The free court-form catalog publishes on the two house hosts that
@@ -1437,7 +1432,6 @@ pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
-        .filter(|key| !BrandKey::RETIRED.contains(key))
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
         .collect()
 }

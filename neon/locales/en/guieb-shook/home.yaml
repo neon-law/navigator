@@ -204,56 +204,32 @@ website:
       ## Who we represent
 
       Spouses, domestic partners and parents.
-  - path: /practice/estate-planning-trusts
-    title: Estate Planning
-    description: Wills, trusts and succession planning for families and business owners.
-    summary: Wills, trusts and succession planning for families and business owners.
-    photo: practice/estate-planning-trusts.jpg
-    alt: ''
-    lead: Wills, trusts and succession planning for families and business owners.
-    body: |-
-      A good plan protects the people you care about and spares them uncertainty later. We listen first, then put in place the documents that carry out your wishes.
-
-      For business owners, we coordinate the estate plan with the company’s own agreements, so ownership passes the way you intend.
-
-      We offer estate planning through [Vesta Estate Planning](https://www.vestaestateplanning.com/).
-
-      ## What we handle
-
-      - Wills
-      - Revocable and irrevocable trusts
-      - Powers of attorney and health care directives
-      - Guardian nominations for children
-      - Business succession planning
-      - Reviewing and updating existing plans
-
-      ## Who we represent
-
-      Individuals, families and business owners.
   - path: /practice/probate
-    title: Probate & Trust Administration
-    description: Settling estates and administering trusts after a death.
-    summary: Settling estates and administering trusts after a death.
+    title: Trust Administration & Probate
+    description: Plan for your family or settle a trust or estate after a death.
+    summary: Plan for your family or settle a trust or estate after a death.
     photo: practice/probate.jpg
     alt: ''
-    lead: Settling estates and administering trusts after a death.
+    lead: Plan for your family or settle a trust or estate after a death.
     body: |-
-      After a death, someone must gather what the person owned, pay what they owed and pass on the rest as the will, the trust or the law directs. We guide personal representatives and trustees through each step.
+      ## Planning for yourself or your family
 
-      We also litigate will and trust contests.
+      [Vesta Estate Planning](https://www.vestaestateplanning.com/) helps you put your wishes in writing with wills, trusts, powers of attorney, and health care directives. If you own a business, we can review how your estate plan fits with its ownership agreements.
 
-      ## What we handle
+      ## Settling a trust or estate
 
-      - Whether an estate needs probate
-      - Opening probate and having a personal representative appointed
-      - Inventory, creditor claims and final distribution
-      - Trust administration
-      - Will and trust contests
-      - Small estates and summary administration
+      If someone has died and you are a trustee, personal representative, heir, or beneficiary, [visit Vesta for trust administration and probate](https://www.vestaestateplanning.com/probate). Learn what to bring to your first conversation and how to get help with the next step.
+  - path: /practice/immigration
+    title: Immigration
+    description: U.S. immigration counsel for people, families, and employers.
+    summary: Explore family green cards, citizenship, and work visas.
+    photo: share.jpg
+    alt: ''
+    lead: U.S. immigration counsel for people, families, and employers.
+    body: |-
+      If you want to join family, work in the United States, or apply for citizenship, [Abhaya Immigration](https://www.abhayaimmigration.com/) can help you understand your options and prepare the filings that fit your situation.
 
-      ## Who we represent
-
-      Personal representatives, trustees, heirs and beneficiaries.
+      [Explore immigration pathways and flat fees](https://www.abhayaimmigration.com/services#eligibility). If you have a government notice or deadline, mention it when you reach out.
   - path: /practice/real-estate
     title: Real Estate
     description: Residential and commercial transactions, leasing and title matters.
@@ -384,16 +360,14 @@ website:
       entries:
       - text: Dispute Resolution
         href: /practice/dispute-resolution
-      - text: Estate Planning
-        href: /practice/estate-planning-trusts
       - text: Family Law & Divorce
         href: /practice/family-law
       - text: Privacy & Data Protection
         href: /practice/privacy-data-protection
-      - text: Probate & Trust Administration
-        href: /practice/probate
       - text: Real Estate
         href: /practice/real-estate
+      - text: Trust Administration & Probate
+        href: /practice/probate
     - label: Bar admissions
       entries:
       - text: New York

@@ -1,0 +1,51 @@
+head_title: "{site_name} | Trust Administration & Probate"
+meta_description: >-
+  Guidance for trustees, personal representatives, heirs, and beneficiaries after a death.
+  Find out what the trust or estate needs and what to do first. Attorney advertisement.
+title: Trust Administration & Probate
+skin: practice
+hero_lines:
+  - text: Trust Administration & Probate
+    accent_words: 0
+hero_lead: >-
+  If someone has died and you are responsible for their trust or estate, we help you understand
+  your role, identify deadlines, and decide what to do first.
+hero_cta:
+  href: /contact
+  label: Discuss the trust or estate
+bands:
+  - kind: cards
+    overline: ""
+    heading: Which work does the estate need?
+    items:
+      - title: Trust administration
+        body:
+          - - text: >-
+                If you are a successor trustee, start with the signed trust and any amendments.
+                We help you understand the trust terms, identify trust assets, determine who must
+                receive notice, and plan the accounting and distributions.
+      - title: Probate
+        body:
+          - - text: >-
+                Probate is the court process for administering an estate. We review how the
+                person owned their property, whether a court proceeding is needed, and whether
+                a simpler procedure may be available. If a case is needed, we help with
+                appointment of a personal representative, inventory, creditor claims, and distribution.
+      - title: Questions or disputes
+        body:
+          - - text: >-
+                If you are an heir or beneficiary with questions about the will, the trust, or how
+                property is being handled, we can review your rights and the options that apply.
+  - kind: statement
+    heading: What to bring to the first conversation
+    body:
+      - - text: >-
+            Tell us where the person lived, where they owned property, and whether a court date
+            or notice is pending. If you have a will, trust, or court papers, tell us what you have.
+            We confirm the scope and fee in writing after reviewing the matter and checking conflicts.
+      - - text: Read the California courts' probate overview
+          href: https://selfhelp.courts.ca.gov/probate
+        - text: " or see "
+        - text: Nevada's trust administration statutes
+          href: https://www.leg.state.nv.us/nrs/nrs-164.html
+        - text: .
