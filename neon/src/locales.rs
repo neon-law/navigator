@@ -2148,8 +2148,8 @@ mod tests {
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
         assert_eq!(
             content.hero_lead,
-            "Neon Law Navigator is agentic legal software used by lawyers and pro se \
-             litigants interested in exercising legal rights."
+            "Neon Law Navigator is open-source agentic legal software used by lawyers and \
+             pro se litigants interested in exercising legal rights."
         );
         let text = serde_yaml::to_string(&content).expect("home serializes");
         assert!(!text.contains("Represent yourself"));
