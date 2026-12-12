@@ -40,7 +40,7 @@ fn frontmatter(body: &str) -> Option<&str> {
 fn metadata_value(front: &str, key: &str) -> Option<String> {
     front
         .lines()
-        .filter_map(|line| line.trim_start().strip_prefix(key)?)
+        .filter_map(|line| line.trim_start().strip_prefix(key))
         .filter_map(|value| value.strip_prefix(':'))
         .map(str::trim)
         .map(str::to_string)
@@ -96,7 +96,7 @@ fn every_profile_court_key_resolves_in_the_court_registry() {
         .collect();
     for profile in profiles(&repo_root()) {
         assert!(
-            keys.iter().any(|key| *key == profile.court_key),
+            keys.contains(&profile.court_key),
             "skill {}: court-key `{}` does not resolve in COURT_SEEDS",
             profile.name,
             profile.court_key

@@ -305,7 +305,7 @@ fn write_reauthored(code: &str, local_blank: &Path, reauthored: &[u8]) -> anyhow
 /// are reported `no source pin` — never guessed. Offline mode: pass
 /// `source_dir` of `<code>.official.pdf` files to verify against local
 /// bytes instead of the network (also the unit-test path).
-pub fn run_verify_source(source_dir: Option<PathBuf>) -> ExitCode {
+pub fn run_verify_source(source_dir: Option<&Path>) -> ExitCode {
     let root = match workspace_root() {
         Ok(root) => root,
         Err(error) => {
@@ -315,7 +315,7 @@ pub fn run_verify_source(source_dir: Option<PathBuf>) -> ExitCode {
     };
     let outcome = tokio::runtime::Runtime::new()
         .context("tokio runtime")
-        .and_then(|runtime| runtime.block_on(verify_source_all(&root, source_dir.as_deref())));
+        .and_then(|runtime| runtime.block_on(verify_source_all(&root, source_dir)));
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -3054,7 +3054,9 @@ fn run() -> ExitCode {
                 bucket,
                 source,
             } => forms_sync::run_reauthor(&code, bucket.as_deref(), source.as_deref()),
-            FormsAction::VerifySource { sources } => forms_sync::run_verify_source(sources),
+            FormsAction::VerifySource { sources } => {
+                forms_sync::run_verify_source(sources.as_deref())
+            }
         },
         Command::Site { action } => match action {
             SiteCmd::Person {
