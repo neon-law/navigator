@@ -14,6 +14,7 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use crate::{
+    oauth_navigation::authorization_navigation,
     session::{now_unix_secs, random_token_32, SessionData, SessionSource, SESSION_COOKIE_NAME},
     AppState,
 };
@@ -273,7 +274,7 @@ async fn consent(
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'",
+                "default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
             ),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
@@ -321,14 +322,7 @@ async fn authorize(
             ],
         )
         .expect("registered URL");
-        return (
-            [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::REFERRER_POLICY, "no-referrer"),
-            ],
-            Redirect::to(redirect.as_str()),
-        )
-            .into_response();
+        return authorization_navigation(&redirect, None);
     }
     let project = match form.project.as_deref().filter(|id| !id.is_empty()) {
         None => None,
@@ -372,14 +366,7 @@ async fn authorize(
         [("iss", &o.issuer), ("state", &q.state), ("code", &code)],
     )
     .expect("registered URL");
-    (
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        Redirect::to(callback.as_str()),
-    )
-        .into_response()
+    authorization_navigation(&callback, None)
 }
 
 #[derive(Deserialize)]

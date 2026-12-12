@@ -1,8 +1,8 @@
 //! OAuth entry and callback for registered Brand social accounts.
 
-mod navigation;
 mod tiktok;
-use navigation::authorization_navigation;
+
+use crate::oauth_navigation::authorization_navigation;
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -285,7 +285,7 @@ async fn connect_start_configured(
         }
     }
     match selected_authorization_url(provider, &config, &attempt, linked_instagram.is_some()) {
-        Ok(url) => authorization_navigation(&url, &back),
+        Ok(url) => authorization_navigation(&url, Some(&back)),
         Err(()) => redirect_error(&back, "Could not start social account authorization"),
     }
 }

@@ -249,6 +249,9 @@ async fn assert_chatgpt_consent_surface(app: &axum::Router, consent: axum::respo
         .unwrap();
     assert!(csp.contains("style-src 'self'"));
     assert!(csp.contains("frame-ancestors 'none'"));
+    assert!(csp
+        .split("; ")
+        .any(|directive| directive == "form-action 'self'"));
     let html = consent.into_body().collect().await.unwrap().to_bytes();
     let html = std::str::from_utf8(&html).unwrap();
     assert!(html.contains("Allow access"));
@@ -340,6 +343,21 @@ async fn connect_chatgpt(
             .status(),
         StatusCode::FORBIDDEN
     );
+    let cancelled = app
+        .clone()
+        .oneshot(post(
+            path,
+            format!("csrf={}&decision=cancel", session.csrf_token),
+        ))
+        .await
+        .unwrap();
+    let cancelled = oauth_browser_destination(cancelled).await;
+    let cancelled: std::collections::HashMap<_, _> = cancelled.query_pairs().collect();
+    assert_eq!(cancelled["iss"], issuer);
+    assert_eq!(cancelled["state"], "sample");
+    assert_eq!(cancelled["error"], "access_denied");
+    assert!(!cancelled.contains_key("code"));
+
     let response = app
         .clone()
         .oneshot(post(
@@ -352,16 +370,39 @@ async fn connect_chatgpt(
         ))
         .await
         .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::SEE_OTHER,
-        "consent for Project {project:?}"
-    );
-    let redirect = url::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+    let redirect = oauth_browser_destination(response).await;
     let pairs: std::collections::HashMap<_, _> = redirect.query_pairs().collect();
     assert_eq!(pairs["iss"], issuer);
     assert_eq!(pairs["state"], "sample");
     exchange_grant(app, &verifier, resource, callback, &pairs["code"]).await
+}
+
+async fn oauth_browser_destination(response: axum::response::Response) -> url::Url {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert!(!response.headers().contains_key("location"));
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let html = scraper::Html::parse_document(std::str::from_utf8(&bytes).unwrap());
+    let refresh = scraper::Selector::parse("meta[http-equiv=refresh]").unwrap();
+    let destination = html
+        .select(&refresh)
+        .next()
+        .unwrap()
+        .attr("content")
+        .unwrap();
+    let destination = destination.strip_prefix("0;url=").unwrap();
+    let link = scraper::Selector::parse("a[rel=noreferrer]").unwrap();
+    assert_eq!(
+        html.select(&link).next().unwrap().attr("href"),
+        Some(destination)
+    );
+    let redirect = url::Url::parse(destination).unwrap();
+    assert_eq!(
+        &redirect[..url::Position::AfterPath],
+        "https://chatgpt.com/connector_platform_oauth_redirect"
+    );
+    redirect
 }
 
 async fn exchange_grant(
