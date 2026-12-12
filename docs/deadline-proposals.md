@@ -50,6 +50,18 @@ digest, page and highlights. The `calculation` object carries `trigger`, `trigge
 and `authority_kind`. Select `case_law`, `court_rule` or `statute` according to the filed source. Calendar-day offsets
 must agree with the proposed date. A lawyer supplies a date that depends on court days or holidays.
 
+### Hearings set without an order
+
+For a timed hearing, use `kind: "court_setting"`, `category: "hearing"` and `calendar_role: "hearing"`. Cite a filed
+`hearing_notice` and its `proof_of_service`, a `court_calendar` record, or a filed `clerk_confirmation`. Highlight the
+operative passage on the notice and proof of service or the court calendar. For an email, cite the original message
+Asset linked to the Project Communication and supply `page: 1` and the exact `excerpt` from the message body.
+
+The reviewing lawyer verifies service or court origin and confirms that the passage sets the hearing. The Hearing and
+coverage board show the evidence kind. If a filed order supersedes the earlier setting, use `navigator project deadline
+review correct` to propose a signed-order amendment on the existing proposal. Review publishes the amendment under the
+same calendar event UID.
+
 ### Trial series and depositions
 
 For a trial, use `category: "trial_day"` and the first start in `due_at`. In the hearing details, supply

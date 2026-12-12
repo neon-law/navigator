@@ -115,8 +115,11 @@ async fn apply(
             "Deadline {} is not open and overdue",
             short_id(row.id)
         );
-        let confirmation_needed =
-            !already && matches!(row.authority_kind.as_str(), "court_order" | "contract");
+        let confirmation_needed = !already
+            && matches!(
+                row.authority_kind.as_str(),
+                "court_order" | "court_setting" | "contract"
+            );
         ensure!(
             dry_run || confirmed || !confirmation_needed,
             "Deadline {} requires --confirm; use --dry-run to review the complete plan",

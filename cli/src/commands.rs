@@ -2952,7 +2952,7 @@ pub enum DeadlineCmd {
         effort: Option<i32>,
         #[command(flatten)]
         filing: projects::deadline::FilingOpts,
-        /// `statute`, `court_rule`, `court_order`, `contract`, or `internal`.
+        /// The basis for the date. Queue court dates for Lawyer Review before publication.
         #[arg(long)]
         authority_kind: model::project_deadlines::AuthorityKind,
         /// Citation. Required for `statute` and `court_rule`.

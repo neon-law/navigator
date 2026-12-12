@@ -9054,16 +9054,17 @@ fn add_court_date_schemas(document: &mut Value) {
         "x":num,"y":num,"width":num,"height":num}});
     schemas["ForgejoCitationPin"] = mcp::tools::project_deadlines::forgejo_pin_schema();
     schemas["FilingRecord"] = mcp::tools::project_deadlines::filing_schema();
-    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page","rects"],"properties":{
-        "role":{"enum":["signed_order","trigger","authority"]},"id":{"type":"string","format":"uuid"},
+    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page"],"properties":{
+        "role":{"enum":["signed_order","trigger","authority","hearing_notice","proof_of_service","court_calendar","clerk_confirmation"]},"id":{"type":"string","format":"uuid"},
         "sha256_hex":{"type":"string","pattern":"^[0-9a-f]{64}$"},"page":{"type":"integer","minimum":1},
         "rects":{"type":"array","items":{"$ref":"#/components/schemas/CourtDateRect"}},
+        "excerpt":{"type":"string","maxLength":4096,"description":"Exact passage from the filed clerk email"},
         "forgejo":{"$ref":"#/components/schemas/ForgejoCitationPin"}}});
     schemas["CourtDateCalculation"] = json!({"type":"object","required":["trigger","trigger_on","offset_days","counting_basis","authority_kind"],
        "properties":{"trigger":{"type":"string"},"trigger_on":{"type":"string","format":"date"},"offset_days":{"type":"integer"},
        "counting_basis":{"enum":["calendar_days","court_days","holidays"]},"authority_kind":{"enum":["statute","court_rule","case_law"]}}});
     schemas["CourtDateDraft"] = json!({"type":"object","additionalProperties":false,"required":["kind","title"],
-        "properties":{"kind":{"enum":["signed_order","calculated"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
+        "properties":{"kind":{"enum":["signed_order","calculated","court_setting"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
             "due_at":{"type":"string","format":"date-time"},"due_on":{"type":"string","format":"date"},"cutoff":{"type":"string"},
             "category":{"enum":model::project_deadlines::CATEGORIES},"calendar_role":{"enum":model::project_deadlines::CALENDAR_ROLES},
             "hearing":{"type":"object","properties":{
@@ -9103,7 +9104,8 @@ fn add_court_date_schemas(document: &mut Value) {
         (
             "/{proposal_id}/confirm",
             "post",
-            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":revision}}),
+            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{
+                "revision":revision,"operative_setting":{"type":"boolean"}}}),
         ),
         (
             "/{proposal_id}/return",

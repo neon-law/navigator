@@ -109,14 +109,9 @@ pub(crate) async fn load(
             .map_err(db_error)?;
         let mut active = cases.iter().filter(|case| case.status != "closed");
         let case = active.next().filter(|_| active.next().is_none());
-        let pending_ids: HashSet<_> = proposals
-            .iter()
-            .filter(|proposal| proposal.project_id == project.id)
-            .filter_map(|proposal| proposal.deadline_id)
-            .collect();
+        let mut proposed_invites = HashMap::new();
         for deadline in deadlines.iter().filter(|row| row.project_id == project.id) {
             if let Some(mut row) = deadline_row(project, deadline, zone) {
-                row.unverified |= pending_ids.contains(&deadline.id);
                 row.objectives_written = hearing_work
                     .get(&deadline.id)
                     .is_some_and(|work| !work.objectives.is_empty());
@@ -139,6 +134,12 @@ pub(crate) async fn load(
                 continue;
             }
             if let Some(start) = draft.due_at {
+                if let Some(uid) = draft.invitation_uid.as_deref() {
+                    proposed_invites
+                        .entry(uid)
+                        .and_modify(|value| *value = None)
+                        .or_insert(Some(rows.len()));
+                }
                 rows.push(Row {
                     proposal_id: Some(proposal.id),
                     project: project.code.clone(),
@@ -184,8 +185,16 @@ pub(crate) async fn load(
                                 continue;
                             }
                         }
+                        let proposal_index = event
+                            .ical_uid
+                            .as_deref()
+                            .and_then(|uid| proposed_invites.remove(uid).flatten());
                         if let Some(row) = calendar_row(project, event, zone) {
-                            rows.push(row);
+                            if let Some(index) = proposal_index {
+                                rows[index].linked_calendar_event = true;
+                            } else {
+                                rows.push(row);
+                            }
                         }
                     }
                 }
@@ -256,6 +265,8 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
             .filter(|value| value.mode() == model::project_deadlines::HearingMode::InPerson)
             .map(|value| value.travel_minutes),
         responsible: deadline.owner_person_id,
+        setting_evidence: (deadline.authority_kind == "court_setting")
+            .then(|| deadline.authority.clone()),
         unverified: deadline.calendar_review_pending,
         remote_request_on_time: attendance.and_then(|attendance| {
             Some(attendance.remote_requested_at? <= attendance.request_cutoff?)
@@ -365,7 +376,9 @@ pub(crate) async fn show(
     let verified = !deadline.calendar_review_pending
         && (!deadline.authority.trim().is_empty() || deadline.source_document_id.is_some());
     let source = verified.then(|| {
-        if lawyer && !deadline.authority.trim().is_empty() {
+        if (lawyer || deadline.authority_kind == "court_setting")
+            && !deadline.authority.trim().is_empty()
+        {
             deadline.authority.clone()
         } else {
             "Reviewed Deadline".into()

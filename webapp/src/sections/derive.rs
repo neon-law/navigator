@@ -240,7 +240,9 @@ pub fn docket(inputs: &DocketInputs<'_>) -> Docket {
 #[must_use]
 pub fn binding(authority_kind: &str) -> &'static str {
     match authority_kind {
-        "statute" | "court_rule" | "court_order" | "case_law" | "contract" => "Hard",
+        "statute" | "court_rule" | "court_order" | "court_setting" | "case_law" | "contract" => {
+            "Hard"
+        }
         _ => "Soft",
     }
 }

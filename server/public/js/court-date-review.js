@@ -13,13 +13,26 @@
     b.addEventListener("click", click);
     return b;
   };
-  const roles = { signed_order: "Signed order", trigger: "Trigger", authority: "Governing authority" };
-  const required = (row) =>
-    row.kind === "signed_order"
-      ? ["signed_order"]
-      : row.kind === "calculated"
-        ? ["trigger", "authority"]
-        : [];
+  const roles = {
+    signed_order: "Signed order",
+    trigger: "Trigger",
+    authority: "Governing authority",
+    hearing_notice: "Filed hearing notice",
+    proof_of_service: "Proof of service",
+    court_calendar: "Court calendar",
+    clerk_confirmation: "Clerk confirmation",
+  };
+  function required(row) {
+    if (row.kind === "signed_order") return ["signed_order"];
+    if (row.kind === "calculated") return ["trigger", "authority"];
+    if (row.kind === "court_setting") {
+      const setting = (row.evidence || []).find((source) =>
+        ["hearing_notice", "court_calendar", "clerk_confirmation"].includes(source.role));
+      if (setting?.role === "hearing_notice") return ["hearing_notice", "proof_of_service"];
+      return setting ? [setting.role] : [];
+    }
+    return [];
+  }
   function formatted(row) {
     try {
       const dateOnly = typeof row.due_on === "string";
@@ -78,7 +91,7 @@
             this.move(-1);
             break;
           case "r":
-            this.sources.get(this.row.kind === "signed_order" ? "signed_order" : "trigger")?.openPage();
+            this.sources.get(required(this.row)[0])?.openPage();
             break;
           case "a":
             this.sources.get("authority")?.openPage();
@@ -294,7 +307,8 @@
           ? "Confirm trial day cancellation"
           : hearing?.appearance?.kind === "trial_day"
             ? "Confirm trial dates and preparation"
-            : row.kind === "signed_order" ? "Confirm signed order and date" : "Confirm date";
+            : row.kind === "signed_order" ? "Confirm signed order and date"
+              : row.kind === "court_setting" ? "Confirm operative hearing setting" : "Confirm date";
       this.confirm = button(confirmation, () => this.submitDecision("confirm"), true);
       this.confirm.disabled = true;
       const correct = button("Request correction", () => this.correction());
@@ -303,12 +317,24 @@
       if (showConfirmation) actions.append(this.confirm, correct);
       actions.append(button("Skip", () => this.move(1)));
       const generation = this.generation;
+      const ready = (source, opener) => {
+        if (this.generation !== generation) return;
+        if (!this.sources.has(source.role)) this.sources.set(source.role, opener);
+        loaded++;
+        this.confirm.disabled =
+          this.busy ||
+          !this.canConfirm ||
+          row.status !== "pending" ||
+          !supported ||
+          when.invalid === true ||
+          loaded !== evidence.length;
+      };
       for (const [index, source] of evidence.entries()) {
         const section = el("section", undefined, "court-review__source");
         this.detail.append(section);
         const role = roles[source.role] || "Source";
-        if (!this.canConfirm && source.role === "authority") {
-          section.append(el("h4", role), el("p", "Authority page available to the reviewing lawyer."));
+        if (!this.canConfirm && ["authority", "clerk_confirmation"].includes(source.role)) {
+          section.append(el("h4", role), el("p", "Source available to the reviewing lawyer."));
           continue;
         }
         const path =
@@ -319,6 +345,11 @@
           index +
           "?revision=" +
           encodeURIComponent(row.revision);
+        if (source.role === "clerk_confirmation") {
+          section.append(el("h4", role));
+          this.showClerkMessage(path, section, generation, (opener) => ready(source, opener), row.id);
+          continue;
+        }
         const highlight = document.createElement("nav-citation-highlight");
         const label = source.label?.trim();
         highlight.dataset.label = label ? role + " · " + label : role;
@@ -332,18 +363,7 @@
           if (repository && pin.path && /^[a-f0-9]{40}$/.test(pin.commit))
             highlight.forgejoTitle = repository + " · " + pin.path + " · " + pin.commit.slice(0, 8);
         }
-        highlight.addEventListener("citation-ready", () => {
-          if (this.generation !== generation) return;
-          if (!this.sources.has(source.role)) this.sources.set(source.role, highlight);
-          loaded++;
-          this.confirm.disabled =
-            this.busy ||
-            !this.canConfirm ||
-            row.status !== "pending" ||
-            !supported ||
-            when.invalid === true ||
-            loaded !== evidence.length;
-        });
+        highlight.addEventListener("citation-ready", () => ready(source, highlight));
         highlight.addEventListener("citation-error", () => {
           if (this.generation === generation) section.append(button("Reload proposal", () => this.load(row.id)));
         });
@@ -362,6 +382,9 @@
       }
       this.detail.append(actions);
       if (showConfirmation) {
+        if (row.kind === "court_setting") {
+          this.detail.append(el("p", "Verify the setting is confirmed. Check service for a party notice and court origin for other evidence."));
+        }
         const hint = el(
           "small",
           "Confirmed dates appear on the matter’s shared calendar after the next sync.",
@@ -372,7 +395,35 @@
         this.detail.append(hint);
       }
     }
+    async showClerkMessage(path, section, generation, ready, proposal) {
+      try {
+        const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) throw new Error("Clerk email unavailable");
+        const source = await response.json();
+        if (this.generation !== generation) return;
+        const opener = button("Open filed clerk email", () => {
+          const body = el("pre");
+          body.style.whiteSpace = "pre-wrap";
+          body.append(source.before, el("mark", source.excerpt), source.after);
+          this.open(
+            el("h3", "Filed clerk email"),
+            el("p", source.from),
+            el("p", source.subject || "No subject"),
+            body,
+            button("Close", () => this.dialog.close()),
+          );
+        });
+        section.append(el("p", source.from), el("blockquote", source.excerpt), opener);
+        ready({ openPage: () => opener.click() });
+      } catch {
+        if (this.generation === generation) {
+          section.append(el("p", "The filed clerk email could not be read."),
+            button("Reload proposal", () => this.load(proposal)));
+        }
+      }
+    }
     kind(row) {
+      if (row.kind === "court_setting") return "Court setting";
       if (row.kind === "reported") return "Unverified hearing date";
       return row.kind === "signed_order" ? "Express date" : "Calculated date";
     }
@@ -416,6 +467,9 @@
       this.busy = true;
       const next = this.rows[this.rows.indexOf(row) + 1]?.id;
       const responseMessage = action === "confirm" ? "Date confirmed." : "Returned for correction.";
+      const decision = { revision: row.revision };
+      if (reason) decision.reason = reason;
+      if (action === "confirm" && row.kind === "court_setting") decision.operative_setting = true;
       try {
         const response = await fetch(
           this.dataset.endpoint + "/" + encodeURIComponent(row.id) + "/" + action,
@@ -425,9 +479,7 @@
             credentials: "same-origin",
             cache: "no-store",
             headers: { "Content-Type": "application/json", "X-CSRF-Token": this.dataset.csrf },
-            body: JSON.stringify(
-              reason ? { revision: row.revision, reason } : { revision: row.revision },
-            ),
+            body: JSON.stringify(decision),
           },
         );
         if (response.status === 409 || response.status === 404) {

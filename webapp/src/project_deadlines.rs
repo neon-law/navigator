@@ -266,6 +266,7 @@ pub fn authority_kind_label(authority_kind: &str) -> &'static str {
         "court_rule" => "Court rule",
         "case_law" => "Case law",
         "court_order" => "Court order",
+        "court_setting" => "Court setting",
         "contract" => "Contract",
         "internal" => "Internal target",
         _ => "Unstated authority",

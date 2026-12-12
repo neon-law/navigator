@@ -77,6 +77,8 @@ pub(crate) struct Correction {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Revision {
     revision: i64,
+    #[serde(default)]
+    operative_setting: bool,
 }
 
 #[derive(Deserialize)]
@@ -94,8 +96,8 @@ fn reviewed_proposal(proposal: &Proposal, can_read_authorities: bool) -> Value {
             fields.remove("internal_target_id");
         }
         for (index, evidence) in proposal.draft.evidence.iter().enumerate() {
-            if evidence.role == model::deadline_proposals::Role::Authority {
-                row["evidence"][index] = json!({"role":"authority"});
+            if evidence.role.requires_lawyer() {
+                row["evidence"][index] = json!({"role":evidence.role});
             }
         }
     }
@@ -241,9 +243,7 @@ pub(crate) async fn list(
             let mut row = reviewed_proposal(&proposal, session.role.is_lawyer_tier());
             for (index, evidence) in proposal.draft.evidence.iter().enumerate() {
                 let item = &mut row["evidence"][index];
-                if evidence.role == model::deadline_proposals::Role::Authority
-                    && !session.role.is_lawyer_tier()
-                {
+                if evidence.role.requires_lawyer() && !session.role.is_lawyer_tier() {
                     continue;
                 }
                 let availability = available.get(&(proposal.id, proposal.revision, index));
@@ -395,6 +395,13 @@ pub(crate) async fn confirm(
     }
     // The tribunal sets a court date, so a busy calendar hold never refuses its record.
     if proposal.status == model::deadline_proposals::Status::Pending {
+        if proposal.draft.kind == model::deadline_proposals::Kind::CourtSetting
+            && !input.operative_setting
+        {
+            return Err(ApiError::DeadlineInvalid(
+                "Verify service and origin as applicable, and confirm the hearing setting is operative.".into(),
+            ));
+        }
         crate::deadline_evidence::verify_confirmation(&state, project, &proposal).await?;
     }
     proposals::decide(&pg, project, id, actor, input.revision, Decision::Confirm)

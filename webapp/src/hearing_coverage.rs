@@ -192,6 +192,7 @@ fn board_body(board: &Board) -> Element {
                                     if let Some(href) = row.href() { a { href, "{row.project}" } }
                                     else { "{row.project}" }
                                     div { "{row.title}" }
+                                    if let Some(evidence) = &row.setting_evidence { div { "{evidence}" } }
                                 }
                                 td { {row.court.as_deref().unwrap_or("Unverified")} if let Some(judge) = &row.judicial_officer { div { "{judge}" } } }
                                 td { {row.mode.label()} if let Some(travel) = row.travel_minutes { div { "{travel} min travel" } } }

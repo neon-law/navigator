@@ -1324,21 +1324,29 @@ pub(crate) async fn publish_reviewed(
             }
         })
         .to_string();
-    let kind = draft
-        .calculation
-        .as_ref()
-        .map_or(AuthorityKind::CourtOrder, |r| r.authority_kind)
-        .to_string();
-    let authority = citations.join("; ");
-    let source_role = if draft.kind == Kind::SignedOrder {
-        Role::SignedOrder
+    let setting = draft.hearing_setting_role();
+    let kind = if setting.is_some() {
+        AuthorityKind::CourtSetting
     } else {
-        Role::Trigger
+        draft
+            .calculation
+            .as_ref()
+            .map_or(AuthorityKind::CourtOrder, |rule| rule.authority_kind)
+    }
+    .to_string();
+    let authority = setting
+        .and_then(Role::hearing_setting_label)
+        .map_or_else(|| citations.join("; "), str::to_owned);
+    let source_role = match draft.kind {
+        Kind::SignedOrder => Some(Role::SignedOrder),
+        Kind::Calculated => Some(Role::Trigger),
+        Kind::CourtSetting => setting.filter(|role| *role != Role::ClerkConfirmation),
+        Kind::Reported => None,
     };
     let source_document_id = draft
         .evidence
         .iter()
-        .find(|e| e.role == source_role)
+        .find(|e| Some(e.role) == source_role)
         .map(|e| e.id);
     let normalized = normalize(&DeadlineInput {
         due_at: &due_at,
@@ -1703,9 +1711,13 @@ async fn transition(
         {
             return Err(DeadlineError::Invalid("the Deadline is not overdue".into()));
         }
-        if matches!(existing.authority_kind.as_str(), "court_order" | "contract") && !confirmed {
+        if matches!(
+            existing.authority_kind.as_str(),
+            "court_order" | "court_setting" | "contract"
+        ) && !confirmed
+        {
             return Err(DeadlineError::Invalid(
-                "confirm the court-order or contract Deadline before changing its status".into(),
+                "confirm the court or contract Deadline before changing its status".into(),
             ));
         }
     }

@@ -50,14 +50,14 @@ internal. Choosing `internal` clears the client lead. Choosing `client` requires
 internal lead. Updates preserve visibility unless a new choice is supplied. No second visibility field is stored.
 
 **Authority.** Each Deadline records why its date binds. The authority kinds are `statute`, `court_rule`, `case_law`,
-`court_order`, `contract`, and `internal`. The authority citation identifies the governing source. Court dates enter the
-[Deadline Proposal](deadline-proposal.md) queue with their filed evidence. The separate `source` field records the
-producing workflow or the lawyer who entered the date.
+`court_order`, `court_setting`, `contract`, and `internal`. The authority citation identifies the governing source.
+Court dates enter the [Deadline Proposal](deadline-proposal.md) queue with filed evidence. The separate `source` field
+records the producing workflow or the lawyer who entered the date.
 
 Use `navigator project deadline list --overdue` to find overdue rows by short ID. Pass one or more IDs to `navigator
 project deadline complete` or `navigator project deadline cancel` with `--dry-run` to preview status changes across
-participating Projects on the selected host. Use `--confirm` for court-order and contract Deadlines. The shorter IDs can
-collide. Use the full `id` from `deadline list --json` to resolve a collision.
+participating Projects on the selected host. Use `--confirm` for court-order, court-setting and contract Deadlines. The
+shorter IDs can collide. Use the full `id` from `deadline list --json` to resolve a collision.
 
 **Stored, never derived.** The due date is written down, not recomputed at read time. A rule can change — a statute is
 amended, a court rule is revised — and recomputing would silently move a date the firm already docketed and relied on.

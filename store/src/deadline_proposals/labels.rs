@@ -77,7 +77,15 @@ pub async fn available_evidence(
          JOIN asset s ON s.id=COALESCE((r.receipt->>'asset_id')::uuid,
                CASE WHEN r.source->>'role'='authority' THEN a.archived_asset_id ELSE (r.source->>'id')::uuid END)
          WHERE (r.source->>'role'<>'authority' OR a.id IS NOT NULL)
-           AND s.project_id IS NOT DISTINCT FROM (CASE WHEN r.source->>'role'<>'authority' THEN $1::uuid END)
+           AND (r.source->>'role'<>'clerk_confirmation' OR ($2 AND EXISTS (
+             SELECT FROM communication c
+             WHERE c.project_id=$1 AND c.asset_id=s.id AND c.retired_at IS NULL
+               AND c.channel='email_inbound' AND c.direction='inbound')))
+           AND CASE r.source->>'role'
+                 WHEN 'authority' THEN s.project_id IS NULL
+                 WHEN 'clerk_confirmation' THEN s.project_id IS NULL OR s.project_id=$1
+                 ELSE s.project_id=$1
+               END
            AND s.sha256_hex=r.source->>'sha256_hex' AND s.deleted_at IS NULL AND s.purged_at IS NULL AND s.byte_size>0",
     ).bind(project).bind(can_read_authorities).fetch_all(pg.pool()).await?;
     Ok(rows

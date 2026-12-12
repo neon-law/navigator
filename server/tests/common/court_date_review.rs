@@ -377,6 +377,74 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
 }
 
 #[tokio::test]
+async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_setting() {
+    let server = fixture(
+        false,
+        json!([{
+            "id":"hearing", "status":"pending", "kind":"court_setting", "revision":4,
+            "title":"Trial setting", "timezone":"America/New_York",
+            "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing",
+            "evidence":[{"role":"clerk_confirmation", "label":"Clerk confirmation.eml"}]
+        }]),
+    )
+    .await;
+    let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
+        return;
+    };
+    let excerpt = "The July 16 hearing is confirmed at 10:00 a.m. Eastern.";
+    Mock::given(method("GET"))
+        .and(path(format!("{API}/hearing/evidence/0")))
+        .and(wiremock::matchers::query_param("revision", "4"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "from":"Sample courthouse", "subject":"Confirmed hearing",
+            "before":"<em>Sample heading</em>\n", "excerpt":excerpt, "after":"\nClerk's office"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{API}/hearing/confirm")))
+        .and(wiremock::matchers::body_json(
+            json!({"revision":4,"operative_setting":true}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"hearing", "revision":4, "status":"approved"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.goto(&server.uri()).await.unwrap();
+    client
+        .wait()
+        .for_element(Locator::Css("[data-detail] blockquote"))
+        .await
+        .unwrap();
+    click(&client, "[data-detail] section button").await;
+    let message = client.find(Locator::Css("dialog[open] pre")).await.unwrap();
+    assert!(message
+        .text()
+        .await
+        .unwrap()
+        .contains("<em>Sample heading</em>"));
+    assert_eq!(
+        client
+            .find(Locator::Css("dialog[open] mark"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        excerpt
+    );
+    capture(&client, "lawyer-clerk-setting.png").await;
+    click(&client, "dialog button").await;
+    click(&client, "[data-detail] .nav-btn--primary").await;
+    wait_for_text(&client, "Date confirmed.", Duration::from_secs(5)).await;
+    client.close().await.unwrap();
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn a_refused_confirmation_shows_the_server_reason() {
     let server = fixture(false, json!([
         {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Status hearing","timezone":"America/New_York",

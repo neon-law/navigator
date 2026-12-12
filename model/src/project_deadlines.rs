@@ -13,6 +13,7 @@ pub enum AuthorityKind {
     CourtRule,
     CaseLaw,
     CourtOrder,
+    CourtSetting,
     Contract,
     Internal,
 }
@@ -140,7 +141,7 @@ pub fn requires_court_review(
 ) -> bool {
     matches!(
         authority_kind,
-        "statute" | "court_rule" | "court_order" | "case_law"
+        "statute" | "court_rule" | "court_order" | "court_setting" | "case_law"
     ) || calendar_role == "hearing"
         || matches!(category, Some("hearing" | "court" | "trial_day"))
 }
