@@ -885,7 +885,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            for line1 in ["12 Example Lane", "PO Box 1"] {
+            for line1 in ["123 Main St", "PO Box 1"] {
                 store::addresses::create(
                     &db,
                     &store::addresses::NewAddress {
@@ -922,7 +922,7 @@ mod tests {
             assert!(casey.primary);
             let postal = &data.contacts[0].addresses;
             assert_eq!(postal.len(), 2);
-            assert_eq!(postal[0].lines, ["12 Example Lane", "00001"]);
+            assert_eq!(postal[0].lines, ["123 Main St", "00001"]);
             assert_eq!(postal[1].lines, ["PO Box 1", "00001"]);
             assert!(postal.iter().all(|address| address.map.is_none()));
             assert_eq!(data.contacts[2].addresses[0].lines, ["18 Example Square"]);
