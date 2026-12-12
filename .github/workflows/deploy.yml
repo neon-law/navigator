@@ -1724,6 +1724,36 @@ jobs:
             printf 'RELEASE_TAG=%s\n' "${{ needs.release-version.outputs.tag }}"
             printf '__BUILD_ARGS_EOF__\n'
           } >> "$GITHUB_OUTPUT"
+      # A cold operator build can outlast the one-hour registry token. Keep
+      # the result in the same builder, then authenticate for the cached push.
+      - name: build the operator image into the builder cache
+        if: matrix.image == 'navigator-ops'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          build-args: ${{ steps.ba.outputs.args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=cacheonly
+          cache-from: type=registry,ref=${{ steps.img.outputs.name }}:buildcache
+      - name: refresh the operator push token
+        if: matrix.image == 'navigator-ops'
+        id: gcp-ops-push
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
+          service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: authenticate the operator image push
+        if: matrix.image == 'navigator-ops'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-ops-push.outputs.access_token }}
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
