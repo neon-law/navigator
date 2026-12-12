@@ -2497,6 +2497,42 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
     )
     .await;
 
+    let placements = c
+        .execute(
+            "const section = document.getElementById('signature-placements').parentElement;
+             const fields = [...section.querySelectorAll('tbody tr')].map(row =>
+                [...row.cells].map(cell => cell.textContent.trim()));
+             const link = section.querySelector('a[href*=sha256]');
+             return {fields, href: link.href};",
+            vec![],
+        )
+        .await
+        .unwrap();
+    let fields = placements["fields"].as_array().expect("placement rows");
+    assert_eq!(fields.len(), 4);
+    for signer in ["client", "firm"] {
+        for field in ["signature", "date"] {
+            assert!(fields.iter().any(|row| {
+                row[0] == signer
+                    && row[1] == field
+                    && row[2]
+                        .as_str()
+                        .and_then(|page| page.parse::<usize>().ok())
+                        .is_some()
+                    && row[3]
+                        .as_str()
+                        .and_then(|x| x.parse::<f64>().ok())
+                        .is_some()
+                    && row[4]
+                        .as_str()
+                        .and_then(|y| y.parse::<f64>().ok())
+                        .is_some()
+            }));
+        }
+    }
+    let pdf_url = placements["href"].as_str().expect("reviewed PDF link");
+    assert_eq!(fetch_status(&c, pdf_url).await, 200);
+
     // --- Attorney sends: the binding envelope goes out -------
     c.execute(
         "document.querySelector('form[action$=\"/send\"]').submit(); return true;",

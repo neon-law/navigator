@@ -40,6 +40,8 @@ questionnaire:
     _: END
   END: {}
 clauses:
+  conflicts:
+    source: engagement_conflicts@1
   arbitration:
     source: engagement_arbitration@1
     inputs:
@@ -105,6 +107,10 @@ Firm provides access to your matter page for updates and documents.
 We protect your confidential information as the law and professional rules require.
 
 {{> technology}}
+
+## Conflicts
+
+{{> conflicts}}
 
 ## Governing law and arbitration
 

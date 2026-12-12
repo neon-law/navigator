@@ -2685,12 +2685,15 @@ async fn clause_usage_reports_pinned_templates_and_notations_only_on_participati
             .unwrap();
         let respondent = store::notations::find_by_id(db, fx.notation_id).await.unwrap().unwrap().person_id;
         let onboarding = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
+        let arbitration_only = onboarding
+            .replace("  conflicts:\n    source: engagement_conflicts@1\n", "")
+            .replace("## XI. Conflicts\n\n{{> conflicts}}\n\n", "");
         let technology = onboarding
             .replace("workflow:", "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: custom_single_choice__governing_law\nworkflow:")
             + "\n{{> technology}}\n";
         for (project_id, source) in [
             (fx.project_id, technology.as_str()),
-            (arbitration_project.id, onboarding),
+            (arbitration_project.id, arbitration_only.as_str()),
             (unrelated.id, technology.as_str()),
         ] {
             let template = store::template_source::persist_contents(

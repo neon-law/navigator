@@ -545,6 +545,15 @@ To recover missed completions, run `navigator site docusign reconcile --host <ho
 newly queued. The worker uses the same Project matching and review queue as the scheduled scan. An identical rerun
 queues zero existing receipts and does not affect the scheduled scan's checkpoint.
 
+## Review Notation signature placements
+
+After rendering, open **Signature placements** in the Notation review. The table lists each signer role, field, page,
+and position in points from the top left. **Open the reviewed PDF** opens the exact copy identified by the SHA-256
+digest. Reload review if the PDF changes. This review requires a Navigator session and does not contact DocuSign or
+notify recipients.
+
+The same measurements are available through `navigator notation envelope placements <notation-id>`.
+
 ## Prepare a reviewed Project PDF
 
 Run the command with the signer's primary Person email and a page and position for the signature field.

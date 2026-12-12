@@ -19,7 +19,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Extension;
@@ -48,12 +48,18 @@ const DOC_ID_SIGNED: &str = "signed";
 /// Slug for the e-signature Certificate of Completion.
 const DOC_ID_CERTIFICATE: &str = "certificate";
 
+#[derive(serde::Deserialize)]
+pub struct DocumentDownloadQuery {
+    sha256: Option<String>,
+}
+
 /// `GET /app/lawyer/notations/:id/documents/:doc_id` or
 /// `GET /app/notations/:id/documents/:doc_id`.
 pub async fn download(
     State(state): State<AdminState>,
     Extension(session): Extension<SessionData>,
     AxumPath((notation_id, doc_id)): AxumPath<(Uuid, String)>,
+    Query(query): Query<DocumentDownloadQuery>,
 ) -> Response {
     let Ok(Some(notation_row)) =
         store::notations::find_by_id(&state.application_store, notation_id).await
@@ -122,10 +128,13 @@ pub async fn download(
         return StatusCode::NOT_FOUND.into_response();
     };
 
+    if let Some(expected_sha256) = query.sha256.as_deref() {
+        return stream_through(state, storage_key, content_type, Some(expected_sha256)).await;
+    }
     match state.storage.signed_url(&storage_key, SIGNED_URL_TTL).await {
         Ok(url) => Redirect::temporary(&url).into_response(),
         Err(cloud::StorageError::Unsupported(_)) => {
-            stream_through(state, storage_key, content_type).await
+            stream_through(state, storage_key, content_type, None).await
         }
         Err(cloud::StorageError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
@@ -173,11 +182,27 @@ fn resolve_doc(notation_id: Uuid, doc_id: &str) -> Option<(String, &'static str)
 /// Fetch the blob through the app and stream it to the client.
 /// Used when the storage backend has no signed-URL concept
 /// (`FsStorage` in local dev); production GCS always 302s.
-async fn stream_through(state: AdminState, key: String, content_type: &str) -> Response {
+async fn stream_through(
+    state: AdminState,
+    key: String,
+    content_type: &str,
+    expected_sha256: Option<&str>,
+) -> Response {
     match state.storage.get(&key).await {
+        Ok(obj)
+            if expected_sha256
+                .is_some_and(|expected| store::documents::sha256_hex(&obj.bytes) != expected) =>
+        {
+            (
+                StatusCode::CONFLICT,
+                "The PDF changed. Reopen the notation review to see the current version.",
+            )
+                .into_response()
+        }
         Ok(obj) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, content_type)
+            .header(header::CACHE_CONTROL, "private, no-store")
             .body(Body::from(obj.bytes))
             .map_or_else(
                 |e| {
