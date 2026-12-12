@@ -540,3 +540,40 @@ async fn call_preview_requires_participation_and_explicit_recording_consent() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn project_provider_ingest_exposes_one_integrity_pointer_after_replay() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let raw = concat!(
+            "From: sender@example.test\r\nTo: inbox@example.test\r\n",
+            "Date: Tue, 01 Dec 2026 18:00:00 +0000\r\n",
+            "Message-ID: <notice@example.test>\r\nSubject: Synthetic notice\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=synthetic-boundary\r\n\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain\r\n\r\nSynthetic notice.\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain; name=notice.txt\r\n",
+            "Content-Disposition: attachment; filename=notice.txt\r\n\r\nSynthetic attachment.\r\n",
+            "--synthetic-boundary--\r\n",
+        );
+        let input = json!({
+            "raw": base64::engine::general_purpose::STANDARD.encode(raw),
+            "provider_account": MAILBOX,
+        });
+        let file = || f.project_request(
+            &f.lawyer, f.project.id, Method::POST, "/inbox-ingest", input.clone(),
+        );
+        let (status, first) = file().await;
+        assert_eq!(status, StatusCode::CREATED, "{first:#}");
+        let (status, replay) = file().await;
+        assert_eq!(status, StatusCode::CREATED, "{replay:#}");
+        assert_eq!(replay["deduped"], true);
+        assert_eq!(replay["message_id"], first["message_id"]);
+        let (status, inventory) = f.project_request(
+            &f.lawyer, f.project.id, Method::GET, "/documents/integrity?deep=true", Value::Null,
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{inventory:#}");
+        let assets = inventory["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 1, "{inventory:#}");
+        assert!(assets[0]["slug"].as_str().unwrap().starts_with("mail/inbox/"));
+    }).await;
+}

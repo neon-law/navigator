@@ -2719,6 +2719,56 @@ async fn bare_attachment_ids_and_metadata_are_not_firm_receipt_evidence() {
 }
 
 #[tokio::test]
+async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let directory = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn cloud::StorageService> =
+            Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+        let first = crate::inbox::ingest_attachment_on(
+            Some(&f.pg),
+            &f.db,
+            &storage,
+            f.firm,
+            Some(f.project),
+            "notice.TXT",
+            "text/plain",
+            b"synthetic filing notice",
+        )
+        .await
+        .unwrap();
+        let retry = crate::inbox::ingest_attachment_on(
+            Some(&f.pg),
+            &f.db,
+            &storage,
+            f.firm,
+            Some(f.project),
+            "notice.TXT",
+            "text/plain",
+            b"synthetic filing notice",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.asset_id, retry.asset_id);
+        let asset = crate::assets::find_by_id(&f.db, first.asset_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.project_id, Some(f.project));
+        assert_eq!(asset.visibility, crate::documents::visibility::INTERNAL);
+        let slug = format!("mail/inbox/{}.txt", first.sha256);
+        assert_eq!(asset.slug.as_deref(), Some(slug.as_str()));
+        let revisions = crate::assets::revisions(&f.db, f.project, &slug)
+            .await
+            .unwrap();
+        assert_eq!(revisions.len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn trusted_clean_bytes_claims_are_firm_scoped_and_do_not_bypass_exact_project() {
     let Some(f) = fixture().await else {
         return;
