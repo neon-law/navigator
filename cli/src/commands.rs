@@ -3469,6 +3469,11 @@ pub struct HostOpt {
 
 #[derive(Subcommand)]
 pub enum PacketCmd {
+    /// Follow the Clerk's new-case intake, returns, and hearing evidence.
+    Clark {
+        #[command(subcommand)]
+        action: ClarkPacketCmd,
+    },
     /// Run the e-filing preflight over every PDF in `Pre-Filing/` and
     /// `File-Ready/` under the packet's court profile. An open finding fails;
     /// an expected blank (a case number not yet assigned, a date waiting in
@@ -3512,7 +3517,7 @@ pub enum PacketCmd {
         /// `YYYY-MM-DD`: the date service was made. Required to record.
         #[arg(long)]
         served_on: Option<chrono::NaiveDate>,
-        /// Write the declaration of service to this file.
+        /// Write the declaration to a file, or assemble new-case PDFs in a private folder.
         #[arg(long)]
         out: Option<PathBuf>,
         #[command(flatten)]
@@ -3527,6 +3532,45 @@ pub enum PacketCmd {
         /// Open the page in the default browser.
         #[arg(long)]
         open: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ClarkPacketCmd {
+    /// Print the intake email and attachment checklist for review.
+    Intake {
+        folder: PathBuf,
+        /// Current new-case mailbox on the Clerk's instructions.
+        #[arg(long)]
+        to: String,
+    },
+    /// Record one clerk reply against one uploaded revision.
+    Record {
+        folder: PathBuf,
+        #[command(flatten)]
+        args: projects::packet::clark::RecordArgs,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Compare the submitted and returned PDFs or record counsel's review.
+    Review {
+        folder: PathBuf,
+        #[command(flatten)]
+        args: projects::packet::clark::ReviewArgs,
+    },
+    /// Queue cited dates from the confirmed setting for counsel review.
+    QueueDates {
+        folder: PathBuf,
+        #[arg(long)]
+        file: PathBuf,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Show intake, receipts, hearing settings, and dependent deadlines.
+    Status {
+        folder: PathBuf,
+        #[command(flatten)]
+        host: HostOpt,
     },
 }
 
@@ -3998,6 +4042,23 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Packet { action } => match action {
+            PacketCmd::Clark { action } => match action {
+                ClarkPacketCmd::Intake { folder, to } => {
+                    projects::packet::clark::intake(&folder, &to)
+                }
+                ClarkPacketCmd::Record { folder, args, host } => {
+                    projects::packet::clark::record(&folder, &args, host.host.as_deref()).await
+                }
+                ClarkPacketCmd::Review { folder, args } => {
+                    projects::packet::clark::run_review(&folder, &args)
+                }
+                ClarkPacketCmd::QueueDates { folder, file, host } => {
+                    projects::packet::clark::queue_dates(&folder, &file, host.host.as_deref()).await
+                }
+                ClarkPacketCmd::Status { folder, host } => {
+                    projects::packet::clark::status(&folder, host.host.as_deref()).await
+                }
+            },
             PacketCmd::Check { folder, json } => projects::packet::check::run(&folder, json),
             PacketCmd::Promote {
                 folder,

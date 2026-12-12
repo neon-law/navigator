@@ -60,19 +60,18 @@ fn finish(result: Result<Value>) -> ExitCode {
 }
 
 pub async fn list(host: Option<&str>, project: Option<&str>) -> ExitCode {
-    finish(
-        async {
-            let (base, token, id) = coordinates(host, project).await?;
-            call(
-                reqwest::Client::new()
-                    .get(format!("{base}/app/api/projects/{id}/service"))
-                    .bearer_auth(token),
-                "list",
-            )
-            .await
-        }
-        .await,
+    finish(records(host, project).await)
+}
+
+pub(super) async fn records(host: Option<&str>, project: Option<&str>) -> Result<Value> {
+    let (base, token, id) = coordinates(host, project).await?;
+    call(
+        reqwest::Client::new()
+            .get(format!("{base}/app/api/projects/{id}/service"))
+            .bearer_auth(token),
+        "list",
     )
+    .await
 }
 
 pub async fn show(host: Option<&str>, project: Option<&str>, id: Uuid) -> ExitCode {

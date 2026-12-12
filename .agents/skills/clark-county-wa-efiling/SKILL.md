@@ -62,8 +62,8 @@ These go on paper, by mail or in person, to the Clerk's Office:
 
 ### An emergency order in a case that opens online
 
-The case can open through Serv-U while the order itself still has to reach a judicial officer. Before drafting the
-presentation plan, have the lawyer confirm with the Clerk's e-file line:
+Obtain the cause number under §4. Separately, the order itself still has to reach a judicial officer. Before drafting
+the presentation plan, have the lawyer confirm with the Clerk's e-file line:
 
 1. Whether the supporting motion and declarations may be e-filed, or must go on paper with the order.
 2. Which department hears the matter.
@@ -194,6 +194,23 @@ Not found in a primary source on 2026-12-10. Do not state these as rules; confir
 - Where and how working copies are physically delivered to each department.
 - The ex parte docket's days, times, and room.
 
+### Note a hearing on the assigned department's calendar
+
+When the Clerk directs counsel to select a date, identify the assigned department and the correct docket for the relief
+requested. Open the hearing year's calendar from the [Clerk's current docket calendars][cal]. Check the date, Pacific
+time, department, and open or closed markings for that specific docket. Allow time for the applicable notice period and
+method of service. Ask the department about a special setting if the matter requires one.
+
+Prepare the Notice of Hearing with the cause number, hearing purpose, selected date and time, department, and verified
+appearance instructions. Counsel signs and dates the notice. File it as directed. Save the receipt and conformed copy,
+then verify the case-specific setting on the docket or with the Clerk. Keep any calendar hold tentative until verified.
+Update the hold with the confirmed details and record the applicable service and proof deadlines in the matter.
+
+For an initial TEDRA petition, check the summons and petition requirements and the Clerk's role in fixing the hearing
+time under [RCW 11.96A.100(2)–(4)][tedra-procedure]. Give all required recipients the hearing notice, ordinarily at
+least 20 days before the hearing, and file proof at or before the hearing under [RCW 11.96A.110][tedra-notice]. Schedule
+any emergency TRO presentation separately under §2.
+
 ## 4. Check the document before uploading
 
 Set `court: wa-clark-superior` in the filing's `packet.yaml` and run `navigator project packet check` on the Court Paper
@@ -201,6 +218,9 @@ Folder. Its court profile applies the page-count corner, black and white, 300 DP
 signature, and the PROPOSED labels below. Read each open finding before uploading; the list stays the reference.
 
 - Final: no brackets, placeholders, or draft marks. Meets every rule in §3.
+- Inspect each required signature on the rendered page, including an image signature. If a returned copy lacks a
+  required signature, retain it, confirm the correction procedure, and verify the corrected copy before releasing it for
+  service.
 - **Total page count written or typed in the upper-left corner** of each pleading.
 - Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned. A client's or
   witness's declaration may be signed electronically, including through DocuSign: GR 30(d)(2)(A) (amended effective
@@ -221,11 +241,19 @@ signature, and the PROPOSED labels below. Read each open finding before uploadin
 - **A fee-bearing filing** (jury demand, notice of appeal, modification petition, counterclaim, third-party complaint,
   arbitration; see the [fee schedule](https://clark.wa.gov/clerk/fee-schedule)): call the Clerk's e-file line, listed on
   the e-filing page, **before** uploading. Payment is by E-Check online only; a filing without payment may be rejected.
-- **A new case**: before drafting anything, ask the lawyer which route the Clerk gave. The Clerk's office directs some
-  filers to email the Case Information Cover Sheet and the petition (and, for family law, DV, or firearms, the
-  Confidential Information Form) to the new-case address on the e-filing page, and directs registered e-filers to upload
-  the same papers through Serv-U. Draft no email when the route is upload. Either way the Clerk collects the fee by
-  E-Check and returns the case number, and the first papers carry a blank case number.
+
+### Open a new case before using Serv-U
+
+1. Prepare the registered filer’s email to the new-case address on the [Clerk’s e-filing page][efile].
+   Attach the Case Information Cover Sheet and a copy of the petition or complaint. Include the Confidential Information
+   Form for family law, firearms, or domestic violence matters.
+2. The Clerk adds the case and contacts the filer to collect the filing fee and provide the assigned cause number.
+3. Enter that number on the cover sheet and initial pleadings. File them through Serv-U. A case number purchased for
+   e-filing requires electronic filing of all initial pleadings. See the [Clerk's new-case instructions][efile].
+
+For tracked new cases, follow the [Clark County initial filing packet][initial-packet]. Prepare the intake draft from
+the packet, record the sent intake, fee receipt, and cause-number notice, then promote the numbered pleadings. Keep each
+paper open until its own accepted receipt. Record a rejection and the corrected submission as separate replies.
 
 ## 5. Drive the browser, attorney in the loop
 
@@ -244,7 +272,7 @@ lawyer does the drop; the agent never does.
    lawyer (the registration address updates it).
 3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD` for the preflight findings,
    then `navigator project efiling files <pdf>…` for each file's name, page count, SHA-256, and size in bytes.
-4. **Stop and show the lawyer** each file's name, page count, and the case number (blank for a new case). The lawyer
+4. **Stop and show the lawyer** each file's name, page count, and the case number printed on each pleading. The lawyer
    drops or uploads the files.
 5. **Read back.** After the lawyer uploads, click **Refresh**. For each file, compare the listed name, upload time, and
    size with the staged file, and report every file with its name, time, and size, naming any mismatch.
@@ -253,10 +281,15 @@ lawyer does the drop; the agent never does.
 
 ## 6. Service is separate
 
-Uploading to Serv-U **dockets only. It serves no one.** Serve every other party under CR 5: by email only where that
-party has consented in writing to electronic service, otherwise by mail (adding three days) or hand delivery. File a
-certificate or declaration of service. A party under a no-contact order is served by a third party or process server
-only, never by the client.
+For initial process, verify the governing summons, notice, recipients and service method before dispatch. Use `navigator
+project packet clark review` to compare the submitted PDF with the signature page on the exact court return. Record
+counsel's review before assembling the recipient packets with `packet serve --dry-run`. Record each Service after the
+server reports that delivery. Apply CR 5 to later papers where it governs.
+
+Uploading to Serv-U **dockets only. It serves no one.** For service under CR 5, serve each required party by email only
+where that party has consented in writing to electronic service, otherwise by mail (adding three days) or hand delivery.
+File a certificate or declaration of service. A party under a no-contact order is served by a third party or process
+server only, never by the client.
 
 ## 7. After the upload
 
@@ -269,9 +302,10 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
   --slug "YYYY.MM.DD_<name>.pdf" --file <stamped.pdf>
 ```
 
-- Complete the Task the upload satisfied with `navigator project task complete`, noting the upload time and the date
-  the paper is treated as filed (the next business day when uploaded after 4:30 p.m.). Complete or move the Deadline the
-  filing satisfied with `navigator project deadline complete`.
+- For a tracked new case, run `navigator project packet clark record` for each clerk reply. For other filings,
+  complete the filing Task and Deadline after the paper's receipt. Note the upload time and the filed date.
+- Record the requested setting, court confirmation, emergency presentation, waiver, and actual service from their
+  own evidence. For a continuance, retain the prior setting and queue the new cited dates for counsel review.
 - Log the upload to the Project's private Slack channel: the papers, the upload time, and the filed date.
 - Archive the receipt thread (remove `INBOX`) only after the stamped copy is filed.
 
@@ -306,3 +340,9 @@ Record each date as a Navigator Deadline as `washington-court-records` §5 shows
 [efile]: <https://clark.wa.gov/clerk/electronic-filing-superior-court>
 [clerk]: <https://clark.wa.gov/clerk>
 [fees]: <https://clark.wa.gov/clerk/fee-schedule>
+
+[cal]: <https://clark.wa.gov/clerk/superior-court-commissioners-calendar-and-civil-motion-and-family-law-dockets>
+[tedra-procedure]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.100>
+[tedra-notice]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.110>
+
+[initial-packet]: <https://github.com/neon-law/navigator/blob/main/docs/glossary/filing-packet.md>

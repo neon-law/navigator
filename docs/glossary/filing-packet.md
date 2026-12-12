@@ -73,5 +73,67 @@ declarant:
 - `navigator project packet view` writes `packet.html`: the papers by stage with pages, signature, and open blanks; the
   selected PDF; and a Serve tab with the matrix.
 
+## Clark County initial filings
+
+Add `new_case` to a private `wa-clark-superior` packet. List initial papers by their filename titles and name the subset
+each recipient needs for initial process. Within that subset, `recipients[].papers` narrows an individual recipient's
+packet. Give each recipient a capacity in `role`. Name the hearing notice in `hearing_notice` when required.
+
+```yaml
+court: wa-clark-superior
+new_case:
+  cover_sheet: Drafts/cover.pdf
+  initiating_paper: Pre-Filing/2030.06.03_petition.pdf
+  confidential_information_required: true
+  confidential_information: Drafts/confidential-information.pdf
+  initial_papers: [cover, petition, summons, notice-of-hearing]
+  service_papers: [petition, summons, notice-of-hearing]
+  hearing_notice: notice-of-hearing
+```
+
+1. Run `navigator project packet clark intake <folder> --to <clerk-mailbox>` with the mailbox in the
+   [Clerk's current instructions](https://clark.wa.gov/clerk/electronic-filing-superior-court). Review the draft and
+   attachments before the registered filer sends it. Record the saved sent message in `intake_email`, the Receipt
+   Document ID in `fee_receipt`, and the Clerk's notice in `cause_number_notice`. Run `packet promote` with the assigned
+   `--case-number` to regenerate the numbered captions.
+2. Keep each submitted copy and clerk reply in the private matter workspace. After upload, use
+   `packet clark record <folder> <saved-email.eml> --submitted <relative-pdf> --submitted-asset <asset-id>` for each
+   reply. Add `--rejected` for an explicit rejection or `--returned <relative-pdf> --filed-on YYYY-MM-DD` for the
+   matching accepted attachment. Use a new submitted revision for a correction. The command links the returned Asset to
+   the submitted revision in an [E-Filing Transaction](e-filing-transaction.md). Keep the original files available for
+   review. `packet clark status <folder>` shows the open papers and their receipt history.
+3. Run `packet clark review <folder> <receipt> --page <page>` and open the generated local page to compare the two PDFs.
+   For a hearing notice, give the date and time visible on the returned copy in `--hearing` with a UTC offset. Once
+   counsel inspects the actual signature page, repeat the command with `--counsel <reviewer>`, `--reviewed-sha256
+   <digest>`, and `--signed` or `--unsigned`. Each decision applies to that returned PDF.
+4. Run `packet serve <folder> --dry-run` for the per-recipient matrix, with optional
+   `--out <folder>/.clark-filing/service` to assemble copies into recipient folders. After the server reports delivery,
+   use `navigator project service add --document <returned-asset-id>` with the actual recipient, method and date. File
+   the server's proof. Status reads existing Service records against the approved returned Assets.
+
+In `new_case.hearings`, record the requested time and request evidence separately from court confirmation. Add a
+replacement entry with its continuance evidence and keep the prior confirmed entry. Store `emergency_presentation` and
+`waiver` as separate evidence references. Each dependent deadline names its owner, trigger, authority and Pacific due
+date.
+
+```yaml
+hearings:
+  - requested: 2030-07-10T09:00:00-07:00
+    request: saved-request
+    confirmation:
+      at: 2030-07-10T09:00:00-07:00
+      evidence: filed-confirmation
+    deadlines:
+      - task: Serve initial process
+        owner: Assigned lawyer
+        trigger: Confirmed setting
+        authority: Filed rule
+        due_pacific: 2030-06-26
+```
+
+Prepare the cited proposal file described in [Review court dates](../deadline-proposals.md), then run `packet clark
+queue-dates <folder> --file <proposals.json>`. Include `target_deadline_id` on amendments so the operative date remains
+in effect until counsel confirms the revision.
+
 - Code: [`projects::packet`](../../cli/src/projects/packet/mod.rs) · Profiles:
   [`courts.yaml`](../../cli/src/projects/packet/courts.yaml) · Stamping: [`word::stamp`](../../word/src/stamp.rs)

@@ -32,6 +32,7 @@ pub struct Delivery {
 pub struct Row {
     pub recipient: String,
     pub counsel_for: Option<String>,
+    pub role: Option<String>,
     /// One cell per paper, in column order: every delivery of it.
     pub cells: Vec<Vec<Delivery>>,
 }
@@ -61,13 +62,17 @@ pub fn matrix(manifest: &Manifest, papers: &[&Paper]) -> Result<Matrix> {
                 );
             }
         }
-        let index = if let Some(index) = rows.iter().position(|row| row.recipient == recipient.name)
-        {
+        let index = if let Some(index) = rows.iter().position(|row| {
+            row.recipient == recipient.name
+                && (manifest.new_case.is_none()
+                    || (row.role == recipient.role && row.counsel_for == recipient.counsel_for))
+        }) {
             index
         } else {
             rows.push(Row {
                 recipient: recipient.name.clone(),
-                counsel_for: None,
+                counsel_for: recipient.counsel_for.clone(),
+                role: manifest.new_case.as_ref().and(recipient.role.clone()),
                 cells: vec![Vec::new(); papers.len()],
             });
             rows.len() - 1
@@ -130,7 +135,11 @@ impl Matrix {
         header.extend(self.papers.iter().cloned());
         table.set_header(header);
         for row in &self.rows {
-            let mut cells = vec![row.recipient.clone()];
+            let name = match &row.role {
+                Some(role) => format!("{} ({role})", row.recipient),
+                None => row.recipient.clone(),
+            };
+            let mut cells = vec![name];
             cells.extend(row.cells.iter().map(|deliveries| {
                 deliveries
                     .iter()
@@ -259,6 +268,9 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
             folder.join(super::MANIFEST).display()
         );
     }
+    if let Some(case) = &manifest.new_case {
+        return assemble_initial(&folder, &manifest, case, &request);
+    }
     let profile = Profile::named(manifest.court.as_deref())?;
     let papers = scan(&folder)?;
     let matrix = matrix(&manifest, &filed_papers(&papers))?;
@@ -325,6 +337,69 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
         }
     }
     println!("recorded {recorded} service record(s); run `navigator project sync` to write them to each pointer");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn assemble_initial(
+    folder: &Path,
+    manifest: &Manifest,
+    case: &super::clark::NewCase,
+    request: &Request<'_>,
+) -> Result<ExitCode> {
+    if !request.dry_run || request.served_on.is_some() {
+        bail!("assemble initial service with --dry-run. After the server reports delivery, record each delivery with project service add --document");
+    }
+    if manifest.recipients.iter().any(|recipient| {
+        recipient
+            .role
+            .as_deref()
+            .is_none_or(|role| role.trim().is_empty())
+    }) {
+        bail!("record each initial service recipient's capacity in packet.yaml");
+    }
+    let approved = super::clark::service_papers(folder, case)?;
+    let papers = approved.iter().map(|(paper, _)| paper).collect::<Vec<_>>();
+    let matrix = matrix(manifest, &papers)?;
+    println!("{}", matrix.table());
+    for conflict in &matrix.conflicts {
+        println!("conflict: {conflict}");
+    }
+    for (paper, asset) in &approved {
+        println!("{} · {} · Asset {asset}", paper.title, paper.path.display());
+    }
+    if let Some(output) = request.out {
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if !parent.starts_with(folder.join(super::clark::EVIDENCE)) || !matrix.conflicts.is_empty()
+        {
+            bail!("use a new directory inside .clark-filing and resolve address conflicts before assembly");
+        }
+        let temporary = tempfile::tempdir_in(&parent)?;
+        for (index, row) in matrix.rows.iter().enumerate() {
+            let directory = temporary.path().join(format!("recipient-{}", index + 1));
+            std::fs::create_dir(&directory)?;
+            println!(
+                "recipient-{} · {} · {}",
+                index + 1,
+                row.recipient,
+                row.role.as_deref().unwrap_or_default()
+            );
+            for (column, deliveries) in row.cells.iter().enumerate() {
+                if !deliveries.is_empty() {
+                    let paper = &approved[column].0;
+                    std::fs::copy(&paper.path, directory.join(format!("{}.pdf", paper.title)))?;
+                }
+            }
+        }
+        // Reserve the destination before moving the complete assembly into it.
+        std::fs::create_dir(output)?;
+        std::fs::rename(temporary.path(), output)?;
+        println!("Assembled reviewed court returns in {}", output.display());
+    }
+    println!("Proof pending until the server reports actual delivery");
     Ok(ExitCode::SUCCESS)
 }
 

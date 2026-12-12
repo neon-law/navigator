@@ -42,7 +42,18 @@ pub fn render(folder: &Path) -> Result<String> {
         })
         .collect();
     let filed = filed_papers(&papers);
-    let matrix = serve::matrix(&manifest, &filed).ok();
+    let approved = manifest
+        .new_case
+        .as_ref()
+        .map(|case| super::clark::service_papers(folder, case));
+    let matrix = match &approved {
+        Some(Ok(papers)) => {
+            let approved = papers.iter().map(|(paper, _)| paper).collect::<Vec<_>>();
+            serve::matrix(&manifest, &approved).ok()
+        }
+        Some(Err(_)) => None,
+        None => serve::matrix(&manifest, &filed).ok(),
+    };
     let title = folder.file_name().map_or_else(
         || "Filing packet".to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -226,7 +237,7 @@ for (const [name, tab] of Object.entries(tabs)) {
     Ok(html)
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
