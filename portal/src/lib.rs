@@ -223,6 +223,7 @@ pub mod notation_pdf;
 pub mod notation_preview_doc;
 pub(crate) mod notation_run;
 pub mod oauth;
+mod oauth_navigation;
 pub mod openapi;
 pub mod password_reset;
 pub mod people_commands;

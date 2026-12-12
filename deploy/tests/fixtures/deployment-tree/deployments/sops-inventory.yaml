@@ -34,6 +34,7 @@ common:
 # the Slack bot token every Slack call uses, and Brand social account tokens,
 # and stands alone from the Notion lane.
 independent:
+  NAVIGATOR_OPENAI_APP_CHALLENGE: the row’s OpenAI plugin domain verification token
   NAVIGATOR_RUNTIME_KMS_KEY: the row's own dedicated runtime KMS key resource name
   NAVIGATOR_IDENTITY_PLATFORM_API_KEY: the row's own Identity Platform browser key; turns on email/password sign-in
   PLAUSIBLE_STATS_API_KEY: read-only Plausible Stats API key; turns on the social dashboard's leads by platform

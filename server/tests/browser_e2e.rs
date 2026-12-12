@@ -7055,8 +7055,8 @@ async fn brand_social_connection_form_requires_a_company_page_and_preserves_csrf
 }
 
 // Exercise the production transport without exposing a test API from portal.
-#[path = "../../portal/src/social_oauth/navigation.rs"]
-mod social_navigation;
+#[path = "../../portal/src/oauth_navigation.rs"]
+mod oauth_navigation;
 
 /// The actual Connect form can leave its same-origin form policy by mouse or keyboard.
 #[tokio::test]
@@ -7099,7 +7099,7 @@ async fn brand_social_native_handoff_reaches_a_fake_provider_with_click_and_ente
             "/app/admin/brands/neon/social/facebook/connect",
             axum::routing::post(move || {
                 let provider = provider.clone();
-                async move { social_navigation::authorization_navigation(&provider, "/") }
+                async move { oauth_navigation::authorization_navigation(&provider, Some("/")) }
             }),
         )
         .route(
