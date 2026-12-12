@@ -2782,6 +2782,13 @@ fn canonical_document(base: &str) -> Value {
                 "responses": { "200": { "description": "Per-attorney calendar access" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
             }
         },
+        "/app/api/calendars/access/report": {
+            "post": {
+                "summary": "Read recorded Calendar access",
+                "description": "Reports Calendar access without enrolling the caller or changing Calendar settings. Send personal=true for the caller's recorded calendars or project_code for a Project.",
+                "responses": { "200": { "description": "Recorded Calendar access evidence" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
+            }
+        },
         "/app/api/calendars/participant-access": {
             "post": {
                 "summary": "Read one participant's Project Calendar access within one Firm",

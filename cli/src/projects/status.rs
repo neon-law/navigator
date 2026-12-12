@@ -13,9 +13,15 @@ use crate::{
 
 mod readiness;
 
-pub async fn run(host: Option<&str>, project: Option<&str>, json: bool, all: bool) -> ExitCode {
+pub async fn run(
+    host: Option<&str>,
+    project: Option<&str>,
+    json: bool,
+    all: bool,
+    group: bool,
+) -> ExitCode {
     if all {
-        return readiness::run(host, json).await;
+        return readiness::run(host, json, group).await;
     }
     match read(host, project).await {
         Ok(mut value) => {
@@ -280,6 +286,31 @@ pub(crate) fn closeout_lines(value: &serde_json::Value) -> Vec<String> {
     ]
 }
 
+fn drive_folder_lines(value: &serde_json::Value) -> Vec<String> {
+    let label = |name: &str, folder: &serde_json::Value| {
+        folder
+            .as_str()
+            .filter(|id| model::projects::is_valid_drive_folder_id(id))
+            .map_or_else(
+                || format!("{name}: none linked"),
+                |id| format!("{name}: https://drive.google.com/drive/folders/{id}"),
+            )
+    };
+    let folders = &value["drive_folders"];
+    if folders["enabled"] == true {
+        vec![
+            label("Firm Drive working root", &folders["working_root"]),
+            label("Client Submissions", &folders["client_submissions"]),
+        ]
+    } else if folders["enabled"] == false {
+        vec!["Drive folders: disabled".into()]
+    } else if let Some(error) = folders["error"].as_str() {
+        vec![format!("Drive folders: {error}")]
+    } else {
+        vec![label("drive folder", &value["drive_folder_id"])]
+    }
+}
+
 fn print_status(value: &serde_json::Value) {
     if let Some(archive) = value.get("repository_archive") {
         if let Some(error) = archive["error"].as_str() {
@@ -306,9 +337,8 @@ fn print_status(value: &serde_json::Value) {
         println!("{line}");
     }
     println!("{}\n{}", ownership_line(value), integrations_line(value));
-    match value["drive_folder_id"].as_str() {
-        Some(id) => println!("drive folder: https://drive.google.com/drive/folders/{id}"),
-        None => println!("drive folder: none linked"),
+    for line in drive_folder_lines(value) {
+        println!("{line}");
     }
     if let Some(history) = value["history"].as_array() {
         println!("status history:");
@@ -378,7 +408,26 @@ fn print_status(value: &serde_json::Value) {
 
 #[cfg(test)]
 mod reissue_tests {
-    use super::{envelope_heading, onboarding_evidence_lines};
+    use super::{drive_folder_lines, envelope_heading, onboarding_evidence_lines};
+
+    #[test]
+    fn status_keeps_verified_firm_and_client_drive_folders_distinct() {
+        let value = serde_json::json!({
+            "drive_folder_id": "legacy-root",
+            "drive_folders": {"enabled": true, "working_root": null, "client_submissions": "sample-client"}
+        });
+        assert_eq!(
+            drive_folder_lines(&value),
+            [
+                "Firm Drive working root: none linked",
+                "Client Submissions: https://drive.google.com/drive/folders/sample-client"
+            ]
+        );
+        assert_eq!(
+            drive_folder_lines(&serde_json::json!({"drive_folder_id": "legacy-root"})),
+            ["drive folder: https://drive.google.com/drive/folders/legacy-root"]
+        );
+    }
 
     #[test]
     fn status_names_the_live_onboarding_envelope_and_marks_a_superseded_one() {

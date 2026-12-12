@@ -41,6 +41,21 @@ pub enum NightlyError {
     Calendar(String),
     #[error("nightly Project workflow step failed")]
     Step,
+    #[error("Project repository reconciliation could not complete")]
+    RepositoryRetry,
+}
+
+fn repository_step_options() -> StepOptions<NightlyError> {
+    StepOptions {
+        max_attempts: 3,
+        should_retry: Some(Arc::new(|error| {
+            matches!(
+                error,
+                dbos::Error::Application(NightlyError::RepositoryRetry)
+            )
+        })),
+        ..StepOptions::default()
+    }
 }
 
 #[derive(Clone)]
@@ -398,20 +413,33 @@ fn register_tag(dbos: &DBOS, context: Context, tag: Tag) -> dbos::Result<TagWork
                     }
                     Tag::Repository => {
                         let context = context.clone();
-                        dbos::step("reconcile-repository", move || {
-                            let context = context.clone();
-                            async move {
-                                crate::nightly_project_update::repository::reconcile_repository(
-                                    &context.application_store,
-                                    &context.repository_forge,
-                                    project_id,
-                                    &context.runtime_version,
-                                )
-                                .await
-                                .map(TagOutcome::Repository)
-                                .map_err(|_| dbos::Error::Application(NightlyError::Step))
-                            }
-                        })
+                        dbos::step_with(
+                            "reconcile-repository",
+                            repository_step_options(),
+                            move || {
+                                let context = context.clone();
+                                async move {
+                                    crate::nightly_project_update::repository::reconcile_repository(
+                                        &context.application_store,
+                                        &context.repository_forge,
+                                        project_id,
+                                        &context.runtime_version,
+                                    )
+                                    .await
+                                    .map(TagOutcome::Repository)
+                                    .map_err(|error| {
+                                        use crate::workflow_step_error::WorkflowStepError;
+
+                                        dbos::Error::Application(match error {
+                                            WorkflowStepError::Retryable(_) => {
+                                                NightlyError::RepositoryRetry
+                                            }
+                                            WorkflowStepError::Terminal(_) => NightlyError::Step,
+                                        })
+                                    })
+                                }
+                            },
+                        )
                         .await
                     }
                 }
@@ -463,9 +491,22 @@ pub(crate) async fn unlaunched_workflow() -> NightlyWorkflow {
 
 #[cfg(test)]
 mod tests {
-    use super::{child_workflow_id, unlaunched_workflow, workflow_id};
+    use super::{
+        child_workflow_id, repository_step_options, unlaunched_workflow, workflow_id, NightlyError,
+    };
     use crate::nightly_project_update::Tag;
     use uuid::Uuid;
+
+    #[test]
+    fn repository_convergence_retries_only_transient_steps() {
+        let options = repository_step_options();
+        assert_eq!(options.max_attempts, 3);
+        let should_retry = options.should_retry.unwrap();
+        assert!(should_retry(&dbos::Error::Application(
+            NightlyError::RepositoryRetry
+        )));
+        assert!(!should_retry(&dbos::Error::Application(NightlyError::Step)));
+    }
 
     #[tokio::test]
     async fn native_child_failure_message_needs_no_transport_error() {

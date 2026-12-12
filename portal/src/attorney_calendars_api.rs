@@ -483,14 +483,22 @@ pub(crate) async fn participant_access_door(
     Ok(Json(serde_json::json!({"projects": projects, "complete": complete})).into_response())
 }
 
-/// `GET` is not used: the access report is a POST so a Project code stays out
-/// of a URL. `POST /app/api/calendars/access`.
+/// Register the caller's primary calendar when needed and report access.
 pub(crate) async fn access_door(
+    state: State<ApiState>,
+    lawyer: LawyerSession,
+    request: Json<AccessRequest>,
+) -> Result<Response, ApiError> {
+    ensure_caller(&lawyer.0).await;
+    access_report_door(state, lawyer, request).await
+}
+
+/// Read recorded access evidence. The body keeps a Project code out of the URL.
+pub(crate) async fn access_report_door(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Json(request): Json<AccessRequest>,
 ) -> Result<Response, ApiError> {
-    ensure_caller(&session).await;
     let (project, attorneys) = audience(
         &state,
         &session,

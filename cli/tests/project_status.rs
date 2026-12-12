@@ -151,9 +151,17 @@ async fn fleet_status(reports: &[(&str, ResponseTemplate)], json: bool) -> std::
         .await;
     Mock::given(method("POST"))
         .and(path("/app/api/calendars/access"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/app/api/calendars/access/report"))
+        .and(header("authorization", "Bearer fixture-token"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"project_calendar":{"readable":true}})),
         )
+        .expect(u64::try_from(reports.len()).unwrap())
         .mount(&server)
         .await;
 
