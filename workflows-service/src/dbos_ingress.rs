@@ -50,6 +50,7 @@ pub struct WorkerIngress {
     pub youtube_comments: Option<YoutubeIngress>,
     pub inbound_triage: Option<TriageIngress>,
     pub sandbox_credit_reset: Option<SandboxResetIngress>,
+    pub deadline_slack_action: Option<DeadlineSlackActionIngress>,
 }
 
 /// Authenticated manual starts for schedules already owned by this executor.
@@ -157,6 +158,67 @@ pub struct SocialReconcilerIngress {
 pub struct SandboxResetIngress {
     pub token: Arc<str>,
     pub workflow: crate::dbos_sandbox_reset::SandboxResetWorkflow,
+}
+
+/// The door that completes a Deadline from its Slack reminder (LAW-714).
+/// The portal's Slack interactivity handler dispatches here after verifying
+/// the callback's signature and authorizing the clicker; the workflow id is
+/// the idempotency key, so a Slack redelivery joins the first run.
+#[derive(Clone)]
+pub struct DeadlineSlackActionIngress {
+    token: Arc<str>,
+    workflow: crate::deadline_slack_action::Workflow,
+}
+
+impl DeadlineSlackActionIngress {
+    #[must_use]
+    pub(crate) fn new(token: &str, workflow: crate::deadline_slack_action::Workflow) -> Self {
+        Self {
+            token: Arc::from(token),
+            workflow,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DeadlineSlackActionStart {
+    workflow_id: String,
+    request: crate::deadline_slack_action::Request,
+}
+
+async fn start_deadline_slack_action(
+    State(ingress): State<DeadlineSlackActionIngress>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Accepted>), StatusCode> {
+    if !authorized(&headers, &ingress.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let start: DeadlineSlackActionStart =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if start.workflow_id != crate::deadline_slack_action::workflow_id(&start.request) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ingress
+        .workflow
+        .start_with(
+            start.request,
+            dbos::StartOptions {
+                workflow_id: Some(&start.workflow_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(Accepted {
+            workflow_id: start.workflow_id,
+        }),
+    ))
 }
 
 async fn start_sandbox_credit_reset(
@@ -670,6 +732,14 @@ pub fn add_routes(router: Router, ingress: WorkerIngress) -> Router {
         router.route(
             "/internal/dbos/sandbox-credit-reset",
             post(start_sandbox_credit_reset).with_state(sandbox_reset),
+        )
+    } else {
+        router
+    };
+    let router = if let Some(action) = ingress.deadline_slack_action {
+        router.route(
+            "/internal/dbos/deadline-slack-action",
+            post(start_deadline_slack_action).with_state(action),
         )
     } else {
         router

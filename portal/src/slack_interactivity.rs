@@ -1,0 +1,393 @@
+//! Slack interactivity: complete a Deadline from its reminder (LAW-714).
+//!
+//! A reminder's **Mark complete** button posts here. The door verifies the
+//! callback's Slack signature against the Firm's own signing secret, resolves
+//! the clicking Slack member to a currently admitted lawyer holding a
+//! firm-side participation on the Project, and hands the durable
+//! `DeadlineSlackAction` workflow the verified request. Every refusal is a
+//! status the worker never sees, so an unauthorized click can never reach
+//! the Deadline.
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use hmac::{digest::KeyInit, Hmac, Mac};
+use serde::Deserialize;
+use sha2::Sha256;
+
+use crate::api::ApiState;
+use workflows::deadline_action::{parse_complete_action_value, COMPLETE_ACTION_ID};
+
+/// How far a callback's timestamp may drift from now before the signature
+/// counts as expired — Slack's own recommendation.
+const SIGNATURE_CLOCK_TOLERANCE_SECONDS: i64 = 300;
+
+/// Verify Slack's `v0` signature over the raw body: HMAC-SHA256 of
+/// `v0:{timestamp}:{body}` keyed by the Firm's signing secret.
+pub(crate) fn verify_slack_signature(
+    signing_secret: &str,
+    timestamp: &str,
+    body: &[u8],
+    signature: &str,
+) -> bool {
+    let Ok(timestamp) = timestamp.trim().parse::<i64>() else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    if (now - timestamp).abs() > SIGNATURE_CLOCK_TOLERANCE_SECONDS {
+        return false;
+    }
+    let expected = sign_slack_body(signing_secret, timestamp, body);
+    // Compare the full `v0=`-prefixed digests: a signature with a wrong
+    // prefix, length, or byte never compares equal. Timing is dominated by
+    // the HMAC itself.
+    let claimed = signature.trim();
+    claimed.len() == expected.len()
+        && claimed
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+/// The `v0=` hex digest of one callback body.
+fn sign_slack_body(signing_secret: &str, timestamp: i64, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_secret.as_bytes())
+        .expect("invariant: HMAC accepts any key length");
+    mac.update(format!("v0:{timestamp}:").as_bytes());
+    mac.update(body);
+    format!("v0={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+/// The parts of a Slack interactive callback this door reads. Slack sends
+/// more; serde ignores the rest.
+#[derive(Debug, Deserialize)]
+struct InteractivityPayload {
+    #[serde(rename = "type")]
+    kind: String,
+    user: Option<SlackUser>,
+    channel: Option<SlackChannelRef>,
+    message: Option<SlackMessageRef>,
+    #[serde(default)]
+    actions: Vec<SlackAction>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackUser {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackChannelRef {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackMessageRef {
+    ts: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackAction {
+    #[serde(rename = "action_id")]
+    action_id: String,
+    #[serde(default)]
+    value: Option<String>,
+}
+
+/// Slack posts the whole callback as one urlencoded `payload` field.
+fn parse_form_payload(body: &[u8]) -> Option<InteractivityPayload> {
+    for (key, value) in url::form_urlencoded::parse(body) {
+        if key == "payload" {
+            return serde_json::from_slice(value.as_bytes()).ok();
+        }
+    }
+    None
+}
+
+/// `POST /app/api/slack/interactivity` — Slack's Request URL. Verified by
+/// the Firm's signing secret, not a session; a click is never a session.
+/// Both sides of the result are responses: every refusal is a status Slack
+/// sees, never an axum error body.
+pub(crate) async fn slack_interactivity_door(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let Some(payload) = parse_form_payload(&body) else {
+        return Err(bad_request("invalid_payload"));
+    };
+    if payload.kind != "block_actions" {
+        // An interaction this door does not implement: acknowledge it so
+        // Slack does not retry, and change nothing.
+        return Ok((StatusCode::OK, Json(serde_json::json!({"ignored": true}))).into_response());
+    }
+    let Some(action) = payload
+        .actions
+        .iter()
+        .find(|action| action.action_id == COMPLETE_ACTION_ID)
+    else {
+        return Err(bad_request("unknown_action"));
+    };
+    let Some(value) = action
+        .value
+        .as_deref()
+        .and_then(parse_complete_action_value)
+    else {
+        return Err(bad_request("unknown_action"));
+    };
+    // The Project row comes first so the signature is verified against the
+    // right Firm's secret; a callback naming no Project is refused without
+    // saying why.
+    let project = store::projects::find_by_id(&state.application_store, value.project_id)
+        .await
+        .map_err(|error| internal_error(&error.to_string()))?
+        .ok_or_else(not_found)?;
+    let signing_secret = match state
+        .integration_providers
+        .slack_signing_secret(&state.application_store, project.id)
+        .await
+    {
+        Ok(secret) => secret,
+        Err(error) => {
+            tracing::warn!(project_id = %project.id, outcome = %error, "Slack interactivity callback refused: the Firm's signing secret is unavailable");
+            return Err((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "interactivity_not_configured",
+                    "message": "the Firm's Slack interactivity signing secret is not available, so the callback cannot be verified",
+                })),
+            )
+                .into_response());
+        }
+    };
+    let signature = headers
+        .get("x-slack-signature")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let timestamp = headers
+        .get("x-slack-request-timestamp")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !verify_slack_signature(&signing_secret, timestamp, &body, signature) {
+        tracing::warn!(project_id = %project.id, "Slack interactivity callback failed signature verification");
+        return Err(unauthorized());
+    }
+    Ok(complete_from_click(&state, &project, &payload, value).await)
+}
+
+/// The verified click: resolve the clicker, authorize the action, dispatch
+/// the durable completion.
+async fn complete_from_click(
+    state: &ApiState,
+    project: &store::projects::Project,
+    payload: &InteractivityPayload,
+    action: workflows::deadline_action::CompleteAction,
+) -> Response {
+    let Some(user) = payload.user.as_ref() else {
+        return unauthorized();
+    };
+    let identity = store::external_identities::find_by_account(
+        &state.application_store,
+        store::external_identities::ExternalSystem::Slack,
+        &user.id,
+    )
+    .await;
+    let Ok(Some(identity)) = identity else {
+        tracing::warn!(project_id = %project.id, "Slack interactivity click from an unlinked Slack member");
+        return forbidden("no Navigator person is linked to this Slack member");
+    };
+    let Ok(Some(person)) =
+        store::persons::find_by_id(&state.application_store, identity.person_id).await
+    else {
+        return internal_error("the clicker's Person could not be read");
+    };
+    // A currently admitted lawyer: admitted today, a firm tier, and holding
+    // a firm-side participation row on this Project.
+    let admitted = store::persons::is_admitted(&state.application_store, person.id)
+        .await
+        .unwrap_or(false);
+    if !admitted || !person.role.is_lawyer_tier() {
+        return forbidden("only an admitted lawyer may complete a Deadline from Slack");
+    }
+    match store::projects::has_firm_participation(&state.application_store, person.id, project.id)
+        .await
+    {
+        Ok(true) => (),
+        Ok(false) => return forbidden("you do not hold a firm-side participation on this Project"),
+        Err(error) => return internal_error(&error.to_string()),
+    }
+    let Ok((ingress, token)) = workflows::trigger::dbos_ingress_from_env() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "workflows_unavailable",
+                "message": "The durable workflow ingress is unavailable."
+            })),
+        )
+            .into_response();
+    };
+    let workflow_id =
+        workflows::trigger::deadline_slack_action_workflow_id(action.deadline_id, &action.revision);
+    let body = serde_json::json!({
+        "workflow_id": workflow_id,
+        "request": {
+            "project_id": project.id,
+            "deadline_id": action.deadline_id,
+            "actor_person_id": person.id,
+            "actor_name": person.name,
+            "channel_id": payload.channel.as_ref().map_or_else(String::new, |channel| channel.id.clone()),
+            "message_ts": payload.message.as_ref().map_or_else(String::new, |message| message.ts.clone()),
+            "revision": action.revision,
+            "portal_origin": state.canonical_base_url,
+            "project_code": project.code,
+        },
+    });
+    match workflows::trigger::start_dbos_deadline_slack_action(&ingress, &token, &body).await {
+        Ok(()) => {
+            tracing::info!(
+                project_id = %project.id,
+                deadline_id = %action.deadline_id,
+                workflow_id = %workflow_id,
+                "Deadline Slack completion queued"
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"outcome": "queued"})),
+            )
+                .into_response()
+        }
+        Err(error) => {
+            tracing::error!(project_id = %project.id, deadline_id = %action.deadline_id, %error, "Deadline Slack completion not queued");
+            internal_error("the completion could not be queued")
+        }
+    }
+}
+
+fn bad_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": message})),
+    )
+        .into_response()
+}
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error": "unknown_callback"})),
+    )
+        .into_response()
+}
+
+fn internal_error(message: &str) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({"error": "internal", "message": message})),
+    )
+        .into_response()
+}
+
+fn forbidden(message: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({"error": "forbidden", "message": message})),
+    )
+        .into_response()
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({"error": "invalid_signature"})),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "test-signing-secret";
+
+    fn signed_body(timestamp: i64, body: &str) -> String {
+        sign_slack_body(SECRET, timestamp, body.as_bytes())
+    }
+
+    #[test]
+    fn a_fresh_signature_from_the_firm_verifies() {
+        let now = chrono::Utc::now().timestamp();
+        let body = "payload=%7B%22type%22%3A%22block_actions%22%7D";
+        let signature = signed_body(now, body);
+        assert!(verify_slack_signature(
+            SECRET,
+            &now.to_string(),
+            body.as_bytes(),
+            &signature
+        ));
+    }
+
+    #[test]
+    fn an_expired_signature_is_refused() {
+        let stale = chrono::Utc::now().timestamp() - SIGNATURE_CLOCK_TOLERANCE_SECONDS - 1;
+        let body = "payload=x";
+        let signature = signed_body(stale, body);
+        assert!(!verify_slack_signature(
+            SECRET,
+            &stale.to_string(),
+            body.as_bytes(),
+            &signature
+        ));
+    }
+
+    #[test]
+    fn a_wrong_secret_or_a_tampered_body_is_refused() {
+        let now = chrono::Utc::now().timestamp();
+        let body = "payload=x";
+        let signature = signed_body(now, body);
+        assert!(!verify_slack_signature(
+            "another-secret",
+            &now.to_string(),
+            body.as_bytes(),
+            &signature
+        ));
+        assert!(!verify_slack_signature(
+            SECRET,
+            &now.to_string(),
+            "payload=changed".as_bytes(),
+            &signature
+        ));
+    }
+
+    #[test]
+    fn the_form_payload_is_parsed_with_its_delivery_coordinates() {
+        let payload = serde_json::json!({
+            "type": "block_actions",
+            "user": {"id": "U123"},
+            "channel": {"id": "C456"},
+            "message": {"ts": "1700000000.000100"},
+            "actions": [{"action_id": "deadline_complete",
+                         "value": "deadline_complete|00000000-0000-0000-0000-000000000001|00000000-0000-0000-0000-000000000002|2026-12-12T18:00:00Z"}],
+            "trigger_id": "ignored"
+        });
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        let parsed = parse_form_payload(encoded.as_bytes()).expect("parse");
+        assert_eq!(parsed.kind, "block_actions");
+        assert_eq!(parsed.user.as_ref().expect("user").id, "U123");
+        assert_eq!(parsed.channel.as_ref().expect("channel").id, "C456");
+        assert_eq!(
+            parsed.message.as_ref().expect("message").ts,
+            "1700000000.000100"
+        );
+    }
+
+    #[test]
+    fn a_body_without_a_payload_field_is_not_parsed() {
+        assert!(parse_form_payload(b"trigger_id=x").is_none());
+        assert!(parse_form_payload(b"payload=not-json").is_none());
+    }
+}

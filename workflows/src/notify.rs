@@ -250,6 +250,18 @@ pub trait SlackBot: Send + Sync {
         let _ = thread_ts;
         self.post_message(channel_id, text).await
     }
+    /// Replace the text of the message posted at `ts` in `channel_id`,
+    /// keeping its position in the channel. This is how an interactive
+    /// callback marks the notice it arrived on (LAW-714).
+    async fn update_message(
+        &self,
+        channel_id: &str,
+        ts: &str,
+        text: &str,
+    ) -> Result<(), SlackBotError> {
+        let _ = (channel_id, ts, text);
+        Err(SlackBotError::Api("message_update_unsupported".into()))
+    }
     /// Converge the description of an active, private, unshared channel.
     async fn sync_channel_description(
         &self,
@@ -657,6 +669,36 @@ impl SlackBot for SlackBotClient {
                 "chat.postMessage",
                 &json!({
                     "channel": channel_id,
+                    "text": text,
+                    "unfurl_links": false,
+                    "unfurl_media": false,
+                }),
+            )
+            .await?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(SlackBotError::Api(
+                response
+                    .error
+                    .unwrap_or_else(|| "unknown_error".to_string()),
+            ))
+        }
+    }
+
+    async fn update_message(
+        &self,
+        channel_id: &str,
+        ts: &str,
+        text: &str,
+    ) -> Result<(), SlackBotError> {
+        let text = cloud::outbound_slack_text(text, self.from_staging);
+        let response: PostMessageResponse = self
+            .post(
+                "chat.update",
+                &json!({
+                    "channel": channel_id,
+                    "ts": ts,
                     "text": text,
                     "unfurl_links": false,
                     "unfurl_media": false,
@@ -1156,6 +1198,7 @@ pub struct CapturingSlackBot {
     canvases: Arc<Mutex<Vec<CapturedCanvas>>>,
     canvas_writes: Arc<Mutex<Vec<CanvasWrite>>>,
     descriptions: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    updates: Arc<Mutex<Vec<(String, String, String)>>>,
     canvas_error: Option<String>,
 }
 
@@ -1232,6 +1275,15 @@ impl CapturingSlackBot {
     #[must_use]
     pub fn posted_messages(&self) -> Vec<(String, String)> {
         self.posted.lock().expect("Slack bot lock poisoned").clone()
+    }
+
+    /// Message updates as `(channel_id, ts, text)`.
+    #[must_use]
+    pub fn updated_messages(&self) -> Vec<(String, String, String)> {
+        self.updates
+            .lock()
+            .expect("Slack bot lock poisoned")
+            .clone()
     }
 
     /// Thread replies as `(thread_ts, text)`.
@@ -1325,6 +1377,20 @@ impl SlackBot for CapturingSlackBot {
             .map_err(|_| SlackBotError::Transport("capturing receipt lock poisoned".into()))?
             .push(receipt.clone());
         Ok(receipt)
+    }
+
+    async fn update_message(
+        &self,
+        channel_id: &str,
+        ts: &str,
+        text: &str,
+    ) -> Result<(), SlackBotError> {
+        self.updates.lock().expect("Slack bot lock poisoned").push((
+            channel_id.to_string(),
+            ts.to_string(),
+            text.to_string(),
+        ));
+        Ok(())
     }
 
     async fn message_receipt_by_correlation(
