@@ -1010,22 +1010,28 @@ fn the_gate_accepts_the_generated_onboarding_stub_and_requires_jurisdiction_afte
     let (relative, stub) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
     let draft = dir.path().join(relative);
     fs::create_dir_all(draft.parent().unwrap()).unwrap();
-    fs::write(&draft, &stub).unwrap();
+    let previous_stub = stub
+        .replacen(
+            "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: jurisdiction__governing_law\n",
+            "",
+            1,
+        )
+        .replacen("## Confidentiality and technology\n\n{{> technology}}\n\n", "", 1);
+    assert_ne!(previous_stub, stub);
 
-    offline_gate_is_clean(gate(dir.path()));
-
-    let legacy_stub = stub
+    let legacy_stub = previous_stub
         .replacen(
             "{{client_dri}}\\\n{{client_dri.email}}\n\nDear {{client_dri}},\n\n",
             "",
             1,
         )
         .replacen("{{client_dri}}\n\n", "", 1);
-    assert_ne!(legacy_stub, stub);
-    fs::write(&draft, &legacy_stub).unwrap();
-    offline_gate_is_clean(gate(dir.path()));
+    assert_ne!(legacy_stub, previous_stub);
 
-    for placeholder in [stub, legacy_stub] {
+    for placeholder in [stub, previous_stub, legacy_stub] {
+        fs::write(&draft, &placeholder).unwrap();
+        offline_gate_is_clean(gate(dir.path()));
+
         let authored = placeholder.replace(
             &project_scaffold::template_placeholder(project_scaffold::ONBOARDING),
             "This letter sets out the terms of our engagement.",
