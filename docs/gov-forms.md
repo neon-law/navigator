@@ -274,9 +274,9 @@ pin records the official blank the map was authored against. A court blank's byt
 ### Source pins for the court forms (provenance)
 
 Recorded 2026-12-12. **live** — fetched from the court's own `origin_url` when it serves the blank without a bot
-challenge; **archive** — the live host refuses automated fetches, so the pin was taken from the Internet Archive
-capture of that same URL (the NY survey precedent); **none** — no honest source found, so the form ships without a
-pin and `verify-source` reports it. The WA family, IRS, and MC-050 pins predate this table and carry their survey-time
+challenge; **archive** — the live host refuses automated fetches, so the pin was taken from the Internet Archive capture
+of that same URL (the NY survey precedent); **none** — no honest source found, so the form ships without a pin and
+`verify-source` reports it. The WA family, IRS, and MC-050 pins predate this table and carry their survey-time
 provenance.
 
 | Form | Mode | Official source |

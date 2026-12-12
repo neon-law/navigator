@@ -221,10 +221,9 @@ Motions the office actually receives, per the court's own rules of practice (EDC
 Commissioner's motion-procedure guide. All read 2026-12-11.
 
 - **Notice of motion with points and authorities** — a motion minimally carries a notice of motion
-  ([EDCR 2.20(a)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)),
-  an affidavit of the moving counsel
-  ([EDCR 2.34(d)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)),
-  and points and authorities; regular-course motions are e-filed. Motion-procedure guide (Commissioner Bulla),
+  ([EDCR 2.20(a)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)), an affidavit of the moving
+  counsel ([EDCR 2.34(d)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)), and points and
+  authorities; regular-course motions are e-filed. Motion-procedure guide (Commissioner Bulla),
   <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>.
 - **Oppositions and replies** — oppositions and replies follow the EDCR 2.20 calendaring and briefing rules
   ([EDCR 2.20](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
@@ -235,11 +234,11 @@ Commissioner's motion-procedure guide. All read 2026-12-11.
 - **Fee motions** — filed on the DCRR fee-waiver form set the Probate and family divisions publish
   (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
 
-Department procedure varies: Dept XV wants paper courtesy copies of all briefing, affidavits, and exhibits at least
-5 days ahead (EDCR 2.20(g), 7.26(d)); Dept XIX wants hard courtesy copies for motions in limine, to dismiss, and for
+Department procedure varies: Dept XV wants paper courtesy copies of all briefing, affidavits, and exhibits at least 5
+days ahead (EDCR 2.20(g), 7.26(d)); Dept XIX wants hard courtesy copies for motions in limine, to dismiss, and for
 summary judgment; Dept XXXI wants paper courtesy copies and proof of circulation attached to proposed orders
-(<https://www.clarkcountycourts.us/departments/judicial/civil-criminal-divison/>). Follow the department's own page
-and update this skill — do not hard-code a department practice into a renderer.
+(<https://www.clarkcountycourts.us/departments/judicial/civil-criminal-divison/>). Follow the department's own page and
+update this skill — do not hard-code a department practice into a renderer.
 
 ## Notices
 
@@ -261,8 +260,8 @@ and update this skill — do not hard-code a department practice into a renderer
   Consent to Service by Electronic Means, and Acceptance of Service forms
   (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
 - **Certificate of service** — compose it, never type it: declare `served_document:` on the pleading and record the
-  recipients on the committed document pointer with the `service:` list; the renderer composes the certificate under
-  the declarant's perjury declaration. The final-document scan (`rules/src/final_document.rs` `SERVICE_SECTIONS`)
-  raises a `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate
-  checks relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of
-  service — never restate those mechanics here.
+  recipients on the committed document pointer with the `service:` list; the renderer composes the certificate under the
+  declarant's perjury declaration. The final-document scan (`rules/src/final_document.rs` `SERVICE_SECTIONS`) raises a
+  `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate checks
+  relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of service —
+  never restate those mechanics here.
