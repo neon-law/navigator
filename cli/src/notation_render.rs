@@ -40,14 +40,22 @@ fn rendered_answers(
     context
 }
 
-fn read_render_source(file: &Path, preview: bool) -> Result<String, ExitCode> {
-    let contents = std::fs::read_to_string(file).map_err(|error| {
-        eprintln!(
-            "navigator: could not read the template file: {}",
-            error.kind()
-        );
-        ExitCode::from(2)
-    })?;
+fn read_render_source(
+    file: &Path,
+    preview: bool,
+    rewritten: Option<&str>,
+) -> Result<String, ExitCode> {
+    let contents = if let Some(rewritten) = rewritten {
+        rewritten.to_owned()
+    } else {
+        std::fs::read_to_string(file).map_err(|error| {
+            eprintln!(
+                "navigator: could not read the template file: {}",
+                error.kind()
+            );
+            ExitCode::from(2)
+        })?
+    };
     let composed =
         projects::firm_workspace::compose_project_draft(file, &contents).map_err(|error| {
             eprintln!("navigator: could not compose the Firm Clauses: {error:#}");
@@ -176,23 +184,52 @@ pub fn run_render(
     preview: bool,
     ci: bool,
 ) -> ExitCode {
-    run_render_with_sources(file, out, answers, output_extension, preview, ci, None)
+    run_render_document(
+        file,
+        out,
+        answers,
+        output_extension,
+        preview,
+        ci,
+        RenderInputs::default(),
+    )
 }
 
-fn run_render_with_sources(
+pub(crate) fn run_packet_part(file: &Path, out: &Path, rewritten: &str) -> ExitCode {
+    run_render_document(
+        file,
+        out,
+        &[],
+        "pdf",
+        false,
+        false,
+        RenderInputs {
+            rewritten: Some(rewritten),
+            ..RenderInputs::default()
+        },
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct RenderInputs<'a> {
+    rewritten: Option<&'a str>,
+    sources: Option<&'a BTreeMap<String, &'a str>>,
+}
+
+fn run_render_document(
     file: &Path,
     out: &Path,
     answers: &[(String, String)],
     output_extension: &str,
     preview: bool,
     ci: bool,
-    sources: Option<&BTreeMap<String, &str>>,
+    inputs: RenderInputs<'_>,
 ) -> ExitCode {
     if !has_extension(out, output_extension) {
         eprintln!("navigator: output file extension does not match the render format");
         return ExitCode::from(2);
     }
-    let contents = match read_render_source(file, preview) {
+    let contents = match read_render_source(file, preview, inputs.rewritten) {
         Ok(contents) => contents,
         Err(code) => return code,
     };
@@ -221,7 +258,7 @@ fn run_render_with_sources(
     };
 
     let report_sources = |firm_name_resolved| {
-        if let Some(sources) = sources {
+        if let Some(sources) = inputs.sources {
             answers_file::report_pdf_sources(
                 answers_file::pdf_placeholders(&contents),
                 sources,
@@ -959,7 +996,7 @@ fn pleading_signature_dates(body: &str, file: &Path, preview: bool) -> Result<St
                 "this final pleading has a signature block, but its `matter:` block declares \
                  no `signed_on:` signing date; set it before final export"
                     .to_string(),
-            )
+            );
         }
     };
     Ok(word::paper::insert_before_counsel_signatures(body, &line))
@@ -1221,6 +1258,27 @@ pub enum RenderCmd {
     },
 }
 
+fn render_pdf_with_answers(
+    file: &Path,
+    out: &Path,
+    answers: &answers_file::PdfAnswers,
+    preview: bool,
+    ci: bool,
+) -> ExitCode {
+    run_render_document(
+        file,
+        out,
+        &answers.values,
+        "pdf",
+        preview,
+        ci,
+        RenderInputs {
+            sources: Some(&answers.sources),
+            ..RenderInputs::default()
+        },
+    )
+}
+
 /// Run the local notation rendering and authoring commands.
 #[must_use]
 pub fn run(action: RenderCmd) -> ExitCode {
@@ -1251,15 +1309,7 @@ pub fn run(action: RenderCmd) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let result = run_render_with_sources(
-                &file,
-                &out,
-                &answers.values,
-                "pdf",
-                true,
-                false,
-                Some(&answers.sources),
-            );
+            let result = render_pdf_with_answers(&file, &out, &answers, true, false);
             if result == ExitCode::SUCCESS && !no_open {
                 crate::login::open_in_browser(out.to_string_lossy().as_ref());
             }
@@ -1287,15 +1337,7 @@ pub fn run(action: RenderCmd) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            run_render_with_sources(
-                &file,
-                &out,
-                &answers.values,
-                "pdf",
-                preview,
-                ci,
-                Some(&answers.sources),
-            )
+            render_pdf_with_answers(&file, &out, &answers, preview, ci)
         }
         RenderCmd::Word {
             file,

@@ -183,6 +183,11 @@ parts:
   - file: minutes.md
   - file: operating-agreement.pdf
     tab: Exhibit A
+fields:
+  - role: manager
+    kind: date
+    label: effective_date
+    position: {page: 2, x: 72, y: 180}
 ```
 
 ```bash
@@ -194,6 +199,11 @@ invisible `nlsig-…` anchor. A `tab` prints a tab sheet before its part. The co
 `packet.placements.json`, and a `packet.placements.md` table of role, field, page, and x/y in points from the page's
 top-left. It refuses an anchor that is missing, appears twice, lands outside its own document, or names a role the spec
 does not declare.
+
+A Markdown part can use `{{manager.text:legal_name}}`, `{{manager.number:amount}}`, or `{{manager.checkbox:confirmed}}`
+for required inputs. The PDF supplies the positions, including the pages added by preceding parts and tabs. Use the
+spec's `fields` list for fixed positions, radio groups, and conditional inputs on absolute pages of the complete packet.
+Both reports include these fields. Creating the draft checks the saved recipient tabs against the reported placements.
 
 Check the table against the PDF. Then create the unsent draft in the Firm's DocuSign account at those positions:
 
