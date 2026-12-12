@@ -6,8 +6,8 @@
 //! or a section renamed out of contract, fails here exactly the way an
 //! orphaned template does in `court_registry.rs`. The guard checks
 //! structure, not legal accuracy: accuracy comes from the court-published
-//! sources each profile cites. Skills without a `court-key` are outside
-//! the contract and pass untouched.
+//! sources each profile cites. The coverage test reports court-filing
+//! skills without a catalog.
 
 use std::path::{Path, PathBuf};
 
@@ -51,7 +51,7 @@ fn metadata_value(front: &str, key: &str) -> Option<String> {
 struct Profile {
     name: String,
     body: String,
-    court_key: String,
+    court_key: Option<String>,
 }
 
 fn profiles(root: &Path) -> Vec<Profile> {
@@ -70,9 +70,7 @@ fn profiles(root: &Path) -> Vec<Profile> {
         if kind.as_deref() != Some("court-filing") {
             continue;
         }
-        let Some(court_key) = metadata_value(front, "court-key") else {
-            continue;
-        };
+        let court_key = metadata_value(front, "court-key");
         let name = path
             .parent()
             .and_then(|dir| dir.file_name())
@@ -95,11 +93,14 @@ fn every_profile_court_key_resolves_in_the_court_registry() {
         .map(|court| court.key)
         .collect();
     for profile in profiles(&repo_root()) {
+        let Some(court_key) = profile.court_key else {
+            continue;
+        };
         assert!(
-            keys.contains(&profile.court_key),
+            keys.contains(&court_key),
             "skill {}: court-key `{}` does not resolve in COURT_SEEDS",
             profile.name,
-            profile.court_key
+            court_key
         );
     }
 }
@@ -107,6 +108,9 @@ fn every_profile_court_key_resolves_in_the_court_registry() {
 #[test]
 fn every_profile_carries_the_three_sections() {
     for profile in profiles(&repo_root()) {
+        if profile.court_key.is_none() {
+            continue;
+        }
         for section in PROFILE_SECTIONS {
             assert!(
                 profile.body.contains(section),
@@ -115,5 +119,32 @@ fn every_profile_carries_the_three_sections() {
                 section
             );
         }
+    }
+}
+
+#[test]
+fn report_uncataloged_court_filing_skills() {
+    let skills = profiles(&repo_root());
+    for (skill, key) in [
+        ("clark-county-wa-efiling", "clark_county_superior_court"),
+        (
+            "clark-county-wa-district-filing",
+            "clark_county_district_court",
+        ),
+        ("clark-county-nv-efiling", "eighth_judicial_district_court"),
+        ("las-vegas-justice-court-filing", "las_vegas_justice_court"),
+    ] {
+        let catalog = skills.iter().find(|row| row.name == skill);
+        assert_eq!(catalog.and_then(|row| row.court_key.as_deref()), Some(key));
+    }
+    let mut uncataloged: Vec<_> = skills
+        .iter()
+        .filter(|row| row.court_key.is_none())
+        .map(|row| row.name.as_str())
+        .collect();
+    uncataloged.sort_unstable();
+    println!("{} court-filing skills need a catalog", uncataloged.len());
+    for skill in uncataloged {
+        println!("{skill}");
     }
 }

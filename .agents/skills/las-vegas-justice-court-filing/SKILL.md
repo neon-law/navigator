@@ -14,7 +14,7 @@ metadata:
   court-key: las_vegas_justice_court
   efiling-system: unknown
   vendor: unknown
-  efiling-mandatory: unknown
+  efiling-mandatory: attorneys
   pleading-paper: numbered_rail_trial
 ---
 
@@ -25,6 +25,12 @@ in `store/src/court_seeds.rs` — two vendored forms (`nv__las_vegas_small_claim
 `nv__las_vegas_small_claims_counterclaim`, blanks from the Civil Law Self-Help Center) and four surveyed forms
 (small-claims complaint and counterclaim, small-claims appeal `LVCSAPPEAL`, fee waiver `JCFFEEWAIV`). Small-claims
 filing fees tier by claim amount under NRS 4.060 ($66–$196 in the registry's fee notes).
+
+Electronic filing starts from **Mandatory E-Filing** on the court's [Small Claims FAQ][faq]. Attorneys e-file under
+[NEFCR 4][nefcr]. The small-claims motions below e-file under [LVJCLRP 5.8][local], with service on the opposing party
+by regular mail or electronic service and the required certificate. Verify the clerk-endorsed filed copy and the docket
+entry before recording acceptance. NEFCR 9 distinguishes the notice of receipt from the recorded filing. Sources and the
+linked blank forms checked 2026-12-12.
 
 ## Common motions
 
@@ -38,9 +44,12 @@ filing fees tier by claim amount under NRS 4.060 ($66–$196 in the registry's f
 - **Small-claims motions may be summarily denied** — the court may deny a small-claims motion without a hearing;
   say why the motion needs a hearing or accept the risk ([JCRCP 92](https://www.leg.state.nv.us/COURTRULES/JCRCP.html),
   read 2026-12-11).
-- **Small-claims continuance** — the plaintiff requests a continuance by motion or written request; the court's
-  Small Claims FAQ puts the service duty on the plaintiff meanwhile
-  (<https://www.lasvegasjusticecourt.us/divisions/civil_division/small_claims/small_claims_faq.php>, read 2026-12-11).
+- **Small-claims continuance** — the requesting party signs the [Motion/Request for Continuance][continue]
+  (LVJCVL Form 75, rev. 01/2017) and includes the hearing date, grounds, and proof of service. File at least five days
+  before trial under LVJCLRP 5.8(e). The court decides whether good cause warrants a continuance.
+- **Small-claims remote appearance** — the requesting party signs the [Motion for Telephonic Appearance][phone]
+  (LVJCVL Form 154, rev. 01/2017) and includes the hearing date, reason, callback number, and proof of service. File at
+  least two judicial days before the hearing under the [court FAQ][faq]. Check for the court's authorization.
 - **Fee waiver** — filed on the court's fee-waiver application (surveyed form `JCFFEEWAIV` in the registry).
 
 ## Notices
@@ -75,3 +84,18 @@ filing fees tier by claim amount under NRS 4.060 ($66–$196 in the registry's f
   `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate checks
   relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of service —
   never restate those mechanics here.
+
+For Forms 75 and 154, the signer records the actual mailing date and destination in the mailing certificate. The perjury
+declaration has its own signature, printed name, and signing date. Keep the signed proof, any mailing receipt, and the
+clerk-endorsed copy in the Project. These form revisions have no reviewed DocuSign placements in Navigator. Route the
+fields to counsel review before preparing a signature request, and keep every DocuSign request as a draft for counsel.
+
+Use the Gmail MCP connector for all Gmail searches, reads, attachments, labels, archives, and drafting. Leave every
+composed email as an unsent draft for lawyer review.
+
+[faq]: <https://www.lasvegasjusticecourt.us/divisions/civil_division/small_claims/small_claims_faq.php>
+[local]: <https://www.lasvegasjusticecourt.us/Document_center/LVJCLRP22323.pdf#page=5>
+[nefcr]: <https://www.leg.state.nv.us/CourtRules/NEFCR.html>
+[continue]: <https://www.civillawselfhelpcenter.org/images/small-claims/lasvegas/lv-motion-to-continue-fillable.pdf>
+[phone]:
+  <https://www.civillawselfhelpcenter.org/images/small-claims/lasvegas/lv-motion-for-telephonic-appearance-fillable.pdf>

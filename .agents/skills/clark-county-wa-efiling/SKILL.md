@@ -15,6 +15,7 @@ metadata:
   jurisdiction: WA
   county: Clark
   court: Clark County Superior Court
+  court-key: clark_county_superior_court
   efiling-system: serv-u
   vendor: solarwinds
   efiling-mandatory: optional
@@ -44,6 +45,47 @@ a screen or rule differs, follow the court and update this skill.
 
 **Before relying on this route, confirm the lawyer holds a Serv-U account.** If not, register now, and file on paper
 (mail or the Clerk's counter) until it is active.
+
+## Common motions
+
+Checked 2026-12-12 against the [local rules][clark-lr], [court forms][sc-forms], and [filing instructions][efile].
+Confirm the division, assigned department, and case-specific orders first.
+
+- **Civil motion.** File the signed motion, supporting papers, and the court's general Citation Form. Follow LCR 6(d)
+  for timing and LCR 6(f) for working copies. Check the separate rule for motions with a specific filing timetable.
+- **Temporary family-law order.** In a pending case, use FL Divorce 223 with FL All Family 185 and the supporting
+  papers applicable to the relief. Check LCR 4.1(c) for financial or parenting documents and their filing treatment.
+- **Trial continuance.** In an ordinary civil trial setting, include the written acknowledgment required by LCR
+  40(c) and the affidavit supporting the request under CR 40(d) and (e). Keep the current setting until the court grants
+  a continuance and confirms the new date. Refer remote appearance requests to the assigned department for its current
+  procedure and verify the authorization before advising anyone to appear remotely.
+
+## Notices
+
+- **Civil notice of appearance.** The defendant or defense counsel signs the written notice and serves the person
+  named on the summons under [CR 4(a)(3)][cr4]. For a self-represented family party, verify whether statewide form FL
+  All Family 118 applies. Use a counsel-reviewed notice for an attorney appearance.
+- **Withdrawal and substitution.** Where [CR 71(d)][cr71] applies, file and serve a notice with the effective date,
+  contact details, bar numbers, and signatures of both lawyers. Court-appointed counsel needs an order under CR 71(b).
+- **Hearing notice.** Use the general Citation Form from the [court's forms list][sc-forms] where the applicable
+  rule calls for it. Follow the later hearing-setting instructions for verifying the department and calendar.
+
+## Service and proof of service
+
+Apply [CR 5][cr5] to papers it governs. Serve counsel for represented parties unless a rule or order directs service on
+the party.
+
+Use [FL All Family 112][fl112] (01/2022) for mailing or hand-delivering eligible family papers after the summons and
+petition. Check the form instructions and the governing rule before routing initial or mandatory personal service.
+
+For mailed service, record the actual mailing date separately from the signing date and identify the signer who can
+attest to mailing. Use a reviewed field map for the exact form revision before preparing an unsent DocuSign draft. FL
+All Family 112 has no reviewed placement map in this profile. Keep the signed proof, available mailing receipt, and
+conformed filed copy with the matter.
+
+Eligible papers use Serv-U or the Clerk's paper route. An upload receipt confirms transmission. Verify acceptance
+against the stamped return before completing the filing. Use the Gmail MCP connector for Gmail search, reads,
+attachments, labels, archiving, and unsent drafts. Keep composed mail for the lawyer to send.
 
 ## 2. What cannot be e-filed
 
@@ -295,7 +337,7 @@ server only, never by the client.
 
 - Each email address on the account receives an automated receipt with the **date-stamped copy attached** once the
   document loads into OnBase. Check junk mail if it does not arrive.
-- From the matter repository, save the receipt with `navigator mail save <gmail-url>` and file the stamped copy:
+- From the Gmail MCP connector, save the receipt and the stamped attachment, then file the stamped copy:
 
 ```bash
 navigator site document upload --host <host> --project <code> --kind filing --folder "Docket Filings" \
@@ -333,10 +375,14 @@ Record each date as a Navigator Deadline as `washington-court-records` §5 shows
 [clark-lr-page]: <https://clark.wa.gov/superior-court/local-rules>
 [gr14]: <https://www.courts.wa.gov/court%5Frules/pdf/GR/GA%5FGR%5F14%5F00%5F00.pdf>
 [gr14-app]: <https://www.courts.wa.gov/court%5Frules/pdf/GR/GA%5FGR%5F14%5FAppendix.pdf>
+[cr4]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F04%5F00%5F00.pdf>
 [cr5]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F05%5F00%5F00.pdf>
 [cr6]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F06%5F00%5F00.pdf>
 [cr10]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F10%5F00%5F00.pdf>
 [cr65]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F65%5F00%5F00.pdf>
+[cr71]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F71%5F00%5F00.pdf>
+[sc-forms]: <https://clark.wa.gov/superior-court/forms>
+[fl112]: <https://www.courts.wa.gov/forms/?fa=forms.static>
 [efile]: <https://clark.wa.gov/clerk/electronic-filing-superior-court>
 [clerk]: <https://clark.wa.gov/clerk>
 [fees]: <https://clark.wa.gov/clerk/fee-schedule>
