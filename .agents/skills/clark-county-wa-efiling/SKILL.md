@@ -51,7 +51,7 @@ a screen or rule differs, follow the court and update this skill.
 Checked 2026-12-12 against the [local rules][clark-lr], [court forms][sc-forms], and [filing instructions][efile].
 Confirm the division, assigned department, and case-specific orders first.
 
-- **Civil motion.** File the signed motion, supporting papers, and the court's general Citation Form. Follow LCR 6(d)
+- **Civil motion.** File the signed motion, supporting papers, and the court's general citation form. Follow LCR 6(d)
   for timing and LCR 6(f) for working copies. Check the separate rule for motions with a specific filing timetable.
 - **Temporary family-law order.** In a pending case, use FL Divorce 223 with FL All Family 185 and the supporting
   papers applicable to the relief. Check LCR 4.1(c) for financial or parenting documents and their filing treatment.
@@ -67,7 +67,7 @@ Confirm the division, assigned department, and case-specific orders first.
   All Family 118 applies. Use a counsel-reviewed notice for an attorney appearance.
 - **Withdrawal and substitution.** Where [CR 71(d)][cr71] applies, file and serve a notice with the effective date,
   contact details, bar numbers, and signatures of both lawyers. Court-appointed counsel needs an order under CR 71(b).
-- **Hearing notice.** Use the general Citation Form from the [court's forms list][sc-forms] where the applicable
+- **Hearing notice.** Use the general citation form from the [court's forms list][sc-forms] where the applicable
   rule calls for it. Follow the later hearing-setting instructions for verifying the department and calendar.
 
 ## Service and proof of service
