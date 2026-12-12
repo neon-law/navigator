@@ -140,7 +140,7 @@ async fn assert_confirm_explains_calendar_sync(client: &Client) {
     );
 }
 
-async fn assert_trial_preparation_rendered(client: &Client) {
+async fn assert_trial_review_rendered(client: &Client) {
     wait_for_text(
         client,
         "Confirm trial dates and preparation",
@@ -155,6 +155,8 @@ async fn assert_trial_preparation_rendered(client: &Client) {
         .await
         .unwrap();
     assert!(detail.contains("Preparation Tasks") && detail.contains("Prepare witness outline"));
+    assert!(detail.contains("Calendar invitation · Conflicting calendar entry"));
+    assert!(detail.contains("Internal target · Send proposed schedule"));
 }
 
 async fn capture(client: &Client, name: &str) {
@@ -324,16 +326,7 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
         .for_element(Locator::Css("[data-detail] canvas"))
         .await
         .unwrap();
-    assert_trial_preparation_rendered(&client).await;
-    let detail = client
-        .find(Locator::Css("[data-detail]"))
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(detail.contains("Calendar invitation · Conflicting calendar entry"));
-    assert!(detail.contains("Internal target · Send proposed schedule"));
+    assert_trial_review_rendered(&client).await;
     capture(&client, "lawyer-signed-order.png").await;
     assert_confirm_explains_calendar_sync(&client).await;
     client
