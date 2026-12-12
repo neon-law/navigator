@@ -15,7 +15,7 @@ metadata:
   efiling-system: eflex
   vendor: tybera
   efiling-mandatory: attorneys
-  pleading-paper: numbered_rail_trial
+  pleading-paper: washoe_district
 ---
 
 # File into a Washoe County district-court case

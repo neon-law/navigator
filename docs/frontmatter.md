@@ -267,17 +267,17 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
   lines 1–7 and a 28-line rail) in PDF and Word unless the court has a calibrated frame. `US` and `NY` render without a
   rail. `WA` uses [GR 14](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf) margins. The first page keeps
   three inches above the content, with at least one inch elsewhere. `washington_superior` puts counsel's office in the
-  footer. `washington_limited` puts the counsel block below the first-page margin. `pleading_frame:` overrides the
-  selection and warns if a Washington pleading loses its GR 14 margins. `navigator notation frame <file>` prints the
-  selected frame before rendering. The Project's `matter:` block in `navigator.yaml` and the notation's `caption_title`,
-  `footer_title`, and optional `hearing_date`, `hearing_time`, and `reservation_id` give the paper its first-page
-  caption and footer; the body's `<!-- keep -->` groups give it unsplittable request/response and signature groups; see
-  [Pleading paper](notation-authoring.md#pleading-paper). A pleading in a Project that litigates more than one case also
-  declares `docket:` — a case number the Project lists under `dockets:` — so the caption carries the case the filing
-  serves; see the `docket` row in the key table below. A state-court case number of any shape is a valid `dockets:`
-  entry and `docket:` value, printed exactly as declared: a California number such as `00CV000000` and a Nevada
-  district-court number such as `D-26-000000-D` (case-type letter, two-digit year, six digits, department or type
-  suffix) both work.
+  footer. `washington_limited` puts the counsel block below the first-page margin. `washoe_district` uses 12-point type
+  and places the PDF caption on the lines set by WDCR 10. `pleading_frame:` overrides the selection and warns if a
+  Washington pleading loses its GR 14 margins. `navigator notation frame <file>` prints the selected frame before
+  rendering. The Project's `matter:` block in `navigator.yaml` and the notation's `caption_title`, `footer_title`, and
+  optional `hearing_date`, `hearing_time`, and `reservation_id` give the paper its first-page caption and footer; the
+  body's `<!-- keep -->` groups give it unsplittable request/response and signature groups; see [Pleading
+  paper](notation-authoring.md#pleading-paper). A pleading in a Project that litigates more than one case also declares
+  `docket:` — a case number the Project lists under `dockets:` — so the caption carries the case the filing serves; see
+  the `docket` row in the key table below. A state-court case number of any shape is a valid `dockets:` entry and
+  `docket:` value, printed exactly as declared: a California number such as `00CV000000` and a Nevada district-court
+  number such as `D-26-000000-D` (case-type letter, two-digit year, six digits, department or type suffix) both work.
 - **`output: form`** is a different mode entirely: instead of typesetting prose, it prints the questionnaire answers
   onto an official government form (an AcroForm fill). A `form` template carries no legal prose — its body is the field
   map — so it always rides with the two form keys below (`form:` and `origin_url:`), and the checker (N109) requires

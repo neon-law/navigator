@@ -389,6 +389,10 @@ threads the evaluated Typst source to the **worker** as a `DocumentPayload` on t
 durability. `web` reads the PDF back from storage to hand to the signature provider. This is one-directional: template →
 fresh PDF.
 
+Author new work-product PDFs through the Notation renderer using the Draft and Project configuration. Keep received
+originals as evidence. Use an [official form Notation](gov-forms.md) when Navigator fills a pinned blank. When the
+renderer cannot meet a required layout, keep the Draft in review and report the rendering gap.
+
 **Rendering a template offline — `navigator notation pdf` / `navigator notation word`.** For an ad-hoc artifact outside
 the durable workflow (a demand letter to send by hand, a draft for review), `navigator notation pdf <template.md> --out
 <file.pdf>` or `navigator notation word <template.md> --out <file.docx>` takes any validation-passing notation template

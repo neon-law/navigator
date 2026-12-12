@@ -135,6 +135,12 @@ impl Calibration {
         lines_per_page: 28,
     };
 
+    /// Washoe District Court Rule 10 requires 12pt type and double spacing.
+    pub const WASHOE: Calibration = Calibration {
+        type_size: 12.0,
+        ..Self::DEFAULT
+    };
+
     /// The text column height this calibration's grid implies:
     /// `lines_per_page x grid_unit`.
     #[must_use]
@@ -183,6 +189,8 @@ pub enum Variant {
     /// Washington court of limited jurisdiction, with counsel and the caption
     /// below GR 14's first-page clear space.
     WashingtonLimited,
+    /// Second Judicial District Court of Nevada (WDCR 10).
+    WashoeDistrict,
 }
 
 impl Variant {
@@ -193,6 +201,7 @@ impl Variant {
         Variant::Appellate,
         Variant::WashingtonSuperior,
         Variant::WashingtonLimited,
+        Variant::WashoeDistrict,
     ];
 
     /// Top margin in inches.
@@ -201,7 +210,8 @@ impl Variant {
         match self {
             Variant::NumberedRailTrial
             | Variant::WashingtonSuperior
-            | Variant::WashingtonLimited => 1.0,
+            | Variant::WashingtonLimited
+            | Variant::WashoeDistrict => 1.0,
             Variant::NoRailTrial | Variant::Appellate => 1.5,
         }
     }
@@ -237,7 +247,7 @@ impl Variant {
     #[must_use]
     pub fn right_margin_inches(self) -> f64 {
         match self {
-            Variant::NumberedRailTrial => 0.5,
+            Variant::NumberedRailTrial | Variant::WashoeDistrict => 0.5,
             _ => 1.0,
         }
     }
@@ -285,7 +295,8 @@ impl Variant {
         match self {
             Variant::NumberedRailTrial
             | Variant::WashingtonSuperior
-            | Variant::WashingtonLimited => true,
+            | Variant::WashingtonLimited
+            | Variant::WashoeDistrict => true,
             Variant::NoRailTrial | Variant::Appellate => false,
         }
     }
@@ -302,13 +313,13 @@ impl Variant {
 
     /// The face, size, and grid this calibration renders at.
     ///
-    /// Washington paper runs [`Calibration::WASHINGTON`]; every other
-    /// variant shares [`Calibration::DEFAULT`]. A method rather than a
-    /// shared constant so one variant's numbers never move another's.
+    /// Washington and Washoe paper use their own court calibrations. Other
+    /// variants share [`Calibration::DEFAULT`].
     #[must_use]
     pub fn calibration(self) -> Calibration {
         match self {
             Variant::WashingtonSuperior | Variant::WashingtonLimited => Calibration::WASHINGTON,
+            Variant::WashoeDistrict => Calibration::WASHOE,
             Variant::NumberedRailTrial | Variant::NoRailTrial | Variant::Appellate => {
                 Calibration::DEFAULT
             }
@@ -334,6 +345,7 @@ impl Variant {
             Variant::Appellate => "appellate",
             Variant::WashingtonSuperior => "washington_superior",
             Variant::WashingtonLimited => "washington_limited",
+            Variant::WashoeDistrict => "washoe_district",
         }
     }
 
@@ -361,6 +373,8 @@ impl Variant {
 ///   with the same margins and a counsel block below the first-page clearance.
 ///   [GR 14(c)](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf)
 ///   applies the rule throughout Washington unless a court rule says otherwise.
+/// - **`NV`, the Second Judicial District Court in Washoe County** →
+///   [`Variant::WashoeDistrict`]. WDCR 10 sets 12pt type and the caption rail positions.
 /// - **`US`** → [`Variant::NoRailTrial`]. Federal district local rules are
 ///   not uniform on the numbered rail: nothing in the Federal Rules of Civil
 ///   Procedure requires one, and most districts run no rail at all.
@@ -381,6 +395,7 @@ pub fn variant_for(jurisdiction: &str, court: &[String]) -> Variant {
     match jurisdiction.trim() {
         "WA" if superior => Variant::WashingtonSuperior,
         "WA" => Variant::WashingtonLimited,
+        "NV" if is_washoe_district(court) => Variant::WashoeDistrict,
         "NY" | "US" => Variant::NoRailTrial,
         _ => Variant::NumberedRailTrial,
     }
@@ -733,6 +748,10 @@ fn caption_typst(variant: Variant, caption: &word::paper::Caption, roman: bool) 
          \x20 block(width: 100%, height: lines * {grid}pt - {gap}pt, body)\n\
          }})\n"
     );
+    if variant == Variant::WashoeDistrict {
+        write_washoe_caption(&mut out, caption, grid, gap, page_center);
+        return out;
+    }
     // A railed page keeps its first seven lines for counsel; a caption with
     // no counsel block (Washington) keeps them blank, which is what holds
     // the court's title below GR 14's 3in first-page margin.
@@ -761,6 +780,43 @@ fn caption_typst(variant: Variant, caption: &word::paper::Caption, roman: bool) 
         write_caption_columns(&mut out, variant, caption, page_center, gap);
     }
     out
+}
+
+fn is_washoe_district(court: &[String]) -> bool {
+    let title = court.join(" ").to_ascii_lowercase();
+    title.contains("second judicial district")
+        && (title.contains("washoe county") || title.contains("county of washoe"))
+}
+
+// WDCR 10(11) sets separate rail positions for the title, parties, and case fields.
+fn write_washoe_caption(
+    out: &mut String,
+    caption: &word::paper::Caption,
+    grid: f64,
+    gap: f64,
+    page_center: f64,
+) {
+    let case_offset = grid * 2.0;
+    let _ = writeln!(
+        out,
+        "#let washoe-caption-slot(lines, body) = layout(size => {{\n\
+         \x20 let height = lines * {grid}pt - {gap}pt\n\
+         \x20 let required = measure(block(width: size.width, body)).height\n\
+         \x20 assert(required <= height, message: \"The Washoe caption is too tall for its numbered lines\")\n\
+         \x20 block(width: 100%, height: height, body)\n\
+         }})\n\
+         #washoe-caption-slot(5)[#set par(leading: 0pt, spacing: 0pt)\n\
+           #block(width: {page_center}pt)[{}]]\n\
+         #washoe-caption-slot(3)[#move(dx: -0.5in)[#block(width: 6.5in)[#align(center)[#strong[{}]]]]]\n\
+         #snap(min: 1)[#grid(columns: ({page_center}pt, 1fr),\n\
+           grid.cell(stroke: (right: 0.5pt, bottom: 0.5pt), inset: (right: 8pt, bottom: 8pt))[{}],\n\
+           grid.cell(inset: (left: 8pt))[#v({case_offset}pt, weak: false){}],\n\
+         )]",
+        caption_lines(&caption.counsel),
+        caption_lines(&caption.court),
+        caption_lines(&caption.parties),
+        caption_lines(&caption.case),
+    );
 }
 
 /// Give exceptionally wide tokens invisible line-break opportunities. The
@@ -817,7 +873,8 @@ fn write_caption_columns(
     );
     if caption.california && variant.has_rail() {
         let bottom = US_LETTER_HEIGHT_POINTS - variant.bottom_margin_points();
-        let _ = write!(out,
+        let _ = write!(
+            out,
             "#let caption-row(last: false, body) = layout(size => {{\n\
              \x20 let h = measure(block(width: size.width, body)).height\n\
              \x20 let lines = calc.max(1, calc.ceil(h / {grid}pt - 0.001))\n\

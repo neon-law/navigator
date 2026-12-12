@@ -24,6 +24,9 @@ off only at finalizing.
 
 ## In a notation
 
+Write new filings as Notations and render the Draft PDFs in Navigator. Keep received court PDFs and signed exhibits as
+evidence. Keep the Draft in review and report any court format the renderer cannot produce.
+
 Write each counsel signature as `<!-- counsel-signature -->` in its own paragraph. Collect a date through the
 questionnaire, as a `{{placeholder}}`. Write the judge's lines as plain text with a rule, such as `DISTRICT COURT JUDGE:
 ______________`.
