@@ -71,8 +71,8 @@ fn fixed_page_size(document: &Document, page: ObjectId) -> Option<(f64, f64)> {
     {
         return None;
     }
-    let media = page_box(page_attribute(document, page_dict, b"MediaBox")??)?;
-    if let Some(crop) = page_attribute(document, page_dict, b"CropBox")? {
+    let media = page_box(page_attribute(document, page_dict, b"MediaBox").ok()??)?;
+    if let Some(crop) = page_attribute(document, page_dict, b"CropBox").ok()? {
         let crop = page_box(crop)?;
         if media
             .iter()
@@ -82,7 +82,7 @@ fn fixed_page_size(document: &Document, page: ObjectId) -> Option<(f64, f64)> {
             return None;
         }
     }
-    let rotation = match page_attribute(document, page_dict, b"Rotate")? {
+    let rotation = match page_attribute(document, page_dict, b"Rotate").ok()? {
         Some(value) => value.as_i64().ok()?,
         None => 0,
     };
@@ -117,20 +117,20 @@ fn page_attribute<'a>(
     document: &'a Document,
     mut node: &'a Dictionary,
     key: &[u8],
-) -> Option<Option<&'a Object>> {
+) -> lopdf::Result<Option<&'a Object>> {
     let mut visited = std::collections::BTreeSet::new();
     loop {
         if node.has(key) {
-            return node.get_deref(key, document).ok().map(Some);
+            return node.get_deref(key, document).map(Some);
         }
         if !node.has(b"Parent") {
-            return Some(None);
+            return Ok(None);
         }
-        let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
+        let parent = node.get(b"Parent")?.as_reference()?;
         if !visited.insert(parent) {
-            return None;
+            return Err(lopdf::Error::ReferenceCycle(parent));
         }
-        node = document.get_dictionary(parent).ok()?;
+        node = document.get_dictionary(parent)?;
     }
 }
 
