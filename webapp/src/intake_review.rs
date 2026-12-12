@@ -403,17 +403,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 dd { code { "{signature}" } }
             }
             { render_provenance(data.render.as_ref()) }
-            if let Some(placements) = &data.signature_placements {
-                { signature_placement_review(
-                    &notation_id,
-                    placements,
-                    data.envelope.is_some(),
-                    phase == Phase::ReadyToSend,
-                ) }
-            }
-            if let Some(card) = &data.envelope {
-                { envelope_card(card) }
-            }
+            { review_signatures(data, phase == Phase::ReadyToSend) }
             {review_answers(data, can_approve)}
             if phase == Phase::AwaitingReview && !data.drafting_decisions.is_empty() {
                 section { "aria-labelledby": "drafting-decisions",
@@ -521,6 +511,22 @@ fn review_answers(data: &IntakeReviewData, can_approve: bool) -> Element {
         section { "aria-labelledby": "notation-answers",
             h2 { id: "notation-answers", "Answers" }
             {answer_table(&data.answers, reask)}
+        }
+    }
+}
+
+fn review_signatures(data: &IntakeReviewData, can_send: bool) -> Element {
+    rsx! {
+        if let Some(placements) = &data.signature_placements {
+            { signature_placement_review(
+                &data.notation_id,
+                placements,
+                data.envelope.is_some(),
+                can_send,
+            ) }
+        }
+        if let Some(card) = &data.envelope {
+            { envelope_card(card) }
         }
     }
 }
