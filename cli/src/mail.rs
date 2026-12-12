@@ -3819,7 +3819,7 @@ async fn parse_gmail_message(
             kind,
             mailbox: Some(&profile.email_address),
             gmail_message_id: Some(message_id),
-            sent,
+            sent: Some(sent),
             body_receipt,
             land,
         },
@@ -3941,7 +3941,7 @@ async fn parse_eml_file(
     // storage, and the filing request carries only references (LAW-470).
     let parsed = parse_eml_for_filing(&bytes)
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
-    let sent = source::saved_message_was_sent(path, &bytes)?;
+    let sent = source::saved_gmail_direction(path, &bytes)?;
     let client = crate::remote::DocumentClient::connect(host, project_code).await?;
     let (filed, _) = upload_and_file_eml(
         &client,
@@ -3979,7 +3979,7 @@ struct EmlFiling<'a> {
     kind: &'a str,
     mailbox: Option<&'a str>,
     gmail_message_id: Option<&'a str>,
-    sent: bool,
+    sent: Option<bool>,
     body_receipt: receipt_body::Request<'a>,
 }
 
@@ -4068,8 +4068,8 @@ async fn upload_and_file_eml(
     if let Some(id) = gmail_message_id {
         request["gmail_message_id"] = json!(id);
     }
-    if sent {
-        request["gmail_sent"] = json!(true);
+    if let Some(sent) = sent {
+        request["gmail_sent"] = json!(sent);
     }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
     let mut delivery = None;
@@ -4467,9 +4467,12 @@ async fn save_message_command(
     if let Some(id) = raw_field.thread_id {
         save(&source::thread_receipt(&path, &digest), id.as_bytes())?;
     }
-    if raw_field.label_ids.iter().any(|label| label == "SENT") {
-        save(&source::sent_receipt(&path, &digest), b"sent")?;
-    }
+    let direction: &[u8] = if raw_field.label_ids.iter().any(|label| label == "SENT") {
+        b"outbound"
+    } else {
+        b"inbound"
+    };
+    save(&source::direction_receipt(&path, &digest), direction)?;
     match saved {
         SavedMail::Written => println!("Saved {}", path.display()),
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
@@ -7250,7 +7253,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
                 kind: "letter",
                 mailbox: None,
                 gmail_message_id: None,
-                sent: false,
+                sent: None,
                 body_receipt: receipt_body::Request::Skip,
             },
         )
@@ -7316,7 +7319,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
                 kind: "letter",
                 mailbox: Some("lawyer@example.test"),
                 gmail_message_id: None,
-                sent: false,
+                sent: None,
                 body_receipt: receipt_body::Request::Skip,
             },
         )
@@ -9237,7 +9240,11 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert_eq!(std::fs::read(&saved).unwrap(), FOLLOW_UP);
             let receipt = source::thread_receipt(&saved, &model::documents::sha256_hex(FOLLOW_UP));
             assert_eq!(std::fs::read_to_string(receipt).unwrap(), "thread-01");
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            assert_eq!(
+                source::saved_gmail_direction(&saved, FOLLOW_UP).unwrap(),
+                Some(false)
+            );
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
 
             let error = desk
                 .run(&["save", "message-02", "--dir", dir.to_str().unwrap()])
@@ -9354,7 +9361,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                     "thread-01"
                 );
             }
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
             let error = desk
                 .run(&[
                     "save",

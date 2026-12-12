@@ -10293,7 +10293,7 @@ async fn eml_upload_door(
             input.occurred_at.as_deref(),
             input.dry_run,
             input.mailbox,
-            input.gmail_sent.unwrap_or_default(),
+            input.gmail_sent,
             gmail_source.as_deref(),
         ))
         .await;
@@ -10578,7 +10578,7 @@ async fn file_eml_reference(
     occurred_at: Option<&str>,
     dry_run: bool,
     mailbox: Option<String>,
-    gmail_sent: bool,
+    gmail_sent: Option<bool>,
     gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let Some(source_ref) = source_ref.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -10615,10 +10615,11 @@ async fn file_eml_reference(
         Some(mailbox) => Some(mailbox),
         None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
     };
-    let outbound = gmail_sent
-        || mailbox
+    let outbound = gmail_sent.unwrap_or_else(|| {
+        mailbox
             .as_deref()
-            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox));
+            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox))
+    });
     if dry_run {
         return Ok((
             StatusCode::OK,
