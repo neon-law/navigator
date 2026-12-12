@@ -3998,6 +3998,7 @@ async fn project_status_door(
         "drive_folder_id": drive_folder_id,
         "firm_integrations": integrations,
         "client_update": client_update,
+        "closeout": closeout_checks(&state, id).await,
         "onboarding": {
             "filed": opening.contains(&id),
             "status": onboarding_status.label(),
@@ -4018,6 +4019,20 @@ async fn project_status_door(
         "missing": missing
     }))
     .into_response())
+}
+
+/// The matter's Closeout Checks; a failed read reports itself rather than failing the status.
+async fn closeout_checks(state: &ApiState, id: Uuid) -> serde_json::Value {
+    let checks = match store::postgres::PostgresDb::application().await {
+        Ok(pg) => store::closeout_checks::for_projects(&state.application_store, &pg, &[id])
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    match checks.map(|mut all| all.remove(&id)) {
+        Ok(Some(checks)) => serde_json::json!(checks),
+        Ok(None) | Err(_) => serde_json::json!({"error": "Closeout Checks are unavailable"}),
+    }
 }
 
 /// The owning Firm's Firm Integrations switches; a Project without a Firm has both off.

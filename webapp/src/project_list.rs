@@ -91,6 +91,12 @@ pub struct ProjectRow {
     /// Tasks not yet done.
     #[serde(default)]
     pub open_tasks: usize,
+    /// For a closed matter, its Closeout Checks: billing settled, then testimonial on file.
+    #[serde(default)]
+    pub closeout: Option<(bool, bool)>,
+    /// What still holds billing open, for the check's hover text.
+    #[serde(default)]
+    pub billing_open: Vec<String>,
 }
 
 /// The rendered projects list.
@@ -391,6 +397,8 @@ fn project_row(
         starred: false,
         next_deadline: None,
         open_tasks: 0,
+        closeout: None,
+        billing_open: Vec::new(),
     }
 }
 
@@ -597,6 +605,7 @@ struct MatterExtras {
     starred: std::collections::HashSet<uuid::Uuid>,
     next: std::collections::HashMap<uuid::Uuid, (String, chrono::NaiveDate)>,
     open_tasks: std::collections::HashMap<uuid::Uuid, usize>,
+    closeout: std::collections::HashMap<uuid::Uuid, store::closeout_checks::CloseoutChecks>,
 }
 
 #[cfg(feature = "server")]
@@ -687,12 +696,21 @@ impl MatterExtras {
                 .map_err(loader_error)?,
             None => HashSet::new(),
         };
+        let closed: Vec<uuid::Uuid> = matters
+            .iter()
+            .filter(|m| matches!(m.status.as_str(), "closed" | "archived"))
+            .map(|m| m.id)
+            .collect();
+        let closeout = store::closeout_checks::for_projects(db, &pg, &closed)
+            .await
+            .map_err(loader_error)?;
         Ok(Self {
             leads,
             mine,
             starred,
             next,
             open_tasks,
+            closeout,
         })
     }
 
@@ -705,6 +723,10 @@ impl MatterExtras {
         row.starred = self.starred.contains(&id);
         row.next_deadline = self.next.get(&id).cloned();
         row.open_tasks = self.open_tasks.get(&id).copied().unwrap_or(0);
+        if let Some(checks) = self.closeout.get(&id) {
+            row.closeout = Some((checks.billing_complete, checks.testimonial_complete));
+            row.billing_open.clone_from(&checks.billing_open);
+        }
     }
 }
 
@@ -1047,7 +1069,13 @@ fn matter_row(row: &ProjectRow, today: chrono::NaiveDate, csrf: &str, here: &str
                 " "
                 match row.lifecycle_label.as_str() {
                     "pitch" => rsx! { span { class: "tag amber", title: "{row.lifecycle_title}", "Pitch" } },
-                    "closed" => rsx! { span { class: "tag grey", title: "{row.lifecycle_title}", "Closed" } },
+                    "closed" => rsx! {
+                        span { class: "tag grey", title: "{row.lifecycle_title}", "Closed" }
+                        if let Some((billing, testimonial)) = row.closeout {
+                            {closeout_check("Billing", billing, &row.billing_open)}
+                            {closeout_check("Testimonial", testimonial, &[])}
+                        }
+                    },
                     "open" => rsx! { span { class: "tag grey", title: "{row.lifecycle_title}", "Open" } },
                     _ => rsx! {},
                 }
@@ -1083,6 +1111,23 @@ fn matter_row(row: &ProjectRow, today: chrono::NaiveDate, csrf: &str, here: &str
             td { class: "hide-xs r",
                 if row.open_tasks > 0 { "{row.open_tasks}" } else { span { class: "muted", "0" } }
             }
+        }
+    }
+}
+
+/// One Closeout Check beside a closed matter's status: a check when done, a hollow mark when not. The words carry
+/// the state, so it never rests on the mark alone.
+fn closeout_check(what: &str, done: bool, open: &[String]) -> Element {
+    let state = if done { "complete" } else { "not complete" };
+    let title = if open.is_empty() {
+        format!("{what} {state}")
+    } else {
+        format!("{what} {state}: {}", open.join("; "))
+    };
+    rsx! {
+        " "
+        span { class: if done { "tag green" } else { "tag amber" }, title: "{title}", "aria-label": "{what} {state}",
+            if done { "✓ {what}" } else { "○ {what}" }
         }
     }
 }
@@ -1191,7 +1236,45 @@ mod tests {
             starred,
             next_deadline: None,
             open_tasks: 0,
+            closeout: None,
+            billing_open: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_closed_matter_shows_its_billing_and_testimonial_checks() {
+        fn app() -> Element {
+            let mut settled = row("closed", false, false);
+            settled.closeout = Some((true, false));
+            let mut owing = row("closed", false, false);
+            owing.code = "owing".into();
+            owing.closeout = Some((false, true));
+            owing.billing_open = vec!["1 Legal Plan Claim(s) not yet decided".into()];
+            let open = row("active", false, false);
+            let view = ProjectListView {
+                view: "closed".into(),
+                rows: vec![settled, owing, open],
+                ..Default::default()
+            };
+            matters_body(&view)
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(r#"aria-label="Billing complete""#), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Testimonial not complete""#),
+            "{html}"
+        );
+        assert!(
+            html.contains("Billing not complete: 1 Legal Plan Claim(s) not yet decided"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"aria-label="Testimonial complete""#),
+            "{html}"
+        );
+        assert_eq!(html.matches("aria-label=\"Billing ").count(), 2, "{html}");
     }
 
     #[cfg(feature = "server")]
