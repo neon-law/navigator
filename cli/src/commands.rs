@@ -5071,6 +5071,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             ProjectRepositoryCmd::SyncSkills { dir } => {
                 match projects::repository::repair_skills(&dir) {
                     Ok(repaired) => {
+                        if let Err(error) =
+                            crate::mail::provider_settings::sync_project_route_from_manifest(&dir)
+                                .await
+                        {
+                            eprintln!("navigator: mail route: {error:#}");
+                        }
                         if repaired.is_empty() {
                             println!(
                                 "Canonical Agent Skills and AGENTS.md already match in {}",

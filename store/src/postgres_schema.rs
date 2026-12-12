@@ -1625,6 +1625,7 @@ mod tests {
             ("20261211151000_person_booking_link.sql", include_str!("../postgres/migrations/20261211151000_person_booking_link.sql")),
             ("20261211152000_blog_model_terminology.sql", include_str!("../postgres/migrations/20261211152000_blog_model_terminology.sql")),
             ("20261211160000_project_code_rename.sql", include_str!("../postgres/migrations/20261211160000_project_code_rename.sql")),
+            ("20261212073000_project_email_original.sql", include_str!("../postgres/migrations/20261212073000_project_email_original.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

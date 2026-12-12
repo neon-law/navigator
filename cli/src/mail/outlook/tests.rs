@@ -252,7 +252,9 @@ async fn file_and_parse_reuse_the_project_scoped_outlook_communication() {
         .and(wiremock::matchers::body_partial_json(json!({
             "source_ref":reference, "source_document":asset, "mailbox":"owner@example.test"
         })))
-        .respond_with(move |_: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert!(body.get("gmail_sent").is_none());
             let dup = replay.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0;
             ResponseTemplate::new(if dup { 200 } else { 201 }).set_body_json(json!({
                 "deduped":dup, "communication_id":communication,

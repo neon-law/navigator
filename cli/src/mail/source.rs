@@ -16,22 +16,26 @@ pub(super) fn thread_receipt(path: &Path, digest: &str) -> PathBuf {
     path.with_file_name(format!(".{digest}.gmail-thread"))
 }
 
-/// Gmail's verified SENT label, kept beside the content-bound thread receipt.
-pub(super) fn sent_receipt(path: &Path, digest: &str) -> PathBuf {
-    path.with_file_name(format!(".{digest}.gmail-sent"))
+/// The presence or absence of Gmail's verified SENT label for these bytes.
+pub(super) fn direction_receipt(path: &Path, digest: &str) -> PathBuf {
+    path.with_file_name(format!(".{digest}.gmail-direction"))
 }
 
-pub(super) fn saved_message_was_sent(path: &Path, bytes: &[u8]) -> Result<bool> {
-    let receipt = sent_receipt(path, &model::documents::sha256_hex(bytes));
-    match std::fs::read(receipt) {
-        Ok(value) => {
-            ensure!(
-                value == b"sent",
-                "the saved Gmail direction receipt is invalid"
-            );
-            Ok(true)
+pub(super) fn saved_gmail_direction(path: &Path, bytes: &[u8]) -> Result<Option<bool>> {
+    let digest = model::documents::sha256_hex(bytes);
+    match std::fs::read(direction_receipt(path, &digest)) {
+        Ok(value) if value == b"outbound" => Ok(Some(true)),
+        Ok(value) if value == b"inbound" => Ok(Some(false)),
+        Ok(_) => anyhow::bail!("the saved Gmail direction receipt is invalid"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let sent = path.with_file_name(format!(".{digest}.gmail-sent"));
+            match std::fs::read(sent) {
+                Ok(value) if value == b"sent" => Ok(Some(true)),
+                Ok(_) => anyhow::bail!("the saved Gmail direction receipt is invalid"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error).context("read the saved Gmail direction"),
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).context("read the saved Gmail direction"),
     }
 }
@@ -286,5 +290,28 @@ mod tests {
             .source_slug(&client, "ref", "saved.eml", "ref.eml", "digest")
             .await
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_message_preserves_both_gmail_directions_and_allows_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.eml");
+        let bytes = b"synthetic original";
+        let digest = model::documents::sha256_hex(bytes);
+        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), None);
+        let receipt = direction_receipt(&path, &digest);
+        std::fs::write(&receipt, b"inbound").unwrap();
+        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), Some(false));
+        std::fs::write(&receipt, b"outbound").unwrap();
+        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), Some(true));
+        assert_eq!(
+            saved_gmail_direction(&path, b"another original").unwrap(),
+            None
+        );
     }
 }

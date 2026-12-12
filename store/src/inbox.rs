@@ -939,24 +939,53 @@ pub(crate) async fn ingest_attachment_on(
         if project.firm_id != Some(firm_id) {
             return Err(InboxError::CrossFirm);
         }
-        crate::documents::ingest_bytes(
+        let filename = std::path::Path::new(filename)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("attachment");
+        let extension = std::path::Path::new(filename)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|value| {
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+        let (filename, extension) = match extension {
+            Some(extension) => (
+                std::borrow::Cow::Borrowed(filename),
+                extension.to_ascii_lowercase(),
+            ),
+            None => (
+                std::borrow::Cow::Owned(format!("{filename}.bin")),
+                "bin".to_owned(),
+            ),
+        };
+        let slug = format!("mail/inbox/{sha256}.{extension}");
+        match crate::assets::file_revision(
             db,
             storage,
             &crate::documents::IngestArgs {
                 project_id,
                 source: crate::documents::source::EMAIL,
-                filename,
+                filename: &filename,
                 kind: "unclassified",
                 content_type,
                 description: None,
                 secondary_storage_key: None,
-                visibility: "internal",
+                visibility: crate::documents::visibility::INTERNAL,
+            },
+            &crate::documents::DocumentIdentity {
+                slug: Some(&slug),
+                ..Default::default()
             },
             bytes,
         )
         .await
         .map_err(|error| InboxError::Db(error.to_string()))?
-        .asset_id
+        {
+            crate::assets::Filed::Revision(document) => document.asset_id,
+            crate::assets::Filed::Unchanged { asset_id } => asset_id,
+        }
     } else {
         crate::assets::ingest_content(db, storage, bytes, content_type)
             .await

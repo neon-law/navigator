@@ -384,7 +384,17 @@ async fn sync_checkout(
             verify_release_remotes(&root, url, mirror, false)?;
         }
     }
-    update_checkout(dir, project, url, remotes, base).await
+    update_checkout(dir, project, url, remotes, base).await?;
+    if !release {
+        let checkout = dir.join(&project.code);
+        if let Err(error) =
+            crate::mail::provider_settings::sync_project_route(&checkout, base, token, project.id)
+                .await
+        {
+            eprintln!("navigator: Project {} mail route: {error:#}", project.code);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

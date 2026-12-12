@@ -1,5 +1,8 @@
 //! Firm mail selection on the authenticated deployment.
 
+use std::io::Write;
+use std::path::Path;
+
 use anyhow::{ensure, Context, Result};
 use model::mail_provider::MailProvider;
 use serde::Deserialize;
@@ -79,14 +82,69 @@ pub(super) async fn read_for(base: &str, token: &str, project: Option<Uuid>) -> 
     Ok(response.setting)
 }
 
+/// Refresh an informational checkout snapshot from the live, authorized Project.
+pub(crate) async fn sync_project_route(
+    checkout: &Path,
+    base: &str,
+    token: &str,
+    project: Uuid,
+) -> Result<()> {
+    let setting = read_for(base, token, Some(project)).await?;
+    let route = setting.route_summary();
+    let snapshot = serde_json::json!({
+        "provider": route["provider"],
+        "reply_from_domain": route["reply_from_domain"],
+        "draft_surface": route["draft_surface"],
+        "draft_only": true,
+    });
+    let folder = checkout.join(super::MAIL_DIRECTORY);
+    let path = folder.join(".navigator-route.json");
+    super::ensure_project_mail_path(checkout, &path)?;
+    let mut bytes = serde_json::to_vec_pretty(&snapshot)?;
+    bytes.push(b'\n');
+    if std::fs::read(&path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(&bytes)?;
+    file.persist(path)
+        .context("write the private Firm Mail Provider snapshot")?;
+    Ok(())
+}
+
+/// Repair is also used offline. Refresh only when this checkout's host has a login.
+pub(crate) async fn sync_project_route_from_manifest(checkout: &Path) -> Result<()> {
+    let Some(manifest) = crate::projects::manifest::read(checkout) else {
+        return Ok(());
+    };
+    let (Some(host), Some(code)) = (manifest.host.as_deref(), manifest.project.as_deref()) else {
+        return Ok(());
+    };
+    let crate::remote::MatchingSession::Valid(base, token) =
+        crate::remote::matching_stored_session(host)?
+    else {
+        return Ok(());
+    };
+    let project = crate::projects::surfaces::resolve_project_id(&base, &token, code).await?;
+    sync_project_route(checkout, &base, &token, project).await
+}
+
 impl SiteMail {
     pub(super) fn route_summary(&self) -> serde_json::Value {
         let (provider, draft_surface) = match self.mail {
             MailProvider::Gmail => ("gmail", "gmail_connector"),
             MailProvider::Outlook { .. } => ("outlook", "navigator_mail"),
         };
+        let reply_from_domain = self.mailbox.as_deref().and_then(|address| {
+            let (_, domain) = address.rsplit_once('@')?;
+            (!domain.is_empty()).then(|| domain.to_ascii_lowercase())
+        });
         serde_json::json!({
-            "provider": provider, "mailbox": self.mailbox, "draft_surface": draft_surface, "draft_only": true
+            "provider": provider,
+            "mailbox": self.mailbox,
+            "reply_from_domain": reply_from_domain,
+            "draft_surface": draft_surface,
+            "draft_only": true
         })
     }
 }
@@ -167,6 +225,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_sync_refreshes_the_private_mail_route_after_a_firm_changes_provider() {
+        let checkout = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(checkout.path())
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(checkout.path().join(".gitignore"), "/mail/\n").unwrap();
+
+        let project = Uuid::new_v4();
+        let firm = Uuid::new_v4();
+        let server = MockServer::start().await;
+        let route = checkout.path().join("mail/.navigator-route.json");
+        for (setting, mailbox, provider, domain) in [
+            (
+                serde_json::json!({
+                    "provider": "outlook",
+                    "tenant_id": Uuid::new_v4(),
+                    "client_id": Uuid::new_v4()
+                }),
+                "lawyer@example.test",
+                "outlook",
+                "example.test",
+            ),
+            (
+                serde_json::json!({"provider": "gmail"}),
+                "lawyer@another.example",
+                "gmail",
+                "another.example",
+            ),
+        ] {
+            server.reset().await;
+            Mock::given(method("GET"))
+                .and(path("/app/api/mail-provider"))
+                .and(wiremock::matchers::query_param(
+                    "project",
+                    project.to_string(),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "firm_id": firm, "project": project, "mail": setting, "mailbox": mailbox,
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            sync_project_route(checkout.path(), &server.uri(), "synthetic-session", project)
+                .await
+                .unwrap();
+            let snapshot: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&route).unwrap()).unwrap();
+            assert_eq!(snapshot["provider"], provider);
+            assert_eq!(snapshot["reply_from_domain"], domain);
+            assert_eq!(snapshot["draft_only"], true);
+            assert!(snapshot.get("mailbox").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn project_mail_route_is_selected_before_contacting_a_mailbox() {
         let server = MockServer::start().await;
         let project = super::super::FilingProject {
@@ -196,11 +312,43 @@ mod tests {
             setting.route_summary(),
             serde_json::json!({
                 "provider":"outlook", "mailbox":"lawyer@example.test",
-                "draft_surface":"navigator_mail", "draft_only":true
+                "reply_from_domain":"example.test", "draft_surface":"navigator_mail",
+                "draft_only":true
             })
         );
         assert!(
-            check_reference(setting.mail, "https://mail.google.com/mail/u/0/#inbox/abc").is_err()
+            check_reference(setting.mail, "https://mail.google.com/mail/u/0/#inbox/abc")
+                .unwrap_err()
+                .to_string()
+                .contains("uses Outlook")
+        );
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .and(wiremock::matchers::query_param(
+                "project",
+                project.id.to_string(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "firm_id": firm,
+                "mail": {"provider":"gmail"},
+                "project": project.id,
+                "mailbox":"lawyer@another.example"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let setting = for_project(&project).await.unwrap();
+        assert_eq!(
+            setting.route_summary(),
+            serde_json::json!({
+                "provider":"gmail", "mailbox":"lawyer@another.example",
+                "reply_from_domain":"another.example", "draft_surface":"gmail_connector",
+                "draft_only":true
+            })
+        );
+        assert!(
+            check_reference(setting.mail, "https://mail.google.com/mail/u/0/#inbox/abc").is_ok()
         );
     }
 }

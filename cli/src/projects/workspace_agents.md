@@ -38,10 +38,11 @@ shared workspace keeps the generic unqualified entry, with the Firm skill availa
 
 ## Firm mailbox
 
-Run `navigator site whoami --host <host>` for each host in scope to identify the signed-in lawyer and Firm. When the
-hosts identify one Google-connected Firm, use its Gmail MCP connector mailbox. If several Firms are in scope, select the
-Project's owning Firm and verify the connector account. For a Project owned by a Microsoft 365 Firm, use that Firm's
-authorized mailbox connector.
+For each Project, run `navigator mail route --project <code> --host <host>` before reading or drafting. Use the provider
+and enrolled mailbox it returns for the Project's owning Firm. A forwarded copy keeps the original thread's provider.
+For Gmail, verify that the Gmail MCP connector uses the returned mailbox. For Outlook, use Navigator's Outlook mail
+commands. Project sync records the provider and reply domain in the ignored `mail/.navigator-route.json`. The file is a
+local snapshot. Resolve the live route again before reading or drafting.
 
 Use the Gmail MCP connector for Gmail reads, filing research, and drafting, including read-only questions and work
 delegated to workflows or subagents. For a pasted Gmail web link, search with `search_threads` using the known sender,

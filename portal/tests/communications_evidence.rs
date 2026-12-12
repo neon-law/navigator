@@ -5,6 +5,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     Router,
 };
+use base64::Engine as _;
 use portal::session::SessionStore;
 use serde_json::{json, Value};
 use store::{
@@ -77,6 +78,24 @@ impl Fixture {
         suffix: &str,
         body: Value,
     ) -> (StatusCode, Value) {
+        self.project_request(
+            person,
+            self.project.id,
+            method,
+            &format!("/communications{suffix}"),
+            body,
+        )
+        .await
+    }
+
+    async fn project_request(
+        &self,
+        person: &Person,
+        project: Uuid,
+        method: Method,
+        suffix: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let mut session = portal::SessionData::fresh("synthetic-communications", person.role);
         session.person_id = Some(person.id);
         let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
@@ -86,10 +105,7 @@ impl Fixture {
             .oneshot(
                 Request::builder()
                     .method(method)
-                    .uri(format!(
-                        "/app/api/projects/{}/communications{suffix}",
-                        self.project.id
-                    ))
+                    .uri(format!("/app/api/projects/{project}{suffix}"))
                     .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(body.to_string()))
@@ -539,4 +555,138 @@ async fn call_preview_requires_participation_and_explicit_recording_consent() {
             .is_empty());
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_project_mail_original_replays_independently_after_a_second_filing_is_interrupted() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let second =
+            seed_project_on_firm(&f.db, f.project.firm_id, "Synthetic second filing").await;
+        store::projects::add_participation(&f.db, second.id, f.outsider.id, "lawyer")
+            .await
+            .unwrap();
+        let raw =
+            b"From: sender@example.test\r\nTo: inbox@example.test\r\n\r\nSynthetic original.\r\n";
+        let content = json!({
+            "filename": "2026.12.01_notice.eml",
+            "slug": "mail/2026.12.01_notice.eml",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+            "content_type": "message/rfc822",
+            "kind": "letter",
+        });
+        let upload = async |person: &Person, project: Uuid| {
+            let (status, pointer) = f
+                .project_request(person, project, Method::POST, "/documents", content.clone())
+                .await;
+            assert!(
+                status == StatusCode::CREATED || status == StatusCode::OK,
+                "{pointer:#}"
+            );
+            pointer["current_version"]["asset_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let file = async |person: &Person, project: Uuid, source: &str| {
+            f.project_request(
+                person,
+                project,
+                Method::POST,
+                "/mail/eml",
+                json!({
+                    "source_document":source,
+                    "source_ref":"eml:notice@example.test",
+                    "from":"sender@example.test",
+                    "to":"inbox@example.test",
+                    "subject":"Synthetic notice",
+                    "text_body":"Synthetic original.",
+                    "occurred_at":OCCURRED,
+                }),
+            )
+            .await
+        };
+        let source_first = upload(&f.lawyer, f.project.id).await;
+        let (status, first) = file(&f.lawyer, f.project.id, &source_first).await;
+        assert_eq!(status, StatusCode::CREATED, "{first:#}");
+        let source_second = upload(&f.outsider, second.id).await;
+        assert_ne!(source_first, source_second);
+        let (status, refused) = file(&f.outsider, second.id, &source_first).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused:#}");
+        assert_eq!(refused["error"], "source_document_not_on_matter");
+        assert!(!refused.to_string().contains(&f.project.id.to_string()));
+        assert_eq!(source_second, upload(&f.outsider, second.id).await);
+        let (status, second_receipt) = file(&f.outsider, second.id, &source_second).await;
+        assert_eq!(status, StatusCode::CREATED, "{second_receipt:#}");
+        assert_ne!(
+            first["communication_id"],
+            second_receipt["communication_id"]
+        );
+        let (status, replay) = file(&f.outsider, second.id, &source_second).await;
+        assert_eq!(status, StatusCode::OK, "{replay:#}");
+        assert_eq!(replay["deduped"], true);
+        assert_eq!(
+            replay["communication_id"],
+            second_receipt["communication_id"]
+        );
+        for path in ["/documents", "/conversation"] {
+            let (status, body) = f
+                .project_request(&f.outsider, f.project.id, Method::GET, path, Value::Null)
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body:#}");
+            assert!(!body.to_string().contains(&f.project.id.to_string()));
+            assert!(!body.to_string().contains(&source_first));
+        }
+        let (status, documents) = f
+            .project_request(
+                &f.outsider,
+                second.id,
+                Method::GET,
+                "/documents",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let documents = documents.as_array().unwrap();
+        assert!(documents.iter().any(|doc| doc["id"] == source_second));
+        assert!(documents.iter().all(|doc| doc["id"] != source_first));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn project_provider_ingest_exposes_one_integrity_pointer_after_replay() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let raw = concat!(
+            "From: sender@example.test\r\nTo: inbox@example.test\r\n",
+            "Date: Tue, 01 Dec 2026 18:00:00 +0000\r\n",
+            "Message-ID: <notice@example.test>\r\nSubject: Synthetic notice\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=synthetic-boundary\r\n\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain\r\n\r\nSynthetic notice.\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain; name=notice.txt\r\n",
+            "Content-Disposition: attachment; filename=notice.txt\r\n\r\nSynthetic attachment.\r\n",
+            "--synthetic-boundary--\r\n",
+        );
+        let input = json!({
+            "raw": base64::engine::general_purpose::STANDARD.encode(raw),
+            "provider_account": MAILBOX,
+        });
+        let file = || f.project_request(
+            &f.lawyer, f.project.id, Method::POST, "/inbox-ingest", input.clone(),
+        );
+        let (status, first) = file().await;
+        assert_eq!(status, StatusCode::CREATED, "{first:#}");
+        let (status, replay) = file().await;
+        assert_eq!(status, StatusCode::CREATED, "{replay:#}");
+        assert_eq!(replay["deduped"], true);
+        assert_eq!(replay["message_id"], first["message_id"]);
+        let (status, inventory) = f.project_request(
+            &f.lawyer, f.project.id, Method::GET, "/documents/integrity?deep=true", Value::Null,
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{inventory:#}");
+        let assets = inventory["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 1, "{inventory:#}");
+        assert!(assets[0]["slug"].as_str().unwrap().starts_with("mail/inbox/"));
+    }).await;
 }

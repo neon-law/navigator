@@ -1119,7 +1119,7 @@ async fn file_message(
             kind: kind.unwrap_or(super::DEFAULT_PARSE_UPLOAD_KIND),
             mailbox: Some(&client.binding.mailbox),
             gmail_message_id: None,
-            sent: false,
+            sent: None,
             body_receipt,
         },
     )
