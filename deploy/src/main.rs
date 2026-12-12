@@ -2839,6 +2839,20 @@ enum FormsAction {
         #[arg(long, env = "NAVIGATOR_ASSETS_BUCKET")]
         bucket: Option<String>,
     },
+    /// Verify each form's `.fields.toml` against the official blank at
+    /// its recorded source (ENG-1513): for every form with a
+    /// `.source.sha256` pin, fetch the official blank, pin-verify it,
+    /// and assert every mapped rule name is a real `/T` field on those
+    /// bytes. Forms without a pin are reported and skipped. Pass
+    /// `--sources <dir>` with `<code>.official.pdf` files to verify
+    /// against local bytes (the archive-pin path for courts whose live
+    /// host serves a bot challenge).
+    VerifySource {
+        /// Directory of `<code>.official.pdf` files to verify against
+        /// instead of fetching each form's recorded source URL.
+        #[arg(long)]
+        sources: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3040,6 +3054,9 @@ fn run() -> ExitCode {
                 bucket,
                 source,
             } => forms_sync::run_reauthor(&code, bucket.as_deref(), source.as_deref()),
+            FormsAction::VerifySource { sources } => {
+                forms_sync::run_verify_source(sources.as_deref())
+            }
         },
         Command::Site { action } => match action {
             SiteCmd::Person {

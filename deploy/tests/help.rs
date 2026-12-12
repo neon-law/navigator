@@ -160,7 +160,7 @@ fn forms_help_lists_the_vendoring_operations() {
 
     assert_eq!(
         command_names(&output),
-        vec!["fields", "re-author", "sync", "help"]
+        vec!["fields", "re-author", "sync", "verify-source", "help"]
     );
 }
 

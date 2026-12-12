@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use cloud::StorageService;
 
 /// Long-lived cache: a pinned form object is immutable in practice (a
@@ -295,6 +296,167 @@ fn write_reauthored(code: &str, local_blank: &Path, reauthored: &[u8]) -> anyhow
     println!("  manifest:     {}", manifest_path.display());
     println!("  SHA-256:      {}", forms::sha256_hex(reauthored));
     Ok(())
+}
+
+/// Entry point for `hudson forms verify-source` (ENG-1513): for every
+/// form with a `.source.sha256` pin, fetch the official blank from its
+/// recorded `origin_url`, verify the pin, and assert every `.fields.toml`
+/// rule name is a real `/T` field on those bytes. Forms without a pin
+/// are reported `no source pin` — never guessed. Offline mode: pass
+/// `source_dir` of `<code>.official.pdf` files to verify against local
+/// bytes instead of the network (also the unit-test path).
+pub fn run_verify_source(source_dir: Option<&Path>) -> ExitCode {
+    let root = match workspace_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("navigator: forms verify-source: {error:#}");
+            return ExitCode::from(2);
+        }
+    };
+    let outcome = tokio::runtime::Runtime::new()
+        .context("tokio runtime")
+        .and_then(|runtime| runtime.block_on(verify_source_all(&root, source_dir)));
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator: forms verify-source: {error:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// How a form's official bytes were obtained for verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyMode {
+    /// Fetched live from the recorded official URL.
+    Live,
+    /// Verified against a local `<code>.official.pdf` in the sources
+    /// directory — the archive-pin path for courts whose live host
+    /// serves a bot challenge.
+    Archive,
+}
+
+/// Verify every pinned form under `root`. Fails on the first pin
+/// mismatch (the official revision changed) or the first mapped name
+/// missing from the official blank; unpinned forms are reported and
+/// skipped, so one honest gap never masks the rest.
+pub async fn verify_source_all(root: &Path, source_dir: Option<&Path>) -> anyhow::Result<()> {
+    let mut pinned = 0usize;
+    let mut unpinned = Vec::new();
+    for form in forms::registry()? {
+        let blank_path = root
+            .join("templates")
+            .join("notations")
+            .join(form.object_path);
+        // `with_extension` would replace only `.pdf`; the re-author input
+        // is `<code>.fields.toml` beside the blank.
+        let map_path = blank_path.with_file_name(format!(
+            "{}.fields.toml",
+            std::path::Path::new(form.object_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".pdf"))
+                .unwrap_or(form.code)
+        ));
+        // Only forms that still carry a map need source verification:
+        // a re-authored form's map was consumed and deleted.
+        let Ok(raw) = std::fs::read_to_string(&map_path) else {
+            continue;
+        };
+        let map = forms::parse_field_map(&raw)?;
+        let pin_path = blank_path.with_file_name(format!(
+            "{}.source.sha256",
+            std::path::Path::new(form.object_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".pdf"))
+                .unwrap_or(form.code)
+        ));
+        if !pin_path.exists() {
+            unpinned.push(form.code.to_string());
+            println!("{}: no source pin — skipped", form.code);
+            continue;
+        }
+        let pin = std::fs::read_to_string(&pin_path)?.trim().to_string();
+        let (bytes, mode) = match source_dir {
+            Some(dir) => {
+                let local = dir.join(format!("{}.official.pdf", form.code));
+                (
+                    std::fs::read(&local).map_err(|error| {
+                        anyhow::anyhow!("{}: read {}: {error}", form.code, local.display())
+                    })?,
+                    VerifyMode::Archive,
+                )
+            }
+            None => (fetch_official_blank(&form).await?, VerifyMode::Live),
+        };
+        if let Err(error) = forms::verify_sha256(&pin, &bytes) {
+            anyhow::bail!(
+                "{code}: official revision changed; review before re-vendoring ({error})",
+                code = form.code
+            );
+        }
+        let names: std::collections::BTreeSet<String> =
+            pdf::field_names(&bytes)?.into_iter().collect();
+        for rule in &map.field {
+            anyhow::ensure!(
+                names.contains(&rule.name),
+                "{code}: {name}: not present on the official blank",
+                code = form.code,
+                name = rule.name
+            );
+        }
+        println!(
+            "{}: verified ({}, {} mapped fields)",
+            form.code,
+            match mode {
+                VerifyMode::Live => "live fetch",
+                VerifyMode::Archive => "local source copy",
+            },
+            map.field.len()
+        );
+        pinned += 1;
+    }
+    println!(
+        "navigator: forms verify-source: {pinned} pinned forms verified, {} without a pin",
+        unpinned.len()
+    );
+    Ok(())
+}
+
+/// Fetch the official blank bytes from the form's recorded `origin_url`.
+/// The URL is registry data, never command input, so failures carry the
+/// response status rather than echoing parsed CLI values.
+async fn fetch_official_blank(form: &forms::FormMeta) -> anyhow::Result<Vec<u8>> {
+    let response = reqwest::get(form.origin_url).await.map_err(|error| {
+        anyhow::anyhow!(
+            "`{}`: fetch {}: {error} — verify against a local copy with \
+             `--sources <dir>` or record its archive pin",
+            form.code,
+            form.origin_url
+        )
+    })?;
+    let status = response.status();
+    anyhow::ensure!(
+        status.is_success(),
+        "`{}`: fetch {} returned {status}",
+        form.code,
+        form.origin_url
+    );
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bytes = response.bytes().await?.to_vec();
+    anyhow::ensure!(
+        content_type.contains("pdf") || bytes.starts_with(b"%PDF"),
+        "`{}`: fetch {} returned non-PDF content",
+        form.code,
+        form.origin_url
+    );
+    Ok(bytes)
 }
 
 /// Load the `<code>.fields.toml` map beside a form's blank — the
@@ -595,7 +757,8 @@ mod tests {
     use super::{
         assets_lookup, bucket_without_object_store, items_from_registry, load_reauthor_map,
         print_fields, questionnaire_states, reauthor, reauthor_bytes, sync_all, sync_one,
-        tracked_manifest, with_assets_storage_from, workspace_root, SyncItem, SyncOutcome,
+        tracked_manifest, verify_source_all, with_assets_storage_from, workspace_root, SyncItem,
+        SyncOutcome,
     };
     use cloud::StorageService;
     use std::process::ExitCode;
@@ -1347,5 +1510,161 @@ mod tests {
             anyhow::bail!("synthetic failure")
         });
         assert_eq!(failed, ExitCode::from(2));
+    }
+
+    /// Stage a minimal workspace layout for `verify_source_all`: the
+    /// checkout root, a form's `.fields.toml` map, its
+    /// `<code>.source.sha256` pin, and — offline — a synthetic official
+    /// blank. Uses a real registry form's code and object path so the
+    /// walk finds the sidecars; the bytes stay synthetic (`pdf::
+    /// blank_acroform_with`), so no official blank is ever checked in.
+    fn stage_verify_source_fixture(
+        form: &forms::FormMeta,
+        names: &[&str],
+    ) -> (tempfile::TempDir, Vec<u8>) {
+        let root = tempfile::tempdir().unwrap();
+        let blank = pdf::blank_acroform_with(
+            &names
+                .iter()
+                .map(|name| pdf::FieldSpec::Text {
+                    name: (*name).to_string(),
+                })
+                .collect::<Vec<_>>(),
+        );
+        let blank_path = root
+            .path()
+            .join("templates/notations")
+            .join(form.object_path);
+        std::fs::create_dir_all(blank_path.parent().unwrap()).unwrap();
+        let stem = std::path::Path::new(form.object_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".pdf"))
+            .unwrap();
+        let map = names
+            .iter()
+            .map(|name| {
+                format!("[[field]]\nname = \"{name}\"\nquestion = \"entity__probe.{name}\"\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            blank_path.with_file_name(format!("{stem}.fields.toml")),
+            format!("form_code = \"{}\"\n\n{map}", form.code),
+        )
+        .unwrap();
+        std::fs::write(
+            blank_path.with_file_name(format!("{stem}.source.sha256")),
+            format!("{}\n", forms::sha256_hex(&blank)),
+        )
+        .unwrap();
+        (root, blank)
+    }
+
+    /// Run the async `verify_source_all` on a blocking runtime — the
+    /// same way the command entry point does.
+    fn verify_source(
+        root: &std::path::Path,
+        source_dir: Option<&std::path::Path>,
+    ) -> anyhow::Result<()> {
+        tokio::runtime::Runtime::new()
+            .expect("tokio runtime")
+            .block_on(verify_source_all(root, source_dir))
+    }
+
+    #[test]
+    fn verify_source_asserts_mapped_names_on_the_synthetic_official_blank() {
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        let names = [
+            "topmostSubform[0].Page1[0].f1_01[0]",
+            "topmostSubform[0].Page1[0].f1_02[0]",
+        ];
+        let (root, blank) = stage_verify_source_fixture(&form, &names);
+        // Offline mode: the synthetic blank staged as the "local source
+        // copy" stands in for a fetched official blank.
+        let sources = tempfile::tempdir().unwrap();
+        std::fs::write(
+            sources.path().join(format!("{}.official.pdf", form.code)),
+            &blank,
+        )
+        .unwrap();
+        verify_source(root.path(), Some(sources.path())).expect("all names verified");
+    }
+
+    #[test]
+    fn verify_source_refuses_a_mapped_name_missing_from_the_blank() {
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        // The map carries two names; the official blank below is built
+        // with only the first, and its pin matches those bytes — so the
+        // refusal must come from the missing name, not the pin.
+        let names = [
+            "topmostSubform[0].Page1[0].f1_01[0]",
+            "topmostSubform[0].Page1[0].f1_02[0]",
+        ];
+        let (root, _blank) = stage_verify_source_fixture(&form, names.as_slice());
+        // The official blank lacks one of the mapped names: the stale-map
+        // failure the check exists to catch.
+        let fewer = pdf::blank_acroform_with(&[pdf::FieldSpec::Text {
+            name: "topmostSubform[0].Page1[0].f1_01[0]".into(),
+        }]);
+        std::fs::write(
+            root.path()
+                .join("templates/notations")
+                .join(form.object_path)
+                .with_file_name(format!(
+                    "{}.source.sha256",
+                    std::path::Path::new(form.object_path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| name.strip_suffix(".pdf"))
+                        .unwrap()
+                )),
+            format!("{}\n", forms::sha256_hex(&fewer)),
+        )
+        .unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        std::fs::write(
+            sources.path().join(format!("{}.official.pdf", form.code)),
+            &fewer,
+        )
+        .unwrap();
+        let error =
+            verify_source(root.path(), Some(sources.path())).expect_err("stale map refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("not present on the official blank"),
+            "unexpected refusal: {message}"
+        );
+    }
+
+    #[test]
+    fn verify_source_refuses_a_changed_official_revision() {
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        let names = ["topmostSubform[0].Page1[0].f1_01[0]"];
+        let (root, blank) = stage_verify_source_fixture(&form, names.as_slice());
+        // A republished blank the court revised: same names, different bytes.
+        let revised = pdf::blank_acroform_with(&[
+            pdf::FieldSpec::Text {
+                name: "topmostSubform[0].Page1[0].f1_01[0]".into(),
+            },
+            pdf::FieldSpec::Text {
+                name: "topmostSubform[0].Page1[0].revised_field[0]".into(),
+            },
+        ]);
+        let sources = tempfile::tempdir().unwrap();
+        std::fs::write(
+            sources.path().join(format!("{}.official.pdf", form.code)),
+            &revised,
+        )
+        .unwrap();
+        let error = verify_source(root.path(), Some(sources.path())).expect_err("revision refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("official revision changed; review before re-vendoring"),
+            "unexpected refusal: {message}"
+        );
+        // The pinned bytes themselves still verify — the drift is in the
+        // blank, not the pin.
+        forms::verify_sha256(&forms::sha256_hex(&blank), &blank).unwrap();
     }
 }
