@@ -752,56 +752,11 @@ async fn recorded_agenda_entries(
         let Some(p) = by_id.get(&d.project_id) else {
             continue;
         };
-        let (date, past_cutoff, time) = deadline_day_and_time(&d, zones.get(&d.project_id), now)?;
-        let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
-        let title = deadline_title(
-            d.title.as_deref(),
-            d.description.as_deref(),
-            &d.authority,
-            d.category.as_deref(),
-        );
-        let mut slot = deadline_slot(&d);
-        let offer = coverage.get(&d.id);
-        if let Some(offer) = offer {
-            let responsible = owner.as_deref().unwrap_or("Responsible lawyer");
-            let substitute = owners
-                .get(&offer.substitute)
-                .map_or("Covering lawyer", String::as_str);
-            let state = if offer.accepted_at.is_some() {
-                "Accepted"
-            } else {
-                "Proposed"
-            };
-            slot.coverage = Some(format!("{responsible} · {state} coverage: {substitute}"));
-            slot.coverage_released =
-                actor == Some(offer.responsible) && offer.accepted_at.is_some();
-        }
-        let assigned = offer
-            .filter(|offer| offer.accepted_at.is_some())
-            .map(|offer| offer.substitute)
-            .or(d.owner_person_id);
-        let href = if d.is_court_hearing() && d.due_on.is_none() {
-            model::hearing_coverage::hearing_href(d.id)
-        } else {
-            item_href(&p.code, "deadlines", d.id)
-        };
-        entries.push(Entry {
-            slot,
-            overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
-            mine: actor.is_some() && actor == assigned,
-            date: Some(date),
-            kind: "Deadline".into(),
-            deadline: Some(deadline_details(&d, &p.code, p.id, &owners)),
-            tone: deadline_tone(d.category.as_deref(), &d.authority_kind),
-            category: d.category,
-            title,
-            project: p.name.clone(),
-            href,
-            state: d.status,
-            done_href: None,
-            time,
-            owner,
-        });
+        let offer = coverage.get(&d.id).copied();
+        let zone = zones.get(&d.project_id);
+        entries.push(recorded_deadline_entry(
+            d, p, zone, &owners, offer, actor, now,
+        )?);
     }
     entries.extend(task_and_court_entries(
         tasks,
@@ -811,6 +766,66 @@ async fn recorded_agenda_entries(
         &assignees,
     ));
     Ok(entries)
+}
+
+#[cfg(feature = "server")]
+fn recorded_deadline_entry(
+    d: store::project_deadlines::Deadline,
+    p: &store::projects::Project,
+    zone: Option<&store::projects::CalendarZone>,
+    owners: &std::collections::HashMap<Uuid, String>,
+    offer: Option<&model::hearing_work::CoverageOffer>,
+    actor: Option<Uuid>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Entry, ServerFnError> {
+    let (date, past_cutoff, time) = deadline_day_and_time(&d, zone, now)?;
+    let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
+    let title = deadline_title(
+        d.title.as_deref(),
+        d.description.as_deref(),
+        &d.authority,
+        d.category.as_deref(),
+    );
+    let mut slot = deadline_slot(&d);
+    if let Some(offer) = offer {
+        let responsible = owner.as_deref().unwrap_or("Responsible lawyer");
+        let substitute = owners
+            .get(&offer.substitute)
+            .map_or("Covering lawyer", String::as_str);
+        let state = if offer.accepted_at.is_some() {
+            "Accepted"
+        } else {
+            "Proposed"
+        };
+        slot.coverage = Some(format!("{responsible} · {state} coverage: {substitute}"));
+        slot.coverage_released = actor == Some(offer.responsible) && offer.accepted_at.is_some();
+    }
+    let assigned = offer
+        .filter(|offer| offer.accepted_at.is_some())
+        .map(|offer| offer.substitute)
+        .or(d.owner_person_id);
+    let href = if d.is_court_hearing() && d.due_on.is_none() {
+        model::hearing_coverage::hearing_href(d.id)
+    } else {
+        item_href(&p.code, "deadlines", d.id)
+    };
+    Ok(Entry {
+        slot,
+        overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
+        mine: actor.is_some() && actor == assigned,
+        date: Some(date),
+        kind: "Deadline".into(),
+        deadline: Some(deadline_details(&d, &p.code, p.id, owners)),
+        tone: deadline_tone(d.category.as_deref(), &d.authority_kind),
+        category: d.category,
+        title,
+        project: p.name.clone(),
+        href,
+        state: d.status,
+        done_href: None,
+        time,
+        owner,
+    })
 }
 
 /// The drawer details of one deadline on the agenda.
@@ -1446,7 +1461,12 @@ pub(super) mod tests {
                 "2026-12-08T10:00:00-06:00",
             ),
         ];
-        let rows = calendar_rows("synthetic", "Synthetic matter", events, &Default::default());
+        let rows = calendar_rows(
+            "synthetic",
+            "Synthetic matter",
+            events,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(
             rows.iter()
                 .find(|r| r.title == "Consultation")
@@ -1497,7 +1517,7 @@ pub(super) mod tests {
             "synthetic",
             "Synthetic matter",
             events("2026-12-01T15:15:00Z", "2026-12-01T15:45:00Z"),
-            &Default::default(),
+            &std::collections::HashSet::new(),
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Consultation");
@@ -1514,7 +1534,7 @@ pub(super) mod tests {
             "synthetic",
             "Synthetic matter",
             events("2026-12-01T16:00:00Z", "2026-12-01T16:30:00Z"),
-            &Default::default(),
+            &std::collections::HashSet::new(),
         );
         assert_eq!(moved[0].state, "Zero-minute buffer");
     }

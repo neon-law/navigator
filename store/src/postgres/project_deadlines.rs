@@ -580,7 +580,7 @@ mod tests {
     use crate::project_deadlines::DeadlineError;
     use chrono::DateTime;
     use model::project_deadlines::{
-        Appearance, DeponentRole, Hearing, PreparationDeadline, TakenBy,
+        Appearance, DeponentRole, EffortSource, Hearing, PreparationDeadline, TakenBy,
     };
     use uuid::Uuid;
 
@@ -821,7 +821,6 @@ mod tests {
         let discovered = persist(&pg, Uuid::now_v7(), project_id, &discovery_row, false, None)
             .await
             .unwrap();
-        use model::project_deadlines::EffortSource;
         assert_eq!(discovered.effort_minutes, 45);
         assert_eq!(
             discovered.effort_source,
