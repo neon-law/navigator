@@ -1,6 +1,6 @@
 //! The client's Timeline tab: what a client may follow of their matter, in date order. Three sources only:
 //!
-//! - the **public docket**: Docket Entries on the court's docket, with the filed Document linked when it is shared;
+//! - the **public docket**: numbered court entries with shared filed PDFs;
 //! - **communication with the other side**: client-visible messages from or to a counterparty or opposing counsel,
 //!   never a firm-internal note or an unshared call;
 //! - **events the client is invited to** on the Project Calendar.
@@ -51,6 +51,7 @@ pub struct ClientTimelineRow {
 /// What the client Timeline is built from, already read for this matter.
 #[cfg(feature = "server")]
 pub struct ClientTimelineInputs<'a> {
+    pub project_id: uuid::Uuid,
     pub code: &'a str,
     pub entries: &'a [store::cases::DocketEntry],
     pub assets: &'a [store::assets::Asset],
@@ -63,6 +64,45 @@ pub struct ClientTimelineInputs<'a> {
     pub invitee: Option<&'a str>,
 }
 
+#[cfg(feature = "server")]
+fn docket_row(
+    inputs: &ClientTimelineInputs<'_>,
+    entry: &store::cases::DocketEntry,
+) -> Option<ClientTimelineRow> {
+    let number = entry.entry_number.as_deref()?;
+    if entry.integrity_matched == Some(false)
+        || entry
+            .stamp_entry_number
+            .as_deref()
+            .is_some_and(|stamp| stamp != number)
+    {
+        return None;
+    }
+    let id = entry.document_asset_id?;
+    inputs.assets.iter().find(|asset| {
+        asset.id == id
+            && asset.project_id == Some(inputs.project_id)
+            && asset.visibility == store::documents::visibility::CLIENT
+            && matches!(
+                asset.kind.as_deref(),
+                Some("filing" | "pleading" | "order" | "exhibit" | "transcript")
+            )
+            && asset.content_type == "application/pdf"
+            && asset.deleted_at.is_none()
+    })?;
+    let date = match entry.scheduled_on {
+        Some(at) => at.date_naive(),
+        None => crate::project_timeline::parse_filed_date(entry.filed_or_served_on.as_deref()?)?,
+    };
+    Some(ClientTimelineRow {
+        date: date.to_string(),
+        kind: ClientTimelineKind::Docket,
+        title: entry.title.clone(),
+        detail: entry.court_reference(),
+        href: Some(format!("/app/projects/{}/documents/{id}", inputs.code)),
+    })
+}
+
 /// The rows, oldest first.
 #[cfg(feature = "server")]
 #[must_use]
@@ -72,34 +112,11 @@ pub fn rows(inputs: &ClientTimelineInputs<'_>) -> Vec<ClientTimelineRow> {
             .map(|at| at.to_utc().date_naive().to_string())
             .ok()
     };
-    let shared = |id: uuid::Uuid| {
-        inputs
-            .assets
-            .iter()
-            .any(|asset| asset.id == id && asset.visibility == store::documents::visibility::CLIENT)
-    };
     let mut rows: Vec<ClientTimelineRow> = inputs
         .entries
         .iter()
         .filter(|entry| store::cases::is_on_court_docket(entry))
-        .filter_map(|entry| {
-            let date = match entry.scheduled_on {
-                Some(at) => at.date_naive(),
-                None => {
-                    crate::project_timeline::parse_filed_date(entry.filed_or_served_on.as_deref()?)?
-                }
-            };
-            Some(ClientTimelineRow {
-                date: date.to_string(),
-                kind: ClientTimelineKind::Docket,
-                title: entry.title.clone(),
-                detail: entry.court_reference(),
-                href: entry
-                    .document_asset_id
-                    .filter(|id| shared(*id))
-                    .map(|id| format!("/app/projects/{}/documents/{id}", inputs.code)),
-            })
-        })
+        .filter_map(|entry| docket_row(inputs, entry))
         .collect();
     let other_side = |message: &store::communications::Communication| {
         message.counterparty_role.as_deref()
@@ -219,6 +236,7 @@ pub async fn load(
         .await
         .map_err(|e| error(&e))?;
     Ok(rows(&ClientTimelineInputs {
+        project_id,
         code,
         entries: &entries,
         assets: &assets,
@@ -282,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn the_client_sees_the_public_docket_the_other_side_and_events_they_are_invited_to() {
+    fn the_client_sees_the_other_side_and_events_they_are_invited_to() {
         let entries = [
             crate::project_timeline::tests::entry("4", "motion", Some("2026-12-01"), None),
             crate::project_timeline::tests::entry(
@@ -315,7 +333,9 @@ mod tests {
             ),
         ];
         let calendar = |uid: &str, summary: &str, who: &str| {
-            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nDTSTART;VALUE=DATE:20261215\r\nATTENDEE:mailto:{who}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nDTSTART;VALUE=DATE:20261215\r\nATTENDEE:mailto:{who}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
             store::ics::events(&raw).remove(0)
         };
         let events = [
@@ -323,6 +343,7 @@ mod tests {
             calendar("b", "acme: Strategy (firm only)", "lawyer@example.test"),
         ];
         let rows = rows(&ClientTimelineInputs {
+            project_id: uuid::Uuid::nil(),
             code: "acme",
             entries: &entries,
             assets: &[],
@@ -338,7 +359,6 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("2026-12-01", ClientTimelineKind::Docket, "Entry 4"),
                 (
                     "2026-12-03",
                     ClientTimelineKind::OtherSide,
@@ -350,12 +370,69 @@ mod tests {
                     "Meet and confer"
                 ),
                 ("2026-12-15", ClientTimelineKind::Event, "Prep session"),
-                ("2026-12-20", ClientTimelineKind::Docket, "Entry 5"),
             ]
         );
-        assert!(
-            rows.iter().all(|row| row.href.is_none()),
-            "an unshared filing is listed without its document"
-        );
+    }
+
+    #[test]
+    fn the_client_timeline_withholds_restricted_invalid_and_cross_project_filings() {
+        let project_id = uuid::Uuid::from_u128(1);
+        let read_asset = |project_id, visibility: &str, kind: &str| {
+            serde_json::from_value::<store::assets::Asset>(serde_json::json!({
+                "id": uuid::Uuid::now_v7(), "project_id": project_id,
+                "storage_key": "synthetic", "content_type": "application/pdf",
+                "byte_size": 12, "sha256_hex": "0".repeat(64), "kind": kind, "visibility": visibility,
+                "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-03T20:00:00Z",
+            }))
+            .unwrap()
+        };
+        let assets = [
+            read_asset(project_id, "client", "filing"),
+            read_asset(project_id, "internal", "filing"),
+            read_asset(uuid::Uuid::from_u128(2), "client", "filing"),
+            read_asset(project_id, "client", "draft"),
+            read_asset(project_id, "client", "exhibit"),
+        ];
+        let linked = |number, asset: &store::assets::Asset| {
+            let mut entry =
+                crate::project_timeline::tests::entry(number, "motion", Some("2026-12-01"), None);
+            entry.document_asset_id = Some(asset.id);
+            entry
+        };
+        let mut mismatch = linked("8", &assets[0]);
+        mismatch.integrity_matched = Some(false);
+        let mut pending = linked("9", &assets[0]);
+        pending.entry_number = None;
+        let mut wrong_number = linked("10", &assets[0]);
+        wrong_number.stamp_entry_number = Some("11".into());
+        let entries = [
+            linked("4", &assets[0]),
+            linked("5", &assets[1]),
+            linked("6", &assets[2]),
+            linked("7", &assets[3]),
+            mismatch,
+            pending,
+            wrong_number,
+            linked("4-1", &assets[4]),
+        ];
+        let rows = rows(&ClientTimelineInputs {
+            project_id,
+            code: "sample",
+            entries: &entries,
+            assets: &assets,
+            communications: &[],
+            counterparties: &[],
+            events: &[],
+            invitee: None,
+        });
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Entry 4");
+        assert_eq!(rows[1].title, "Entry 4-1");
+        for (row, asset) in rows.iter().zip([&assets[0], &assets[4]]) {
+            assert_eq!(
+                row.href.as_deref(),
+                Some(format!("/app/projects/sample/documents/{}", asset.id).as_str())
+            );
+        }
     }
 }

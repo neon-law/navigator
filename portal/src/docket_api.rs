@@ -151,7 +151,9 @@ async fn resolve_document(
             .await
             .map_err(ApiError::Asset)?;
         return match asset {
-            Some(asset) if asset.project_id == Some(project_id) => Ok(Some(asset.id)),
+            Some(asset) if asset.project_id == Some(project_id) && asset.deleted_at.is_none() => {
+                Ok(Some(asset.id))
+            }
             _ => Err(ApiError::DocketInvalid(
                 "document_id names no document on this Project".into(),
             )),
@@ -311,9 +313,8 @@ pub(crate) async fn record_entry(
     let document_asset_id =
         resolve_document(&state, id, input.document_id, input.slug.as_deref()).await?;
     let case = resolve_case(&state, id, &input).await?;
-    // The same entry number on the same case is the same entry: an ingest
-    // that replays a notice reads the row it recorded before.
-    if let Some(existing) = store::cases::docket(&state.application_store, case.id)
+    // A source-pending numbered entry still needs the filed copy when it arrives.
+    let existing = store::cases::docket(&state.application_store, case.id)
         .await
         .map_err(map_case)?
         .into_iter()
@@ -329,9 +330,11 @@ pub(crate) async fn record_entry(
                     && entry.scheduled_on == scheduled_on
                     && entry.filed_or_served_on.as_deref()
                         == input.filed_or_served_on.as_deref().map(str::trim))
-        })
-    {
-        return Ok((StatusCode::OK, Json(existing)).into_response());
+        });
+    if let Some(existing) = existing.as_ref() {
+        if existing.document_asset_id.is_some() || document_asset_id.is_none() {
+            return Ok((StatusCode::OK, Json(existing)).into_response());
+        }
     }
     let row = store::cases::ensure_entry(
         &state.application_store,
@@ -350,7 +353,12 @@ pub(crate) async fn record_entry(
     )
     .await
     .map_err(map_case)?;
-    Ok((StatusCode::CREATED, Json(row)).into_response())
+    let status = if existing.is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(row)).into_response())
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/link-document`
