@@ -147,6 +147,10 @@ reason = "The firm's published voice line."
 values = ["+1 510 800 2090"]
 
 [[phones]]
+reason = "Guieb & Shook's published New York office line, on its website (approved by Waleed Amer, 2026-12-11)."
+values = ["+1 929 679 6909"]
+
+[[phones]]
 reason = "Legal-plan provider-support lines published on araglegal.com/attorneys and legaleaseplan.com/provider-info."
 values = ["+1 866 272 4529", "+1 866 208 5143"]
 [[phones]]
