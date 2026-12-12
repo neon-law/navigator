@@ -5,6 +5,12 @@ Questionnaire, Question, Answer, Rule); this one is the *procedure* — how you 
 enforces, what runs after a client finishes intake, and what is still on the roadmap. If a word here is unfamiliar,
 [`notation.md`](notation.md) is the source of truth for what it means.
 
+## Format Draft and library YAML
+
+Run `navigator format --dir .` to normalize a Project's `navigator.yaml`, Firm Clause and Retainer libraries, and Draft
+front matter. Markdown below the header keeps its original bytes. Use `navigator format --check` for a read-only check.
+The Project gate applies the same check.
+
 ## What a notation is, in one paragraph
 
 A **Template** is a static blueprint: one markdown file with YAML frontmatter, checked into `templates/`. A **Notation**

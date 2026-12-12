@@ -619,6 +619,36 @@ fn the_ci_ref_must_match_the_manifest_version() {
         .stderr(str::contains(FIXTURE_PIN));
 }
 
+#[test]
+fn project_gate_requires_the_same_manifest_format_as_the_format_command() {
+    let dir = TempDir::new().unwrap();
+    scaffold(dir.path(), "example-project");
+    let manifest = dir.path().join("navigator.yaml");
+    let authored = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("# Example comment\n{authored}")).unwrap();
+
+    navigator()
+        .current_dir(dir.path())
+        .args(["format", "--check"])
+        .assert()
+        .failure();
+    gate(dir.path())
+        .failure()
+        .stdout(str::contains("run navigator format"));
+    navigator()
+        .current_dir(dir.path())
+        .arg("format")
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), authored);
+    navigator()
+        .current_dir(dir.path())
+        .args(["format", "--check"])
+        .assert()
+        .success();
+    offline_gate_is_clean(gate(dir.path()));
+}
+
 /// The fixed shell — see [`write_repository_shell`] — is exactly what
 /// `docs/project-repositories.md#a-repositorys-fixed-shell` documents, and it
 /// passes its own gate.

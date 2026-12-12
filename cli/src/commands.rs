@@ -114,6 +114,15 @@ enum Command {
         #[command(subcommand)]
         action: crate::assumptions::AssumptionsCmd,
     },
+    /// Format Navigator project manifests, Firm Clause and Retainer libraries, and Draft YAML.
+    Format {
+        /// Project or Firm repository directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Report changes that would be needed without writing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Validate Markdown and YAML files in `<dir>` (default `.`). In a Project
     /// checkout with pointers, a current login for its manifest host also
     /// checks live document revisions using read-only, bounded requests.
@@ -811,6 +820,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
         Command::Notation { action } => run_notation(action),
+        Command::Format { dir, check } => crate::source_format::run(&dir, check),
         Command::Validate {
             dir,
             fix,
@@ -6432,6 +6442,12 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
             eprintln!("navigator: {error}");
             return ExitCode::from(2);
         }
+    }
+
+    if project {
+        gate_errors.extend(crate::source_format::gate(dir, |path| {
+            !is_ignored_path(dir, &markdown_filter.ignored, path)
+        }));
     }
 
     // Under `--ci` on a pull request, the body's own closing trailer: a

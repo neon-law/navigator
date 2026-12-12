@@ -50,6 +50,7 @@ pub mod scraper_config;
 pub mod site_asset;
 pub mod slugless_mail_repair;
 pub mod snapshot_audit;
+mod source_format;
 pub mod upload_slug;
 mod video_prepare;
 
