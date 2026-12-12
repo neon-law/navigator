@@ -133,7 +133,9 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                     }
                 }
                 div { class: "actions",
-                    crate::client_preview::ClientPreviewToggle { path: format!("/app/projects/{code}") }
+                    if let Some(path) = &view.client_portal_href {
+                        crate::client_preview::ClientPreviewToggle { path: path.clone() }
+                    }
                     if !timer_here {
                         form { method: "post", action: "/app/projects/{code}/timer/start", style: "display:contents",
                             input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
@@ -1245,22 +1247,23 @@ mod tests {
         }
     }
 
-    /// The header offers the two client renderings, on this host.
+    /// Both modes open the Project Brand portal in their own tab.
     #[test]
     fn the_header_offers_both_client_previews() {
         let view = LawyerDetailView {
             code: "m".into(),
+            client_portal_href: Some("https://portal.example.test/app/projects/m".into()),
             ..Default::default()
         };
         let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m/tasks"));
-        assert!(
-            html.contains(r#"href="/app/projects/m?as=client""#),
-            "{html}"
-        );
-        assert!(
-            html.contains(r#"href="/app/projects/m?as=client-dri""#),
-            "{html}"
-        );
+        for mode in ["client", "client-dri"] {
+            assert!(
+                html.contains(&format!(
+                    r#"href="https://portal.example.test/app/projects/m?as={mode}" target="_blank""#
+                )),
+                "{html}"
+            );
+        }
     }
 
     #[test]

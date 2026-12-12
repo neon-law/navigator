@@ -1,10 +1,9 @@
 //! The client preview: a firm-side participant reads a matter's client page
-//! as an ordinary client or as the client DRI at its own address, the matter's
-//! address with `?as=client` or `?as=client-dri` added, opened in a new tab.
+//! as an ordinary client or as the client DRI on the Project Brand's portal.
+//! The preview opens in a new tab with `?as=client` or `?as=client-dri`.
 //!
-//! Nobody's session changes. The reader stays signed in as themself, on the
-//! host they are on, and every write keeps answering to who they really are;
-//! the preview only picks which rendering the dispatcher shows. That is why the
+//! The session on the Brand host identifies the reader as themself. The
+//! preview only picks which rendering the dispatcher shows. That is why the
 //! query string may choose it: [`preview_for`] honours the request only for a
 //! reader the matter already shows the firm workbench, whose page is a superset
 //! of either client page. The portal's visit log records each honoured preview.
@@ -116,8 +115,8 @@ impl ClientPreview {
 }
 
 /// The firm page's links to the two client renderings. Each opens in its own
-/// tab, so the workbench stays where the reader left it. `path` is the matter
-/// page being read.
+/// tab, so the workbench stays where the reader left it. `path` is the
+/// Project Brand's portal URL.
 #[component]
 pub fn ClientPreviewToggle(path: String) -> Element {
     rsx! {

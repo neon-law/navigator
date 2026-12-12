@@ -699,12 +699,12 @@ policy input.
 
 ## Client preview
 
-A firm-side participant of a matter (a Lawyer or the matter's lawyer DRI) reads its client page by adding `?as=client`
-or `?as=client-dri` to the matter's address, or with the toggle in the matter's header. The preview is a rendering
-choice, not an identity: the session keeps its own subject, role, and host, and every write still answers to the person
-who is signed in. The server honours `as` only after the participation check puts the reader on the firm side, so a
-client or a Clerk asking for it gets their own page. A session cookie that still carries the retired `viewing_as_dri`
-block decodes as no session.
+View as Client and View as Client DRI open the Project’s client portal in a new tab on its assigned Brand’s registered
+host in the current deployment. Invitations use the same destination. When prompted to sign in, the visitor returns to
+the Brand, path, and query they opened.
+
+The preview is read-only and logs the visit under the signed-in lawyer’s identity. The server honors `?as=client` and
+`?as=client-dri` for firm-side Project participants. A client or Clerk sees the page their participation allows.
 
 ## Verified end-to-end
 

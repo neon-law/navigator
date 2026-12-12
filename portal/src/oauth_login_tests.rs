@@ -1,8 +1,6 @@
 //! The branded sign-in welcome at `GET /auth/login`, driven through the
-//! mounted routes with a disconnected store handle: nothing here reads or
-//! writes a Person. The welcome names the firm before any provider is named;
-//! these tests pin when it renders — the portal subtree everywhere, and every
-//! firm-side deep link on a brand host — and when the fast path survives.
+//! mounted routes. The welcome names the Firm before any provider is named.
+//! The callback test follows Brand links through sign-in, handoff, and sign-out.
 
 use std::sync::Arc;
 
@@ -151,4 +149,181 @@ async fn the_callback_origin_keeps_the_fast_path_for_firm_side_links() {
             .is_some_and(|target| target.starts_with("https://idp.example.com/authorize")),
         "expected the immediate IdP redirect, got {location:?}"
     );
+}
+
+async fn browser_request(
+    app: &Router,
+    host: &str,
+    path: &str,
+    cookies: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::get(path)
+                .header(header::HOST, host)
+                .header(header::COOKIE, cookies)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+fn location(response: &axum::response::Response) -> &str {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+fn response_cookie<'a>(response: &'a axum::response::Response, name: &str) -> &'a str {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.split_once('=').is_some_and(|(key, _)| key == name))
+        .unwrap_or_else(|| panic!("missing {name} in {:?}", response.headers()))
+}
+
+fn path_and_query(url: &url::Url) -> &str {
+    &url[url::Position::BeforePath..]
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // The full redirect chain shares one isolated fixture.
+async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
+    use crate::host_handoff::{HANDOFF_NONCE_COOKIE, RETURN_HOST_COOKIE};
+    use crate::session::SESSION_COOKIE_NAME;
+    use crate::test_support::{oidc_verifier, sign_id_token};
+    use store::persons::{NewPerson, Role};
+    use views::brand::BrandKey;
+    use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+
+    store::test_support::with_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let mut client = NewPerson::with_role("Portal Client", "client@example.test", Role::Client);
+        client.oidc_subject = Some("synthetic-client".into());
+        let client = store::persons::create(&db, &client).await.unwrap();
+        let mut lawyer = NewPerson::with_role("Portal Lawyer", "lawyer@example.test", Role::Lawyer);
+        lawyer.oidc_subject = Some("synthetic-lawyer".into());
+        let lawyer = store::persons::create(&db, &lawyer).await.unwrap();
+        let idp = MockServer::start().await;
+        let primary = "app.example.test";
+        let mut state = crate::test_support::app_state(db).await;
+        state.canonical_host = crate::CanonicalHost::new(Some(primary.into()))
+            .with_local_ports([(30067, BrandKey::Neon), (30068, BrandKey::DeleteYourData)].into());
+        state.oauth = Some(
+            OAuthConfig::new(
+                "client",
+                "synthetic",
+                format!("https://{primary}/auth/callback"),
+                "https://idp.example.test/authorize",
+                format!("{}/token", idp.uri()),
+            )
+            .with_id_token_verifier(oidc_verifier("client")),
+        );
+        let app = crate::router(state);
+
+        for (host, landing, person) in [
+            (
+                "localhost:30067",
+                "/app/projects/example-invitation",
+                &client,
+            ),
+            (
+                "127.0.0.1:30068",
+                "/app/projects/example-sibling/documents?folder=Draft%20Work&term=A%2BB&next=https://example.test/parts",
+                &client,
+            ),
+            (
+                "localhost:30067",
+                "/app/projects/example-invitation?as=client",
+                &lawyer,
+            ),
+            (
+                "127.0.0.1:30068",
+                "/app/projects/example-sibling?as=client-dri&source=workbench",
+                &lawyer,
+            ),
+        ] {
+            idp.reset().await;
+            let signed_out = browser_request(&app, host, landing, "").await;
+            let welcome = location(&signed_out);
+            let welcome_url = url::Url::parse(&format!("http://{host}{welcome}")).unwrap();
+            assert_eq!(
+                welcome_url.query_pairs().next().unwrap(),
+                ("return_to".into(), landing.into())
+            );
+            let response = browser_request(&app, host, welcome, "").await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let html = String::from_utf8_lossy(&html);
+            let provider_path = "/auth/login/oidc?";
+            let (_, link) = html.split_once(&format!(r#"href="{provider_path}"#)).unwrap();
+            let (query, _) = link.split_once('"').unwrap();
+            let provider = format!("{provider_path}{query}");
+            let detour = browser_request(&app, host, &provider, "").await;
+            let nonce = response_cookie(&detour, HANDOFF_NONCE_COOKIE)
+                .split(';')
+                .next()
+                .unwrap();
+            let detour_url = url::Url::parse(location(&detour)).unwrap();
+            assert_eq!(detour_url.host_str(), Some(primary));
+
+            let begin = browser_request(&app, primary, path_and_query(&detour_url), "").await;
+            let authorize = url::Url::parse(location(&begin)).unwrap();
+            let params: std::collections::HashMap<_, _> = authorize.query_pairs().collect();
+            let token = sign_id_token(
+                "client",
+                &params["nonce"],
+                person.oidc_subject.as_deref().unwrap(),
+                &person.email,
+                "Portal fixture",
+            );
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id_token": token
+                })))
+                .expect(1)
+                .mount(&idp)
+                .await;
+            let callback_cookies = [crate::oauth::PRE_AUTH_COOKIE_NAME, RETURN_HOST_COOKIE]
+                .map(|name| response_cookie(&begin, name).split(';').next().unwrap())
+                .join("; ");
+            let callback = browser_request(
+                &app,
+                primary,
+                &format!("/auth/callback?code=synthetic&state={}", params["state"]),
+                &callback_cookies,
+            )
+            .await;
+            let handoff = url::Url::parse(location(&callback)).unwrap();
+            assert_eq!(handoff.origin(), welcome_url.origin());
+            assert_eq!(handoff.path(), "/auth/handoff");
+
+            let returned = browser_request(&app, host, path_and_query(&handoff), nonce).await;
+            assert_eq!(location(&returned), landing);
+            let cookie = response_cookie(&returned, SESSION_COOKIE_NAME)
+                .split(';')
+                .next()
+                .unwrap();
+            let session = sessions()
+                .decode(cookie.split_once('=').unwrap().1)
+                .unwrap();
+            assert_eq!(session.person_id, Some(person.id));
+            assert_eq!(session.role, person.role);
+            assert!(response_cookie(&returned, HANDOFF_NONCE_COOKIE).contains("Max-Age=0"));
+
+            let logout = browser_request(&app, host, "/auth/logout", cookie).await;
+            assert_eq!(location(&logout), "/");
+            assert!(response_cookie(&logout, SESSION_COOKIE_NAME).contains("Max-Age=0"));
+            assert_eq!(
+                location(&browser_request(&app, host, landing, "").await),
+                welcome
+            );
+        }
+    })
+    .await;
 }
