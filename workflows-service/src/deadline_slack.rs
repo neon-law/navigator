@@ -922,7 +922,10 @@ mod tests {
             Some("http://example.test/app/projects/matter/deadlines?review=court-dates")
         );
         assert!(review_url(Some("file:///tmp/packet"), "matter").is_none());
-        assert_eq!(review_blocks("", Some("https://example.test/review"), None).len(), 1);
+        assert_eq!(
+            review_blocks("", Some("https://example.test/review"), None).len(),
+            1
+        );
         assert_eq!(
             review_blocks("\n\n", Some("https://example.test/review"), None).len(),
             1
