@@ -272,6 +272,32 @@ pub(crate) struct CloseOptions {
     pub no_repository: bool,
 }
 
+/// Warn, before a close, about billing still to settle and a testimonial still to request. A warning, never a
+/// refusal: a withdrawal or a declined pitch closes with either open.
+pub(crate) async fn warn_closeout(host: Option<&str>, code: &str) {
+    match super::status::read(host, Some(code)).await {
+        Ok(value) => {
+            let lines = super::status::closeout_lines(&value);
+            if lines.iter().any(|line| line.contains("not complete")) {
+                eprintln!(
+                    "navigator project close: before closing {code}, finish the Closeout Checks:"
+                );
+                for line in lines {
+                    eprintln!("  {line}");
+                }
+                eprintln!(
+                    "  Settle billing with `navigator project billing status --project {code}` and \
+                     `navigator project invoice list --project {code}`; ask the client for a testimonial \
+                     from the Project portal."
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!("navigator project close: could not read the Closeout Checks: {error:#}");
+        }
+    }
+}
+
 /// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
 pub(crate) async fn plan_deadlines(
     host: Option<&str>,
@@ -312,6 +338,7 @@ async fn close_without_repository(
         matches!(status, "pitch" | "open"),
         "Project is not open or in pitch (status {status})"
     );
+    warn_closeout(host, code).await;
     plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
     if options.dry_run {
         println!(
@@ -368,6 +395,7 @@ pub(crate) async fn close(
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
+            warn_closeout(host, code).await;
             plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
         }
         if options.dry_run {

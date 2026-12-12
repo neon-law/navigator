@@ -132,6 +132,7 @@ pub use model::nef;
 pub mod archive_receipts;
 pub mod claim_member_birth_date;
 pub mod claim_packets;
+pub mod closeout_checks;
 pub mod contact_preferences;
 pub mod court_date_forgejo;
 pub mod deadline_proposals;
