@@ -21,6 +21,7 @@ struct Project {
     name: String,
     status: String,
     practice_area: Option<String>,
+    firm_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +103,26 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
         })
     });
+    let personal = if rows.iter().any(personal_calendar_is_fallback) {
+        read_result(
+            calendar::post(
+                base,
+                token,
+                "/app/api/calendars/access/report",
+                json!({"personal": true}),
+            )
+            .await,
+        )
+    } else {
+        Value::Null
+    };
+    let calendar_gaps: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let gap = calendar_gap(row, &personal)?;
+            Some(json!({"firm_id": row["firm_id"], "project_code": row["code"], "reason": gap}))
+        })
+        .collect();
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
     let mut week = Vec::new();
@@ -154,6 +175,7 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
         "projects_expected": expected,
         "agreement_error": agreements.err().map(|error| error.to_string()),
         "blockers": blockers,
+        "calendar_gaps": calendar_gaps,
         "projects": rows,
     }))
 }
@@ -170,6 +192,7 @@ async fn read_project(
     let mut row = json!({
         "code": project.code, "name": project.name, "project_status": project.status,
         "practice_area": project.practice_area,
+        "firm_id": project.firm_id,
     });
     let status: Value = match deadlines::list(client, format!("{route}/status"), token).await {
         Ok(status) => status,
@@ -180,14 +203,23 @@ async fn read_project(
     };
     row["client_update"] = status["client_update"].clone();
     row["lawyer_dris"] = status["lawyer_dris"].clone();
+    row["shared_calendar_owner"] = status["firm_integrations"]["calendar"].clone();
+    let calendar_access = async {
+        if personal_calendar_is_fallback(&row) {
+            Ok(json!({"project_calendar": {"readable": false, "missing": "firm_owner"}}))
+        } else {
+            calendar::post(
+                base,
+                token,
+                "/app/api/calendars/access/report",
+                json!({"project_code": project.code}),
+            )
+            .await
+        }
+    };
     let (billing, calendar, open, inventory) = tokio::join!(
         deadlines::list::<Value>(client, format!("{route}/billing"), token),
-        calendar::post(
-            base,
-            token,
-            "/app/api/calendars/access/report",
-            json!({"project_code": project.code})
-        ),
+        calendar_access,
         deadlines::open_for_project(
             client,
             base,
@@ -243,6 +275,48 @@ fn source_gaps(row: &Value) -> impl Iterator<Item = (&'static str, &str)> {
             row[field]["reason"].as_str().unwrap_or("read_failed"),
         ))
     })
+}
+
+fn personal_calendar_is_fallback(row: &Value) -> bool {
+    row["firm_id"].is_string() && row["shared_calendar_owner"] == false
+}
+
+fn calendar_gap<'a>(row: &'a Value, personal: &'a Value) -> Option<&'a str> {
+    let shared = &row["calendar"]["project_calendar"];
+    if shared["readable"] == true {
+        return None;
+    }
+    if personal_calendar_is_fallback(row) {
+        let calendars = personal["attorneys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|attorney| attorney["calendars"].as_array().into_iter().flatten());
+        for calendar in calendars {
+            if calendar["kind"] == "primary" || calendar["calendar_id"] == "primary" {
+                return if calendar["readable"] == true {
+                    None
+                } else {
+                    Some(
+                        calendar["missing"]
+                            .as_str()
+                            .unwrap_or("personal_access_unverified"),
+                    )
+                };
+            }
+        }
+        return Some(
+            personal["reason"]
+                .as_str()
+                .unwrap_or("personal_access_unverified"),
+        );
+    }
+    Some(
+        shared["missing"]
+            .as_str()
+            .or_else(|| row["calendar"]["reason"].as_str())
+            .unwrap_or("calendar_access_unverified"),
+    )
 }
 
 fn read_result(result: Result<Value>) -> Value {
@@ -526,6 +600,20 @@ fn print(report: &Value, group: bool) {
             due["title"].as_str().unwrap_or("Deadline")
         );
     }
+    if let Some(gaps) = report["calendar_gaps"]
+        .as_array()
+        .filter(|gaps| !gaps.is_empty())
+    {
+        println!("\nCalendar access gaps");
+        for gap in gaps {
+            println!(
+                "  {} · {} · {}",
+                gap["firm_id"].as_str().unwrap_or("Firm unavailable"),
+                gap["project_code"].as_str().unwrap_or_default(),
+                gap["reason"].as_str().unwrap_or_default()
+            );
+        }
+    }
     println!("\nDraft index");
     for project in report["projects"].as_array().into_iter().flatten() {
         let code = project["code"].as_str().unwrap_or_default();
@@ -586,6 +674,25 @@ fn print(report: &Value, group: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_gaps_distinguish_readable_fallback_from_unverified_access() {
+        let shared = json!({"calendar":{"project_calendar":{"readable":true}}});
+        let fallback = json!({"firm_id":Uuid::nil(), "shared_calendar_owner":false});
+        let readable = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":true}]}]});
+        let denied = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":false,"missing":"scope"}]}]});
+        assert_eq!(calendar_gap(&shared, &Value::Null), None);
+        assert_eq!(calendar_gap(&fallback, &readable), None);
+        assert_eq!(calendar_gap(&fallback, &denied), Some("scope"));
+        assert_eq!(
+            calendar_gap(&fallback, &Value::Null),
+            Some("personal_access_unverified")
+        );
+        assert_eq!(
+            calendar_gap(&json!({}), &Value::Null),
+            Some("calendar_access_unverified")
+        );
+    }
 
     #[test]
     fn practice_groups_keep_report_order_within_each_group() {
@@ -742,6 +849,63 @@ mod tests {
             );
         }
         assert_eq!(server.received_requests().await.unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn a_firm_without_an_owner_uses_one_read_of_the_personal_calendar() {
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let firm = Uuid::new_v4();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let projects: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                json!({"id": id, "code": format!("sample-{i}"), "name": "Synthetic Project",
+                       "status": "open", "firm_id": firm})
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(deadlines::INVENTORY_PATH))
+            .and(query_param("include_pitch", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects": projects})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/onboarding-agreements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        for id in ids {
+            for (suffix, value) in [
+                ("status", json!({"firm_integrations": {"calendar": false}})),
+                ("billing", json!({})),
+                ("deadlines", json!([])),
+                ("notation-inventory", json!([])),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/app/api/projects/{id}/{suffix}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(value))
+                    .mount(&server)
+                    .await;
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/access/report"))
+            .and(body_json(json!({"personal": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "attorneys": [{"calendars": [{"kind": "primary", "readable": true}]}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let report = read_report(&server.uri(), "fixture-token").await.unwrap();
+        assert_eq!(report["blockers"]["Project calendar firm_owner"], 2);
+        assert_eq!(report["calendar_gaps"], json!([]));
+        assert_eq!(server.received_requests().await.unwrap().len(), 11);
     }
 
     #[test]

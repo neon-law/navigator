@@ -3849,6 +3849,7 @@ fn deadline_project_row(
         "status": project.status
     });
     if include_pitch {
+        row["firm_id"] = serde_json::json!(project.firm_id);
         row["practice_area"] = serde_json::json!(project
             .kit_version
             .as_deref()
