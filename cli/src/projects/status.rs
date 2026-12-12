@@ -13,9 +13,15 @@ use crate::{
 
 mod readiness;
 
-pub async fn run(host: Option<&str>, project: Option<&str>, json: bool, all: bool) -> ExitCode {
+pub async fn run(
+    host: Option<&str>,
+    project: Option<&str>,
+    json: bool,
+    all: bool,
+    group: bool,
+) -> ExitCode {
     if all {
-        return readiness::run(host, json).await;
+        return readiness::run(host, json, group).await;
     }
     match read(host, project).await {
         Ok(mut value) => {

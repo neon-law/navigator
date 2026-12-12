@@ -1355,6 +1355,9 @@ pub enum ProjectsCmd {
         /// Report readiness across participating open and pitch Projects on this host.
         #[arg(long, conflicts_with = "project_code")]
         all: bool,
+        /// Group the fleet report by practice area.
+        #[arg(long, requires = "all")]
+        group: bool,
         /// Emit the complete live status as JSON.
         #[arg(long)]
         json: bool,
@@ -4683,7 +4686,17 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             project_code,
             json,
             all,
-        } => projects::status::run(host.host.as_deref(), project_code.as_deref(), json, all).await,
+            group,
+        } => {
+            projects::status::run(
+                host.host.as_deref(),
+                project_code.as_deref(),
+                json,
+                all,
+                group,
+            )
+            .await
+        }
         ProjectsCmd::Lifecycle {
             host,
             project_code,

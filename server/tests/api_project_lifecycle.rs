@@ -260,6 +260,60 @@ async fn postgres_lifecycle_read_retains_owner_inventory_and_source_state() {
 }
 
 #[tokio::test]
+async fn readiness_calendar_access_does_not_enroll_the_caller() {
+    let Some(fx) = handoff_fixture().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO firm_calendar_settings(firm_id,google_workspace_owner,calendar_provider)
+         SELECT firm_id,'calendar-owner@example.test','google' FROM project WHERE id=$1",
+    )
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO person_firm_role(person_id,firm_id,membership)
+         SELECT $2,firm_id,'lawyer' FROM project WHERE id=$1",
+    )
+    .bind(fx.project)
+    .bind(fx.lawyer)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    let mut session = portal::session::SessionData::fresh("synthetic", Role::Lawyer);
+    session.person_id = Some(fx.lawyer);
+    session.email = Some("lawyer@example.com".into());
+    let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
+
+    for (path, expected_calendars) in [
+        ("/app/api/calendars/access/report", 0),
+        ("/app/api/calendars/access", 1),
+    ] {
+        let request = Request::post(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"project_code": "synthetic-onboarding"}).to_string(),
+            ))
+            .unwrap();
+        let response = PostgresDb::with_test_db(fx.pg.clone(), fx.app.clone().oneshot(request))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM person_calendar WHERE person_id=$1")
+                .bind(fx.lawyer)
+                .fetch_one(fx.pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(count, expected_calendars);
+    }
+}
+
+#[tokio::test]
 async fn project_description_update_requires_participation_and_reads_back_on_status() {
     let Some(fx) = Fixture::new(None).await else {
         return;

@@ -28,13 +28,24 @@ struct Inventory {
     projects: Vec<Project>,
 }
 
-pub(super) async fn run(host: Option<&str>, json: bool) -> ExitCode {
+pub(super) async fn run(host: Option<&str>, json: bool, group: bool) -> ExitCode {
     match report(host).await {
-        Ok(report) => {
+        Ok(mut report) => {
             if json {
+                if group {
+                    let by_practice: BTreeMap<_, Vec<_>> = practice_groups(&report)
+                        .into_iter()
+                        .map(|(practice, projects)| {
+                            let codes =
+                                projects.iter().filter_map(|p| p["code"].as_str()).collect();
+                            (practice, codes)
+                        })
+                        .collect();
+                    report["practice_groups"] = json!(by_practice);
+                }
                 println!("{report}");
             } else {
-                print(&report);
+                print(&report, group);
             }
             if report["complete"] == true {
                 ExitCode::SUCCESS
@@ -113,13 +124,10 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 week.push((day, deadline));
             }
         }
-        for field in ["status", "billing", "calendar", "deadlines", "draft_index"] {
-            if row[field].get("error").is_some() {
-                complete = false;
-                let reason = row[field]["reason"].as_str().unwrap_or("read_failed");
-                let label = reason.replace('_', " ");
-                *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
-            }
+        for (field, reason) in source_gaps(row) {
+            complete = false;
+            let label = reason.replace('_', " ");
+            *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
         }
         if let Some(missing) = row["calendar"]["project_calendar"]["missing"].as_str() {
             complete = false;
@@ -171,12 +179,13 @@ async fn read_project(
         }
     };
     row["client_update"] = status["client_update"].clone();
+    row["lawyer_dris"] = status["lawyer_dris"].clone();
     let (billing, calendar, open, inventory) = tokio::join!(
         deadlines::list::<Value>(client, format!("{route}/billing"), token),
         calendar::post(
             base,
             token,
-            "/app/api/calendars/access",
+            "/app/api/calendars/access/report",
             json!({"project_code": project.code})
         ),
         deadlines::open_for_project(
@@ -206,6 +215,8 @@ async fn read_project(
         Some(json!({
             "notation_id": id, "template": draft.template_code, "current_state": draft.current_state,
             "state_entered_at": draft.state_entered_at, "last_transition_at": draft.last_transition_at,
+            "signature_state": draft.signature_state, "superseded": draft.superseded,
+            "template_stale": draft.template_stale, "template_source_commit_sha": draft.template_source_commit_sha,
             "href": format!("{base}/app/lawyer/notations/{id}/review")
         }))
     }).collect())));
@@ -213,6 +224,25 @@ async fn read_project(
     row["calendar"] = read_result(calendar);
     row["deadlines"] = read_result(open.map(Value::Array));
     row
+}
+
+fn source_gaps(row: &Value) -> impl Iterator<Item = (&'static str, &str)> {
+    [
+        "status",
+        "billing",
+        "calendar",
+        "deadlines",
+        "draft_index",
+        "lawyer_dris",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        row[field].get("error")?;
+        Some((
+            field,
+            row[field]["reason"].as_str().unwrap_or("read_failed"),
+        ))
+    })
 }
 
 fn read_result(result: Result<Value>) -> Value {
@@ -394,12 +424,38 @@ fn billing_summary(billing: &Value) -> String {
     )
 }
 
-fn print(report: &Value) {
+fn owner_summary(owners: &Value) -> String {
+    match owners.as_array() {
+        Some(owners) if owners.is_empty() => "Unassigned".into(),
+        Some(owners) => owners
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => "Unavailable".into(),
+    }
+}
+
+fn practice_groups(report: &Value) -> BTreeMap<&str, Vec<&Value>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for project in report["projects"].as_array().into_iter().flatten() {
+        groups
+            .entry(project["practice_area"].as_str().unwrap_or("Unassigned"))
+            .or_default()
+            .push(project);
+    }
+    groups
+}
+
+fn project_table<'a>(
+    projects: impl IntoIterator<Item = &'a Value>,
+    exceptions: &mut Vec<String>,
+) -> Table {
     let mut table = Table::new();
-    let mut exceptions = Vec::new();
     table.set_header([
         "Practice",
         "Project",
+        "Lawyer DRI",
         "Next deadline",
         "Onboarding",
         "Envelope",
@@ -407,7 +463,7 @@ fn print(report: &Value) {
         "Billing",
         "Client update",
     ]);
-    for project in report["projects"].as_array().into_iter().flatten() {
+    for project in projects {
         let next = next_deadline(project);
         let envelopes = project["status"]["engagement_envelopes"].as_array();
         let states = envelopes
@@ -419,12 +475,14 @@ fn print(report: &Value) {
         let calendar = &project["calendar"]["project_calendar"];
         let billing = &project["billing"];
         let code = project["code"].as_str().unwrap_or_default();
-        billing_exceptions(code, billing, &mut exceptions);
+        billing_exceptions(code, billing, exceptions);
         let fees = billing_summary(billing);
         let update = client_update_summary(&project["client_update"]);
+        let lawyer_dris = owner_summary(&project["lawyer_dris"]);
         table.add_row([
             project["practice_area"].as_str().unwrap_or("Unassigned"),
             code,
+            &lawyer_dris,
             &next,
             project["status"]["onboarding"]["status"]
                 .as_str()
@@ -443,7 +501,22 @@ fn print(report: &Value) {
             &update,
         ]);
     }
-    println!("{table}");
+    table
+}
+
+fn print(report: &Value, group: bool) {
+    if let Some(as_of) = report["as_of"].as_str() {
+        println!("Readiness as of {as_of}");
+    }
+    let mut exceptions = Vec::new();
+    let projects = report["projects"].as_array().into_iter().flatten();
+    if group && projects.clone().next().is_some() {
+        for (practice, projects) in practice_groups(report) {
+            println!("{practice}\n{}", project_table(projects, &mut exceptions));
+        }
+    } else {
+        println!("{}", project_table(projects, &mut exceptions));
+    }
     println!("\nDeadlines in the next seven days");
     for due in report["week_deadlines"].as_array().into_iter().flatten() {
         println!(
@@ -458,11 +531,14 @@ fn print(report: &Value) {
         let code = project["code"].as_str().unwrap_or_default();
         for draft in project["draft_index"].as_array().into_iter().flatten() {
             println!(
-                "  {code} · {} · {} · {}",
+                "  {code} · {} · {} · {} · {}",
                 draft["template"].as_str().unwrap_or_default(),
                 draft["current_state"]
                     .as_str()
                     .unwrap_or("State unavailable"),
+                draft["last_transition_at"]
+                    .as_str()
+                    .unwrap_or("Transition time unavailable"),
                 draft["href"].as_str().unwrap_or_default()
             );
         }
@@ -473,6 +549,25 @@ fn print(report: &Value) {
     }
     for line in exceptions {
         println!("  {line}");
+    }
+    let gaps: Vec<_> = report["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|project| {
+            let code = project["code"].as_str().unwrap_or_default();
+            source_gaps(project).map(move |(source, reason)| (code, source, reason))
+        })
+        .collect();
+    if !gaps.is_empty() {
+        println!("\nProject source gaps");
+        for (code, source, reason) in gaps {
+            println!(
+                "  {code} · {} · {}",
+                source.replace('_', " "),
+                reason.replace('_', " ")
+            );
+        }
     }
     if let Some(error) = report["agreement_error"].as_str() {
         println!("Agreement evidence unavailable: {error}");
@@ -491,6 +586,21 @@ fn print(report: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practice_groups_keep_report_order_within_each_group() {
+        let report = json!({"projects": [
+            {"code": "sample-stale", "practice_area": "estates"},
+            {"code": "sample-unassigned"},
+            {"code": "sample-current", "practice_area": "estates"}
+        ]});
+        let groups = practice_groups(&report);
+        assert_eq!(
+            groups["estates"],
+            vec![&report["projects"][0], &report["projects"][2]]
+        );
+        assert_eq!(groups["Unassigned"], vec![&report["projects"][1]]);
+    }
 
     #[test]
     fn next_deadline_labels_report_the_civil_date_with_its_recorded_cutoff() {
@@ -537,7 +647,9 @@ mod tests {
             "due_at": due, "status": "open", "title": "Review supporting order"});
         let notation_rows = json!([
             {"template_code":"second-scope","notation_id":proposed,"current_state":"lawyer_review",
-             "workflow_states":["lawyer_review"],"state_entered_at":{}}
+             "workflow_states":["lawyer_review"],"state_entered_at":{},
+             "last_transition_at":"2028-07-12T16:00:00Z","signature_state":"sent",
+             "template_source_commit_sha":"0000000000000000000000000000000000000001"}
         ]);
         for (route, body) in [
             (
@@ -553,7 +665,7 @@ mod tests {
             ),
             (
                 format!("/app/api/projects/{open}/status"),
-                json!({"onboarding": {"status": "pitch"}}),
+                json!({"onboarding": {"status": "pitch"}, "lawyer_dris": ["Synthetic Lawyer"]}),
             ),
             (format!("/app/api/projects/{open}/billing"), json!({})),
             (
@@ -568,7 +680,7 @@ mod tests {
                 .await;
         }
         Mock::given(method("POST"))
-            .and(path("/app/api/calendars/access"))
+            .and(path("/app/api/calendars/access/report"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "project_calendar": {"readable": false, "missing": "unrecorded"}
             })))
@@ -592,6 +704,14 @@ mod tests {
                 .contains("404"));
             assert_eq!(report["projects"][0]["status"]["reason"], "not_found");
             assert_eq!(report["projects"][1]["billing"]["reason"], "unavailable");
+            assert_eq!(
+                source_gaps(&report["projects"][0]).collect::<Vec<_>>(),
+                [("status", "not_found")]
+            );
+            assert_eq!(
+                source_gaps(&report["projects"][1]).collect::<Vec<_>>(),
+                [("billing", "unavailable")]
+            );
             assert_eq!(report["blockers"]["billing unavailable"], 1);
             assert_eq!(
                 report["week_deadlines"][0]["title"],
@@ -602,6 +722,11 @@ mod tests {
                 report["projects"][1]["status"]["onboarding"]["status"],
                 "pitch"
             );
+            let owners = &report["projects"][1]["lawyer_dris"];
+            assert_eq!(owners, &json!(["Synthetic Lawyer"]));
+            assert_eq!(owner_summary(owners), "Synthetic Lawyer");
+            assert_eq!(owner_summary(&json!([])), "Unassigned");
+            assert_eq!(owner_summary(&Value::Null), "Unavailable");
             let scopes = &report["projects"][1]["status"]["agreements"];
             assert_eq!(scopes[0]["document_id"], agreement.to_string());
             assert_eq!(scopes[0]["state"], "executed");
@@ -609,6 +734,12 @@ mod tests {
             let draft = &report["projects"][1]["draft_index"][0];
             assert_eq!(draft["notation_id"], proposed.to_string());
             assert_eq!(draft["current_state"], "lawyer_review");
+            assert_eq!(draft["last_transition_at"], "2028-07-12T16:00:00Z");
+            assert_eq!(draft["signature_state"], "sent");
+            assert_eq!(
+                draft["template_source_commit_sha"],
+                "0000000000000000000000000000000000000001"
+            );
         }
         assert_eq!(server.received_requests().await.unwrap().len(), 16);
     }

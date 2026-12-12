@@ -627,6 +627,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/calendars/access/report",
+            post(crate::attorney_calendars_api::access_report_door),
+        ),
+        (
+            "POST",
             "/app/api/calendars/participant-access",
             post(crate::attorney_calendars_api::participant_access_door),
         ),
@@ -3969,6 +3974,13 @@ async fn project_status_door(
             project.code
         ));
     }
+    let lawyer_dris = match store::projects::lawyer_dri_people(&state.application_store, id).await {
+        Ok(people) => serde_json::json!(people
+            .into_iter()
+            .map(|person| person.name)
+            .collect::<Vec<_>>()),
+        Err(_) => serde_json::json!({"error": "Lawyer DRI is unavailable"}),
+    };
     let remotes = repository_remotes(&state, &project, &lawyer.0).await?;
     let (envelopes, adopted_envelopes) = stored_project_envelopes(&state, id).await?;
     // The live onboarding notation's envelope; a superseded one never stands for the matter.
@@ -3997,6 +4009,7 @@ async fn project_status_door(
         "source_state": store::project_surfaces::source_state(&project),
         "drive_folder_id": drive_folder_id,
         "firm_integrations": integrations,
+        "lawyer_dris": lawyer_dris,
         "client_update": client_update,
         "closeout": closeout_checks(&state, id).await,
         "onboarding": {
