@@ -42,19 +42,19 @@ fn remaining_agreement_clauses_preserve_the_compiled_body_bytes() {
         ),
         (
             include_str!("../../templates/notations/neon_law/master_services_agreement.md"),
-            "25553b2e7cce1efac6b04a9afe4b19a79ecd66f50a52a4470b7fa5c47d27a0de",
+            "f599b0bcf8635fca380e5a857bd8f2dc595d72eef0774d1145dde563bf11d7f7",
         ),
         (
             include_str!("../../templates/notations/neon_law/business_associate_agreement.md"),
-            "edbd0b230301246ea1adec69d26fb207044f9ec090870ac015053937b690d42e",
+            "bdc7ad541c12504ca0ee42f1d19856e1d5c3f812232c27686dbc522988488c8a",
         ),
         (
             include_str!("../../templates/notations/neon_law/dpa_us.md"),
-            "7d9e91cdd88b040a16c4926e8abd34ed681f40882e3bd080be8f0fae04f0047a",
+            "973d1736ce8a6fca92f6b7de99e2e59e05ae37b54c0a4c1e4c8e29b0baebec12",
         ),
         (
             include_str!("../../templates/notations/neon_law/dpa_global.md"),
-            "356a25980d03bba4911d28b37279cd9475e11c6271ec6d0dc1d8daebdbd87795",
+            "6b62a9929ad2604494efffba87c65cfe9631f7aa03c6331d0823a7b205a487d4",
         ),
         (
             include_str!("../../templates/notations/neon_law/employee_offer_letter.md"),

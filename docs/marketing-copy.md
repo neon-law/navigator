@@ -19,6 +19,12 @@ The shared footer carries firm identification. Marketing paragraphs should not r
 "Attorney responsible for this page" sentence unless a specific required disclosure belongs there. Preserve relevant
 service details, such as identifying a person who may accept an individual trustee appointment.
 
+## Model terminology
+
+Use the name of the feature, such as Navigator assistant, when that tells readers what they can do. Use language model,
+[LLM](glossary/llm.md), or [inference](glossary/inference.md) when describing the technology. In public copy, avoid “AI”
+and “artificial intelligence.”
+
 ## Published prices
 
 Daybridge and Vesta publish their prices as a path of stages: a `kind: steps` band whose items carry `price` and
@@ -86,8 +92,8 @@ parenting plan, and up to 5 remote hearings; document production costs are separ
 trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past five, depositions,
 emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it. Annulments are
 priced as divorces, the graph shows a settlement branch reachable from every contested stage, and a court fee-waiver
-application is prepared at no charge. It also describes the client's matter workspace: AI models on Vertex AI, grounded
-in the client's file, with model charges passed through as an itemized cost without markup.
+application is prepared at no charge. It also describes the client's matter workspace: language models on Google Cloud,
+grounded in the client's file, with model charges passed through as an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.

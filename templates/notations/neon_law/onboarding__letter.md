@@ -190,10 +190,10 @@ We do not guarantee any outcome. Our advice is for your use and is not to be rel
 Our work on this engagement is confidential and, where the law provides it, privileged. Privilege is lost by disclosure
 and cannot be recovered afterwards, so do not forward our advice to people who do not need it.
 
-We use cloud storage, document management, legal research, communication, and artificial-intelligence tools in this
-work, including the Neon Law portal, and by signing you consent to that. Where a vendor offers the setting, we choose
-the one that keeps your data out of its generally available training models. No third-party system can be made
-risk-free. A lawyer reviews what these tools produce before it becomes advice to you or goes into a filing.
+We use cloud storage, document management, legal research, communication, and machine learning tools in this work,
+including the Neon Law portal, and by signing you consent to that. Where a vendor offers the setting, we choose the one
+that keeps your data out of its generally available training models. No third-party system can be made risk-free. A
+lawyer reviews what these tools produce before it becomes advice to you or goes into a filing.
 
 When the engagement ends, we retain or return your files as the law and the applicable professional rules require, and
 we destroy what remains of the file five years afterwards unless you ask otherwise.

@@ -23,7 +23,7 @@ const PAGE_TITLE: &str = "Legal Sandbox";
 
 /// The production backend's label — the Sonnet the glossary promises. The
 /// selector's first option, and the session default.
-pub const VERTEX_BACKEND: &str = "Claude Sonnet (Vertex AI)";
+pub const VERTEX_BACKEND: &str = "Claude Sonnet (Google Cloud)";
 
 /// The planned local backend's label. It is not an available session backend.
 pub const LOCAL_BACKEND: &str = "Local open-weights";
@@ -38,7 +38,7 @@ pub struct SandboxCredit {
     /// What the ledger still holds for this billing month, in cents.
     pub remaining_cents: u64,
     /// The backend this session's completions are metered against, e.g.
-    /// `"Claude Sonnet (Vertex AI)"`.
+    /// `"Claude Sonnet (Google Cloud)"`.
     pub model_backend: String,
     /// Every backend the gateway exposes, the session default first.
     pub backends: Vec<String>,
@@ -320,10 +320,8 @@ pub fn sandbox_body(view: &SandboxView) -> Element {
                     section { class: "legal-sandbox-preview portal-detail__section",
                         h2 { "The Legal Sandbox comes with DeleteYourData.com" }
                         p {
-                            "An active DeleteYourData.com subscription unlocks this "
-                            "workspace: your own private sessions with an AI "
-                            "assistant on your legal questions and drafts, with "
-                            "$5.00 of model usage included each month."
+                            "Ask the Navigator assistant about your legal questions and drafts in a private session. "
+                            "An active DeleteYourData.com subscription includes $5.00 of model usage each month."
                         }
                         p {
                             a { class: "nav-btn nav-btn--primary", href: "https://www.deleteyourdata.com",
@@ -474,7 +472,7 @@ mod tests {
     fn the_backend_selector_marks_the_session_backend() {
         let html = render(&view(Some(credit(500))));
         assert!(
-            html.contains(r#"value="Claude Sonnet (Vertex AI)" selected=true"#),
+            html.contains(r#"value="Claude Sonnet (Google Cloud)" selected=true"#),
             "session backend not selected: {html}"
         );
         assert!(html.contains("disabled=true"), "{html}");
