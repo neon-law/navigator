@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
-use model::social::{validate_publication_link, SocialProvider, TokenRenewal};
+use model::social::{validate_publication_link, PostReceiptMetadata, SocialProvider, TokenRenewal};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -26,6 +26,10 @@ pub enum BlogCmd {
     Publish { file: std::path::PathBuf },
     /// Read the Post and its provider publication receipts.
     Status { brand: String, slug: String },
+    /// Write confirmed receipt fields for review as Post frontmatter YAML.
+    ExportReceipts { brand: String, slug: String },
+    /// Apply reviewed Post receipt frontmatter without scheduling delivery.
+    ImportReceipts { file: std::path::PathBuf },
     /// Record the public handle a Brand holds on a social provider.
     Handle {
         /// The registered Brand key, e.g. `neon`.
@@ -59,6 +63,10 @@ pub async fn run_as(binary: &str, host: Option<&str>, action: BlogCmd) -> ExitCo
         BlogCmd::Record { file } => run_source(binary, host, &file, "/app/api/blog/record").await,
         BlogCmd::Publish { file } => run_source(binary, host, &file, "/app/api/blog").await,
         BlogCmd::Status { brand, slug } => run_status(binary, host, &brand, &slug).await,
+        BlogCmd::ExportReceipts { brand, slug } => {
+            export_receipts(binary, host, &brand, &slug).await
+        }
+        BlogCmd::ImportReceipts { file } => import_receipts(binary, host, &file).await,
         BlogCmd::Handle {
             brand,
             provider,
@@ -302,6 +310,67 @@ async fn run_status(binary: &str, host: Option<&str>, brand: &str, slug: &str) -
     )
 }
 
+async fn export_receipts(binary: &str, host: Option<&str>, brand: &str, slug: &str) -> ExitCode {
+    let result = async {
+        let path = format!(
+            "/app/api/blog/{}/{}?receipt_metadata=true",
+            segment(brand),
+            segment(slug)
+        );
+        let fields = request(host, Method::GET, &path, None).await?;
+        let metadata: PostReceiptMetadata =
+            serde_json::from_value(fields).context("decode Post receipt metadata")?;
+        anyhow::ensure!(
+            metadata.brand == brand && metadata.slug == slug,
+            "receipt metadata selects a different Post"
+        );
+        serde_yaml::to_string(&metadata).context("encode Post receipt metadata")
+    }
+    .await;
+    match result {
+        Ok(yaml) => {
+            print!("{yaml}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{binary}: blog: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_receipt_metadata(source: &str) -> Result<PostReceiptMetadata> {
+    let Some((frontmatter, _)) = rules::frontmatter::split(source) else {
+        bail!("the Post Markdown must have YAML frontmatter");
+    };
+    let frontmatter: serde_yaml::Mapping =
+        serde_yaml::from_str(frontmatter).context("parse Post frontmatter")?;
+    let mut fields = serde_yaml::Mapping::new();
+    for name in ["kind", "brand", "slug", "social_links"] {
+        let key = serde_yaml::Value::String(name.into());
+        let value = frontmatter
+            .get(&key)
+            .with_context(|| format!("the Post frontmatter is missing {name}"))?;
+        fields.insert(key, value.clone());
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(fields))
+        .context("parse Post receipt metadata")
+}
+
+async fn import_receipts(binary: &str, host: Option<&str>, file: &Path) -> ExitCode {
+    report(
+        binary,
+        async {
+            let source = std::fs::read_to_string(file)
+                .with_context(|| format!("read {}", file.display()))?;
+            let metadata = read_receipt_metadata(&source)?;
+            let body = serde_json::to_value(&metadata).context("encode Post receipt metadata")?;
+            request(host, Method::POST, "/app/api/blog/record", Some(body)).await
+        }
+        .await,
+    )
+}
+
 async fn run_handle(
     binary: &str,
     host: Option<&str>,
@@ -411,6 +480,45 @@ mod tests {
         json!({"brand_key":"vesta","provider":provider,"provider_account_id":"synthetic-account",
             "display_name":"Sample Brand","status":"connected","scopes":provider_kind.required_scopes(),
             "expires_at":null})
+    }
+
+    #[test]
+    fn receipt_import_reads_only_reviewed_frontmatter_fields() {
+        let source = r"---
+kind: post
+brand: neon
+slug: synthetic
+title: Synthetic Post
+social_links:
+- provider: instagram
+  account: synthetic
+  post_id: media_17
+  permalink: https://www.instagram.com/p/example/
+---
+
+Body text stays out of the request.
+";
+        let metadata = super::read_receipt_metadata(source).unwrap();
+        let body = serde_json::to_value(metadata).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "kind":"post",
+                "brand":"neon",
+                "slug":"synthetic",
+                "social_links":[{
+                    "provider":"instagram","account":"synthetic","post_id":"media_17",
+                    "permalink":"https://www.instagram.com/p/example/"
+                }]
+            })
+        );
+        assert!(
+            super::read_receipt_metadata(&source.replace("kind: post", "kind: event")).is_err()
+        );
+        assert!(super::read_receipt_metadata(
+            &source.replace("post_id: media_17", "access_token: unexpected")
+        )
+        .is_err());
     }
 
     #[test]
