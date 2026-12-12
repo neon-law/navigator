@@ -78,13 +78,13 @@ jobs:
       - name: Test exact candidate
         working-directory: images/postgres
         env:
-          PG16_OLDER: ghcr.io/neon-law/navigator/postgres@sha256:a988825deb90fdadd2505e6047a474f202cc195de4916550492ba6865800aa2e
           IMAGE: ${{ env.PUBLISH == 'true' && format('{0}@{1}', env.REGISTRY, steps.build.outputs.digest) || 'navigator-postgres:smoke' }}
         run: |
           bash tests/run.sh "$IMAGE" | tee smoke.log
+          pg16_older=$(cat tests/pg16-upgrade-image)
           case "$(sed -n 's/^ARG PG_MAJOR=//p' Containerfile)" in
-            16) bash tests/retained-upgrade.sh "$PG16_OLDER" "$IMAGE" | tee retained-upgrade.log ;;
-            18) bash tests/major-upgrade.sh "$PG16_OLDER" "$IMAGE" | tee major-upgrade.log ;;
+            16) bash tests/retained-upgrade.sh "$pg16_older" "$IMAGE" | tee retained-upgrade.log ;;
+            18) bash tests/major-upgrade.sh "$pg16_older" "$IMAGE" | tee major-upgrade.log ;;
           esac
           echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload evidence
