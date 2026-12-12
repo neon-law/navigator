@@ -1,13 +1,18 @@
 ---
-name: kern-county-ca-court-records
+name: kern-county-california
 description: >
   Look up a case, hearing date, department, and Family Court Services (FCS) date in the Superior Court of California,
   County of Kern (Bakersfield): the public docket portal, the account-gated Court Portal, the clerk's no-phone-lookup
   rule, and recording what is found in Navigator. Use whenever a Kern County matter needs a verified hearing time,
   department, or docket. Filing is `kern-county-ca-efiling`.
+metadata:
+  jurisdiction: CA
+  jurisdiction-code: "06029"
+  county: Kern
+  court: "Superior Court of California, County of Kern"
 ---
 
-# Look up a Kern County Superior Court case
+# Kern County, California
 
 Checked 2026-11-29 against the court's public pages. Items marked UNVERIFIED were not confirmed on a live screen; follow
 the screen and update this skill. Shared steps: `california-court-records`.

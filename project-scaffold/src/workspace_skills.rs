@@ -485,8 +485,8 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/jefferson-county-wa-efiling/SKILL.md"),
     ),
     (
-        "kern-county-ca-court-records",
-        include_str!("../../.agents/skills/kern-county-ca-court-records/SKILL.md"),
+        "kern-county-california",
+        include_str!("../../.agents/skills/kern-county-california/SKILL.md"),
     ),
     (
         "kern-county-ca-efiling",
