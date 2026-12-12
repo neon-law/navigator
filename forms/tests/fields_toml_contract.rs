@@ -6,7 +6,7 @@
 //! carry was renamed into the `unmapped__` namespace. That makes the pair
 //! of files a name-ledger the suite can reconcile offline — no blank bytes,
 //! no network: the blank is never in the tree, and the official blank is
-//! checked by the opt-in `hudson forms verify-source` (workflow_dispatch
+//! checked by the opt-in `hudson forms verify-source` (`workflow_dispatch`
 //! only), never here.
 
 use std::collections::{BTreeMap, BTreeSet};
