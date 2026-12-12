@@ -2146,8 +2146,12 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
+        assert_eq!(
+            content.hero_lead,
+            "Neon Law Navigator is open-source agentic legal software used by lawyers and \
+             pro se litigants interested in exercising legal rights."
+        );
         let text = serde_yaml::to_string(&content).expect("home serializes");
-        assert!(text.contains("from Neon Law IP LLC, which is not a law firm"));
         assert!(!text.contains("Represent yourself"));
         let Band::Cards { items, .. } = &content.bands[0] else {
             panic!("the home opens on its cards");
