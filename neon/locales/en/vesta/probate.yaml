@@ -1,11 +1,11 @@
-head_title: "{site_name} | Trust Administration & Probate"
+head_title: "{site_name} | Probate & Trust Administration"
 meta_description: >-
   Guidance for trustees, personal representatives, heirs, and beneficiaries after a death.
   Find out what the trust or estate needs and what to do first. Attorney advertisement.
-title: Trust Administration & Probate
+title: Probate & Trust Administration
 skin: practice
 hero_lines:
-  - text: Trust Administration & Probate
+  - text: Probate & Trust Administration
     accent_words: 0
 hero_lead: >-
   If someone has died and you are responsible for their trust or estate, we help you understand
@@ -15,27 +15,33 @@ hero_cta:
   label: Discuss the trust or estate
 bands:
   - kind: cards
+    anchor: probate
     overline: ""
-    heading: Which work does the estate need?
+    heading: Probate
+    description: Find out whether the estate needs a court proceeding or a simpler procedure.
     items:
-      - title: Trust administration
+      - title: Opening and administering an estate
         body:
           - - text: >-
-                If you are a successor trustee, start with the signed trust and any amendments.
-                We help you understand the trust terms, identify trust assets, determine who must
-                receive notice, and plan the accounting and distributions.
-      - title: Probate
+                We review how the person owned their property and whether a court proceeding
+                is needed. If the estate needs probate, we help with appointment of a personal
+                representative, inventory, creditor claims, and distribution.
+          - - text: Read the California courts' probate overview
+              href: https://selfhelp.courts.ca.gov/probate
+  - kind: cards
+    anchor: trust-administration
+    overline: ""
+    heading: Trust Administration
+    description: Understand what the trust requires and what decisions you can make as trustee.
+    items:
+      - title: Serving as successor trustee
         body:
           - - text: >-
-                Probate is the court process for administering an estate. We review how the
-                person owned their property, whether a court proceeding is needed, and whether
-                a simpler procedure may be available. If a case is needed, we help with
-                appointment of a personal representative, inventory, creditor claims, and distribution.
-      - title: Questions or disputes
-        body:
-          - - text: >-
-                If you are an heir or beneficiary with questions about the will, the trust, or how
-                property is being handled, we can review your rights and the options that apply.
+                Start with the signed trust and any amendments. We help you understand the
+                trust terms, identify trust assets, determine who must receive notice, and
+                plan the accounting and distributions.
+          - - text: Read Nevada's trust administration statutes
+              href: https://www.leg.state.nv.us/nrs/nrs-164.html
   - kind: statement
     heading: What to bring to the first conversation
     body:
@@ -43,9 +49,6 @@ bands:
             Tell us where the person lived, where they owned property, and whether a court date
             or notice is pending. If you have a will, trust, or court papers, tell us what you have.
             We confirm the scope and fee in writing after reviewing the matter and checking conflicts.
-      - - text: Read the California courts' probate overview
-          href: https://selfhelp.courts.ca.gov/probate
-        - text: " or see "
-        - text: Nevada's trust administration statutes
-          href: https://www.leg.state.nv.us/nrs/nrs-164.html
-        - text: .
+      - - text: >-
+            If you are an heir or beneficiary with questions about a will, trust, or the
+            handling of property, we can review your rights and the options that apply.

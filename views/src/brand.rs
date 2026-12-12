@@ -769,8 +769,9 @@ pub static VESTA_BRANDING: Branding = Branding {
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",
         nav: &[
-            NavLink::leaf("Trust Administration & Probate", VESTA_PROBATE_PATH),
-            NavLink::leaf("Estates", "/#estate-plan"),
+            NavLink::leaf("Estate Planning", "/#estate-plan"),
+            NavLink::leaf("Probate", "/probate#probate"),
+            NavLink::leaf("Trust Administration", "/probate#trust-administration"),
             NavLink::leaf("Pricing", "/#prices"),
             NavLink::leaf("Reduced fees", "/#ppp"),
             NavLink::leaf("Testimonials", "/testimonials"),
