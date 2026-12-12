@@ -3,10 +3,8 @@
 //!
 //! [`ingest`] is the one write entry point, the analogue of
 //! [`crate::documents::ingest_bytes`]: it maps a message from any channel
-//! into a [`Communication`] spine row. It is idempotent on
-//! `(channel, source_ref)` — a re-delivered email or re-ingested source
-//! returns the existing row instead of duplicating, so callers can replay
-//! safely.
+//! into a [`Communication`] spine row. A replay returns the existing row.
+//! A filed email original can be recorded independently on each Project.
 //!
 //! [`for_project`] is the read side: the whole thread for one matter,
 //! oldest→newest, the way the conversation view renders it.
@@ -213,8 +211,8 @@ macro_rules! pg_communication {
     };
 }
 
-/// The `(channel, source_ref)` unique index, named alike in both stores.
 const SOURCE_REF_INDEX: &str = "communication_channel_source_ref";
+const PROJECT_EMAIL_SOURCE_REF_INDEX: &str = "communication_project_email_source_ref";
 const GMAIL_SOURCE_REF_INDEX: &str = "communication_project_gmail_source_ref";
 
 /// What can go wrong reading or writing the conversation log.
@@ -598,7 +596,7 @@ pub struct IngestArgs<'a> {
     /// Normalized message text.
     pub body: &'a str,
     /// External id for idempotent ingest (`Message-ID`, comment id, SMS id).
-    /// When `Some`, a second ingest with the same `(channel, source_ref)`
+    /// When `Some`, a second ingest with the same source identity
     /// returns the existing row.
     pub source_ref: Option<&'a str>,
     /// Raw payload asset, when one was archived (verbatim `.eml`, …).
@@ -612,7 +610,7 @@ pub struct IngestArgs<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Ingested {
     pub communication_id: Uuid,
-    /// `true` when an existing row with the same `(channel, source_ref)`
+    /// `true` when an existing row with the same source identity
     /// was returned instead of inserting — the caller replayed a source.
     pub deduped: bool,
 }
@@ -720,20 +718,10 @@ pub async fn ingest_sms(
     .await
 }
 
-/// Ingest one message into the conversation log. Idempotent on
-/// `(channel, source_ref)` when `source_ref` is `Some`.
-///
-/// Two halves, and both are load-bearing. The lookup below is the common
-/// path — a replayed source returns the existing row as `deduped` rather
-/// than an error. The `communication_channel_source_ref` unique index is
-/// the guarantee: two racers past the lookup at once cannot both insert,
-/// and the loser re-reads the winner's row instead of duplicating a
-/// client's message in their own privileged thread.
-///
-/// An absent `source_ref` does not collide — many rows may carry `NONE`
-/// under one unique index — so a document comment, which has no external
-/// id, is unrestricted.
-///
+/// Ingest one message into the conversation log. An email original is
+/// idempotent by Project, channel, and source. Other source identities
+/// are unique by channel. The matching unique index settles concurrent
+/// inserts and the loser re-reads the winner's row.
 /// # Errors
 ///
 /// Propagates any database error.
@@ -764,7 +752,9 @@ pub async fn ingest_filed_eml(
         } else {
             channel::EMAIL_OUTBOUND
         };
-        if let Some(previous) = find_by_source(db, opposite, source_ref).await? {
+        if let Some(previous) =
+            find_email_original(db, args.project_id, opposite, source_ref).await?
+        {
             if previous.project_id != args.project_id
                 || previous.asset_id != Some(asset_id)
                 || previous.retired_at.is_some()
@@ -796,7 +786,7 @@ pub async fn ingest_filed_eml(
                 .bind(direction::INBOUND)
                 .bind(sender);
                 if authority::execute(&pg, query).await? == 0
-                    && find_by_source(db, channel::EMAIL_OUTBOUND, source_ref)
+                    && find_email_original(db, args.project_id, channel::EMAIL_OUTBOUND, source_ref)
                         .await?
                         .is_none_or(|row| row.id != previous.id)
                 {
@@ -832,8 +822,7 @@ pub async fn ingest_filed_eml(
     Ok((ingested, direction))
 }
 
-/// The row a replayed `(channel, source_ref)` already resolves to, checked
-/// against this ingest: the same Project and the same email metadata.
+/// Verify the existing source record belongs to this ingest before replaying it.
 async fn replayed(
     db: &ApplicationStore,
     args: &IngestArgs<'_>,
@@ -842,7 +831,12 @@ async fn replayed(
     let Some(source_ref) = args.source_ref else {
         return Ok(None);
     };
-    let Some(row) = find_by_source(db, args.channel, source_ref).await? else {
+    let existing = if project_email_source(args.channel, source_ref) {
+        find_email_original(db, args.project_id, args.channel, source_ref).await?
+    } else {
+        find_by_source(db, args.channel, source_ref).await?
+    };
+    let Some(row) = existing else {
         return Ok(None);
     };
     if row.project_id != args.project_id {
@@ -936,9 +930,14 @@ async fn ingest_with_details(
             deduped: false,
         }),
         // A racer won between our lookup and this insert.
-        Err(error) if error.violates(SOURCE_REF_INDEX) => replayed(db, args, details)
-            .await?
-            .ok_or_else(|| error.into()),
+        Err(error)
+            if error.violates(SOURCE_REF_INDEX)
+                || error.violates(PROJECT_EMAIL_SOURCE_REF_INDEX) =>
+        {
+            replayed(db, args, details)
+                .await?
+                .ok_or_else(|| error.into())
+        }
         Err(error) if error.violates(GMAIL_SOURCE_REF_INDEX) => replayed(db, args, details)
             .await?
             .ok_or_else(gmail_reference_conflict),
@@ -979,7 +978,10 @@ pub async fn import_notion_meetings(
              (id, project_id, channel, direction, author_person_id, subject, body, source_ref,
               occurred_at, inserted_at, updated_at)
              VALUES ($1,$2,$3,'internal',$4,$5,'',$6,$7::timestamptz,now(),$8::timestamptz)
-             ON CONFLICT (channel,source_ref) WHERE source_ref IS NOT NULL DO UPDATE
+             ON CONFLICT (channel,source_ref) WHERE source_ref IS NOT NULL
+               AND NOT (channel IN ('email_inbound', 'email_outbound')
+                        AND (source_ref LIKE 'eml:%' OR source_ref LIKE 'gmail:%'))
+             DO UPDATE
              SET subject=excluded.subject, occurred_at=excluded.occurred_at, updated_at=excluded.updated_at
              WHERE c.project_id=excluded.project_id AND excluded.updated_at > c.updated_at"
         )
@@ -1053,7 +1055,31 @@ pub async fn move_to_project(
     Ok(())
 }
 
-/// The row a `(channel, source_ref)` pair already resolves to, if any.
+fn project_email_source(channel: &str, source_ref: &str) -> bool {
+    matches!(channel, channel::EMAIL_INBOUND | channel::EMAIL_OUTBOUND)
+        && (source_ref.starts_with("eml:") || source_ref.starts_with("gmail:"))
+}
+
+async fn find_email_original(
+    _db: &ApplicationStore,
+    project_id: Uuid,
+    channel: &str,
+    source_ref: &str,
+) -> Result<Option<Communication>, CommunicationError> {
+    let pg = authority::authority().await?;
+    let query = sqlx::query(concat!(
+        pg_communication!(),
+        " WHERE c.project_id = $1 AND c.channel = $2 AND c.source_ref = $3
+          AND c.channel IN ('email_inbound', 'email_outbound')
+          AND (c.source_ref LIKE 'eml:%' OR c.source_ref LIKE 'gmail:%')"
+    ))
+    .bind(project_id)
+    .bind(channel.to_owned())
+    .bind(source_ref.to_owned());
+    Ok(authority::maybe(&pg, query).await?)
+}
+
+/// The row for a shared provider projection, such as an Inbox message.
 pub(crate) async fn find_by_source(
     _db: &ApplicationStore,
     channel: &str,
@@ -1062,7 +1088,9 @@ pub(crate) async fn find_by_source(
     let pg = authority::authority().await?;
     let query = sqlx::query(concat!(
         pg_communication!(),
-        " WHERE c.channel = $1 AND c.source_ref = $2"
+        " WHERE c.channel = $1 AND c.source_ref = $2
+          AND NOT (c.channel IN ('email_inbound', 'email_outbound')
+                   AND (c.source_ref LIKE 'eml:%' OR c.source_ref LIKE 'gmail:%'))"
     ))
     .bind(channel.to_owned())
     .bind(source_ref.to_owned());
