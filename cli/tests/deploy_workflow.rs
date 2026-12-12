@@ -1848,6 +1848,45 @@ fn the_release_browser_gate_reports_every_failure_in_one_run() {
 }
 
 #[test]
+fn the_default_branch_seeds_the_rust_pr_cache_only_on_a_miss() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
+        .expect("ci.yml parses as YAML");
+    let triggers = &workflow["on"];
+    assert_eq!(triggers["push"]["branches"][0].as_str(), Some("main"));
+    assert!(triggers["push"]["paths"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|path| path.as_str() == Some("**/Cargo.lock")));
+    assert!(triggers
+        .as_mapping()
+        .unwrap()
+        .contains_key(serde_yaml::Value::from("workflow_dispatch")));
+    let rust = &workflow["jobs"]["rust"];
+    assert_eq!(
+        rust["if"].as_str(),
+        Some("github.event_name == 'pull_request' || github.ref == 'refs/heads/main'")
+    );
+    let steps = rust["steps"].as_sequence().unwrap();
+    let cache = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("rust-cache"))
+        .expect("seed and PRs restore through the same cache action");
+    let seed = steps
+        .iter()
+        .position(|step| step["name"].as_str() == Some("seed the default branch cache on a miss"))
+        .expect("the seed compiles the cached dependencies");
+    assert!(cache < seed);
+    assert_eq!(
+        steps[seed]["if"].as_str(),
+        Some("github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'")
+    );
+    let seed_script = steps[seed]["run"].as_str().unwrap();
+    assert!(seed_script.contains("cargo llvm-cov show-env"));
+    assert!(seed_script.contains("cargo nextest run --locked --workspace --no-run"));
+}
+
+#[test]
 fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
         .expect("ci.yml parses as YAML");
@@ -1863,7 +1902,10 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     assert_eq!(needs, ["browser-gate", "rust"]);
     assert!(jobs["rust"]["needs"].is_null());
     assert!(jobs["browser-gate"]["needs"].is_null());
-    assert_eq!(jobs["ci"]["if"].as_str(), Some("${{ !cancelled() }}"));
+    assert_eq!(
+        jobs["ci"]["if"].as_str(),
+        Some("${{ !cancelled() && github.event_name == 'pull_request' }}")
+    );
     let required_step = &jobs["ci"]["steps"][0];
     assert_eq!(
         required_step["env"]["BROWSER_GATE_RESULT"].as_str(),

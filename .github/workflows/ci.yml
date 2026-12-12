@@ -4,6 +4,15 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/config.toml'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -19,6 +28,7 @@ jobs:
   # from this upload, not by this job's own check run.
   codeql:
     name: codeql
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -40,6 +50,7 @@ jobs:
 
   browser-gate:
     name: browser-gate
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -99,7 +110,8 @@ jobs:
             /tmp/navigator-native-browser/*.log
 
   rust:
-    name: cargo test (workspace)
+    name: ${{ github.event_name == 'pull_request' && 'cargo test (workspace)' || 'seed Rust dependency cache' }}
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 180
     env:
@@ -114,6 +126,7 @@ jobs:
           persist-credentials: false
       - name: does this PR touch Rust
         id: scope
+        if: github.event_name == 'pull_request'
         run: |
           set -uo pipefail
           if ! changed="$(git diff --name-only HEAD^ HEAD 2>/dev/null)" || [ -z "${changed}" ]; then
@@ -135,7 +148,7 @@ jobs:
               echo "rust=false" >> "${GITHUB_OUTPUT}"
           fi
       - name: free disk space
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           swap-storage: false
@@ -146,7 +159,7 @@ jobs:
           ld.lld --version
           pdftotext -v 2>&1 | head -1
       - name: place the build directory on the largest disk
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         id: place
         run: |
           set -euo pipefail
@@ -212,16 +225,17 @@ jobs:
           # instrumentation tooling the coverage floor in the test step needs.
           components: rustfmt, clippy, llvm-tools-preview
       - name: install cargo-llvm-cov
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-llvm-cov@0.8.7
       - name: install cargo-nextest
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: nextest@0.9.140
       - name: cache the Rust dependencies
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ". -> ${{ steps.place.outputs.cache-target || 'target' }}"
@@ -233,8 +247,21 @@ jobs:
           shared-key: workspace
           # A red test run still compiled a good dependency graph; keep it so
           # the fixing push does not start cold.
-          cache-on-failure: true
+          cache-on-failure: ${{ github.event_name == 'pull_request' }}
+      - name: seed the default branch cache on a miss
+        if: github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cargo build --locked -p hudson --quiet
+          cargo build --locked -p cli --bin navigator --quiet
+          cargo clippy --locked --workspace --all-targets
+          cargo metadata --locked --no-deps --format-version 1 \
+              | jq -r '.packages[].name | "--package=" + .' \
+              | xargs cargo clean --verbose
+          eval "$(cargo llvm-cov show-env --export-prefix)"
+          cargo nextest run --locked --workspace --no-run
       - name: discard compiled workspace packages after cache restore
+        if: github.event_name == 'pull_request'
         run: &clean-workspace-packages |
           set -euo pipefail
           cargo metadata --no-deps --format-version 1 \
@@ -269,12 +296,16 @@ jobs:
         if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo check -p webapp --target wasm32-unknown-unknown --features web
       - name: build Hudson privacy scanner
+        if: github.event_name == 'pull_request'
         run: cargo build -p hudson --quiet
       - name: build navigator CLI
+        if: github.event_name == 'pull_request'
         run: cargo build -p cli --bin navigator --quiet
       - name: gate the content tree with navigator
+        if: github.event_name == 'pull_request'
         run: "${CARGO_TARGET_DIR:-target}/debug/navigator project gate --ci"
       - name: start the local PII analyzer
+        if: github.event_name == 'pull_request'
         run: |
           # Start the analyzer as a plain docker step, not a job service: its
           # lifetime then spans only the scan instead of the whole build. The
@@ -291,16 +322,19 @@ jobs:
             --log-driver none \
             ghcr.io/data-privacy-stack/presidio-analyzer:2.2.364@sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885
       - name: wait for the local PII analyzer
+        if: github.event_name == 'pull_request'
         # --retry-all-errors, not just --retry-connrefused: docker's port proxy
         # accepts the connection and the booting app resets it, which curl
         # reports as exit 56 and would otherwise not retry at all.
         run: curl --fail --silent --output /dev/null --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health
       - name: scan for personal data with Presidio
+        if: github.event_name == 'pull_request'
         run: '"${CARGO_TARGET_DIR:-target}/debug/hudson" pii --analyzer-url http://127.0.0.1:3000'
       - name: stop the local PII analyzer
-        if: always()
+        if: always() && github.event_name == 'pull_request'
         run: docker rm -f presidio-analyzer >/dev/null 2>&1 || true
       - name: scan the working tree for secrets
+        if: github.event_name == 'pull_request'
         run: |
           scan_root="$(mktemp -d)"
           trap 'rm -rf "$scan_root"' EXIT
@@ -310,17 +344,22 @@ jobs:
             ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir --redact --config /repo/.gitleaks.toml /repo
       - name: do the self-referencing action pins name the workspace version
+        if: github.event_name == 'pull_request'
         run: "${CARGO_TARGET_DIR:-target}/debug/navigator release pins"
       - name: validate the SOPS key inventory
+        if: github.event_name == 'pull_request'
         run: ./scripts/tests/check-sops-inventory.sh
       - name: check the staging e2e harness api capture pattern
+        if: github.event_name == 'pull_request'
         run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
       - name: check the deployment tree
+        if: github.event_name == 'pull_request'
         run: >-
           "${CARGO_TARGET_DIR:-target}/debug/hudson"
           ops deployments
           --deployments-dir deploy/tests/fixtures/deployment-tree
       - name: test the external deployment-coordinate denylist scanner
+        if: github.event_name == 'pull_request'
         run: python3 scripts/validate-deployment-coordinates.py --self-test
       - name: cargo clippy
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
@@ -554,7 +593,7 @@ jobs:
   ci:
     name: ci
     needs: [browser-gate, rust]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
