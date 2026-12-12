@@ -7435,13 +7435,11 @@ a.nav-steps__step:focus-visible {
 }
 .workspace-create__menu a { padding: .5rem; }
 
-/* Daybridge keeps one column: the footer's 72rem measure, from the header
-   through every band. A hero illustration or a stage graph widens a practice
-   page's shell to 88rem and caps each band at 62rem, so the copy sits left
-   of that footer column. */
+/* Keep the Daybridge navigation and secondary pages on the footer measure.
+   The homepage uses a wider shell for its hero and price schedule. */
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) :is(
   .site-header__nav,
-  .public-shell__main
+  .public-shell__main:not(:has(.daybridge-home))
 ) {
   width: min(100%, 72rem);
   margin-inline: auto;

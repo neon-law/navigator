@@ -364,21 +364,25 @@ async fn home_page_data() -> Result<HomePageView, ServerFnError> {
     let injected =
         crate::public_chrome::copy_from_request_or_context(consume_context::<InjectedHome>).await;
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let testimonials = match store::testimonials::published_for_brand(
-        &application_store,
-        &injected.brand_key,
-        if injected.brand_key == "vesta" {
-            None
-        } else {
-            Some(6)
-        },
-    )
-    .await
-    {
-        Ok(rows) => rows.into_iter().map(home_testimonial_card).collect(),
-        // Catalog copy is the home. A missing testimonial band must not
-        // blank the page a share, crawler, or visitor opened.
-        Err(_) => Vec::new(),
+    let testimonials = if injected.content.daybridge.is_some() {
+        Vec::new()
+    } else {
+        match store::testimonials::published_for_brand(
+            &application_store,
+            &injected.brand_key,
+            if injected.brand_key == "vesta" {
+                None
+            } else {
+                Some(6)
+            },
+        )
+        .await
+        {
+            Ok(rows) => rows.into_iter().map(home_testimonial_card).collect(),
+            // Catalog copy is the home. A missing testimonial band must not
+            // blank the page a share, crawler, or visitor opened.
+            Err(_) => Vec::new(),
+        }
     };
     let video_posts = if injected.content.estate.is_some() {
         let posts = store::posts::published_for_brand(
@@ -676,7 +680,7 @@ fn HomePageBody(
         }
         document::Stylesheet { href: crate::brand_style::BRAND_STYLESHEET_HREF }
         document::Stylesheet { href: HOME_STYLESHEET_HREF }
-        if lead_capture.is_some() && content.company.is_some() {
+        if lead_capture.is_some() && (content.company.is_some() || content.daybridge.is_some()) {
             document::Script { src: "/public/js/lead-capture-modal.js", defer: true }
         }
         if content.estate.is_some() {
@@ -686,6 +690,7 @@ fn HomePageBody(
             document::Stylesheet { href: "/public/css/privacy.css" }
         }
         if content.daybridge.is_some() {
+            document::Stylesheet { href: crate::marketing_page::MARKETING_STYLESHEET_HREF }
             document::Stylesheet { href: "/public/css/daybridge.css" }
         }
         PublicShell { header, footer,
@@ -717,7 +722,9 @@ fn HomePageBody(
                 daybridge::DaybridgeHome {
                     content: content.clone(),
                     daybridge: daybridge.clone(),
-                    testimonials,
+                    lead_capture: lead_capture.clone(),
+                    lead_context: lead_context.clone(),
+                    signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
                 }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
             } else if chrome.tokens_href == crate::brand_style::brand_tokens_href("delete-your-debt") {
@@ -780,7 +787,7 @@ fn HomePageBody(
                 }
             }
             }
-            if let Some(copy) = lead_capture {
+            if let Some(copy) = lead_capture.filter(|_| content.daybridge.is_none()) {
                 if content.company.is_some() {
                     HomeLeadModal { copy, context: lead_context }
                 } else {
@@ -864,10 +871,15 @@ fn DebtHome(content: HomeContent) -> Element {
     }
 }
 
-/// The Neon home-page lead form. The trigger is an ordinary `/contact` link
+/// The home-page lead form. Its trigger is an ordinary `/contact` link
 /// until the small first-party script enhances it into a native dialog.
 #[component]
-fn HomeLeadModal(copy: LeadCaptureCopy, context: LeadCaptureContext) -> Element {
+fn HomeLeadModal(
+    copy: LeadCaptureCopy,
+    context: LeadCaptureContext,
+    #[props(default = "Get in touch".to_string())] heading: String,
+    #[props(default)] intro: String,
+) -> Element {
     rsx! {
         dialog {
             class: "home-lead-modal",
@@ -876,7 +888,7 @@ fn HomeLeadModal(copy: LeadCaptureCopy, context: LeadCaptureContext) -> Element 
             "aria-modal": "true",
             "data-lead-modal": "true",
             header { class: "home-lead-modal__header",
-                h2 { class: "home-lead-modal__title", id: "home-lead-modal-title", "Get in touch" }
+                h2 { class: "home-lead-modal__title", id: "home-lead-modal-title", "{heading}" }
                 button {
                     class: "nav-btn nav-btn--secondary home-lead-modal__close",
                     r#type: "button",
@@ -884,6 +896,9 @@ fn HomeLeadModal(copy: LeadCaptureCopy, context: LeadCaptureContext) -> Element 
                     "data-lead-modal-close": "true",
                     "×"
                 }
+            }
+            if !intro.is_empty() {
+                p { "{intro}" }
             }
             LeadCaptureForm { copy, context }
         }

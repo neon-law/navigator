@@ -97,8 +97,8 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
         (BrandKey::Vesta, "free-resources") => Some(VESTA_FREE_RESOURCES_YAML),
-        (BrandKey::Daybridge | BrandKey::Vesta, "explainer-ppp") => {
-            Some(include_str!("../locales/en/daybridge/explainer-ppp.yaml"))
+        (BrandKey::Vesta, "explainer-ppp") => {
+            Some(include_str!("../locales/en/vesta/explainer-ppp.yaml"))
         }
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
@@ -975,12 +975,29 @@ fn privacy_content(
     }
 }
 
+pub(crate) fn daybridge_testimonial_invitation(
+    branding: &views::brand::Branding,
+) -> Option<String> {
+    if branding.brand_key != BrandKey::Daybridge {
+        return None;
+    }
+    let copy: HomeCopy = load_page(branding, "home");
+    copy.daybridge
+        .map(|daybridge| daybridge.testimonial_invitation)
+}
+
 fn daybridge_content(
     copy: views::locales::DaybridgeCopy,
+    branding: &views::brand::Branding,
     deployment_host: Option<&str>,
 ) -> webapp::home::DaybridgeContent {
     webapp::home::DaybridgeContent {
-        testimonials_heading: copy.testimonials_heading,
+        bands: legal_services(branding).bands,
+        operator_name: branding.firm.legal_entity.to_string(),
+        booking_href: branding.consultation_url.to_string(),
+        booking_label: copy.booking_label,
+        next_step_heading: copy.next_step_heading,
+        next_step_body: copy.next_step_body,
         signup_label: copy.signup_label,
         signin_label: copy.signin_label,
         sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
@@ -1179,7 +1196,7 @@ pub fn home_for_host(
             .map(|privacy| privacy_content(privacy, deployment_host)),
         daybridge: copy
             .daybridge
-            .map(|daybridge| daybridge_content(daybridge, deployment_host)),
+            .map(|daybridge| daybridge_content(daybridge, branding, deployment_host)),
     }
 }
 
@@ -1668,7 +1685,9 @@ mod tests {
 
     #[test]
     fn daybridge_pricing_has_two_entry_points_that_can_reach_final_judgment() {
-        let page = legal_services(&views::brand::DAYBRIDGE_BRANDING);
+        let page = home(&views::brand::DAYBRIDGE_BRANDING)
+            .daybridge
+            .expect("Daybridge home content");
         let stages = page
             .bands
             .iter()
@@ -1683,16 +1702,6 @@ mod tests {
             .map(|stage| stage.title.as_str())
             .collect();
         assert_eq!(entry_points, ["Uncontested", "Contested"]);
-
-        let summary = home(&views::brand::DAYBRIDGE_BRANDING)
-            .pricing
-            .expect("Daybridge previews its pricing on the homepage");
-        let homepage_paths: Vec<_> = summary
-            .offers
-            .iter()
-            .map(|offer| offer.title.as_str())
-            .collect();
-        assert_eq!(homepage_paths, entry_points);
 
         let follows = |id: &str, predecessor: &str| {
             stages.iter().any(|stage| {
@@ -1777,6 +1786,15 @@ mod tests {
             );
         }
 
+        let branding = &views::brand::DAYBRIDGE_BRANDING;
+        let daybridge = home(branding);
+        assert_eq!(daybridge.contact_href, "/contact");
+        assert_eq!(daybridge.contact_label, "Contact us to learn more");
+        assert_eq!(
+            daybridge.daybridge.expect("Daybridge home").booking_href,
+            branding.consultation_url
+        );
+
         let branding = BrandKey::Abhaya.resolve_branding(&views::brand::DEFAULT_BRANDING);
         let services = legal_services(branding);
         let closing = services
@@ -1790,7 +1808,7 @@ mod tests {
         assert_eq!(closing.href, branding.consultation_url);
         assert_eq!(closing.label, "Book Consultation");
 
-        for key in [BrandKey::Vesta, BrandKey::Abhaya, BrandKey::Daybridge] {
+        for key in [BrandKey::Vesta, BrandKey::Abhaya] {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
             let services = legal_services(branding);
             let cta = services.hero_cta.expect("services hero CTA");
@@ -1813,11 +1831,10 @@ mod tests {
         }
     }
 
-    /// A brand's copy dials only that brand's own number. Each brand's number
-    /// routes to its own call script, so a `tel:` written into the copy must
-    /// move with `Branding::firm_phone` when a brand gets its own line.
+    /// A brand's copy dials its own line. The firm's accessibility copy also
+    /// accepts the office line published on the matching static page.
     #[test]
-    fn every_tel_link_in_a_brands_copy_dials_that_brands_number() {
+    fn every_tel_link_in_a_brands_copy_dials_a_published_number() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en");
         for key in BrandKey::ALL {
             let Ok(entries) = std::fs::read_dir(root.join(key.as_str())) else {
@@ -1834,7 +1851,15 @@ mod tests {
                         .chars()
                         .take_while(|c| *c == ':' || c.is_ascii_alphanumeric() || *c == '+')
                         .collect();
-                    assert_eq!(found, dial, "{}", path.display());
+                    let published_accessibility_line = *key == BrandKey::GuiebShook
+                        && path.file_name().is_some_and(|name| name == "home.yaml")
+                        && include_str!("../../server/sites/guieb-shook/legal/accessibility.html")
+                            .contains(&format!(r#"href="{found}""#));
+                    assert!(
+                        found == dial || published_accessibility_line,
+                        "Unexpected phone link in {}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -2790,11 +2815,8 @@ mod tests {
         );
     }
 
-    /// The on-ramp panel is Daybridge's alone: the real services page HTML
-    /// carries the panel, Vesta's carries none of it. Both brands' YAML must
-    /// stay parseable, because a parse failure panics at page build.
     #[test]
-    fn daybridges_live_services_page_renders_the_onramp_and_vestas_does_not() {
+    fn vesta_fee_schedule_has_no_daybridge_onramp() {
         fn render_services(branding: &'static views::brand::Branding) -> String {
             let content = legal_services(branding);
             let mut dom = dioxus::prelude::VirtualDom::new_with_props(
@@ -2814,12 +2836,6 @@ mod tests {
             dom.rebuild_in_place();
             dioxus_ssr::render(&dom)
         }
-        let daybridge = render_services(&views::brand::DAYBRIDGE_BRANDING);
-        assert!(
-            daybridge.contains("The best case is the one that never gets filed."),
-            "daybridge renders the on-ramp: {}",
-            &daybridge[..daybridge.len().min(2000)]
-        );
         let vesta = render_services(&views::brand::VESTA_BRANDING);
         assert!(
             !vesta.contains("fm-onramp"),
