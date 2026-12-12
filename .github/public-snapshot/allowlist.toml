@@ -24,6 +24,12 @@ reason = "The firm's published voice line, printed in neon/content/privacy.md an
 
 [[allow]]
 class = "phone"
+match = "9296796909"
+paths = ["server/sites/guieb-shook/", "neon/locales/en/guieb-shook/", ".github/pii/allowlist.toml"]
+reason = "Guieb & Shook's published New York office line, on its website's contact boxes, Accessibility page and search listing (approved by Waleed Amer, 2026-12-11)."
+
+[[allow]]
+class = "phone"
 match = "(?:8662724529|8662085143)"
 paths = ["docs/legal-plans.md", ".github/pii/allowlist.toml"]
 reason = "Legal-plan provider-support lines published on araglegal.com/attorneys and legaleaseplan.com/provider-info."
