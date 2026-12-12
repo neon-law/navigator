@@ -433,7 +433,7 @@ const FIRM_OFFICES: &[FirmOffice] = &[
     },
     FirmOffice {
         state: "New York",
-        address: "12 E 49th St, 18th Floor, New York, NY 10017",
+        address: "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004",
         note: None,
         default: false,
     },
@@ -2278,7 +2278,10 @@ mod tests {
             [
                 ("California", "1515 20th Street, Bakersfield, CA 93301"),
                 ("Nevada", "5150 Mae Anne Ave, Ste 405-9002, Reno, NV 89523"),
-                ("New York", "12 E 49th St, 18th Floor, New York, NY 10017"),
+                (
+                    "New York",
+                    "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004"
+                ),
                 ("Washington", "1111 Main St, STE 201E, Vancouver, WA 98660"),
             ],
             "the footer publishes the offices the firm actually keeps, ordered by state",
