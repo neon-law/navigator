@@ -6487,8 +6487,8 @@ pub fn fix_gate_markdown(
 ) -> std::io::Result<FixReport> {
     let question_codes = rules::canonical_question_codes();
     let onboarding_stub = project.then(|| {
-        let (relative, stub) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
-        (dir.join(relative), stub)
+        let (relative, _) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
+        dir.join(relative)
     });
 
     // The markdown pass and the autofix are one walk: every safe-by-construction
@@ -6499,10 +6499,9 @@ pub fn fix_gate_markdown(
         |file| {
             let mut checks = rules::navigator_classified_rules_with_codes(file, &question_codes);
             // The generated placeholder has no engagement terms to assign to a jurisdiction.
-            if onboarding_stub
-                .as_ref()
-                .is_some_and(|(path, stub)| &file.path == path && &file.contents == stub)
-            {
+            if onboarding_stub.as_ref().is_some_and(|path| {
+                &file.path == path && project_scaffold::is_generated_onboarding_stub(&file.contents)
+            }) {
                 checks.retain(|rule| rule.code() != rules::F110JurisdictionPath::CODE);
             }
             checks

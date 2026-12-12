@@ -984,17 +984,30 @@ fn the_gate_accepts_the_generated_onboarding_stub_and_requires_jurisdiction_afte
 
     offline_gate_is_clean(gate(dir.path()));
 
-    let authored = stub.replace(
-        &project_scaffold::template_placeholder(project_scaffold::ONBOARDING),
-        "This letter sets out the terms of our engagement.",
-    );
-    fs::write(&draft, authored).unwrap();
+    let legacy_stub = stub
+        .replacen(
+            "{{client_dri}}\\\n{{client_dri.email}}\n\nDear {{client_dri}},\n\n",
+            "",
+            1,
+        )
+        .replacen("{{client_dri}}\n\n", "", 1);
+    assert_ne!(legacy_stub, stub);
+    fs::write(&draft, &legacy_stub).unwrap();
+    offline_gate_is_clean(gate(dir.path()));
 
-    gate(dir.path())
-        .failure()
-        .code(1)
-        .stdout(str::contains("N110"))
-        .stdout(str::contains("missing required `jurisdiction:` field"));
+    for placeholder in [stub, legacy_stub] {
+        let authored = placeholder.replace(
+            &project_scaffold::template_placeholder(project_scaffold::ONBOARDING),
+            "This letter sets out the terms of our engagement.",
+        );
+        fs::write(&draft, authored).unwrap();
+
+        gate(dir.path())
+            .failure()
+            .code(1)
+            .stdout(str::contains("N110"))
+            .stdout(str::contains("missing required `jurisdiction:` field"));
+    }
 }
 
 #[test]
