@@ -172,6 +172,10 @@ fn parse_request(body: &str) -> Result<Request, Box<Response>> {
 
 fn initialize(id: Value, formation: bool) -> Response {
     let mut instructions = tools::list_templates::site_instructions();
+    instructions.push_str(
+        " Use the navigator CLI on the user's machine to sync Project checkouts and render PDFs. \
+         Verify the CLI account and host with navigator site whoami before accessing Project data.",
+    );
     if formation {
         instructions.push_str(" For Nevada LLC Formation, offer a personal Project or a participating client Project. Use list_projects to help choose, then start_formation. Ask each returned question in this chat and save the user's reply with answer_formation. Return the authenticated draft PDF for the user to review. Lawyer review is optional. Legal advice requires an active retainer for the matter.");
     }
@@ -307,7 +311,7 @@ fn tool_error_payload(err: &ToolError) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_router, parse_request, tool_call_outcome, McpState};
+    use super::{build_router, initialize, parse_request, serialize, tool_call_outcome, McpState};
     use crate::protocol::codes;
     use crate::tools::ToolError;
     use axum::body::{to_bytes, Body};
@@ -361,6 +365,16 @@ mod tests {
         .await
         .unwrap();
         email
+    }
+
+    #[test]
+    fn initialize_guides_clients_to_the_local_cli() {
+        for formation in [false, true] {
+            let response = serialize(initialize(json!(1), formation));
+            let instructions = response["result"]["instructions"].as_str().unwrap();
+            assert!(instructions.contains("navigator CLI on the user's machine"));
+            assert!(instructions.contains("navigator site whoami"));
+        }
     }
 
     #[tokio::test]
