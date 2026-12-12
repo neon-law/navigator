@@ -884,6 +884,77 @@ fn mark_judge_signed(body: &mut Value) {
 const JUDGE_SIGNED_NOTE: &str =
     "received copy of a judge-signed document; obtain the entered order";
 
+/// Record one Clark County clerk reply, which has no EFSP envelope number.
+pub(super) async fn record_clark_receipt(
+    host: Option<&str>,
+    receipt: &str,
+    case_number: &str,
+    submitted: Uuid,
+    submitted_sha256: &str,
+    returned: Option<(Vec<u8>, NaiveDate)>,
+) -> Result<Value> {
+    use model::efiling_transactions::{STATUS_ACCEPTED, STATUS_REJECTED};
+
+    let at = coordinates(host, None).await?;
+    let documents =
+        remote::DocumentClient::with_credential(at.base.clone(), at.token.clone(), &at.code)
+            .await?;
+    anyhow::ensure!(
+        model::documents::sha256_hex(&documents.download_revision(submitted).await?)
+            == submitted_sha256,
+        "submitted PDF does not match the linked Project Asset"
+    );
+    let transaction = format!("clark-{receipt}");
+    let status = if returned.is_some() {
+        STATUS_ACCEPTED
+    } else {
+        STATUS_REJECTED
+    };
+    let mut body = json!({
+        "transaction_id": transaction,
+        "status": status,
+        "efsp": "Clark County Serv-U",
+        "court": "Clark County Superior Court",
+        "case_number": case_number,
+        "submitted_document_id": submitted,
+    });
+    if let Some(row) = find_row(&at, &transaction).await? {
+        anyhow::ensure!(
+            row["status"] == status
+                && row["case_number"] == case_number
+                && row["submitted_document_id"] == body["submitted_document_id"]
+                && row["filed_on"].as_str().map(str::to_owned)
+                    == returned.as_ref().map(|(_, date)| date.to_string()),
+            "this clerk receipt is already linked to another filing or disposition"
+        );
+        if let Some((bytes, _)) = &returned {
+            let conformed: Uuid = serde_json::from_value(row["conformed_document_id"].clone())?;
+            anyhow::ensure!(
+                documents.download_revision(conformed).await? == *bytes,
+                "the recorded court return differs from this receipt"
+            );
+        }
+        return Ok(row);
+    }
+    if let Some((bytes, date)) = returned {
+        let filed_on = date.to_string();
+        let conformed = upload_conformed(
+            &at,
+            &ConformedUpload {
+                transaction_id: &transaction,
+                bytes: &bytes,
+                filed_on: &filed_on,
+                submitted: Some(&submitted.to_string()),
+                judge_signed: false,
+            },
+        )
+        .await?;
+        body["filed_on"] = json!(filed_on);
+        body["conformed_document_id"] = json!(conformed);
+    }
+    post_row(&at, &body).await
+}
+
 /// `navigator project efiling pair <pdf> --transaction <id>`
 pub async fn pair(
     host: Option<&str>,

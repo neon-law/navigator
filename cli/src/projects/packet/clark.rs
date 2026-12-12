@@ -1,0 +1,1046 @@
+//! Evidence for Clark County initial filings, kept with the private Filing Packet.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read as _, Write as _};
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{Manifest, Paper, Stage};
+
+pub const COURT: &str = "wa-clark-superior";
+const INSTRUCTIONS: &str = "https://clark.wa.gov/clerk/electronic-filing-superior-court";
+pub(super) const EVIDENCE: &str = ".clark-filing";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewCase {
+    pub cover_sheet: PathBuf,
+    pub initiating_paper: PathBuf,
+    pub confidential_information: Option<PathBuf>,
+    #[serde(default)]
+    pub confidential_information_required: bool,
+    pub intake_email: Option<String>,
+    pub fee_receipt: Option<Uuid>,
+    pub cause_number_notice: Option<String>,
+    pub initial_papers: BTreeSet<String>,
+    pub service_papers: BTreeSet<String>,
+    #[serde(default)]
+    pub hearings: Vec<Setting>,
+    pub hearing_notice: Option<String>,
+    pub emergency_presentation: Option<String>,
+    pub waiver: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub requested: DateTime<Utc>,
+    pub request: String,
+    pub confirmation: Option<Confirmation>,
+    pub continuance: Option<String>,
+    #[serde(default)]
+    pub deadlines: Vec<DependentDeadline>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirmation {
+    pub at: DateTime<Utc>,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependentDeadline {
+    pub task: String,
+    pub owner: String,
+    pub trigger: String,
+    pub authority: String,
+    pub due_pacific: NaiveDate,
+}
+
+impl NewCase {
+    pub(super) fn validate(&self, manifest: &Manifest) -> Result<()> {
+        ensure!(
+            manifest.court.as_deref() == Some(COURT),
+            "new_case requires court: {COURT}"
+        );
+        ensure!(
+            !self.service_papers.is_empty() && self.service_papers.is_subset(&self.initial_papers),
+            "name the initial papers and the required subset for initial service"
+        );
+        ensure!(
+            self.initial_papers.iter().all(|title| !title.is_empty()
+                && title.bytes().all(|byte| byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || byte == b'-')),
+            "initial_papers must be kebab-case paper titles"
+        );
+        if let Some(title) = &self.hearing_notice {
+            ensure!(
+                self.service_papers.contains(title),
+                "include the required hearing notice in service_papers"
+            );
+        }
+        for (index, setting) in self.hearings.iter().enumerate() {
+            ensure!(
+                present(Some(&setting.request)),
+                "a hearing request needs evidence"
+            );
+            if index > 0 {
+                ensure!(present(setting.continuance.as_deref()) &&
+                    self.hearings[index - 1].confirmation.is_some(),
+                    "a replacement setting needs continuance evidence and the previous confirmed setting");
+            }
+            if let Some(confirmation) = &setting.confirmation {
+                ensure!(
+                    present(Some(&confirmation.evidence)),
+                    "court confirmation needs evidence"
+                );
+            }
+            for deadline in &setting.deadlines {
+                ensure!(
+                    [
+                        &deadline.task,
+                        &deadline.owner,
+                        &deadline.trigger,
+                        &deadline.authority
+                    ]
+                    .iter()
+                    .all(|value| !value.trim().is_empty()),
+                    "each dependent deadline needs a task, owner, trigger, and authority"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_number<'a>(&self, manifest: &'a Manifest) -> Result<&'a str> {
+        ensure!(
+            present(self.intake_email.as_deref())
+                && self.fee_receipt.is_some()
+                && present(self.cause_number_notice.as_deref()),
+            "record the sent intake email, fee receipt and clerk's cause-number notice first"
+        );
+        manifest
+            .case_number()
+            .context("record the cause number assigned by the Clerk")
+    }
+
+    fn draft(&self, folder: &Path, to: &str) -> Result<String> {
+        ensure!(
+            to.ends_with("@clark.wa.gov") && !to.chars().any(char::is_whitespace),
+            "use the new-case mailbox listed in the Clerk's instructions"
+        );
+        let mut attachments = vec![&self.cover_sheet, &self.initiating_paper];
+        if let Some(path) = &self.confidential_information {
+            attachments.push(path);
+        } else {
+            ensure!(
+                !self.confidential_information_required,
+                "attach the Confidential Information Form"
+            );
+        }
+        let attachments = attachments
+            .into_iter()
+            .map(|path| packet_path(folder, path))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!(
+            "Clerk instructions: {INSTRUCTIONS}\nTo: {to}\nSubject: New Superior Court case for electronic filing\n\n             Clerk's Office,\n\nPlease open a new case for electronic filing. The intake papers are attached.              Please advise how to pay the filing fee and confirm the assigned cause number.\n\nAttachments for review:\n{}",
+            attachments.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+fn present(value: Option<&str>) -> bool {
+    value.is_some_and(|text| !text.trim().is_empty())
+}
+
+fn packet_path(folder: &Path, path: &Path) -> Result<PathBuf> {
+    ensure!(
+        path.components()
+            .all(|part| matches!(part, Component::Normal(_))),
+        "use a relative path inside the Court Paper Folder"
+    );
+    let path = folder.join(path).canonicalize()?;
+    ensure!(
+        path.starts_with(folder) && path.is_file(),
+        "expected a file inside the Court Paper Folder"
+    );
+    Ok(path)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    paper: String,
+    submitted: PathBuf,
+    submitted_sha256: String,
+    submitted_asset: Uuid,
+    email_sha256: String,
+    disposition: Disposition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Disposition {
+    Rejected,
+    Accepted {
+        returned: PathBuf,
+        sha256: String,
+        filed_on: NaiveDate,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    counsel: String,
+    page: u32,
+    sha256: String,
+    signed: bool,
+    hearing: Option<DateTime<Utc>>,
+}
+
+fn evidence_file(folder: &Path, receipt: &str, kind: &str) -> Result<PathBuf> {
+    ensure!(
+        receipt.len() == 64 && receipt.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "expected the receipt's 64-character SHA-256"
+    );
+    Ok(folder.join(EVIDENCE).join(format!("{receipt}.{kind}.yaml")))
+}
+
+fn save_once<T>(path: &Path, record: &T) -> Result<()>
+where
+    T: Serialize + serde::de::DeserializeOwned + PartialEq,
+{
+    let directory = path.parent().context("evidence file has no parent")?;
+    std::fs::create_dir_all(directory)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+    tmp.write_all(serde_yaml::to_string(record)?.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    match tmp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let previous: T = serde_yaml::from_slice(&std::fs::read(path)?)?;
+            ensure!(
+                &previous == record,
+                "evidence already exists with different details"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn receipts(folder: &Path) -> Result<BTreeMap<String, Receipt>> {
+    let entries = match std::fs::read_dir(folder.join(EVIDENCE)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut receipts = BTreeMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".receipt.yaml"))
+        {
+            receipts.insert(
+                id.to_string(),
+                serde_yaml::from_slice(&std::fs::read(&path)?)
+                    .with_context(|| format!("read {}", path.display()))?,
+            );
+        }
+    }
+    Ok(receipts)
+}
+
+fn read_pdf(folder: &Path, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(packet_path(folder, path)?)?
+        .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    pdf::validate_pdf(&bytes)?;
+    Ok(bytes)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    model::documents::sha256_hex(bytes)
+}
+
+#[derive(clap::Args)]
+pub struct RecordArgs {
+    /// Saved original clerk email, with its attachment for an acceptance.
+    pub email: PathBuf,
+    /// Numbered PDF as uploaded, relative to the Court Paper Folder.
+    #[arg(long)]
+    pub submitted: PathBuf,
+    /// Asset ID of the uploaded revision in Navigator.
+    #[arg(long)]
+    pub submitted_asset: Uuid,
+    /// Kept court-returned PDF, relative to the Court Paper Folder.
+    #[arg(long, requires = "filed_on", conflicts_with = "rejected")]
+    pub returned: Option<PathBuf>,
+    /// Court-filed date read back from the acceptance.
+    #[arg(long, requires = "returned")]
+    pub filed_on: Option<NaiveDate>,
+    /// The clerk explicitly rejected this submission.
+    #[arg(long, conflicts_with = "returned")]
+    pub rejected: bool,
+}
+
+fn prepare_receipt(
+    folder: &Path,
+    manifest: &Manifest,
+    args: &RecordArgs,
+) -> Result<(String, Receipt)> {
+    let case = manifest.new_case()?;
+    let number = case.require_number(manifest)?;
+    let name = args
+        .submitted
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid submitted filename")?;
+    let paper = super::title_of(name);
+    ensure!(
+        case.initial_papers.contains(&paper),
+        "{paper} is not an initial paper"
+    );
+    let bytes = read_pdf(folder, &args.submitted)?;
+    let text = pdf_extract::extract_text_from_mem_by_pages(&bytes)
+        .map_err(|error| anyhow!("read submitted caption: {error}"))?;
+    ensure!(
+        text.first()
+            .is_some_and(|page| page.split_whitespace().any(|token| token == number)),
+        "the submitted first page must show the assigned cause number {number}"
+    );
+    let raw = std::fs::read(&args.email)?;
+    let message = mail_parser::MessageParser::default()
+        .parse(&raw)
+        .context("read the original clerk email")?;
+    let disposition = match (&args.returned, args.filed_on, args.rejected) {
+        (Some(path), Some(filed_on), false) => {
+            let bytes = read_pdf(folder, path)?;
+            ensure!(
+                message
+                    .attachments()
+                    .any(|part| part.decoded().as_ref() == bytes),
+                "the returned PDF must match an attachment in the original clerk email"
+            );
+            Disposition::Accepted {
+                returned: path.clone(),
+                sha256: digest(&bytes),
+                filed_on,
+            }
+        }
+        (None, None, true) => Disposition::Rejected,
+        _ => bail!("record --rejected or provide --returned with --filed-on"),
+    };
+    let id = message
+        .message_id()
+        .map_or_else(|| digest(&raw), |id| digest(id.as_bytes()));
+    Ok((
+        id,
+        Receipt {
+            paper,
+            submitted: args.submitted.clone(),
+            submitted_sha256: digest(&bytes),
+            submitted_asset: args.submitted_asset,
+            email_sha256: digest(&raw),
+            disposition,
+        },
+    ))
+}
+
+pub async fn record(folder: &Path, args: &RecordArgs, host: Option<&str>) -> ExitCode {
+    super::finish(
+        "clark record",
+        async {
+            let folder = super::resolve_folder(folder)?;
+            let manifest = Manifest::read(&folder)?;
+            let (id, receipt) = prepare_receipt(&folder, &manifest, args)?;
+            let case = manifest.new_case()?.require_number(&manifest)?;
+            save_once(&evidence_file(&folder, &id, "receipt")?, &receipt)?;
+            let returned = match &receipt.disposition {
+                Disposition::Accepted {
+                    returned,
+                    filed_on,
+                    sha256,
+                } => {
+                    let bytes = read_pdf(&folder, returned)?;
+                    ensure!(
+                        digest(&bytes) == *sha256,
+                        "returned PDF changed after receipt read-back"
+                    );
+                    Some((bytes, *filed_on))
+                }
+                Disposition::Rejected => None,
+            };
+            let row = super::super::efiling::record_clark_receipt(
+                host,
+                &id,
+                case,
+                receipt.submitted_asset,
+                &receipt.submitted_sha256,
+                returned,
+            )
+            .await?;
+            let linked = serde_json::from_value::<Transaction>(row.clone())?;
+            save_once(&evidence_file(&folder, &id, "transaction")?, &linked)?;
+            println!("{id} {}", serde_json::to_string(&row)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        .await,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+struct Transaction {
+    conformed_document_id: Option<Uuid>,
+}
+
+fn transaction(folder: &Path, id: &str) -> Result<Transaction> {
+    Ok(serde_yaml::from_slice(&std::fs::read(evidence_file(
+        folder,
+        id,
+        "transaction",
+    )?)?)?)
+}
+
+#[derive(clap::Args)]
+pub struct ReviewArgs {
+    /// Receipt ID printed by packet clark record.
+    pub receipt: String,
+    /// One-based signature page in the court-returned PDF.
+    #[arg(long)]
+    pub page: u32,
+    /// Time shown on the returned hearing notice, with an explicit UTC offset.
+    #[arg(long)]
+    pub hearing: Option<DateTime<Utc>>,
+    /// Counsel who inspected the returned page.
+    #[arg(long, requires = "reviewed_sha256")]
+    pub counsel: Option<String>,
+    /// Exact SHA-256 printed for the returned file during review.
+    #[arg(long, requires = "counsel")]
+    pub reviewed_sha256: Option<String>,
+    /// Counsel saw a signature on the returned page.
+    #[arg(long, requires = "counsel", conflicts_with = "unsigned")]
+    pub signed: bool,
+    /// Counsel found the returned page unsigned.
+    #[arg(long, requires = "counsel", conflicts_with = "signed")]
+    pub unsigned: bool,
+}
+
+fn review(folder: &Path, args: &ReviewArgs) -> Result<()> {
+    let records = receipts(folder)?;
+    let receipt = records.get(&args.receipt).context("unknown receipt")?;
+    let Disposition::Accepted {
+        returned, sha256, ..
+    } = &receipt.disposition
+    else {
+        bail!("a rejected submission has no court-returned copy to review");
+    };
+    transaction(folder, &args.receipt).context("record the linked E-Filing Transaction first")?;
+    let returned_bytes = read_pdf(folder, returned)?;
+    let submitted_bytes = read_pdf(folder, &receipt.submitted)?;
+    ensure!(
+        digest(&returned_bytes) == *sha256 && digest(&submitted_bytes) == receipt.submitted_sha256,
+        "a PDF changed since this receipt was recorded"
+    );
+    let pdf = lopdf::Document::load_mem(&returned_bytes)?;
+    ensure!(
+        pdf.get_pages().contains_key(&args.page),
+        "the returned PDF has no page {}",
+        args.page
+    );
+    if let Some(counsel) = &args.counsel {
+        ensure!(
+            present(Some(counsel)) && (args.signed || args.unsigned),
+            "record counsel and either --signed or --unsigned after visual review"
+        );
+        ensure!(
+            args.reviewed_sha256.as_ref() == Some(sha256),
+            "the reviewed SHA-256 does not match the returned PDF"
+        );
+        return save_once(
+            &evidence_file(folder, &args.receipt, "review")?,
+            &Review {
+                counsel: counsel.clone(),
+                page: args.page,
+                sha256: sha256.clone(),
+                signed: args.signed,
+                hearing: args.hearing,
+            },
+        );
+    }
+    let submitted = packet_path(folder, &receipt.submitted)?;
+    let returned = packet_path(folder, returned)?;
+    let hearing = args
+        .hearing
+        .map(pacific)
+        .unwrap_or_else(|| "No hearing time supplied".into());
+    // The packet viewer is local to the private documents directory.
+    let source = |path: &Path| -> Result<String> {
+        reqwest::Url::from_file_path(path)
+            .map(|url| url.to_string())
+            .map_err(|()| anyhow!("could not locate PDF for review"))
+    };
+    let target = folder.join(EVIDENCE).join("review.html");
+    std::fs::write(&target, format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Review court return</title>         <style>main{{display:flex;gap:1rem}}section{{flex:1}}iframe{{width:100%;height:75vh;border:1px solid}}</style>         <h1>Review court return</h1><p>{hearing}</p><p>Returned SHA-256 {sha256}</p><main>         <section><h2>Submitted</h2><iframe title=\"Submitted PDF\" src=\"{}\"></iframe></section>         <section><h2>Court return, page {page}</h2><iframe title=\"Court-returned PDF\" src=\"{}#page={page}\"></iframe></section>         </main></html>", super::view::escape(&source(&submitted)?), super::view::escape(&source(&returned)?), page = args.page
+    ))?;
+    println!(
+        "Open {} and inspect the returned signature on page {}. SHA-256 {sha256}",
+        target.display(),
+        args.page
+    );
+    Ok(())
+}
+
+pub fn run_review(folder: &Path, args: &ReviewArgs) -> ExitCode {
+    super::finish(
+        "clark review",
+        (|| {
+            let folder = super::resolve_folder(folder)?;
+            Manifest::read(&folder)?.new_case()?;
+            review(&folder, args)?;
+            Ok(ExitCode::SUCCESS)
+        })(),
+    )
+}
+
+fn pacific(time: DateTime<Utc>) -> String {
+    time.with_timezone(&chrono_tz::America::Los_Angeles)
+        .format("%Y-%m-%d %H:%M %Z")
+        .to_string()
+}
+
+pub fn intake(folder: &Path, to: &str) -> ExitCode {
+    super::finish(
+        "clark intake",
+        (|| {
+            let folder = super::resolve_folder(folder)?;
+            let manifest = Manifest::read(&folder)?;
+            println!("{}", manifest.new_case()?.draft(&folder, to)?);
+            Ok(ExitCode::SUCCESS)
+        })(),
+    )
+}
+
+pub async fn status(folder: &Path, host: Option<&str>) -> ExitCode {
+    super::finish(
+        "clark status",
+        async {
+            let folder = super::resolve_folder(folder)?;
+            let manifest = Manifest::read(&folder)?;
+            let case = manifest.new_case()?;
+            println!("Clerk instructions: {INSTRUCTIONS}");
+            println!(
+                "Intake email: {}\nFee receipt: {}\nCause number: {}",
+                case.intake_email.as_deref().unwrap_or("pending"),
+                case.fee_receipt
+                    .map_or_else(|| "pending".into(), |id| id.to_string()),
+                manifest.case_number().unwrap_or("pending")
+            );
+            if let Some(evidence) = &case.cause_number_notice {
+                println!("Cause-number notice: {evidence}");
+            }
+            print_receipts(&folder, case)?;
+            print_settings(case);
+            print_service(&folder, &manifest, host).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        .await,
+    )
+}
+
+fn print_receipts(folder: &Path, case: &NewCase) -> Result<()> {
+    let records = receipts(folder)?;
+    for paper in &case.initial_papers {
+        let mut accepted = false;
+        for (id, receipt) in records
+            .iter()
+            .filter(|(_, receipt)| &receipt.paper == paper)
+        {
+            let status = if transaction(folder, id).is_err() {
+                "pending transaction"
+            } else if receipt.disposition == Disposition::Rejected {
+                "rejected"
+            } else {
+                accepted = true;
+                "accepted"
+            };
+            println!("{paper} · {id} · {status}");
+        }
+        if !accepted {
+            println!("{paper} · awaiting accepted receipt");
+        }
+    }
+    Ok(())
+}
+
+fn print_settings(case: &NewCase) {
+    if case.hearings.is_empty() {
+        println!("Hearing request: pending");
+    }
+    for (index, setting) in case.hearings.iter().enumerate() {
+        let confirmed = setting.confirmation.is_some();
+        println!(
+            "Requested setting {}: {} · {}",
+            index + 1,
+            pacific(setting.requested),
+            setting.request
+        );
+        if let Some(confirmation) = &setting.confirmation {
+            println!(
+                "Court confirmation: {} · {}",
+                pacific(confirmation.at),
+                confirmation.evidence
+            );
+        } else {
+            println!("Court confirmation: pending");
+        }
+        if let Some(continuance) = &setting.continuance {
+            println!("Continuance: {continuance}");
+        }
+        let status = if index + 1 < case.hearings.len() {
+            "prior confirmed setting"
+        } else if confirmed {
+            "proposed for counsel review"
+        } else {
+            "awaiting confirmation"
+        };
+        for deadline in &setting.deadlines {
+            println!(
+                "{} · {status} · owner {} · trigger {} · authority {} · {} Pacific",
+                deadline.task,
+                deadline.owner,
+                deadline.trigger,
+                deadline.authority,
+                deadline.due_pacific
+            );
+        }
+    }
+    println!(
+        "Emergency presentation: {}",
+        case.emergency_presentation
+            .as_deref()
+            .unwrap_or("no evidence")
+    );
+    println!(
+        "Waiver: {}",
+        case.waiver.as_deref().unwrap_or("no evidence")
+    );
+}
+
+pub(super) fn service_papers(folder: &Path, case: &NewCase) -> Result<Vec<(Paper, Uuid)>> {
+    let records = receipts(folder)?;
+    case.service_papers
+        .iter()
+        .map(|paper| {
+            let mut approved = Vec::new();
+            for (id, receipt) in records
+                .iter()
+                .filter(|(_, receipt)| &receipt.paper == paper)
+            {
+                let Disposition::Accepted {
+                    returned, sha256, ..
+                } = &receipt.disposition
+                else {
+                    continue;
+                };
+                let path = evidence_file(folder, id, "review")?;
+                let raw = match std::fs::read(&path) {
+                    Ok(raw) => raw,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                let review: Review = serde_yaml::from_slice(&raw)?;
+                if review.signed && review.sha256 == *sha256 {
+                    approved.push((id, returned, sha256, review));
+                }
+            }
+            let [(id, returned, sha256, review)] = approved.as_slice() else {
+                bail!("{paper} requires exactly one approved court-returned version");
+            };
+            if case.hearing_notice.as_ref() == Some(paper) || review.hearing.is_some() {
+                let confirmed = case
+                    .hearings
+                    .last()
+                    .and_then(|setting| setting.confirmation.as_ref());
+                ensure!(
+                    confirmed.is_some_and(|confirmation| review.hearing == Some(confirmation.at)),
+                    "{paper} must show the current confirmed hearing"
+                );
+            }
+            ensure!(
+                digest(&read_pdf(folder, returned)?) == **sha256,
+                "approved court return changed for {paper}"
+            );
+            let asset = transaction(folder, id)?
+                .conformed_document_id
+                .context("the E-Filing Transaction must name the court-returned Asset")?;
+            Ok((
+                Paper {
+                    stage: Stage::FileReady,
+                    path: packet_path(folder, returned)?,
+                    title: paper.clone(),
+                },
+                asset,
+            ))
+        })
+        .collect()
+}
+
+async fn print_service(folder: &Path, manifest: &Manifest, host: Option<&str>) -> Result<()> {
+    let case = manifest.new_case()?;
+    let approved = match service_papers(folder, case) {
+        Ok(papers) => papers,
+        Err(error) => {
+            println!("Completed service: pending · {error}");
+            return Ok(());
+        }
+    };
+    let papers = approved.iter().map(|(paper, _)| paper).collect::<Vec<_>>();
+    let matrix = super::serve::matrix(manifest, &papers)?;
+    if matrix.rows.is_empty() {
+        println!("Completed service: pending · add recipients");
+        return Ok(());
+    }
+    let records = super::super::service::records(host, None).await?;
+    let records = records.as_array().context("expected Service records")?;
+    for row in matrix.rows {
+        for (column, deliveries) in row.cells.iter().enumerate() {
+            let (paper, asset) = &approved[column];
+            for delivery in deliveries {
+                let matching = records.iter().find(|record| {
+                    record["document_id"]
+                        .as_str()
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        == Some(*asset)
+                        && record["recipient"].as_str() == Some(&row.recipient)
+                        && record["counsel_for"]
+                            .as_str()
+                            .filter(|value| !value.is_empty())
+                            == row.counsel_for.as_deref()
+                        && record["method"].as_str() == Some(delivery.method.as_str())
+                        && record["address"].as_str() == Some(&delivery.address)
+                });
+                let delivered = matching
+                    .and_then(|record| record["served_on"].as_str())
+                    .unwrap_or("pending");
+                println!(
+                    "Completed service · {} · {} · {} · {delivered}",
+                    row.recipient,
+                    row.role.as_deref().unwrap_or("capacity unspecified"),
+                    paper.title
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Hand cited dates to the existing court-date review queue.
+pub async fn queue_dates(folder: &Path, file: &Path, host: Option<&str>) -> ExitCode {
+    super::finish(
+        "clark queue-dates",
+        async {
+            let folder = super::resolve_folder(folder)?;
+            let manifest = Manifest::read(&folder)?;
+            let case = manifest.new_case()?;
+            let rows = checked_proposals(case, serde_json::from_slice(&std::fs::read(file)?)?)?;
+            let queued = crate::projects::deadline_review::queue(host, None, rows).await?;
+            println!("{queued}");
+            Ok(ExitCode::SUCCESS)
+        }
+        .await,
+    )
+}
+
+fn checked_proposals(case: &NewCase, input: serde_json::Value) -> Result<Vec<serde_json::Value>> {
+    let setting = case
+        .hearings
+        .last()
+        .context("record the hearing request first")?;
+    let confirmation = setting
+        .confirmation
+        .as_ref()
+        .context("await court confirmation before queuing dates")?;
+    let rows = match input {
+        serde_json::Value::Array(rows) => rows,
+        row => vec![row],
+    };
+    for row in &rows {
+        let draft = &row["draft"];
+        if draft["category"] == "hearing" {
+            let due: DateTime<Utc> = serde_json::from_value(draft["due_at"].clone())?;
+            ensure!(due == confirmation.at, "propose the confirmed hearing time");
+            if case.hearings.len() > 1 {
+                ensure!(
+                    !row["target_deadline_id"].is_null(),
+                    "target the existing hearing Deadline when proposing a continuance"
+                );
+            }
+        } else {
+            let title = draft["title"]
+                .as_str()
+                .context("a dependent proposal needs a title")?;
+            let date: NaiveDate = serde_json::from_value(draft["due_on"].clone())?;
+            ensure!(
+                setting
+                    .deadlines
+                    .iter()
+                    .any(|deadline| deadline.task == title && deadline.due_pacific == date),
+                "a dependent proposal must match a task and Pacific date in the confirmed setting"
+            );
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::Pdf;
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde_json::json;
+
+    fn manifest() -> Manifest {
+        serde_yaml::from_str(
+            "court: wa-clark-superior
+case_number: '00-0-00000-00'
+new_case:
+  cover_sheet: cover.pdf
+  initiating_paper: petition.pdf
+  intake_email: intake-message
+  fee_receipt: 00000000-0000-4000-8000-000000000001
+  cause_number_notice: clerk-assignment
+  initial_papers: [petition, summons]
+  service_papers: [petition, summons]",
+        )
+        .unwrap()
+    }
+
+    fn paper(text: &str) -> Pdf {
+        Pdf::new().page(&[(72.0, 200.0, "No. 00-0-00000-00"), (72.0, 230.0, text)])
+    }
+
+    fn receipt(
+        folder: &Path,
+        manifest: &Manifest,
+        id: &str,
+        submitted: &str,
+        returned: Option<(&str, &Pdf)>,
+    ) -> (String, Receipt) {
+        let email = folder.join(format!("{id}.eml"));
+        let head = format!("From: clerk@example.test\r\nMessage-ID: <{id}@example.test>\r\n");
+        let text = if let Some((path, returned)) = returned {
+            returned.write(&folder.join(path));
+            let base64 = STANDARD.encode(std::fs::read(folder.join(path)).unwrap());
+            let encoded = base64
+                .as_bytes()
+                .chunks(76)
+                .map(|line| std::str::from_utf8(line).unwrap())
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            [
+                head.as_str(),
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: multipart/mixed; boundary=synthetic-receipt\r\n\r\n",
+                "--synthetic-receipt\r\nContent-Type: text/plain\r\n\r\nAccepted\r\n\r\n",
+                "--synthetic-receipt\r\nContent-Type: application/pdf; name=copy.pdf\r\n",
+                "Content-Disposition: attachment; filename=copy.pdf\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                &encoded,
+                "\r\n\r\n--synthetic-receipt--\r\n",
+            ]
+            .concat()
+        } else {
+            format!("{head}\r\nSubmission rejected\r\n")
+        };
+        std::fs::write(&email, text).unwrap();
+        let args = RecordArgs {
+            email,
+            submitted: submitted.into(),
+            submitted_asset: Uuid::now_v7(),
+            returned: returned.map(|(path, _)| path.into()),
+            filed_on: returned.map(|_| "2027-02-10".parse().unwrap()),
+            rejected: returned.is_none(),
+        };
+        let (id, receipt) = prepare_receipt(folder, manifest, &args).unwrap();
+        save_once(&evidence_file(folder, &id, "receipt").unwrap(), &receipt).unwrap();
+        save_once(
+            &evidence_file(folder, &id, "transaction").unwrap(),
+            &json!({"conformed_document_id": args.returned.map(|_| Uuid::now_v7())}),
+        )
+        .unwrap();
+        (id, receipt)
+    }
+
+    #[test]
+    fn two_papers_keep_independent_receipts_and_the_rejected_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let manifest = manifest();
+        paper("Petition").write(&folder.join("petition.pdf"));
+        paper("Summons").write(&folder.join("summons.pdf"));
+        paper("Amended petition").write(&folder.join("2027.02.10_petition.pdf"));
+        let (rejected_id, rejected) = receipt(&folder, &manifest, "one", "petition.pdf", None);
+        let (summons_id, summons) = receipt(
+            &folder,
+            &manifest,
+            "two",
+            "summons.pdf",
+            Some(("stamped-summons.pdf", &paper("Filed summons"))),
+        );
+        let before = receipts(&folder).unwrap();
+        let (correction_id, correction) = receipt(
+            &folder,
+            &manifest,
+            "three",
+            "2027.02.10_petition.pdf",
+            Some(("corrected.pdf", &paper("Filed correction"))),
+        );
+        for (id, item) in [(&rejected_id, &rejected), (&correction_id, &correction)] {
+            save_once(&evidence_file(&folder, id, "receipt").unwrap(), item).unwrap();
+        }
+        let after = receipts(&folder).unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[&rejected_id].disposition, Disposition::Rejected);
+        assert_eq!(before[&summons_id], summons);
+        assert_eq!(after[&summons_id], summons);
+        assert!(save_once(
+            &evidence_file(&folder, &rejected_id, "receipt").unwrap(),
+            &correction
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn service_needs_visual_review_of_the_signed_returned_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let mut manifest = manifest();
+        manifest.new_case.as_mut().unwrap().service_papers = BTreeSet::from(["petition".into()]);
+        paper("Signed staged version").write(&folder.join("petition.pdf"));
+        let blank_line = paper("Filed · Signature: ______ · Printed name: Counsel");
+        let (unsigned_id, _) = receipt(
+            &folder,
+            &manifest,
+            "unsigned",
+            "petition.pdf",
+            Some(("unsigned.pdf", &blank_line)),
+        );
+        let mut review_args = ReviewArgs {
+            receipt: unsigned_id,
+            page: 1,
+            hearing: None,
+            counsel: None,
+            reviewed_sha256: None,
+            signed: false,
+            unsigned: false,
+        };
+        review(&folder, &review_args).unwrap();
+        let html = std::fs::read_to_string(folder.join(EVIDENCE).join("review.html")).unwrap();
+        assert!(html.contains("unsigned.pdf#page=1"));
+        assert!(html.contains("petition.pdf"));
+        review_args.counsel = Some("Reviewing lawyer".into());
+        review_args.reviewed_sha256 =
+            Some(digest(&std::fs::read(folder.join("unsigned.pdf")).unwrap()));
+        review_args.unsigned = true;
+        review(&folder, &review_args).unwrap();
+        let case = manifest.new_case().unwrap();
+        assert!(service_papers(&folder, case).is_err());
+
+        let image_signature = paper("Filed · Signature appears in image").image(300);
+        let (signed_id, _) = receipt(
+            &folder,
+            &manifest,
+            "signed",
+            "petition.pdf",
+            Some(("signed.pdf", &image_signature)),
+        );
+        review_args.receipt = signed_id;
+        review_args.unsigned = false;
+        review_args.signed = true;
+        assert!(
+            review(&folder, &review_args).is_err(),
+            "approval names the other version"
+        );
+        review_args.reviewed_sha256 =
+            Some(digest(&std::fs::read(folder.join("signed.pdf")).unwrap()));
+        review(&folder, &review_args).unwrap();
+        assert_eq!(
+            service_papers(&folder, case).unwrap()[0].0.path,
+            folder.join("signed.pdf")
+        );
+        blank_line.write(&folder.join("signed.pdf"));
+        assert!(
+            service_papers(&folder, case).is_err(),
+            "replaced bytes require another review"
+        );
+    }
+
+    #[test]
+    fn a_tentative_setting_and_continuance_require_separate_confirmation() {
+        let mut manifest = manifest();
+        let case = manifest.new_case.as_mut().unwrap();
+        let first: DateTime<Utc> = "2027-02-10T09:00:00-08:00".parse().unwrap();
+        let next: DateTime<Utc> = "2027-04-10T09:00:00-07:00".parse().unwrap();
+        case.hearings.push(Setting {
+            requested: first,
+            request: "request".into(),
+            confirmation: None,
+            continuance: None,
+            deadlines: vec![],
+        });
+        let hearing = |at| json!({"draft": {"category": "hearing", "due_at": at}});
+        assert!(checked_proposals(case, hearing(first)).is_err());
+        case.hearings[0].confirmation = Some(Confirmation {
+            at: first,
+            evidence: "confirmation".into(),
+        });
+        assert!(checked_proposals(case, hearing(first)).is_ok());
+        case.hearings.push(Setting {
+            requested: next,
+            request: "replacement request".into(),
+            confirmation: None,
+            continuance: Some("continuance order".into()),
+            deadlines: vec![DependentDeadline {
+                task: "Serve initial process".into(),
+                owner: "Assigned lawyer".into(),
+                trigger: "Confirmed setting".into(),
+                authority: "Filed rule".into(),
+                due_pacific: "2027-04-01".parse().unwrap(),
+            }],
+        });
+        assert!(checked_proposals(case, hearing(first)).is_err());
+        case.hearings[1].confirmation = Some(Confirmation {
+            at: next,
+            evidence: "new confirmation".into(),
+        });
+        assert!(
+            checked_proposals(case, hearing(next)).is_err(),
+            "amend the existing Deadline"
+        );
+        let mut amendment = hearing(next);
+        amendment["target_deadline_id"] = json!(Uuid::now_v7());
+        assert!(checked_proposals(case, amendment).is_ok());
+        assert!(checked_proposals(
+            case,
+            json!({"draft": {"title": "Serve initial process", "due_on": "2027-04-01"}})
+        )
+        .is_ok());
+        assert_eq!(case.hearings[0].confirmation.as_ref().unwrap().at, first);
+        assert_eq!(pacific(first), "2027-02-10 09:00 PST");
+        assert_eq!(pacific(next), "2027-04-10 09:00 PDT");
+    }
+}

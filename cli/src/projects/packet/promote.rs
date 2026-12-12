@@ -172,6 +172,9 @@ pub fn promote(
     for (name, date) in &values.dates {
         manifest.dates.insert(name.clone(), *date);
     }
+    if let Some(case) = &manifest.new_case {
+        case.require_number(&manifest)?;
+    }
     let profile = Profile::named(manifest.court.as_deref())?;
     let papers = scan(folder)?;
     let stamps = stamps(&manifest);

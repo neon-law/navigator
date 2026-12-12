@@ -251,8 +251,9 @@ signature, and the PROPOSED labels below. Read each open finding before uploadin
 3. Enter that number on the cover sheet and initial pleadings. File them through Serv-U. A case number purchased for
    e-filing requires electronic filing of all initial pleadings. See the [Clerk's new-case instructions][efile].
 
-Use the assigned cause number on every filing. Keep a rejected submission open until the Clerk accepts the corrected
-papers under that number.
+For tracked new cases, follow the [Clark County initial filing packet][initial-packet]. Prepare the intake draft from
+the packet, record the sent intake, fee receipt, and cause-number notice, then promote the numbered pleadings. Keep each
+paper open until its own accepted receipt. Record a rejection and the corrected submission as separate replies.
 
 ## 5. Drive the browser, attorney in the loop
 
@@ -280,8 +281,10 @@ lawyer does the drop; the agent never does.
 
 ## 6. Service is separate
 
-For initial process, verify the governing summons, notice, recipients and service method before dispatch. Compare the
-signed PDF with the returned copy and record each recipient’s proof. Apply CR 5 to later papers where it governs.
+For initial process, verify the governing summons, notice, recipients and service method before dispatch. Use `navigator
+project packet clark review` to compare the submitted PDF with the signature page on the exact court return. Record
+counsel's review before assembling the recipient packets with `packet serve --dry-run`. Record each Service after the
+server reports that delivery. Apply CR 5 to later papers where it governs.
 
 Uploading to Serv-U **dockets only. It serves no one.** For service under CR 5, serve each required party by email only
 where that party has consented in writing to electronic service, otherwise by mail (adding three days) or hand delivery.
@@ -299,9 +302,10 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
   --slug "YYYY.MM.DD_<name>.pdf" --file <stamped.pdf>
 ```
 
-- Complete the Task the upload satisfied with `navigator project task complete`, noting the upload time and the date
-  the paper is treated as filed (the next business day when uploaded after 4:30 p.m.). Complete or move the Deadline the
-  filing satisfied with `navigator project deadline complete`.
+- For a tracked new case, run `navigator project packet clark record` for each clerk reply. For other filings,
+  complete the filing Task and Deadline after the paper's receipt. Note the upload time and the filed date.
+- Record the requested setting, court confirmation, emergency presentation, waiver, and actual service from their
+  own evidence. For a continuance, retain the prior setting and queue the new cited dates for counsel review.
 - Log the upload to the Project's private Slack channel: the papers, the upload time, and the filed date.
 - Archive the receipt thread (remove `INBOX`) only after the stamped copy is filed.
 
@@ -340,3 +344,5 @@ Record each date as a Navigator Deadline as `washington-court-records` §5 shows
 [cal]: <https://clark.wa.gov/clerk/superior-court-commissioners-calendar-and-civil-motion-and-family-law-dockets>
 [tedra-procedure]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.100>
 [tedra-notice]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.110>
+
+[initial-packet]: <https://github.com/neon-law/navigator/blob/main/docs/glossary/filing-packet.md>
