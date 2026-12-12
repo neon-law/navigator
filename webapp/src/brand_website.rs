@@ -33,6 +33,11 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
+        key: "abhaya",
+        www: "www.abhayaimmigration.com",
+        live: true,
+    },
+    CompiledSite {
         key: "delete-your-debt",
         www: "www.deleteyourdebt.com",
         live: true,
@@ -153,6 +158,7 @@ mod tests {
                 "neon",
                 "delete-your-data",
                 "vesta",
+                "abhaya",
                 "delete-your-debt",
                 "daybridge",
                 "guieb-shook",

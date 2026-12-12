@@ -36,6 +36,10 @@ service:
           is not your first language, say so when you reach out.
 practices_heading: Explore your immigration options
 practices:
+  - mark: scales
+    heading: Eligibility and flat fees
+    body: Follow the flowchart to find a possible route and see the fee for standard filings.
+    href: /services#eligibility
   - mark: gavel
     heading: Work, talent, and investment
     body: >-

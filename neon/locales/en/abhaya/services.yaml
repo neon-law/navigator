@@ -20,6 +20,121 @@ hero_cta:
   label: Book Consultation
 skin: practice
 bands:
+  - kind: steps
+    anchor: eligibility
+    overline: ""
+    heading: Immigration eligibility and fee guide
+    description: >-
+      Start with your situation. The chart shows common routes and flat attorney fees for
+      the standard work described. Government filing fees and third-party costs are separate.
+      A lawyer reviews your eligibility and confirms the scope and fee in writing.
+    items:
+      - id: start
+        title: What brings you here?
+        body:
+          - - text: >-
+                Choose the branch that fits your situation. If none fits, or if you have a government notice,
+                a deadline, a prior removal order, or a question about leaving the United States,
+                start with a lawyer's review.
+          - - text: Contact us about your situation
+              href: /contact
+      - id: marriage
+        after: [start]
+        title: Married to a U.S. citizen?
+        body:
+          - - text: >-
+                A spouse of a U.S. citizen can seek a marriage-based green card through
+                adjustment of status or consular processing. Where you are, how you entered,
+                your immigration history, and the current rules can affect the path.
+          - - text: USCIS guidance for spouses
+              href: https://www.uscis.gov/family/bring-spouse-to-live-in-US
+      - id: resident
+        after: [start]
+        title: Already a green card holder?
+        body:
+          - - text: >-
+                If your residence is conditional because of marriage, review removal of
+                conditions. If you want U.S. citizenship, review the naturalization requirements.
+      # Benchmark checked through Exa on 2026-12-12. Luo & Associates lists $2,999 for a standard petition.
+      # https://luoassociates.com/h-1b/
+      - id: h1b
+        after: [start]
+        title: H-1B employer sponsorship
+        price: "$2,399.20"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                A U.S. employer offering a specialty-occupation job may file for a worker
+                with the required degree or equivalent qualifications. Before a cap-subject
+                petition, confirm whether USCIS requires registration and selection.
+          - - text: USCIS H-1B guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations
+        details:
+          - Covers the labor condition application and one standard H-1B petition.
+          - Registration, complex petitions, and notice responses are quoted separately.
+      # Green Chavez lists $3,800 per combined filing below, and $1,500 for a joint I-751.
+      # https://www.greenchavez.com/services/family-immigration/
+      - id: adjustment
+        after: [marriage]
+        title: Apply in the U.S.
+        price: "$3,040"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                If you are inside the United States and may be eligible to adjust status,
+                a lawyer reviews your admission or parole, any filing bars, and the
+                current rules before recommending this path.
+          - - text: USCIS adjustment eligibility for immediate relatives
+              href: https://www.uscis.gov/green-card/green-card-eligibility/green-card-for-immediate-relatives-of-us-citizen
+        details:
+          - Covers one spouse's I-130 and I-485, supporting evidence, and interview preparation.
+          - Eligible work and travel applications may be included in the agreed scope.
+      - id: consular
+        after: [marriage]
+        title: Apply through a consulate
+        price: "$3,040"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                If you are applying from abroad, your U.S. citizen spouse generally files
+                the petition first. After approval, immigrant visa processing continues
+                through the National Visa Center and a U.S. embassy or consulate.
+                Speak with a lawyer before leaving the U.S. for processing abroad.
+          - - text: State Department guidance for spouses
+              href: https://travel.state.gov/content/travel/en/us-visas/immigrate/family-immigration/immigrant-visa-for-spouse.html
+        details:
+          - Covers one spouse's I-130, DS-260, National Visa Center documents, and interview preparation.
+      - id: conditions
+        after: [resident]
+        title: Remove marriage conditions
+        price: "$1,200"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                If you have a two-year marriage-based green card and can file jointly
+                with your spouse, the usual filing window is the 90 days before your
+                conditional residence expires. Ask about individual filing or waivers if
+                you cannot file jointly.
+          - - text: USCIS guidance on Form I-751
+              href: https://www.uscis.gov/policy-manual/volume-6-part-i-chapter-3
+        details:
+          - Covers a standard joint I-751 and supporting evidence. Waiver and late filings need separate review.
+      # Irina Vinogradsky lists $1,500 for standard naturalization.
+      # https://www.iv-law.com/immigration-attorneys-fees/
+      - id: naturalization
+        after: [resident]
+        title: Apply for citizenship
+        price: "$1,200"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                The usual path requires five years as a permanent resident. Some spouses
+                of U.S. citizens qualify on a three-year path. Residence, physical
+                presence, good moral character, and other requirements also apply.
+          - - text: USCIS naturalization guidance
+              href: https://www.uscis.gov/n-400
+        details:
+          - Covers a standard N-400 application, supporting evidence, and interview preparation.
   - kind: cards
     anchor: work
     overline: Work, talent, and investment
@@ -215,8 +330,8 @@ bands:
     overline: Filings
     heading: Common filings we handle
     description: >-
-      Every matter is quoted after a consultation, and the fee is agreed in
-      writing before work begins. Government filing fees are separate.
+      See the eligibility guide above for standard flat fees. We quote other
+      filings after review and confirm every fee in writing before work begins.
     search_label: Search filings
     search_placeholder: O-1, H-1B, green card, work permit
     submit_label: Search
@@ -271,12 +386,6 @@ bands:
     description: >-
       Your immigration information is sensitive. Here is what happens to it.
     items:
-      - title: This website
-        body:
-          - - text: >-
-                This site loads no third-party analytics and no third-party
-                fonts. Nothing on this page reports your visit to another
-                company. The fonts are served from our own site.
       - title: What we keep
         body:
           - - text: >-

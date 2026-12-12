@@ -97,6 +97,7 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
         (BrandKey::Vesta, "free-resources") => Some(VESTA_FREE_RESOURCES_YAML),
+        (BrandKey::Vesta, "probate") => Some(include_str!("../locales/en/vesta/probate.yaml")),
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
@@ -1242,6 +1243,11 @@ pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
     )
 }
 
+/// Vesta's guidance for trustees and personal representatives.
+pub(crate) fn probate(branding: &views::brand::Branding) -> PageContent {
+    marketing_page(load_page(branding, "probate"), None, branding)
+}
+
 /// Resolve the private invitation's audience and price after parsing the catalog.
 pub(crate) fn private_estate_plan() -> PageContent {
     let branding = &views::brand::VESTA_BRANDING;
@@ -1662,12 +1668,12 @@ mod tests {
     }
 
     /// Abhaya's `/services` renders its filings directory from the catalog
-    /// with no fee on any card: every matter is quoted after a consultation.
+    /// with quotes on the separate eligibility flowchart.
     #[test]
-    fn abhaya_lists_common_filings_without_prices() {
+    fn abhaya_keeps_the_filings_directory_available_beside_the_flowchart() {
         let branding = &views::brand::ABHAYA_BRANDING;
         let catalog = services_catalog(branding).expect("Abhaya ships a catalog");
-        assert!(!catalog.priced, "Abhaya's catalog publishes no fees");
+        assert!(!catalog.priced, "the filings directory has no fees");
         let content = legal_services(branding);
         let band = content
             .bands
@@ -2399,10 +2405,6 @@ mod tests {
         assert!(text.contains("nevada asset protection trust"), "{text}");
         assert!(text.contains("across the country"), "{text}");
         assert!(text.contains("applicable law permit"), "{text}");
-        assert!(
-            !text.contains("administration"),
-            "Vesta is estate planning only: {text}"
-        );
         for promise in ["tax result", "avoid probate", "asset protection is"] {
             assert!(
                 !text.contains(promise),

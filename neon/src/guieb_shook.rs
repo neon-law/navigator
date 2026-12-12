@@ -65,6 +65,14 @@ pub(crate) fn new_routes(branding: &'static Branding, state: &AppState) -> Route
                     get(move || async move { Redirect::permanent(path) }),
                 )
         })
+        .route(
+            "/practice/estate-planning-trusts",
+            get(|| async { Redirect::permanent("/practice/probate") }),
+        )
+        .route(
+            "/practice/estate-planning-trusts.html",
+            get(|| async { Redirect::permanent("/practice/probate") }),
+        )
         .route("/index.html", get(|| async { Redirect::permanent("/") }))
         .route(
             "/contact.html",

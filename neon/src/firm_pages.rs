@@ -1665,12 +1665,11 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             content: firm_copy::legal_services(resolved),
         })
     });
-    // Vesta's retired probate explainer: probate is Guieb & Shook P.C.'s own
-    // work, so its published `/probate` link lands on that page. Only Vesta
-    // admits the path; `reject_unpublished_firm_path` 404s it elsewhere.
-    routers.push(moved_permanently(
-        VESTA_RETIRED_PROBATE_PATH,
-        views::brand::GUIEB_SHOOK_PROBATE_URL,
+    routers.push(dioxus_app::marketing_page_router(
+        views::brand::VESTA_PROBATE_PATH,
+        locales::probate(BrandKey::Vesta.resolve_branding(branding)),
+        state.sessions.clone(),
+        portal::secure_cookies(state),
     ));
     routers.push(with_branded(
         dioxus_app::marketing_page_router(
@@ -2126,9 +2125,6 @@ pub(crate) fn resolve_litigation_content(
 
 /// The retired business-counsel path; it answers a 301 to `/`.
 const FIRM_RETIRED_BUSINESS_PATH: &str = "/business";
-
-/// Vesta's retired probate explainer; it answers a 301 to Guieb & Shook's.
-const VESTA_RETIRED_PROBATE_PATH: &str = "/probate";
 
 /// A permanent `301` from a retired marketing path to where its readers go now.
 fn moved_permanently(path: &'static str, target: &'static str) -> Router {
