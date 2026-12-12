@@ -27,7 +27,7 @@ mod outlook;
 mod outlook_auth;
 mod packet;
 mod provider;
-mod provider_settings;
+pub(crate) mod provider_settings;
 use provider::Provider;
 mod receipt_body;
 pub(crate) use receipt_body::{email_pdf, image_pdf};
