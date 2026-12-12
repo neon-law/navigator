@@ -221,7 +221,7 @@ fn is_deploy_repository_within<F: Fn(&str) -> Option<String>>(slug: &str, get: F
 /// behind it differs.
 const ACTIONS_APP_SLUG: &str = "github-actions";
 
-/// The Actions check run emitted for every pull request by Navigator's CodeQL job.
+/// The Actions check run emitted for every pull request by Navigator's `CodeQL` job.
 const CODEQL_CHECK: &str = "codeql";
 /// Workflow files that may terminate in the [`REQUIRED_CHECK`] job, in the
 /// order they are looked for.
@@ -3203,7 +3203,7 @@ mod tests {
     const TEST_ACTIONS_APP_ID: u64 = 4242;
     const TEST_EXTRA_CHECK_INTEGRATION_ID: u64 = 1234;
 
-    /// The CodeQL job Navigator’s own gate also requires.
+    /// The `CodeQL` job Navigator’s own gate also requires.
     fn codeql_check() -> serde_json::Value {
         serde_json::json!({
             "context": CODEQL_CHECK,
