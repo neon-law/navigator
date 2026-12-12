@@ -1,0 +1,290 @@
+//! [Closeout Checks](../../docs/glossary/closeout-check.md): whether a matter's
+//! billing is settled and whether a testimonial is on file.
+//!
+//! Both are derived from the records that already hold them, never stored, so
+//! a check turns green the moment the last invoice is paid or the client's
+//! testimonial is saved. They warn; they never block a close.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::application_store::ApplicationStore;
+use crate::matter_financials::MatterFinancials;
+use crate::matter_invoices::{MatterInvoice, Status};
+use crate::postgres::PostgresDb;
+
+/// One Legal Plan Claim's settlement facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimFacts {
+    /// The claim's stage: `completed`, `prepared`, `submitted`, `approved` or `denied`.
+    pub stage: String,
+    pub approved_cents: Option<i64>,
+    pub net_cents: i64,
+}
+
+/// A matter's two Closeout Checks and, while billing is unsettled, what holds it open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseoutChecks {
+    pub billing_complete: bool,
+    pub testimonial_complete: bool,
+    /// What still keeps billing open, in plain words; empty once billing is complete.
+    #[serde(default)]
+    pub billing_open: Vec<String>,
+}
+
+impl CloseoutChecks {
+    /// Billing is complete when nothing is left to bill or collect and something was billed:
+    /// no unbilled time or costs, no draft or unpaid invoice, every Legal Plan Claim
+    /// decided and any approved amount received.
+    #[must_use]
+    pub fn evaluate(
+        financials: MatterFinancials,
+        invoices: &[MatterInvoice],
+        claims: &[ClaimFacts],
+        testimonial: bool,
+    ) -> Self {
+        let mut open = Vec::new();
+        if financials.wip_cents > 0 {
+            open.push(format!(
+                "{} of unbilled work",
+                dollars(financials.wip_cents)
+            ));
+        }
+        if financials.outstanding_cents > 0 {
+            open.push(format!(
+                "{} unpaid on invoices",
+                dollars(financials.outstanding_cents)
+            ));
+        }
+        let unsent = invoices
+            .iter()
+            .filter(|i| matches!(i.status, Status::Pending | Status::Draft))
+            .count();
+        if unsent > 0 {
+            open.push(format!("{unsent} invoice(s) not yet sent"));
+        }
+        if invoices.iter().any(|i| i.status == Status::Disputed) {
+            open.push("a disputed invoice".into());
+        }
+        let undecided = claims
+            .iter()
+            .filter(|c| !matches!(c.stage.as_str(), "approved" | "denied"))
+            .count();
+        if undecided > 0 {
+            open.push(format!("{undecided} Legal Plan Claim(s) not yet decided"));
+        }
+        let unpaid: i64 = claims
+            .iter()
+            .filter(|c| c.stage == "approved")
+            .filter_map(|c| c.approved_cents.map(|a| (a - c.net_cents).max(0)))
+            .sum();
+        if unpaid > 0 {
+            open.push(format!(
+                "{} approved on claims but not received",
+                dollars(unpaid)
+            ));
+        }
+        let billed = invoices.iter().any(|i| {
+            matches!(
+                i.status,
+                Status::Sent | Status::Paid | Status::Uncollectible | Status::Disputed
+            )
+        }) || !claims.is_empty();
+        if !billed {
+            open.push("no invoice or Legal Plan Claim recorded".into());
+        }
+        Self {
+            billing_complete: open.is_empty(),
+            testimonial_complete: testimonial,
+            billing_open: open,
+        }
+    }
+}
+
+fn dollars(cents: i64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// Errors reading the Closeout Checks.
+#[derive(Debug, thiserror::Error)]
+pub enum CloseoutChecksError {
+    #[error("billing lookup failed: {0}")]
+    Financials(#[from] crate::matter_financials::MatterFinancialsError),
+    #[error("invoice lookup failed: {0}")]
+    Invoices(#[from] crate::matter_invoices::MatterInvoiceError),
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
+}
+
+/// The Closeout Checks for each of `project_ids`.
+///
+/// # Errors
+/// [`CloseoutChecksError`] when a billing, claim or testimonial read fails.
+pub async fn for_projects(
+    application_store: &ApplicationStore,
+    pg: &PostgresDb,
+    project_ids: &[Uuid],
+) -> Result<HashMap<Uuid, CloseoutChecks>, CloseoutChecksError> {
+    if project_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut invoices: HashMap<Uuid, Vec<MatterInvoice>> = HashMap::new();
+    for invoice in crate::matter_invoices::for_projects(application_store, project_ids).await? {
+        invoices
+            .entry(invoice.project_id)
+            .or_default()
+            .push(invoice);
+    }
+    let mut claims: HashMap<Uuid, Vec<ClaimFacts>> = HashMap::new();
+    let rows: Vec<(Uuid, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT project_id, state->>'stage', (state->>'approved_cents')::BIGINT, \
+         COALESCE((state->>'net_cents')::BIGINT, 0) \
+         FROM legal_plan_claim WHERE project_id = ANY($1)",
+    )
+    .bind(project_ids)
+    .fetch_all(&pg.0)
+    .await?;
+    for (project, stage, approved_cents, net_cents) in rows {
+        claims.entry(project).or_default().push(ClaimFacts {
+            stage,
+            approved_cents,
+            net_cents,
+        });
+    }
+    let testimonials: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT project_id FROM testimonial WHERE project_id = ANY($1)",
+    )
+    .bind(project_ids)
+    .fetch_all(&pg.0)
+    .await?
+    .into_iter()
+    .collect();
+    let mut checks = HashMap::with_capacity(project_ids.len());
+    for id in project_ids {
+        let financials = crate::matter_financials::for_project(application_store, pg, *id).await?;
+        checks.insert(
+            *id,
+            CloseoutChecks::evaluate(
+                financials,
+                invoices.get(id).map_or(&[][..], Vec::as_slice),
+                claims.get(id).map_or(&[][..], Vec::as_slice),
+                testimonials.contains(id),
+            ),
+        );
+    }
+    Ok(checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matter_invoices::Source;
+
+    fn invoice(status: Status, amount_cents: i64, amount_paid_cents: i64) -> MatterInvoice {
+        MatterInvoice {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            source: Source::Stripe,
+            external_id: None,
+            reference: "Matter 0000".into(),
+            status,
+            amount_cents,
+            amount_paid_cents,
+            carried_payment_cents: 0,
+            replacement_state: None,
+            currency: "USD".into(),
+            issued_on: None,
+            due_on: None,
+            payer: None,
+            memo: None,
+            status_reason: None,
+            client_visible: true,
+            invoice_document_id: None,
+            invoice_number: None,
+            stripe_account_id: None,
+            destination: None,
+            inserted_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    fn claim(stage: &str, approved: Option<i64>, net: i64) -> ClaimFacts {
+        ClaimFacts {
+            stage: stage.into(),
+            approved_cents: approved,
+            net_cents: net,
+        }
+    }
+
+    #[test]
+    fn a_paid_invoice_and_a_testimonial_complete_both_checks() {
+        let checks = CloseoutChecks::evaluate(
+            MatterFinancials::default(),
+            &[invoice(Status::Paid, 50_000, 50_000)],
+            &[],
+            true,
+        );
+        assert!(checks.billing_complete && checks.testimonial_complete);
+        assert!(checks.billing_open.is_empty());
+    }
+
+    #[test]
+    fn a_matter_with_nothing_billed_is_not_complete() {
+        let checks = CloseoutChecks::evaluate(MatterFinancials::default(), &[], &[], false);
+        assert!(!checks.billing_complete && !checks.testimonial_complete);
+        assert_eq!(
+            checks.billing_open,
+            ["no invoice or Legal Plan Claim recorded"]
+        );
+    }
+
+    #[test]
+    fn unbilled_work_unsent_invoices_and_undecided_claims_hold_billing_open() {
+        let financials = MatterFinancials {
+            wip_cents: 30_000,
+            outstanding_cents: 12_550,
+            ..MatterFinancials::default()
+        };
+        let checks = CloseoutChecks::evaluate(
+            financials,
+            &[invoice(Status::Draft, 1_000, 0)],
+            &[claim("submitted", None, 0)],
+            false,
+        );
+        assert_eq!(
+            checks.billing_open,
+            [
+                "$300.00 of unbilled work",
+                "$125.50 unpaid on invoices",
+                "1 invoice(s) not yet sent",
+                "1 Legal Plan Claim(s) not yet decided",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_approved_claim_counts_only_once_its_payment_is_received() {
+        let unpaid = CloseoutChecks::evaluate(
+            MatterFinancials::default(),
+            &[],
+            &[claim("approved", Some(24_000), 0)],
+            false,
+        );
+        assert_eq!(
+            unpaid.billing_open,
+            ["$240.00 approved on claims but not received"]
+        );
+        let paid = CloseoutChecks::evaluate(
+            MatterFinancials::default(),
+            &[],
+            &[
+                claim("approved", Some(24_000), 24_000),
+                claim("denied", None, 0),
+            ],
+            false,
+        );
+        assert!(paid.billing_complete);
+    }
+}
