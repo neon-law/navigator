@@ -118,6 +118,10 @@ pub struct Draft<Zone = Tz> {
     pub calendar_role: Option<CalendarRole>,
     pub hearing: Option<Hearing>,
     pub calculation: Option<Calculation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_target_id: Option<Uuid>,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
 }
@@ -139,6 +143,8 @@ impl DraftInput {
             calendar_role: self.calendar_role,
             hearing: self.hearing,
             calculation: self.calculation,
+            invitation_uid: self.invitation_uid,
+            internal_target_id: self.internal_target_id,
             evidence: self.evidence,
         }
     }
@@ -266,6 +272,8 @@ pub struct Proposal {
     #[serde(flatten)]
     pub draft: Draft,
     pub deadline_id: Option<Uuid>,
+    pub reviewer_id: Option<Uuid>,
+    pub reviewed_at: Option<DateTime<chrono::Utc>>,
     pub reason: Option<String>,
 }
 

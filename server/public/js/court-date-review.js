@@ -124,11 +124,16 @@
     showQueue(preferred) {
       const views = this.querySelector("[data-queue-views]");
       views.replaceChildren();
-      if (this.proposals.some((p) => p.status === "returned")) {
-        for (const status of ["pending", "returned"]) {
-          const count = this.proposals.filter((p) => p.status === status).length;
+      const statusFor = (item) =>
+        item.status === "approved" || item.status === "published" ? "reviewed" : item.status;
+      const preferredRow = this.proposals.find((item) => item.id === preferred);
+      if (preferredRow) this.filter = statusFor(preferredRow);
+      const labels = { pending: "Pending", returned: "Returned", reviewed: "Reviewed" };
+      if (this.proposals.some((item) => statusFor(item) !== "pending")) {
+        for (const status of Object.keys(labels)) {
+          const count = this.proposals.filter((item) => statusFor(item) === status).length;
           const tab = button(
-            (status === "pending" ? "Pending" : "Returned") + " (" + count + ")",
+            labels[status] + " (" + count + ")",
             () => {
               if (this.busy) return;
               this.filter = status;
@@ -141,7 +146,7 @@
         }
       } else this.filter = "pending";
       this.count.textContent = String(this.proposals.filter((p) => p.status === "pending").length);
-      this.rows = this.proposals.filter((p) => p.status === this.filter);
+      this.rows = this.proposals.filter((item) => statusFor(item) === this.filter);
       this.cells = new Map();
       this.queue.replaceChildren();
       for (const item of this.rows) {
@@ -194,6 +199,32 @@
         el("p", row.title),
         el("p", when.detail, "nav-muted"),
       );
+      if (row.reviewed_at && (row.status === "approved" || row.status === "published")) {
+        const reviewed = formatted({ due_at: row.reviewed_at, timezone: row.timezone });
+        this.detail.append(
+          el("p", "Approved revision " + row.revision + " · " + reviewed.label + " · " + reviewed.detail),
+        );
+      }
+      const context = row.scheduling_context;
+      if (context) {
+        const list = el("ul");
+        if ("invitation" in context) {
+          const invite = context.invitation;
+          const date = invite?.starts_at && formatted({
+            due_at: invite.starts_at,
+            timezone: invite.start?.timezone || row.timezone,
+          }).label;
+          list.append(el("li", "Calendar invitation · " +
+            (invite ? [invite.summary, date || invite.start?.raw].filter(Boolean).join(" · ") : "Unavailable")));
+        }
+        if ("internal_target" in context) {
+          const target = context.internal_target;
+          const date = target && formatted({ ...target, timezone: target.timezone || row.timezone });
+          list.append(el("li", "Internal target · " +
+            (target ? [target.title, date.label].filter(Boolean).join(" · ") : "Unavailable")));
+        }
+        this.detail.append(el("h4", "Scheduling context"), list);
+      }
       const hearing = row.hearing;
       if (hearing?.appearance?.kind === "trial_day") {
         const starts = [row.due_at, ...(hearing.appearance.additional_starts || [])];

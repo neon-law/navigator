@@ -37,6 +37,8 @@ fn decode(row: &sqlx::postgres::PgRow) -> Result<Proposal, Error> {
         draft: serde_json::from_value(value)?,
         status,
         deadline_id: row.try_get("deadline_id")?,
+        reviewer_id: row.try_get("reviewer_id")?,
+        reviewed_at: row.try_get("reviewed_at")?,
         reason: row.try_get("reason")?,
     })
 }
@@ -90,6 +92,8 @@ pub(crate) async fn stage_reported(
         calendar_role: Some(model::project_deadlines::CalendarRole::Hearing),
         hearing: None,
         calculation: None,
+        invitation_uid: None,
+        internal_target_id: None,
         evidence: Vec::new(),
     };
     insert(conn, project, id, 1, None, &draft, &[]).await?;

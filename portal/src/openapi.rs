@@ -9079,6 +9079,8 @@ fn add_court_date_schemas(document: &mut Value) {
                     "effort_minutes":{"type":"integer","minimum":0}
                 }}}
             }},
+            "invitation_uid":{"type":"string","description":"UID of a linked Project Calendar invitation for context"},
+            "internal_target_id":{"type":"string","format":"uuid","description":"An internal Project Deadline for context"},
             "calculation":{"$ref":"#/components/schemas/CourtDateCalculation"},
             "evidence":{"type":"array","maxItems":32,"items":{"$ref":"#/components/schemas/CourtDateEvidence"}}}});
     let revision = json!({"type":"integer","minimum":1});

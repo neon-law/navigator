@@ -268,7 +268,12 @@ async fn returned_clerk_proposal_exposes_its_revision_without_confirm_or_authori
 async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_revision() {
     let server=fixture(false,json!([
         {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Trial setting","timezone":"America/New_York",
-         "due_at":"2030-07-16T10:00:00-04:00","category":"trial_day","hearing":{"duration_minutes":60,"location":"Courtroom 2",
+         "due_at":"2030-07-16T10:00:00-04:00","category":"trial_day",
+         "scheduling_context":{
+             "invitation":{"summary":"Conflicting calendar entry","starts_at":"2030-07-18T10:00:00-04:00"},
+             "internal_target":{"title":"Send proposed schedule","due_on":"2030-07-14"}
+         },
+         "hearing":{"duration_minutes":60,"location":"Courtroom 2",
          "appearance":{"kind":"trial_day","additional_starts":["2030-07-17T10:00:00-04:00"]},
          "prep":[{"title":"Prepare witness outline","due_at":"2030-07-15T12:00:00-04:00","effort_minutes":45}]},"evidence":[page("signed_order")]},
         {"id":"response","status":"pending","revision":3,"kind":"calculated","title":"Response deadline","timezone":"America/New_York","due_on":"2030-07-16",
@@ -320,6 +325,15 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
         .await
         .unwrap();
     assert_trial_preparation_rendered(&client).await;
+    let detail = client
+        .find(Locator::Css("[data-detail]"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("Calendar invitation · Conflicting calendar entry"));
+    assert!(detail.contains("Internal target · Send proposed schedule"));
     capture(&client, "lawyer-signed-order.png").await;
     assert_confirm_explains_calendar_sync(&client).await;
     client

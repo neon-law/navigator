@@ -72,6 +72,10 @@ The optional `forgejo` field identifies the file at a full commit SHA. Choose `p
 archived bytes or a document pointer to that exact version. The citation records the repository identity, commit, path,
 archived version, page and highlights.
 
+A participating lawyer can link a conflicting Calendar invitation by its `invitation_uid` and an internal Project
+Deadline by its `internal_target_id`. The queue shows both under **Scheduling context**. Confirmation uses the date and
+evidence in the reviewed proposal. A changed or withdrawn context record does not change the confirmed date.
+
 Reviewers can open the highlighted original from Navigator even if the repository is offline or the file changes later.
 **Open in Forgejo** opens the verified file at the cited commit when it is available. Access to the archived page still
 follows Project participation, Authority permissions and document retention.
@@ -93,8 +97,8 @@ navigator project deadline review correct <proposal-id> --revision <revision> --
 ```
 
 DBOS publishes the confirmed revision to the stored Deadline. Calendar sync and ICS use that record. Confirmation
-records the reviewing lawyer, time and exact evidence revision. A corrected date retains its Deadline identity in
-calendar exports.
+records the reviewing lawyer, time and exact evidence revision. Open **Reviewed** to inspect the approved revision. A
+corrected date retains its Deadline identity in calendar exports.
 
 The existing `navigator project deadline propose` calculation command can preview a filed rule and its trigger. Use the
 queue to publish a court date. Direct Deadline creation remains available for internal and contractual obligations.
