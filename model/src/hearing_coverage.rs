@@ -36,6 +36,27 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_calendar_row_opens_its_unverified_review_proposal() {
+        let proposal = Uuid::new_v4();
+        let pending = Row {
+            project: "synthetic-matter".into(),
+            proposal_id: Some(proposal),
+            deadline_id: None,
+            linked_calendar_event: true,
+            unverified: true,
+            ..row("2030-05-01T08:00:00-07:00", Uuid::new_v4())
+        };
+        let rows = board(vec![pending], SchedulingPolicy::default());
+        assert_eq!(rows[0].flags, [Flag::Unrecorded, Flag::Unverified]);
+        assert_eq!(
+            rows[0].href().unwrap(),
+            format!(
+                "/app/projects/synthetic-matter/deadlines?review=court-dates&proposal={proposal}"
+            )
+        );
+    }
+
+    #[test]
     fn default_window_uses_the_court_local_day() {
         let now = "2030-05-02T02:00:00Z".parse().unwrap();
         let lawyer = Uuid::new_v4();
@@ -164,6 +185,10 @@ pub struct Row {
     pub covering_name: Option<String>,
     pub coverage_accepted: bool,
     pub coverage_status: String,
+    #[serde(default)]
+    pub setting_evidence: Option<String>,
+    #[serde(default)]
+    pub linked_calendar_event: bool,
     pub unverified: bool,
     pub objectives_written: bool,
     pub objectives_missing: bool,
@@ -179,8 +204,12 @@ impl Row {
     #[must_use]
     pub fn href(&self) -> Option<String> {
         self.deadline_id.map(hearing_href).or_else(|| {
-            self.proposal_id
-                .map(|_| format!("/app/projects/{}/deadlines", self.project))
+            self.proposal_id.map(|proposal| {
+                format!(
+                    "/app/projects/{}/deadlines?review=court-dates&proposal={proposal}",
+                    self.project
+                )
+            })
         })
     }
 
@@ -325,7 +354,8 @@ pub fn board(mut rows: Vec<Row>, policy: SchedulingPolicy) -> Vec<Row> {
             (overlap[index], Flag::Overlap),
             (uncovered[index], Flag::Uncovered),
             (
-                row.deadline_id.is_none() && row.proposal_id.is_none(),
+                row.deadline_id.is_none()
+                    && (row.proposal_id.is_none() || row.linked_calendar_event),
                 Flag::Unrecorded,
             ),
             (row.unverified, Flag::Unverified),

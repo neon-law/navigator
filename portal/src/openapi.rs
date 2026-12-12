@@ -3165,8 +3165,8 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/hearings/{deadline}/work": {
           "post": {
-            "summary": "Save objectives or file a Hearing outcome report",
-            "description": "An authorized Project lawyer can preview a write with dry_run. A reported next date enters Court date review as unverified.",
+            "summary": "Record Hearing objectives, coverage, or outcome",
+            "description": "The responsible lawyer offers coverage for the current Hearing. The named participating lawyer accepts independently. A reported next date enters Court date review as unverified.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -3177,6 +3177,15 @@ fn canonical_document(base: &str) -> Value {
                   "action": { "const": "objectives" },
                   "lines": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "maxLength": 240 } },
                   "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id", "substitute"], "properties": {
+                  "action": { "const": "offer_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" },
+                  "substitute": { "type": "string", "format": "uuid" }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id"], "properties": {
+                  "action": { "const": "accept_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" }
                 }, "additionalProperties": false },
                 { "required": ["action", "report"], "properties": {
                   "action": { "const": "report" },
@@ -4900,15 +4909,22 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
           "post": {
-            "summary": "Complete or cancel an overdue Deadline",
-            "description": "Changes one overdue row's status. A court-order or contract Deadline requires confirmation. Repeating a transition to the same status returns the saved row.",
+            "summary": "Complete, cancel, or defer an overdue Deadline",
+            "description": "Verifies one overdue row before applying a triage action. Deferral uses the expected due time and new civil date. A changed court date requires Court date review.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "required": ["action"], "additionalProperties": false,
-              "properties": { "action": { "type": "string", "enum": ["complete", "cancel"] }, "confirmed": { "type": "boolean", "default": false } }
+              "properties": {
+                "action": { "type": "string", "enum": ["complete", "cancel", "defer"] },
+                "confirmed": { "type": "boolean", "default": false },
+                "expected_due_at": { "type": "string", "format": "date-time" },
+                "target_due_on": { "type": "string", "format": "date" },
+                "relative_days": { "type": "integer", "minimum": 1, "description": "Days from today in the Deadline's zone, for preview" },
+                "preview": { "type": "boolean", "default": false }
+              }
             } } } },
             "responses": {
               "200": { "description": "The stored Deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
@@ -9061,16 +9077,17 @@ fn add_court_date_schemas(document: &mut Value) {
         "x":num,"y":num,"width":num,"height":num}});
     schemas["ForgejoCitationPin"] = mcp::tools::project_deadlines::forgejo_pin_schema();
     schemas["FilingRecord"] = mcp::tools::project_deadlines::filing_schema();
-    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page","rects"],"properties":{
-        "role":{"enum":["signed_order","trigger","authority"]},"id":{"type":"string","format":"uuid"},
+    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page"],"properties":{
+        "role":{"enum":["signed_order","trigger","authority","hearing_notice","proof_of_service","court_calendar","clerk_confirmation"]},"id":{"type":"string","format":"uuid"},
         "sha256_hex":{"type":"string","pattern":"^[0-9a-f]{64}$"},"page":{"type":"integer","minimum":1},
         "rects":{"type":"array","items":{"$ref":"#/components/schemas/CourtDateRect"}},
+        "excerpt":{"type":"string","maxLength":4096,"description":"Exact passage from the filed clerk email"},
         "forgejo":{"$ref":"#/components/schemas/ForgejoCitationPin"}}});
     schemas["CourtDateCalculation"] = json!({"type":"object","required":["trigger","trigger_on","offset_days","counting_basis","authority_kind"],
        "properties":{"trigger":{"type":"string"},"trigger_on":{"type":"string","format":"date"},"offset_days":{"type":"integer"},
        "counting_basis":{"enum":["calendar_days","court_days","holidays"]},"authority_kind":{"enum":["statute","court_rule","case_law"]}}});
     schemas["CourtDateDraft"] = json!({"type":"object","additionalProperties":false,"required":["kind","title"],
-        "properties":{"kind":{"enum":["signed_order","calculated"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
+        "properties":{"kind":{"enum":["signed_order","calculated","court_setting"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
             "due_at":{"type":"string","format":"date-time"},"due_on":{"type":"string","format":"date"},"cutoff":{"type":"string"},
             "category":{"enum":model::project_deadlines::CATEGORIES},"calendar_role":{"enum":model::project_deadlines::CALENDAR_ROLES},
             "hearing":{"type":"object","properties":{
@@ -9086,6 +9103,8 @@ fn add_court_date_schemas(document: &mut Value) {
                     "effort_minutes":{"type":"integer","minimum":0}
                 }}}
             }},
+            "invitation_uid":{"type":"string","description":"UID of a linked Project Calendar invitation for context"},
+            "internal_target_id":{"type":"string","format":"uuid","description":"An internal Project Deadline for context"},
             "calculation":{"$ref":"#/components/schemas/CourtDateCalculation"},
             "evidence":{"type":"array","maxItems":32,"items":{"$ref":"#/components/schemas/CourtDateEvidence"}}}});
     let revision = json!({"type":"integer","minimum":1});
@@ -9108,7 +9127,8 @@ fn add_court_date_schemas(document: &mut Value) {
         (
             "/{proposal_id}/confirm",
             "post",
-            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":revision}}),
+            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{
+                "revision":revision,"operative_setting":{"type":"boolean"}}}),
         ),
         (
             "/{proposal_id}/return",

@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::postgres::project_deadlines::{Normalized, StoredDeadline};
 pub use model::project_deadlines::{
-    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, FilingRecord,
-    Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
+    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, EffortSource,
+    FilingRecord, Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
 };
 
 pub const STATUS_OPEN: &str = "open";
@@ -32,6 +32,7 @@ pub struct Deadline {
     pub hearing: Option<Hearing>,
     #[serde(default)]
     pub effort_minutes: i32,
+    pub effort_source: Option<EffortSource>,
     /// The e-filing system, filing code, and court-filing skill of the paper this Deadline tracks.
     #[serde(default)]
     pub filing: Option<FilingRecord>,
@@ -1268,6 +1269,37 @@ fn validate_preparation_review(
     Ok(())
 }
 
+fn reviewed_source(
+    draft: &model::deadline_proposals::Draft,
+    citations: &[String],
+) -> (AuthorityKind, String, Option<Uuid>) {
+    use model::deadline_proposals::{Kind, Role};
+    let setting = draft.hearing_setting_role();
+    let kind = if setting.is_some() {
+        AuthorityKind::CourtSetting
+    } else {
+        draft
+            .calculation
+            .as_ref()
+            .map_or(AuthorityKind::CourtOrder, |rule| rule.authority_kind)
+    };
+    let authority = setting
+        .and_then(Role::hearing_setting_label)
+        .map_or_else(|| citations.join("; "), str::to_owned);
+    let source_role = match draft.kind {
+        Kind::SignedOrder => Some(Role::SignedOrder),
+        Kind::Calculated => Some(Role::Trigger),
+        Kind::CourtSetting => setting.filter(|role| *role != Role::ClerkConfirmation),
+        Kind::Reported => None,
+    };
+    let source_document_id = draft
+        .evidence
+        .iter()
+        .find(|e| Some(e.role) == source_role)
+        .map(|e| e.id);
+    (kind, authority, source_document_id)
+}
+
 /// Persist the reviewed revision using the same normalization, identity, lifecycle and
 /// calendar sequence rules as an ordinary Deadline command. Its caller commits the receipt.
 pub(crate) async fn publish_reviewed(
@@ -1277,7 +1309,6 @@ pub(crate) async fn publish_reviewed(
     reviewer: Option<Uuid>,
 ) -> Result<Deadline, DeadlineError> {
     use crate::postgres::matter::MatterAuthorityError as PgError;
-    use model::deadline_proposals::{Kind, Role};
     let draft = &proposal.draft;
     let (due_at, due_on) = draft
         .reviewed_due()
@@ -1324,32 +1355,17 @@ pub(crate) async fn publish_reviewed(
             }
         })
         .to_string();
-    let kind = draft
-        .calculation
-        .as_ref()
-        .map_or(AuthorityKind::CourtOrder, |r| r.authority_kind)
-        .to_string();
-    let authority = citations.join("; ");
-    let source_role = if draft.kind == Kind::SignedOrder {
-        Role::SignedOrder
-    } else {
-        Role::Trigger
-    };
-    let source_document_id = draft
-        .evidence
-        .iter()
-        .find(|e| e.role == source_role)
-        .map(|e| e.id);
+    let (kind, authority, source_document_id) = reviewed_source(draft, citations);
     let normalized = normalize(&DeadlineInput {
         due_at: &due_at,
         due_on: due_on.as_ref(),
         hearing: draft.hearing.as_ref(),
-        effort_minutes: prior.map(|row| row.effort_minutes),
+        effort_minutes: None,
         filing: prior.and_then(|row| row.filing.as_ref()),
         title: Some(&draft.title),
         description: prior.and_then(|d| d.description.as_deref()),
         source: prior.map_or("lawyer", |d| d.source.as_str()),
-        authority_kind: &kind,
+        authority_kind: &kind.to_string(),
         authority: &authority,
         calendar_role: &role,
         category: Some(&category_text),
@@ -1542,6 +1558,16 @@ async fn update_as(
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
+    update_existing(application_store, project_id, existing, patch, lawyer).await
+}
+
+async fn update_existing(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    existing: Deadline,
+    patch: &DeadlinePatch,
+    lawyer: bool,
+) -> Result<Deadline, DeadlineError> {
     let due_on = patched_due_on(&existing, patch);
     let title = patch.title.clone().unwrap_or(existing.title);
     let description = patch.description.clone().unwrap_or(existing.description);
@@ -1591,7 +1617,7 @@ async fn update_as(
         due_at: &due_at,
         due_on: due_on.as_ref(),
         hearing: hearing.as_ref(),
-        effort_minutes: patch.effort_minutes.or(Some(existing.effort_minutes)),
+        effort_minutes: patch.effort_minutes,
         filing: filing.as_ref(),
         authority_kind: &authority_kind,
         authority: &authority,
@@ -1637,7 +1663,7 @@ fn deadline_schedule(existing: &Deadline) -> Result<Normalized, DeadlineError> {
         due_at: &existing.due_at,
         due_on: existing.due_on.as_ref(),
         hearing: existing.hearing.as_ref(),
-        effort_minutes: Some(existing.effort_minutes),
+        effort_minutes: None,
         filing: existing.filing.as_ref(),
         authority_kind: &existing.authority_kind,
         authority: &existing.authority,
@@ -1703,9 +1729,13 @@ async fn transition(
         {
             return Err(DeadlineError::Invalid("the Deadline is not overdue".into()));
         }
-        if matches!(existing.authority_kind.as_str(), "court_order" | "contract") && !confirmed {
+        if matches!(
+            existing.authority_kind.as_str(),
+            "court_order" | "court_setting" | "contract"
+        ) && !confirmed
+        {
             return Err(DeadlineError::Invalid(
-                "confirm the court-order or contract Deadline before changing its status".into(),
+                "confirm the court or contract Deadline before changing its status".into(),
             ));
         }
     }
@@ -1795,6 +1825,179 @@ pub async fn triage_overdue(
         next,
         false,
         Some(confirmed),
+    )
+    .await
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DeferralTarget {
+    Date(chrono::NaiveDate),
+    AfterDays(u64),
+}
+
+#[derive(Serialize)]
+pub struct DeferralPlan {
+    pub target_due_on: chrono::NaiveDate,
+    pub target_due_at: DateTime<FixedOffset>,
+    pub already_applied: bool,
+    pub requires_court_review: bool,
+    pub confirmation_needed: bool,
+}
+
+async fn deferral_plan(
+    application_store: &ApplicationStore,
+    existing: &Deadline,
+    expected_due: DateTime<FixedOffset>,
+    target: DeferralTarget,
+    now: DateTime<Utc>,
+) -> Result<(DeferralPlan, Option<DueOn>), DeadlineError> {
+    use chrono::TimeZone;
+    let invalid = |message: &str| DeadlineError::Invalid(message.into());
+    if existing.status != STATUS_OPEN {
+        return Err(invalid("only an open Deadline can be deferred"));
+    }
+    let current = DateTime::parse_from_rfc3339(&existing.due_at)
+        .map_err(|_| invalid("the stored due time is unreadable"))?;
+    let zone = if let Some(due) = &existing.due_on {
+        due.timezone
+    } else {
+        let project = crate::projects::find_by_id(application_store, existing.project_id)
+            .await?
+            .ok_or(DeadlineError::NotFound)?;
+        crate::projects::calendar_timezone(application_store, &project).await?
+    };
+    let current_local = current.with_timezone(&zone);
+    let date = match target {
+        DeferralTarget::Date(date) => date,
+        DeferralTarget::AfterDays(days) if days > 0 => now
+            .with_timezone(&zone)
+            .date_naive()
+            .checked_add_days(chrono::Days::new(days))
+            .ok_or_else(|| invalid("the deferred date is out of range"))?,
+        DeferralTarget::AfterDays(_) => return Err(invalid("use a positive number of days")),
+    };
+    let already_applied = existing
+        .due_on
+        .as_ref()
+        .map_or_else(|| current_local.date_naive(), |day| day.date)
+        == date;
+    let requires_court_review = model::project_deadlines::requires_court_review(
+        &existing.calendar_role,
+        &existing.authority_kind,
+        existing.category.as_deref(),
+    );
+    let confirmation_needed =
+        !already_applied && (requires_court_review || existing.authority_kind == "contract");
+    if already_applied {
+        return Ok((
+            DeferralPlan {
+                target_due_on: date,
+                target_due_at: current,
+                already_applied,
+                requires_court_review,
+                confirmation_needed,
+            },
+            None,
+        ));
+    }
+    if current != expected_due {
+        return Err(DeadlineError::Conflict);
+    }
+    if current >= now {
+        return Err(invalid("the Deadline is not overdue"));
+    }
+    let civil = existing.due_on.clone().map(|mut due| {
+        due.date = date;
+        due
+    });
+    let next = if let Some(day) = &civil {
+        day.instant().map_err(invalid)?
+    } else {
+        zone.from_local_datetime(&date.and_time(current_local.time()))
+            .single()
+            .ok_or_else(|| invalid("the clock changes on that date; choose an explicit time"))?
+            .fixed_offset()
+    };
+    if next <= now {
+        return Err(invalid("the deferred date must still be ahead"));
+    }
+    Ok((
+        DeferralPlan {
+            target_due_on: date,
+            target_due_at: next,
+            already_applied,
+            requires_court_review,
+            confirmation_needed,
+        },
+        civil,
+    ))
+}
+
+/// Preview the date in its Project zone without changing a Deadline or its Calendar.
+pub async fn preview_deferral(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    expected_due: DateTime<FixedOffset>,
+    target: DeferralTarget,
+) -> Result<DeferralPlan, DeadlineError> {
+    let existing = find(application_store, project_id, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    deferral_plan(
+        application_store,
+        &existing,
+        expected_due,
+        target,
+        Utc::now(),
+    )
+    .await
+    .map(|(plan, _)| plan)
+}
+
+/// Move an overdue Deadline against the expected date. Court dates retain the evidence review path.
+pub async fn defer_overdue(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    expected_due: DateTime<FixedOffset>,
+    date: chrono::NaiveDate,
+    confirmed: bool,
+) -> Result<Deadline, DeadlineError> {
+    let existing = find(application_store, project_id, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    let (plan, due_on) = deferral_plan(
+        application_store,
+        &existing,
+        expected_due,
+        DeferralTarget::Date(date),
+        Utc::now(),
+    )
+    .await?;
+    if plan.already_applied {
+        return Ok(existing);
+    }
+    if plan.requires_court_review {
+        return Err(DeadlineError::Invalid(
+            "queue the revised court date for evidence-backed Lawyer Review".into(),
+        ));
+    }
+    if plan.confirmation_needed && !confirmed {
+        return Err(DeadlineError::Invalid(
+            "confirm before moving a contract Deadline".into(),
+        ));
+    }
+    update_existing(
+        application_store,
+        project_id,
+        existing,
+        &DeadlinePatch {
+            due_at: Some(plan.target_due_at.to_rfc3339()),
+            due_on,
+            ..DeadlinePatch::default()
+        },
+        false,
     )
     .await
 }

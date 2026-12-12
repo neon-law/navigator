@@ -3,7 +3,7 @@
 use axum::extract::{Path, State};
 use axum::response::Redirect;
 use axum::{Form, Json};
-use model::hearing_work::{HearingWork, ObjectiveResult, ReportInput};
+use model::hearing_work::{CoverageAction, HearingWork, ObjectiveResult, ReportInput};
 use model::project_deadlines::HearingMode;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -17,6 +17,13 @@ pub(crate) enum Write {
         lines: Vec<String>,
         #[serde(default)]
         dry_run: bool,
+    },
+    OfferCoverage {
+        offer_id: Uuid,
+        substitute: Uuid,
+    },
+    AcceptCoverage {
+        offer_id: Uuid,
     },
     Report {
         report: ReportInput,
@@ -42,6 +49,8 @@ pub(crate) struct WorkForm {
     objective1: Option<String>,
     objective2: Option<String>,
     objective3: Option<String>,
+    offer_id: Option<Uuid>,
+    substitute: Option<Uuid>,
     appeared: Option<bool>,
     mode: Option<HearingMode>,
     appearances: Option<String>,
@@ -70,6 +79,19 @@ pub(crate) async fn submit(
                 .filter(|line| !line.trim().is_empty())
                 .collect(),
             dry_run: false,
+        },
+        "offer_coverage" => Write::OfferCoverage {
+            offer_id: form.offer_id.ok_or_else(|| {
+                ApiError::DeadlineInvalid("reload the Hearing before offering coverage".into())
+            })?,
+            substitute: form
+                .substitute
+                .ok_or_else(|| ApiError::DeadlineInvalid("choose a participating lawyer".into()))?,
+        },
+        "accept_coverage" => Write::AcceptCoverage {
+            offer_id: form.offer_id.ok_or_else(|| {
+                ApiError::DeadlineInvalid("reload the Hearing before accepting coverage".into())
+            })?,
         },
         "report" if form.appeared == Some(true) => {
             let next_at = form
@@ -118,6 +140,20 @@ async fn apply(
     let pg = crate::court_dates_api::database().await?;
     let now = chrono::Utc::now();
     let work = match request {
+        Write::OfferCoverage {
+            offer_id,
+            substitute,
+        } => {
+            let action = CoverageAction::Offer {
+                offer_id,
+                substitute,
+            };
+            store::hearing_work::coverage(&pg, project, deadline, actor, action, now).await
+        }
+        Write::AcceptCoverage { offer_id } => {
+            let action = CoverageAction::Accept { offer_id };
+            store::hearing_work::coverage(&pg, project, deadline, actor, action, now).await
+        }
         Write::Objectives { lines, dry_run } => {
             store::hearing_work::objectives(&pg, project, deadline, actor, lines, now, dry_run)
                 .await

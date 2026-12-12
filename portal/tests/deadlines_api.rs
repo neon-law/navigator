@@ -35,6 +35,12 @@ async fn fixture_for_calendar(
     with_firm: bool,
     calendar: Option<cloud::FakeCalendar>,
 ) -> Fixture {
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
     let application_store = store::application_store::ApplicationStore::uninitialized();
     let firm = if with_firm {
         store::test_support::seed_compiled_brands_postgres(&application_store).await;
@@ -191,6 +197,78 @@ async fn send(
             .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into()))
     };
     (status, json)
+}
+
+#[tokio::test]
+async fn deferring_an_overdue_contract_is_confirmed_and_replay_keeps_one_history_change() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let deadlines = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let create = json!({
+            "title":"Synthetic review",
+            "due_on":{"date":"2001-01-01","timezone":"America/New_York"},
+            "authority_kind":"contract","calendar_role":"firm","category":"internal",
+            "replay_key":"sample-overdue"
+        });
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
+        let (status, original) = send(&fixture.app,"POST",&deadlines,&fixture.participant,bytes(&create)).await;
+        assert_eq!(status,201,"{original}");
+        let id = original["id"].as_str().unwrap();
+        let triage = format!("{deadlines}/{id}/triage");
+        let future = chrono::Utc::now().date_naive().checked_add_days(chrono::Days::new(14)).unwrap();
+        let mut request = json!({"action":"defer","target_due_on":future,"expected_due_at":original["due_at"]});
+        let (status, refused) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,400,"{refused}");
+        assert_eq!(refused["message"],"confirm before moving a contract Deadline");
+        request["confirmed"] = json!(true);
+        let (status, saved) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,200,"{saved}");
+        assert_eq!(saved["id"],original["id"]);
+        assert_eq!(saved["replay_key"],"sample-overdue");
+        assert_eq!(saved["due_on"]["date"],json!(future));
+        let (status, reapplied) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,200,"{reapplied}");
+        assert_eq!(reapplied["calendar_sequence"],saved["calendar_sequence"]);
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let changes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_deadline_events WHERE deadline_id=$1 AND before_state IS NOT NULL",
+        ).bind(id.parse::<Uuid>().unwrap()).fetch_one(pg.pool()).await.unwrap();
+        assert_eq!(changes,1);
+        request["target_due_on"] = json!(future.checked_add_days(chrono::Days::new(1)).unwrap());
+        let (status, _) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
+        assert_eq!(status,409);
+    }).await;
+}
+
+#[tokio::test]
+async fn timed_deferral_preview_preserves_the_local_start_and_does_not_write() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let deadlines = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let create = json!({
+            "title":"Synthetic consultation",
+            "due_at":"2001-01-01T10:00:00-05:00",
+            "authority_kind":"internal","calendar_role":"firm","category":"consult",
+            "replay_key":"sample-timed-overdue"
+        });
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
+        let (status, original) = send(&fixture.app,"POST",&deadlines,&fixture.participant,bytes(&create)).await;
+        assert_eq!(status,201,"{original}");
+        let id = original["id"].as_str().unwrap();
+        let triage = format!("{deadlines}/{id}/triage");
+        let body = json!({"action":"defer","relative_days":5,"expected_due_at":original["due_at"],"preview":true});
+        let (status, plan) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&body)).await;
+        assert_eq!(status,200,"{plan}");
+        let target = chrono::DateTime::parse_from_rfc3339(plan["target_due_at"].as_str().unwrap()).unwrap();
+        assert_eq!(target.format("%H:%M").to_string(),"10:00");
+        let (_, latest) = send(&fixture.app,"GET",&deadlines,&fixture.participant,Vec::new()).await;
+        assert_eq!(latest[0]["due_at"],original["due_at"]);
+        let body = json!({"action":"defer","target_due_on":plan["target_due_on"],"expected_due_at":original["due_at"]});
+        let (status, moved) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&body)).await;
+        assert_eq!(status,200,"{moved}");
+        assert!(moved["due_on"].is_null());
+        assert_eq!(chrono::DateTime::parse_from_rfc3339(moved["due_at"].as_str().unwrap()).unwrap(),target);
+    }).await;
 }
 
 #[tokio::test]
@@ -877,6 +955,294 @@ async fn file_synthetic_order(fixture: &Fixture, project_url: &str) -> Value {
     })
 }
 
+async fn file_hearing_record(fixture: &Fixture, kind: &str, role: &str) -> Value {
+    use base64::Engine;
+    let mut original = std::io::Cursor::new(Vec::new());
+    let mut image = image::DynamicImage::new_rgb8(120, 40).into_rgb8();
+    image.put_pixel(0, 0, image::Rgb([role.as_bytes()[0], 0, 0]));
+    image
+        .write_to(&mut original, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = original.into_inner();
+    let upload = json!({
+        "filename": format!("synthetic-{role}.png"), "kind":kind, "content_type":"image/png",
+        "content_base64":base64::engine::general_purpose::STANDARD.encode(&bytes)
+    });
+    let (status, saved) = send(
+        &fixture.app,
+        "POST",
+        &format!("/app/api/projects/{}/documents", fixture.project_id),
+        &fixture.participant,
+        serde_json::to_vec(&upload).unwrap(),
+    )
+    .await;
+    assert_eq!(status, 201, "{saved}");
+    json!({
+        "role":role,"id":saved["current_version"]["asset_id"],"sha256_hex":store::assets::sha256_hex(&bytes),
+        "page":1,"rects":[{"x":0.1,"y":0.2,"width":0.7,"height":0.2}]
+    })
+}
+
+async fn approve_setting(
+    fixture: &Fixture,
+    pg: &store::postgres::PostgresDb,
+    queue: &str,
+    input: &Value,
+) -> Value {
+    let (status, staged) = send(
+        &fixture.app,
+        "POST",
+        queue,
+        &fixture.participant,
+        serde_json::to_vec(input).unwrap(),
+    )
+    .await;
+    assert_eq!(status, 201, "{staged}");
+    let id = staged["id"].as_str().unwrap();
+    let confirm = format!("{queue}/{id}/confirm");
+    if input["draft"]["kind"] == "court_setting" {
+        let (status, _) = send(
+            &fixture.app,
+            "POST",
+            &confirm,
+            &fixture.participant,
+            serde_json::to_vec(&json!({"revision":1})).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 400);
+    }
+    let (status, accepted) = send(
+        &fixture.app,
+        "POST",
+        &confirm,
+        &fixture.participant,
+        serde_json::to_vec(&json!({"revision":1,"operative_setting":true})).unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200, "{accepted}");
+    store::deadline_proposals::publish(
+        pg,
+        store::deadline_proposals::Job {
+            project_id: fixture.project_id,
+            id: id.parse().unwrap(),
+            revision: 1,
+            attempt: 0,
+        },
+    )
+    .await
+    .unwrap();
+    staged
+}
+
+#[tokio::test]
+async fn a_reviewed_notice_and_a_filed_clerk_email_set_hearings_and_an_order_supersedes_the_notice()
+{
+    use base64::Engine;
+    with_postgres(async {
+        let fixture = fixture().await;
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let project_url = format!("/app/api/projects/{}",fixture.project_id);
+        let queue = format!("{project_url}/court-date-proposals");
+        let notice = file_hearing_record(&fixture,"filing","hearing_notice").await;
+        let proof = file_hearing_record(&fixture,"filing","proof_of_service").await;
+        let mut submission = json!({
+            "request_id":Uuid::new_v4(),
+            "draft":{"kind":"court_setting","title":"Synthetic first setting",
+              "calendar_role":"hearing","category":"hearing","due_at":"2030-07-16T10:00:00-04:00",
+              "evidence":[notice,proof]}
+        });
+        let mut filing = submission.clone();
+        filing["draft"]["calendar_role"] = json!("firm");
+        let (status, refused) = send(&fixture.app,"POST",&queue,&fixture.participant,serde_json::to_vec(&filing).unwrap()).await;
+        assert_eq!(status,400,"{refused}");
+        assert_eq!(refused["message"],"a court setting requires a timed hearing");
+        let proposal = approve_setting(&fixture,&pg,&queue,&submission).await;
+        let (_, deadlines) = send(&fixture.app,"GET",&format!("{project_url}/deadlines"),&fixture.participant,Vec::new()).await;
+        let original = &deadlines[0];
+        assert_eq!(original["authority_kind"],"court_setting");
+        assert_eq!(original["authority"],"Set by notice");
+
+        let order = file_synthetic_order(&fixture,&project_url).await;
+        submission["draft"]["kind"] = json!("signed_order");
+        submission["draft"]["evidence"] = json!([order]);
+        let id = proposal["id"].as_str().unwrap();
+        let (status, pending) = send(&fixture.app,"PATCH",&format!("{queue}/{id}"),&fixture.participant,
+            serde_json::to_vec(&json!({"revision":1,"draft":submission["draft"]})).unwrap()).await;
+        assert_eq!(status,200,"{pending}");
+        assert_eq!(pending["revision"],2);
+        let (_, pending_deadlines) = send(&fixture.app,"GET",&format!("{project_url}/deadlines"),&fixture.participant,Vec::new()).await;
+        assert_eq!(pending_deadlines[0]["authority"],"Set by notice");
+        let (status, reviewed) = send(&fixture.app,"POST",&format!("{queue}/{id}/confirm"),&fixture.participant,
+            serde_json::to_vec(&json!({"revision":2})).unwrap()).await;
+        assert_eq!(status,200,"{reviewed}");
+        store::deadline_proposals::publish(&pg,store::deadline_proposals::Job {
+            project_id:fixture.project_id,id:id.parse().unwrap(),revision:2,attempt:0,
+        }).await.unwrap();
+        let (_, deadlines) = send(&fixture.app,"GET",&format!("{project_url}/deadlines"),&fixture.participant,Vec::new()).await;
+        let superseding = &deadlines[0];
+        assert_eq!(superseding["id"],original["id"]);
+        assert_eq!(superseding["authority_kind"],"court_order");
+        assert!(superseding["calendar_sequence"].as_i64().unwrap() > original["calendar_sequence"].as_i64().unwrap());
+
+        let passage = "The hearing is confirmed for July 18 at 10:00 a.m.";
+        let raw = format!("From: Clerk <clerk@court.example.test>\r\nTo: lawyer@example.test\r\nDate: Mon, 15 Jul 2030 12:00:00 +0000\r\nMessage-ID: <setting@example.test>\r\nSubject: Hearing setting\r\n\r\n{passage}\r\n");
+        let (status, mail) = send(&fixture.app, "POST", &format!("{project_url}/mail/eml"), &fixture.participant,
+            serde_json::to_vec(&json!({"raw_base64":base64::engine::general_purpose::STANDARD.encode(raw.as_bytes())})).unwrap(),
+        ).await;
+        assert_eq!(status,201,"{mail}");
+        let id = Uuid::parse_str(mail["communication_id"].as_str().unwrap()).unwrap();
+        let asset: Uuid = sqlx::query_scalar("SELECT asset_id FROM communication WHERE id=$1")
+            .bind(id).fetch_one(pg.pool()).await.unwrap();
+        let email = json!({
+            "request_id":Uuid::new_v4(),
+            "draft":{"kind":"court_setting","title":"Synthetic clerk setting",
+              "calendar_role":"hearing","category":"hearing","due_at":"2030-07-18T10:00:00-04:00",
+              "evidence":[{"role":"clerk_confirmation","id":asset,"sha256_hex":store::assets::sha256_hex(raw.as_bytes()),"page":1,"excerpt":passage}]}
+        });
+        let staged = approve_setting(&fixture,&pg,&queue,&email).await;
+        let cite = format!("{queue}/{}/evidence/0?revision=1",staged["id"].as_str().unwrap());
+        let (status, citation) = send(&fixture.app,"GET",&cite,&fixture.participant,Vec::new()).await;
+        assert_eq!(status,200,"{citation}");
+        assert_eq!(citation["excerpt"],passage);
+        let (status, _) = send(&fixture.app,"GET",&cite,&fixture.outsider,Vec::new()).await;
+        assert_eq!(status,404);
+        let (_, deadlines) = send(&fixture.app,"GET",&format!("{project_url}/deadlines"),&fixture.participant,Vec::new()).await;
+        assert!(deadlines.as_array().unwrap().iter().any(|row| row["authority"] == "Confirmed by clerk"));
+    }).await;
+}
+
+async fn hearing_board_row(
+    fixture: &Fixture,
+    viewer: &portal::SessionData,
+    id: &str,
+) -> Option<Value> {
+    let uri = format!(
+        "{}?from=2030-07-16&through=2030-07-16",
+        model::hearing_coverage::API_PATH
+    );
+    let (status, board) = send(&fixture.app, "GET", &uri, viewer, Vec::new()).await;
+    assert_eq!(status, 200, "{board}");
+    board["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["deadline_id"] == id)
+        .cloned()
+}
+
+async fn assert_coverage_offer_visible(
+    fixture: &Fixture,
+    substitute: &portal::SessionData,
+    id: &str,
+) {
+    let row = hearing_board_row(fixture, substitute, id).await.unwrap();
+    assert_eq!(row["covering"], json!(substitute.person_id));
+    assert_eq!(row["covering_name"], "Synthetic Substitute");
+    assert_eq!(row["coverage_status"], "Proposed");
+    assert!(hearing_board_row(fixture, &fixture.outsider, id)
+        .await
+        .is_none());
+}
+
+#[tokio::test]
+async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage() {
+    with_postgres(async {
+        let fixture = fixture_for_calendar(None, true, None).await;
+        let guard_db = store::application_store::ApplicationStore::uninitialized();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let project_url = format!("/app/api/projects/{}", fixture.project_id);
+        let queue = format!("{project_url}/court-date-proposals");
+        let order = file_synthetic_order(&fixture, &project_url).await;
+        let draft = json!({
+            "request_id":Uuid::new_v4(),
+            "draft":{"kind":"signed_order","title":"Synthetic coverage hearing",
+              "calendar_role":"hearing","category":"hearing","due_at":"2030-07-16T10:00:00-04:00",
+              "evidence":[order]}
+        });
+        approve_setting(&fixture, &pg, &queue, &draft).await;
+        let (_, deadlines) = send(
+            &fixture.app,
+            "GET",
+            &format!("{project_url}/deadlines"),
+            &fixture.participant,
+            Vec::new(),
+        )
+        .await;
+        let id = deadlines[0]["id"].as_str().unwrap();
+        let route = format!("{project_url}/hearings/{id}/work");
+        let substitute = store::persons::create(
+            &guard_db,
+            &NewPerson::with_role(
+                "Synthetic Substitute",
+                "coverage-substitute@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            &guard_db,
+            &store::participation::AddParticipantCommand {
+                project_id: fixture.project_id,
+                person_id: substitute.id,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let mut substitute_session = fixture.participant.clone();
+        substitute_session.person_id = Some(substitute.id);
+        let nonce = Uuid::new_v4();
+        let bytes = |body: &Value| serde_json::to_vec(body).unwrap();
+        let offer = json!({"action":"offer_coverage","offer_id":nonce,"substitute":substitute.id});
+        let accept = json!({"action":"accept_coverage","offer_id":nonce});
+        let (status, proposed) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            bytes(&offer),
+        )
+        .await;
+        assert_eq!(status, 200, "{proposed}");
+        assert_eq!(proposed["coverage"][0]["substitute"], json!(substitute.id));
+        assert!(proposed["coverage"][0]["accepted_at"].is_null());
+        assert_coverage_offer_visible(&fixture, &substitute_session, id).await;
+        for (session, expected) in [(&fixture.participant, 403), (&fixture.outsider, 404)] {
+            let (status, _) = send(&fixture.app, "POST", &route, session, bytes(&accept)).await;
+            assert_eq!(status, expected);
+        }
+        let (status, accepted) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &substitute_session,
+            bytes(&accept),
+        )
+        .await;
+        assert_eq!(status, 200, "{accepted}");
+        assert!(accepted["coverage"][0]["accepted_at"].is_string());
+        let row = hearing_board_row(&fixture, &fixture.participant, id)
+            .await
+            .unwrap();
+        assert_eq!(row["responsible"], json!(fixture.participant.person_id));
+        assert_eq!(row["covering"], json!(substitute.id));
+        assert_eq!(row["coverage_status"], "Accepted");
+        let (status, retried) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &substitute_session,
+            bytes(&accept),
+        )
+        .await;
+        assert_eq!(status, 200, "{retried}");
+        assert_eq!(retried["coverage"], accepted["coverage"]);
+    })
+    .await;
+}
+
 async fn queue_order(fixture: &Fixture, queue: &str, evidence: &Value, date: &str) -> Value {
     let submission = json!({
         "request_id": Uuid::new_v4(),
@@ -925,6 +1291,95 @@ async fn verify_cited_page(fixture: &Fixture, evidence_path: &str, revision: i64
 }
 
 /// Two staged dates stay out of the feed until a participating lawyer releases one revision.
+#[tokio::test]
+async fn contextual_dates_cannot_replace_the_order_or_bind_the_project() {
+    with_postgres(async {
+        let fixture = fixture_for_calendar(None, true, None).await;
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let project_url = format!("/app/api/projects/{}", fixture.project_id);
+        let queue = format!("{project_url}/court-date-proposals");
+        let target = json!({
+            "title": "Send draft response",
+            "due_on": {"date":"2030-07-14", "timezone":"America/New_York"},
+            "authority_kind": "internal",
+            "category": "internal",
+            "calendar_role": "firm"
+        });
+        let (status, target) = send(
+            &fixture.app, "POST", &format!("{project_url}/deadlines"),
+            &fixture.participant, serde_json::to_vec(&target).unwrap(),
+        ).await;
+        assert_eq!(status, 201, "{target}");
+        let invitation = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:conflicting-invite@example.test\r\nDTSTART:20300718T160000Z\r\nSUMMARY:Response due\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        sqlx::query(
+            "INSERT INTO project_calendar_event_backup (project_id,firm_id,calendar_id,resource_href,etag,ics)              SELECT id,firm_id,'synthetic-calendar','/event.ics','1',$2 FROM project WHERE id=$1",
+        ).bind(fixture.project_id).bind(invitation).execute(pg.pool()).await.unwrap();
+        let evidence = file_synthetic_order(&fixture, &project_url).await;
+        let submission = json!({
+            "request_id": Uuid::new_v4(),
+            "draft": {
+                "kind":"signed_order", "title":"File response", "due_on":"2030-07-16",
+                "evidence":[evidence],
+                "invitation_uid":"conflicting-invite@example.test",
+                "internal_target_id":target["id"]
+            }
+        });
+        let response = |body: &Value| serde_json::to_vec(body).unwrap();
+        let (status, staged) = send(
+            &fixture.app, "POST", &queue, &fixture.participant, response(&submission),
+        ).await;
+        assert_eq!(status, 201, "{staged}");
+        let (_, inventory) = send(
+            &fixture.app, "GET", &queue, &fixture.participant, Vec::new(),
+        ).await;
+        let row = &inventory["proposals"][0];
+        assert_eq!(row["scheduling_context"]["invitation"]["summary"], "Response due");
+        assert_eq!(row["scheduling_context"]["internal_target"]["title"], "Send draft response");
+        assert_eq!(row["evidence"].as_array().unwrap().len(), 1);
+        assert_eq!(row["due_on"], "2030-07-16");
+        assert!(row["reviewed_at"].is_null());
+        sqlx::query("DELETE FROM project_calendar_event_backup WHERE project_id=$1")
+            .bind(fixture.project_id).execute(pg.pool()).await.unwrap();
+        let (status, retried) = send(
+            &fixture.app, "POST", &queue, &fixture.participant, response(&submission),
+        ).await;
+        assert_eq!(status, 201, "{retried}");
+        assert_eq!(retried["id"], staged["id"]);
+        let confirm = format!("{queue}/{}/confirm", staged["id"].as_str().unwrap());
+        let (status, accepted) = send(
+            &fixture.app, "POST", &confirm, &fixture.participant,
+            response(&json!({"revision":1})),
+        ).await;
+        assert_eq!(status, 200, "{accepted}");
+        assert_eq!(accepted["reviewer_id"], json!(fixture.participant.person_id));
+        assert!(accepted["reviewed_at"].is_string());
+        store::deadline_proposals::publish(&pg, store::deadline_proposals::Job {
+            project_id: fixture.project_id,
+            id: Uuid::parse_str(staged["id"].as_str().unwrap()).unwrap(),
+            revision: 1,
+            attempt: 0,
+        }).await.unwrap();
+        let (_, rows) = send(
+            &fixture.app, "GET", &format!("{project_url}/deadlines"),
+            &fixture.participant, Vec::new(),
+        ).await;
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], target["id"]);
+        assert_eq!(rows[0]["authority_kind"], "internal");
+        assert_eq!(rows[1]["authority_kind"], "court_order");
+        assert_eq!(rows[1]["due_on"]["date"], "2030-07-16");
+
+        let mut unmatched = submission;
+        unmatched["request_id"] = json!(Uuid::new_v4());
+        unmatched["draft"]["internal_target_id"] = json!(Uuid::new_v4());
+        let (status, _) = send(
+            &fixture.app, "POST", &queue, &fixture.participant, response(&unmatched),
+        ).await;
+        assert_eq!(status, 400);
+    }).await;
+}
+
 #[tokio::test]
 async fn a_filed_order_controls_which_queued_date_is_published() {
     with_postgres(review_filed_order()).await;

@@ -50,6 +50,18 @@ digest, page and highlights. The `calculation` object carries `trigger`, `trigge
 and `authority_kind`. Select `case_law`, `court_rule` or `statute` according to the filed source. Calendar-day offsets
 must agree with the proposed date. A lawyer supplies a date that depends on court days or holidays.
 
+### Hearings set without an order
+
+For a timed hearing, use `kind: "court_setting"`, `category: "hearing"` and `calendar_role: "hearing"`. Cite a filed
+`hearing_notice` and its `proof_of_service`, a `court_calendar` record, or a filed `clerk_confirmation`. Highlight the
+operative passage on the notice and proof of service or the court calendar. For an email, cite the original message
+Asset linked to the Project Communication and supply `page: 1` and the exact `excerpt` from the message body.
+
+The reviewing lawyer verifies service or court origin and confirms that the passage sets the hearing. The Hearing and
+coverage board show the evidence kind. If a filed order supersedes the earlier setting, use `navigator project deadline
+review correct` to propose a signed-order amendment on the existing proposal. Review publishes the amendment under the
+same calendar event UID.
+
 ### Trial series and depositions
 
 For a trial, use `category: "trial_day"` and the first start in `due_at`. In the hearing details, supply
@@ -72,6 +84,10 @@ The optional `forgejo` field identifies the file at a full commit SHA. Choose `p
 archived bytes or a document pointer to that exact version. The citation records the repository identity, commit, path,
 archived version, page and highlights.
 
+A participating lawyer can link a conflicting Calendar invitation by its `invitation_uid` and an internal Project
+Deadline by its `internal_target_id`. The queue shows both under **Scheduling context**. Confirmation uses the date and
+evidence in the reviewed proposal. A changed or withdrawn context record does not change the confirmed date.
+
 Reviewers can open the highlighted original from Navigator even if the repository is offline or the file changes later.
 **Open in Forgejo** opens the verified file at the cited commit when it is available. Access to the archived page still
 follows Project participation, Authority permissions and document retention.
@@ -93,8 +109,8 @@ navigator project deadline review correct <proposal-id> --revision <revision> --
 ```
 
 DBOS publishes the confirmed revision to the stored Deadline. Calendar sync and ICS use that record. Confirmation
-records the reviewing lawyer, time and exact evidence revision. A corrected date retains its Deadline identity in
-calendar exports.
+records the reviewing lawyer, time and exact evidence revision. Open **Reviewed** to inspect the approved revision. A
+corrected date retains its Deadline identity in calendar exports.
 
 The existing `navigator project deadline propose` calculation command can preview a filed rule and its trigger. Use the
 queue to publish a court date. Direct Deadline creation remains available for internal and contractual obligations.

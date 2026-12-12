@@ -37,6 +37,8 @@ fn decode(row: &sqlx::postgres::PgRow) -> Result<Proposal, Error> {
         draft: serde_json::from_value(value)?,
         status,
         deadline_id: row.try_get("deadline_id")?,
+        reviewer_id: row.try_get("reviewer_id")?,
+        reviewed_at: row.try_get("reviewed_at")?,
         reason: row.try_get("reason")?,
     })
 }
@@ -90,6 +92,8 @@ pub(crate) async fn stage_reported(
         calendar_role: Some(model::project_deadlines::CalendarRole::Hearing),
         hearing: None,
         calculation: None,
+        invitation_uid: None,
+        internal_target_id: None,
         evidence: Vec::new(),
     };
     insert(conn, project, id, 1, None, &draft, &[]).await?;
@@ -197,6 +201,32 @@ struct Originals {
     assets: Vec<Uuid>,
 }
 
+/// The filed Communication gives a raw email its Project scope, including bare Assets.
+pub async fn clerk_message_asset(
+    conn: &mut PgConnection,
+    project: Uuid,
+    source: &model::deadline_proposals::Evidence,
+) -> Result<Uuid, Error> {
+    sqlx::query_scalar(
+        "SELECT s.id FROM asset s JOIN communication c ON c.asset_id=s.id
+         WHERE c.project_id=$1 AND s.id=$2 AND s.sha256_hex=$3
+           AND c.channel='email_inbound' AND c.direction='inbound' AND c.retired_at IS NULL
+           AND (s.project_id IS NULL OR s.project_id=$1) AND s.content_type='message/rfc822'
+           AND s.byte_size>0 AND s.deleted_at IS NULL AND s.purged_at IS NULL
+           AND NOT EXISTS (
+             SELECT FROM asset newer WHERE newer.project_id=$1 AND newer.slug=s.slug
+               AND newer.deleted_at IS NULL AND newer.id>s.id
+           )
+         LIMIT 1 FOR SHARE OF s,c",
+    )
+    .bind(project)
+    .bind(source.id)
+    .bind(&source.sha256_hex)
+    .fetch_optional(conn)
+    .await?
+    .ok_or(Error::NotFound)
+}
+
 // Lock the exact originals while a revision is staged, confirmed, or published.
 async fn sources(
     conn: &mut PgConnection,
@@ -207,7 +237,9 @@ async fn sources(
     let mut citations = Vec::new();
     let mut assets = Vec::new();
     for source in &draft.evidence {
-        if source.role == Role::Authority {
+        if source.role == Role::ClerkConfirmation {
+            assets.push(clerk_message_asset(conn, project, source).await?);
+        } else if source.role == Role::Authority {
             let (citation, class, asset) = sqlx::query_as::<_, (String, String, Uuid)>(
                 "SELECT a.citation, a.class, s.id
                  FROM authority a JOIN asset s ON s.id = a.archived_asset_id
@@ -251,12 +283,14 @@ async fn sources(
                    AND (NOT $4 OR (s.kind = 'order' AND NOT EXISTS (
                      SELECT FROM efiling_transactions e WHERE e.project_id = $1 AND e.needs_entered_order
                        AND s.id IN (e.submitted_document_id,e.conformed_document_id))))
+                   AND (NOT $5 OR s.kind IN ('notice','filing'))
                  FOR SHARE OF s",
             )
             .bind(project)
             .bind(source.id)
             .bind(&source.sha256_hex)
             .bind(source.role == Role::SignedOrder)
+            .bind(source.role == Role::HearingNotice)
             .fetch_optional(&mut *conn)
             .await?;
             if document.is_none() {
