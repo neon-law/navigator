@@ -4101,6 +4101,7 @@ mod crawler_discovery_tests {
         let document = LlmsTxt {
             title: "Acme Law".to_string(),
             summary: "What Acme does.".to_string(),
+            introduction: Some("Start a Project repository."),
             pages: vec![
                 LlmsTxtLink {
                     title: "Acme Law".to_string(),
@@ -4124,6 +4125,7 @@ mod crawler_discovery_tests {
         // shared half and arrive without the brand supplying them.
         assert!(out.contains("Nothing is legal advice without a signed retainer"));
         assert!(out.contains("`{{placeholders}}`"));
+        assert!(out.contains("\nStart a Project repository.\n\n## Pages\n"));
     }
 
     /// A section with nothing in it is a heading a crawler reads as a promise.
@@ -4132,6 +4134,7 @@ mod crawler_discovery_tests {
         let mut document = LlmsTxt {
             title: "Acme Law".to_string(),
             summary: "What Acme does.".to_string(),
+            introduction: None,
             pages: Vec::new(),
             sections: vec![LlmsTxtSection {
                 heading: "Corpus".to_string(),
@@ -4186,6 +4189,8 @@ pub struct LlmsTxt {
     pub title: String,
     /// The one-line `>` summary beneath the H1.
     pub summary: String,
+    /// Optional brand-specific Markdown before the page index.
+    pub introduction: Option<&'static str>,
     /// The `## Pages` links: the brand's own anonymous pages.
     pub pages: Vec<LlmsTxtLink>,
     /// Corpus sections below `## Pages`, such as the firm's talks.
@@ -4232,6 +4237,10 @@ fn render_llms_txt(base: &str, document: &LlmsTxt) -> String {
         "# {}\n\n> {}\n\n{LLMS_TXT_NOTES}",
         document.title, document.summary
     );
+
+    if let Some(introduction) = document.introduction {
+        let _ = write!(out, "\n{}\n", introduction.trim());
+    }
 
     let mut write_links = |heading: &str, links: &[LlmsTxtLink]| {
         if links.is_empty() {

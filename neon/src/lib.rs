@@ -234,6 +234,7 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
     portal::LlmsTxt {
         title: mark.to_string(),
         summary: branding.mission_description.to_string(),
+        introduction: None,
         pages: vec![
             portal::LlmsTxtLink {
                 title: mark.to_string(),
@@ -304,6 +305,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
             portal::LlmsTxt {
                 title: mark.to_string(),
                 summary: branding.mission_description.to_string(),
+                introduction: None,
                 pages: vec![
                     portal::LlmsTxtLink {
                         title: mark.to_string(),
@@ -327,6 +329,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
             portal::LlmsTxt {
                 title: mark.to_string(),
                 summary: locales::neon_home(&views::brand::DEFAULT_BRANDING, None).meta_description,
+                introduction: Some(include_str!("llms-navigator.md")),
                 pages: indexed_pages(mark),
                 sections: [("Workshop Corpus", "workshops")]
                     .into_iter()

@@ -180,3 +180,19 @@ fn every_indexed_page_is_one_the_brand_publishes() {
     assert!(paths(BrandKey::DeleteYourData).contains(&"/contact".to_owned()));
     assert!(!paths(BrandKey::Vesta).contains(&"/team".to_owned()));
 }
+
+#[test]
+fn only_neon_publishes_the_navigator_repository_quickstart() {
+    for key in BrandKey::ALL {
+        let index = neon::llms_for(&[], *key);
+        if *key == BrandKey::Neon {
+            let introduction = index
+                .introduction
+                .expect("Neon publishes a Navigator quickstart");
+            assert!(introduction.contains("navigator project scaffold"));
+            assert!(introduction.contains("Read https://www.neonlaw.com/llms.txt"));
+        } else {
+            assert!(index.introduction.is_none(), "{}", key.as_str());
+        }
+    }
+}
