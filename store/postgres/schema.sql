@@ -8523,10 +8523,9 @@ ALTER TABLE project_deadlines ADD CONSTRAINT project_deadlines_authority_kind_ch
 -- Migration: 20261212101000_deadline_effort_source.sql
 ALTER TABLE project_deadlines ADD COLUMN effort_source TEXT CHECK (effort_source IN ('category_default', 'entered', 'reviewed'));
 
-ALTER TABLE address ADD COLUMN point geometry(Point, 4326);
-ALTER TABLE address ADD CONSTRAINT address_point_wgs84 CHECK (
-    NOT ST_IsEmpty(point) AND ST_X(point) BETWEEN -180 AND 180 AND ST_Y(point) BETWEEN -90 AND 90
-);
+-- Migration: 20261212110000_address_point.sql
+ALTER TABLE address ADD COLUMN point geometry(Point,4326);
+ALTER TABLE address ADD CONSTRAINT address_point_wgs84 CHECK (NOT ST_IsEmpty(point) AND ST_X(point) BETWEEN -180 AND 180 AND ST_Y(point) BETWEEN -90 AND 90);
 
 -- Guard every writer, including imports. An in-flight resolver also compares
 -- the address version before writing its result.

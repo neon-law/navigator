@@ -245,8 +245,11 @@ mod server {
         #[test]
         fn geocoding_is_private_and_requires_one_house_match() {
             assert!(private_search("https://nominatim.openstreetmap.org").is_none());
-            assert!(private_search("https://user@geo.maps.svc.cluster.local").is_none());
-            assert!(private_search("http://geo.maps.svc.cluster.local").is_some());
+            let endpoint = "http://geo.maps.svc.cluster.local";
+            assert!(private_search(endpoint).is_some());
+            let mut with_credentials = Url::parse(endpoint).unwrap();
+            with_credentials.set_username("example").unwrap();
+            assert!(private_search(with_credentials.as_str()).is_none());
             assert!(matching_point(&[], "12", "Example Lane", "00001", "us").is_none());
             let candidate = || Candidate {
                 lat: "36".into(),

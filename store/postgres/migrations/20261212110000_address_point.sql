@@ -1,7 +1,5 @@
-ALTER TABLE address ADD COLUMN point geometry(Point, 4326);
-ALTER TABLE address ADD CONSTRAINT address_point_wgs84 CHECK (
-    NOT ST_IsEmpty(point) AND ST_X(point) BETWEEN -180 AND 180 AND ST_Y(point) BETWEEN -90 AND 90
-);
+ALTER TABLE address ADD COLUMN point geometry(Point,4326);
+ALTER TABLE address ADD CONSTRAINT address_point_wgs84 CHECK (NOT ST_IsEmpty(point) AND ST_X(point) BETWEEN -180 AND 180 AND ST_Y(point) BETWEEN -90 AND 90);
 
 -- Guard every writer, including imports. An in-flight resolver also compares
 -- the address version before writing its result.
