@@ -13,6 +13,7 @@ metadata:
   jurisdiction: NV
   county: Clark
   court: "Eighth Judicial District Court, Clark County"
+  court-key: eighth_judicial_district_court
   efiling-system: efilenv
   vendor: tyler
   efiling-mandatory: attorneys
@@ -213,3 +214,55 @@ Filings/` with the Tyler and court emails.
 What this does not yet cover: the full docket, including entries the Firm was never served with. Nothing here has been
 verified against the court's own public case-records portal. When the lawyer reads the docket there, add the steps to
 this section and do not guess the URL.
+
+## Common motions
+
+Motions the office actually receives, per the court's own rules of practice (EDCR, ADKT 545) and its Discovery
+Commissioner's motion-procedure guide. All read 2026-12-11.
+
+- **Notice of motion with points and authorities** — a motion minimally carries a notice of motion
+  ([EDCR 2.20(a)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)),
+  an affidavit of the moving counsel
+  ([EDCR 2.34(d)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)),
+  and points and authorities; regular-course motions are e-filed. Motion-procedure guide (Commissioner Bulla),
+  <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>.
+- **Oppositions and replies** — oppositions and replies follow the EDCR 2.20 calendaring and briefing rules
+  ([EDCR 2.20](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Order shortening time** — when an order shortening time is granted, the motion must also be **personally
+  served** (motion-procedure guide, <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
+- **Stipulations and proposed orders** — the family-division stipulation-and-order route runs under EDCR 5.704/5.706
+  and AO 22-07 (section 1 of this skill covers the filing codes).
+- **Fee motions** — filed on the DCRR fee-waiver form set the Probate and family divisions publish
+  (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+
+Department procedure varies: Dept XV wants paper courtesy copies of all briefing, affidavits, and exhibits at least
+5 days ahead (EDCR 2.20(g), 7.26(d)); Dept XIX wants hard courtesy copies for motions in limine, to dismiss, and for
+summary judgment; Dept XXXI wants paper courtesy copies and proof of circulation attached to proposed orders
+(<https://www.clarkcountycourts.us/departments/judicial/civil-criminal-divison/>). Follow the department's own page
+and update this skill — do not hard-code a department practice into a renderer.
+
+## Notices
+
+- **Notice of motion and hearing** — carries the "Hearing Requested / Not Requested" designation EDCR 2.20 requires
+  ([EDCR 2.20](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Notice of entry and notice of appearance** — filed under the confirmed family-division codes `NOA (FAM)` and
+  `NEOJ (FAM)` (section 3 of this skill).
+- **Order to shorten time** — granted by the department judge; personal service of the shortened-time motion is
+  required once granted (motion-procedure guide,
+  <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
+- **EDCR 7.20 cover sheets** — the DV protection-order packet and probate filings carry the EDCR 7.20 cover sheet
+  the Clerk publishes (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+
+## Service and proof of service
+
+- **Rules**: service of filed documents runs under NRCP 5, the Nevada e-filing rules, and the EJDC's e-filing and
+  service rules ([EDCR 2.33](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Local proof forms**: the Clerk's Civil-Criminal Library publishes the Affidavit of Service, Return of Service,
+  Consent to Service by Electronic Means, and Acceptance of Service forms
+  (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+- **Certificate of service** — compose it, never type it: declare `served_document:` on the pleading and record the
+  recipients on the committed document pointer with the `service:` list; the renderer composes the certificate under
+  the declarant's perjury declaration. The final-document scan (`rules/src/final_document.rs` `SERVICE_SECTIONS`)
+  raises a `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate
+  checks relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of
+  service — never restate those mechanics here.

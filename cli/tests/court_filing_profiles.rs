@@ -1,0 +1,119 @@
+//! Court-filing skill profile guard (LAW-709): every agent skill that
+//! declares `kind: court-filing` and a `court-key` must resolve that key
+//! in the shipped court registry (`store::court_seeds::COURT_SEEDS`) and
+//! carry the three profile sections — Common motions, Notices, Service
+//! and proof of service. A profile for a court that leaves the registry,
+//! or a section renamed out of contract, fails here exactly the way an
+//! orphaned template does in `court_registry.rs`. The guard checks
+//! structure, not legal accuracy: accuracy comes from the court-published
+//! sources each profile cites. Skills without a `court-key` are outside
+//! the contract and pass untouched.
+
+use std::path::{Path, PathBuf};
+
+use store::courts;
+
+/// The three profile sections every `court-key`-carrying court-filing
+/// skill must contain, as rendered headings.
+const PROFILE_SECTIONS: [&str; 3] = [
+    "## Common motions",
+    "## Notices",
+    "## Service and proof of service",
+];
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("cli crate lives below the repo root")
+        .to_path_buf()
+}
+
+/// The YAML frontmatter block of a skill file, without its `---` fences.
+fn frontmatter(body: &str) -> Option<&str> {
+    let rest = body.strip_prefix("---\n")?;
+    let end = rest.find("\n---")?;
+    Some(&rest[..end])
+}
+
+/// A metadata value from the frontmatter, matched on a
+/// leading-whitespace-indented `key: value` line.
+fn metadata_value(front: &str, key: &str) -> Option<String> {
+    front
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(key)?)
+        .filter_map(|value| value.strip_prefix(':'))
+        .map(str::trim)
+        .map(str::to_string)
+        .next()
+}
+
+/// One court-filing skill that declares a `court-key`.
+struct Profile {
+    name: String,
+    body: String,
+    court_key: String,
+}
+
+fn profiles(root: &Path) -> Vec<Profile> {
+    let mut out = Vec::new();
+    let skills = root.join(".agents/skills");
+    let entries = std::fs::read_dir(&skills).expect("read .agents/skills");
+    for entry in entries {
+        let path = entry.expect("read skill entry").path().join("SKILL.md");
+        let Ok(body) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(front) = frontmatter(&body) else {
+            continue;
+        };
+        let kind = metadata_value(front, "kind");
+        if kind.as_deref() != Some("court-filing") {
+            continue;
+        }
+        let Some(court_key) = metadata_value(front, "court-key") else {
+            continue;
+        };
+        let name = path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        out.push(Profile {
+            name,
+            body,
+            court_key,
+        });
+    }
+    out
+}
+
+#[test]
+fn every_profile_court_key_resolves_in_the_court_registry() {
+    let keys: Vec<String> = courts::embedded()
+        .expect("shipped court registry parses and validates")
+        .into_iter()
+        .map(|court| court.key)
+        .collect();
+    for profile in profiles(&repo_root()) {
+        assert!(
+            keys.iter().any(|key| *key == profile.court_key),
+            "skill {}: court-key `{}` does not resolve in COURT_SEEDS",
+            profile.name,
+            profile.court_key
+        );
+    }
+}
+
+#[test]
+fn every_profile_carries_the_three_sections() {
+    for profile in profiles(&repo_root()) {
+        for section in PROFILE_SECTIONS {
+            assert!(
+                profile.body.contains(section),
+                "skill {}: missing section \"{}\"",
+                profile.name,
+                section
+            );
+        }
+    }
+}
