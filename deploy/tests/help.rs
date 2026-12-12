@@ -273,6 +273,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "rate",
             "reconcile-retainer",
             "reference",
+            "rename",
             "reopen",
             "repository",
             "scaffold",
@@ -951,6 +952,7 @@ fn forgejo_policy_help_requires_explicit_targets_and_names_the_guarded_actions()
     assert_eq!(
         command_names(&commands),
         [
+            "apply-project-code-rename",
             "archive",
             "auto-merge",
             "backfill-closed",

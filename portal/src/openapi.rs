@@ -3704,6 +3704,52 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/code": {
+          "post": {
+            "summary": "Rename a Project code",
+            "description":
+              "Changes `project.code` and records the DevOps follow-up for the Forgejo repository, \
+               the Project Folder names, the documents and finance prefixes, and the repository URL. \
+               The code is unique within the owning Firm, and unique across Firms because \
+               `/app/projects/{code}` addresses one Project. `project_code_available` is the check. \
+               A second rename waits until the open follow-up is finished. Authorization: Owner, or \
+               an Admin who oversees the owning Firm. A Project with no Firm is Owner only. \
+               `PATCH /app/api/projects/{id}` still cannot change `code`.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true,
+                "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code"],
+                  "properties": {
+                    "code": { "type": "string", "description": "The new Project code." }
+                  }
+                }
+              } }
+            },
+            "responses": {
+              "200": { "description": "The renamed Project and its pending follow-up", "content": { "application/json": {
+                "schema": { "type": "object" }
+              } } },
+              "400": { "description": "The code is blank, unchanged, or the wrong shape", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "404": { "description": "No matter with that id, or the caller does not oversee its Firm", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "409": { "description": "The code is already in use, or a follow-up is still open", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/lifecycle": {
           "post": {
             "summary": "Move a matter through its lifecycle",
@@ -8304,7 +8350,7 @@ fn canonical_document(base: &str) -> Value {
                          "description": "Optional brand key worn by firm_id. Omit both fields to use the request brand. A mismatched pair is refused before opening." },
               "name":         { "type": "string", "description": "The matter's display name." },
               "code":         { "type": "string",
-                                "description": "The matter's code, stored exactly as given — lowercase letters, digits, and single hyphens, starting and ending with a letter or digit, at most 80 characters. Required. A code is chosen once at matter-open and never changes; a code already in use by another matter is refused with 409." },
+                                "description": "The matter's code, stored exactly as given — lowercase letters, digits, and single hyphens, starting and ending with a letter or digit, at most 80 characters. Required. A code is unique within the Firm. A code already in use is refused with 409. Rename it later with POST /app/api/projects/{id}/code." },
               "client_id":    { "type": "string", "format": "uuid",
                                 "description": "The client of record — a pre-existing `client`-role person, never a firm attorney." },
               "entity_id":    { "type": "string", "format": "uuid",

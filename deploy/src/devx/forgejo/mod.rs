@@ -21,6 +21,7 @@ pub(in crate::devx) mod logs;
 pub(in crate::devx) mod namespace_move;
 mod oidc;
 pub(in crate::devx) mod policy;
+pub(in crate::devx) mod project_code_rename;
 pub(in crate::devx) mod queue_observer;
 pub(in crate::devx) mod release;
 pub(in crate::devx) mod runner;

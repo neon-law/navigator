@@ -2241,6 +2241,19 @@ struct FirmNamespaceMove {
 enum ForgejoPolicyCmd {
     /// Move one existing Firm organization and its bound Project URLs on this installation.
     RenameOrganization(FirmNamespaceMove),
+    /// Carry out the Forgejo and repository-URL half of a Project code rename.
+    /// Folder names and object prefixes stay pending until `--complete`.
+    ApplyProjectCodeRename {
+        /// Recorded `project_code_rename` id.
+        #[arg(long)]
+        job: uuid::Uuid,
+        /// Rename the Forgejo repository and write the recorded repository URL.
+        #[arg(long, conflicts_with = "complete")]
+        apply: bool,
+        /// Mark one follow-up done after moving it outside this command.
+        #[arg(long, conflicts_with = "apply")]
+        complete: Option<String>,
+    },
     /// Revoke obsolete managed SSH public keys on Forgejo accounts.
     SshKeys {
         #[command(subcommand)]

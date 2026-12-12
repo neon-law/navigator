@@ -186,6 +186,7 @@ pub mod project_archives;
 pub mod project_calendar;
 pub mod project_changes;
 pub mod project_closeout;
+pub mod project_code_rename;
 pub mod project_collaboration;
 pub mod project_costs;
 pub mod project_deadlines;

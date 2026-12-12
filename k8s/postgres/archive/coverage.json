@@ -1614,6 +1614,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_code_rename",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_cost_events",
         "kind": "table",
         "accessible": true
