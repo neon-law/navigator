@@ -1040,6 +1040,98 @@ async fn a_reviewed_notice_and_a_filed_clerk_email_set_hearings_and_an_order_sup
 }
 
 
+#[tokio::test]
+async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let guard_db = store::application_store::ApplicationStore::uninitialized();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let project_url = format!("/app/api/projects/{}", fixture.project_id);
+        let queue = format!("{project_url}/court-date-proposals");
+        let order = file_synthetic_order(&fixture, &project_url).await;
+        let draft = json!({
+            "request_id":Uuid::new_v4(),
+            "draft":{"kind":"signed_order","title":"Synthetic coverage hearing",
+              "calendar_role":"hearing","category":"hearing","due_at":"2030-07-16T10:00:00-04:00",
+              "evidence":[order]}
+        });
+        approve_setting(&fixture, &pg, &queue, &draft).await;
+        let (_, deadlines) = send(
+            &fixture.app,
+            "GET",
+            &format!("{project_url}/deadlines"),
+            &fixture.participant,
+            Vec::new(),
+        )
+        .await;
+        let id = deadlines[0]["id"].as_str().unwrap();
+        let route = format!("{project_url}/hearings/{id}/work");
+        let substitute = store::persons::create(
+            &guard_db,
+            &NewPerson::with_role(
+                "Synthetic Substitute",
+                "coverage-substitute@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            &guard_db,
+            &store::participation::AddParticipantCommand {
+                project_id: fixture.project_id,
+                person_id: substitute.id,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let mut substitute_session = fixture.participant.clone();
+        substitute_session.person_id = Some(substitute.id);
+        let nonce = Uuid::new_v4();
+        let bytes = |body: &Value| serde_json::to_vec(body).unwrap();
+        let offer = json!({"action":"offer_coverage","offer_id":nonce,"substitute":substitute.id});
+        let accept = json!({"action":"accept_coverage","offer_id":nonce});
+        let (status, proposed) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            bytes(&offer),
+        )
+        .await;
+        assert_eq!(status, 200, "{proposed}");
+        assert_eq!(proposed["coverage"][0]["substitute"], json!(substitute.id));
+        assert!(proposed["coverage"][0]["accepted_at"].is_null());
+        for (session, expected) in [(&fixture.participant, 403), (&fixture.outsider, 404)] {
+            let (status, _) = send(&fixture.app, "POST", &route, session, bytes(&accept)).await;
+            assert_eq!(status, expected);
+        }
+        let (status, accepted) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &substitute_session,
+            bytes(&accept),
+        )
+        .await;
+        assert_eq!(status, 200, "{accepted}");
+        assert!(accepted["coverage"][0]["accepted_at"].is_string());
+        let (status, retried) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &substitute_session,
+            bytes(&accept),
+        )
+        .await;
+        assert_eq!(status, 200, "{retried}");
+        assert_eq!(retried["coverage"], accepted["coverage"]);
+    })
+    .await;
+}
+
 async fn queue_order(fixture: &Fixture, queue: &str, evidence: &Value, date: &str) -> Value {
     let submission = json!({
         "request_id": Uuid::new_v4(),

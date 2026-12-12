@@ -1,4 +1,4 @@
-//! Objectives and the report that records a completed appearance.
+//! Objectives, coverage decisions, and outcome reports for a hearing.
 
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,41 @@ pub struct HearingWork {
     #[serde(default)]
     pub objectives: Vec<String>,
     pub report: Option<OutcomeReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<CoverageOffer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageOffer {
+    pub id: Uuid,
+    pub responsible: Uuid,
+    pub substitute: Uuid,
+    pub calendar_sequence: Option<i64>,
+    pub starts_at: DateTime<FixedOffset>,
+    pub offered_at: DateTime<Utc>,
+    pub accepted_at: Option<DateTime<Utc>>,
+}
+
+impl HearingWork {
+    #[must_use]
+    pub fn current_coverage(
+        &self,
+        responsible: Option<Uuid>,
+        calendar_sequence: Option<i64>,
+        starts_at: DateTime<FixedOffset>,
+    ) -> Option<&CoverageOffer> {
+        self.coverage.last().filter(|offer| {
+            Some(offer.responsible) == responsible
+                && offer.starts_at == starts_at
+                && offer.calendar_sequence == calendar_sequence
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CoverageAction {
+    Offer { offer_id: Uuid, substitute: Uuid },
+    Accept { offer_id: Uuid },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +128,36 @@ pub fn objectives(lines: Vec<String>) -> Result<Vec<String>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_is_bound_to_the_responsible_lawyer_and_calendar_revision() {
+        let start = "2030-01-01T20:00:00Z".parse().unwrap();
+        let offer = CoverageOffer {
+            id: Uuid::new_v4(),
+            responsible: Uuid::new_v4(),
+            substitute: Uuid::new_v4(),
+            starts_at: start,
+            offered_at: "2029-12-30T09:00:00Z".parse().unwrap(),
+            accepted_at: Some("2029-12-30T10:00:00Z".parse().unwrap()),
+            calendar_sequence: Some(3),
+        };
+        let work = HearingWork {
+            coverage: vec![offer.clone()],
+            ..HearingWork::default()
+        };
+        assert_eq!(
+            work.current_coverage(Some(offer.responsible), Some(3), start),
+            Some(&offer)
+        );
+        assert_eq!(
+            work.current_coverage(Some(offer.responsible), Some(4), start),
+            None
+        );
+        assert_eq!(
+            work.current_coverage(Some(offer.substitute), Some(3), start),
+            None
+        );
+    }
 
     #[test]
     fn objectives_preserve_order_and_refuse_empty_or_multiline_values() {

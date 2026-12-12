@@ -37,6 +37,14 @@ pub struct HearingForms {
     pub objectives: Vec<String>,
     pub can_edit_objectives: bool,
     pub can_report: bool,
+    pub coverage: Option<CoverageForms>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageForms {
+    pub offer_id: uuid::Uuid,
+    pub candidates: Vec<(uuid::Uuid, String)>,
+    pub accept_offer_id: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +255,11 @@ fn page_body(page: &Page) -> Element {
                     if section.title == "Objectives" && forms.can_edit_objectives {
                         {objectives_form(forms)}
                     }
+                    if section.title == "Coverage" {
+                        if let Some(coverage) = &forms.coverage {
+                            {coverage_forms(forms, coverage)}
+                        }
+                    }
                     if section.title == "After" && forms.can_report {
                         {report_form(forms)}
                     }
@@ -263,6 +276,35 @@ fn page_body(page: &Page) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+fn coverage_forms(forms: &HearingForms, coverage: &CoverageForms) -> Element {
+    rsx! {
+        if !coverage.candidates.is_empty() {
+            form { method: "post", action: "{forms.action}",
+                input { r#type: "hidden", name: "action", value: "offer_coverage" }
+                input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+                input { r#type: "hidden", name: "offer_id", value: "{coverage.offer_id}" }
+                label { "Covering lawyer"
+                    select { class: "nav-select", name: "substitute", required: true,
+                        option { value: "", "Choose a lawyer" }
+                        for (id, name) in &coverage.candidates {
+                            option { value: "{id}", "{name}" }
+                        }
+                    }
+                }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Offer coverage" }
+            }
+        }
+        if let Some(offer_id) = coverage.accept_offer_id {
+            form { method: "post", action: "{forms.action}",
+                input { r#type: "hidden", name: "action", value: "accept_coverage" }
+                input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+                input { r#type: "hidden", name: "offer_id", value: "{offer_id}" }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Accept coverage" }
             }
         }
     }

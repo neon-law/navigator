@@ -3158,8 +3158,8 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/hearings/{deadline}/work": {
           "post": {
-            "summary": "Save objectives or file a Hearing outcome report",
-            "description": "An authorized Project lawyer can preview a write with dry_run. A reported next date enters Court date review as unverified.",
+            "summary": "Record Hearing objectives, coverage, or outcome",
+            "description": "The responsible lawyer offers coverage for the current Hearing. The named participating lawyer accepts independently. A reported next date enters Court date review as unverified.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -3170,6 +3170,15 @@ fn canonical_document(base: &str) -> Value {
                   "action": { "const": "objectives" },
                   "lines": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "maxLength": 240 } },
                   "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id", "substitute"], "properties": {
+                  "action": { "const": "offer_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" },
+                  "substitute": { "type": "string", "format": "uuid" }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id"], "properties": {
+                  "action": { "const": "accept_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" }
                 }, "additionalProperties": false },
                 { "required": ["action", "report"], "properties": {
                   "action": { "const": "report" },

@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, FixedOffset, Utc};
-use model::hearing_work::{self, HearingWork, OutcomeReport, ReportInput};
+use model::hearing_work::{
+    self, CoverageAction, CoverageOffer, HearingWork, OutcomeReport, ReportInput,
+};
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -17,7 +19,7 @@ pub enum Error {
     Review(#[from] crate::deadline_proposals::Error),
     #[error("hearing not found")]
     NotFound,
-    #[error("only the responsible lawyer may write objectives")]
+    #[error("this lawyer cannot perform the hearing action")]
     Forbidden,
     #[error("{0}")]
     Invalid(&'static str),
@@ -26,6 +28,7 @@ pub enum Error {
 struct LockedHearing {
     due_at: DateTime<FixedOffset>,
     owner_person_id: Option<Uuid>,
+    calendar_sequence: Option<i64>,
     hearing_work: Json<HearingWork>,
 }
 
@@ -34,8 +37,8 @@ async fn lock(
     project: Uuid,
     deadline: Uuid,
 ) -> Result<LockedHearing, Error> {
-    let (due_at, owner_person_id, hearing_work) = sqlx::query_as(
-        "SELECT due_at, owner_person_id, hearing_work FROM project_deadlines
+    let (due_at, owner_person_id, calendar_sequence, hearing_work) = sqlx::query_as(
+        "SELECT due_at, owner_person_id, calendar_sequence, hearing_work FROM project_deadlines
          WHERE id=$1 AND project_id=$2 AND due_on IS NULL AND status <> 'cancelled'
            AND (category IN ('hearing','trial_day') OR (category IS NULL AND calendar_role='hearing'))
          FOR UPDATE",
@@ -48,6 +51,7 @@ async fn lock(
     Ok(LockedHearing {
         due_at,
         owner_person_id,
+        calendar_sequence,
         hearing_work,
     })
 }
@@ -150,6 +154,84 @@ pub async fn report(
         save(&mut tx, deadline, &work).await?;
         tx.commit().await?;
     }
+    Ok(work)
+}
+
+/// Offer or independently accept coverage for the current Hearing schedule.
+pub async fn coverage(
+    pg: &PostgresDb,
+    project: Uuid,
+    deadline: Uuid,
+    actor: Uuid,
+    action: CoverageAction,
+    now: DateTime<Utc>,
+) -> Result<HearingWork, Error> {
+    let mut tx = pg.pool().begin().await?;
+    let row = lock(&mut tx, project, deadline).await?;
+    let Json(mut work) = row.hearing_work;
+    if work.report.is_some() || now >= row.due_at {
+        return Err(Error::Invalid("coverage closes when the hearing starts"));
+    }
+    match action {
+        CoverageAction::Offer {
+            offer_id,
+            substitute,
+        } => {
+            if row.owner_person_id != Some(actor) || actor == substitute {
+                return Err(Error::Forbidden);
+            }
+            if let Some(saved) = work.coverage.iter().find(|offer| offer.id == offer_id) {
+                if saved.substitute == substitute && saved.responsible == actor {
+                    return Ok(work);
+                }
+                return Err(Error::Invalid("the coverage offer ID is already in use"));
+            }
+            let admitted: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                  SELECT FROM person_project_role ppr JOIN person p ON p.id=ppr.person_id
+                  WHERE ppr.project_id=$1 AND ppr.person_id=$2 AND NOT ppr.is_client_dri
+                    AND NOT (ppr.participation=ANY($3))
+                    AND p.role IN ('lawyer','admin','owner')
+                )",
+            )
+            .bind(project)
+            .bind(substitute)
+            .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !admitted {
+                return Err(Error::NotFound);
+            }
+            if offer_id.is_nil() {
+                return Err(Error::Invalid("the coverage offer requires an ID"));
+            }
+            work.coverage.push(CoverageOffer {
+                id: offer_id,
+                responsible: actor,
+                substitute,
+                calendar_sequence: row.calendar_sequence,
+                starts_at: row.due_at,
+                offered_at: now,
+                accepted_at: None,
+            });
+        }
+        CoverageAction::Accept { offer_id } => {
+            let current = work
+                .current_coverage(row.owner_person_id, row.calendar_sequence, row.due_at)
+                .filter(|offer| offer.id == offer_id)
+                .ok_or(Error::Invalid("the proposed coverage is no longer current"))?;
+            if current.substitute != actor {
+                return Err(Error::Forbidden);
+            }
+            if current.accepted_at.is_some() {
+                return Ok(work);
+            }
+            let current = work.coverage.last_mut().ok_or(Error::NotFound)?;
+            current.accepted_at = Some(now);
+        }
+    }
+    save(&mut tx, deadline, &work).await?;
+    tx.commit().await?;
     Ok(work)
 }
 

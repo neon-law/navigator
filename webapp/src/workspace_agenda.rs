@@ -118,6 +118,10 @@ struct Slot {
     minutes: Option<u32>,
     /// A hearing or other appearance: it always has a time.
     needs_time: bool,
+    #[serde(default)]
+    coverage: Option<String>,
+    #[serde(default)]
+    coverage_released: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -677,6 +681,8 @@ fn deadline_slot(d: &store::project_deadlines::Deadline) -> Slot {
                 .map_or(90, std::num::NonZeroU32::get)
         }),
         needs_time: appearance,
+        coverage: None,
+        coverage_released: false,
     }
 }
 
@@ -699,7 +705,34 @@ async fn recorded_agenda_entries(
     let appearances = store::cases::current_appearances_for_projects(db, ids)
         .await
         .map_err(server_error)?;
-    let owners = deadline_owner_names(db, &deadlines).await?;
+    let mut owners = deadline_owner_names(db, &deadlines).await?;
+    let hearing_ids: Vec<_> = deadlines
+        .iter()
+        .filter(|row| row.is_court_hearing())
+        .map(|row| row.id)
+        .collect();
+    let work = store::hearing_work::read(pg, &hearing_ids)
+        .await
+        .map_err(server_error)?;
+    let coverage: std::collections::HashMap<_, _> = deadlines
+        .iter()
+        .filter_map(|row| {
+            let offer = work.get(&row.id)?.current_coverage(
+                row.owner_person_id,
+                row.calendar_sequence,
+                chrono::DateTime::parse_from_rfc3339(&row.due_at).ok()?,
+            )?;
+            Some((row.id, offer))
+        })
+        .collect();
+    let covering: Vec<_> = coverage.values().map(|offer| offer.substitute).collect();
+    owners.extend(
+        store::persons::find_by_ids(db, &covering)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|person| (person.id, person.name)),
+    );
     let assignee_ids: Vec<Uuid> = tasks
         .iter()
         .filter_map(|t| t.assignee_id)
@@ -727,7 +760,26 @@ async fn recorded_agenda_entries(
             &d.authority,
             d.category.as_deref(),
         );
-        let slot = deadline_slot(&d);
+        let mut slot = deadline_slot(&d);
+        let offer = coverage.get(&d.id);
+        if let Some(offer) = offer {
+            let responsible = owner.as_deref().unwrap_or("Responsible lawyer");
+            let substitute = owners
+                .get(&offer.substitute)
+                .map_or("Covering lawyer", String::as_str);
+            let state = if offer.accepted_at.is_some() {
+                "Accepted"
+            } else {
+                "Proposed"
+            };
+            slot.coverage = Some(format!("{responsible} · {state} coverage: {substitute}"));
+            slot.coverage_released =
+                actor == Some(offer.responsible) && offer.accepted_at.is_some();
+        }
+        let assigned = offer
+            .filter(|offer| offer.accepted_at.is_some())
+            .map(|offer| offer.substitute)
+            .or(d.owner_person_id);
         let href = if d.is_court_hearing() && d.due_on.is_none() {
             model::hearing_coverage::hearing_href(d.id)
         } else {
@@ -736,7 +788,7 @@ async fn recorded_agenda_entries(
         entries.push(Entry {
             slot,
             overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
-            mine: actor.is_some() && actor == d.owner_person_id,
+            mine: actor.is_some() && actor == assigned,
             date: Some(date),
             kind: "Deadline".into(),
             deadline: Some(deadline_details(&d, &p.code, p.id, &owners)),
@@ -921,7 +973,13 @@ async fn load_selected_calendar(
                         (event.id.clone(), format!("{title} · {start}"))
                     })
                     .collect();
-                entries.extend(calendar_rows(&project.code, &project.name, events));
+                let released = entries
+                    .iter()
+                    .filter(|entry| entry.slot.coverage_released)
+                    .filter_map(|entry| entry.slot.item.as_deref()?.strip_prefix("deadline:"))
+                    .collect();
+                let calendar = calendar_rows(&project.code, &project.name, events, &released);
+                entries.extend(calendar);
             }
             _ => unavailable = true,
         }
@@ -984,25 +1042,42 @@ fn calendar_rows(
     code: &str,
     name: &str,
     events: Vec<cloud::calendar::ProjectCalendarEvent>,
+    released: &std::collections::HashSet<&str>,
 ) -> Vec<Entry> {
+    let time = |value: &cloud::calendar::ProjectCalendarEventTime| {
+        chrono::DateTime::parse_from_rfc3339(value.date_time.as_deref()?).ok()
+    };
+    let interval = |event: &cloud::calendar::ProjectCalendarEvent| {
+        time(&event.start)
+            .zip(time(&event.end))
+            .filter(|(start, end)| start < end)
+    };
+    let is_released = |event: &cloud::calendar::ProjectCalendarEvent| {
+        event
+            .private_property(store::deadline_calendar::DEADLINE_ID_KEY)
+            .is_some_and(|id| released.contains(id))
+    };
+    let released_occurrences: std::collections::HashSet<_> = events
+        .iter()
+        .filter(|event| is_released(event))
+        .filter_map(|event| event.ical_uid.clone().zip(interval(event)))
+        .collect();
     let mut rows = Vec::<Option<Entry>>::new();
     let mut occurrences = std::collections::HashMap::<_, usize>::new();
     let mut intervals = std::collections::BTreeMap::new();
     for event in events {
-        let timed = |value: &cloud::calendar::ProjectCalendarEventTime| {
-            chrono::DateTime::parse_from_rfc3339(value.date_time.as_deref()?).ok()
-        };
-        // A recurring event shares an iCalUID across occurrences. A moved time
-        // stays visible until the lawyer resolves the conflicting records.
-        let interval = timed(&event.start)
-            .zip(timed(&event.end))
-            .filter(|(start, end)| start < end);
-        let busy = event.transparency.as_deref() != Some("transparent");
+        // A recurring event shares an iCalUID across occurrences. Match the interval as well.
+        let occupied = interval(&event);
         let key = event
             .ical_uid
             .clone()
             .filter(|uid| !uid.is_empty())
-            .zip(interval);
+            .zip(occupied);
+        let busy = event.transparency.as_deref() != Some("transparent")
+            && !is_released(&event)
+            && !key
+                .as_ref()
+                .is_some_and(|key| released_occurrences.contains(key));
         let private = matches!(
             event.visibility.as_deref(),
             Some("private" | "confidential")
@@ -1013,7 +1088,7 @@ fn calendar_rows(
         if let Some(key) = key {
             match occurrences.entry(key) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
-                    if let Some(interval) = interval.filter(|_| busy) {
+                    if let Some(interval) = occupied.filter(|_| busy) {
                         intervals.insert(*existing.get(), interval);
                     }
                     if rows[*existing.get()].is_some() && (private || row.is_none()) {
@@ -1026,7 +1101,7 @@ fn calendar_rows(
                 }
             }
         }
-        if let Some(interval) = interval.filter(|_| busy) {
+        if let Some(interval) = occupied.filter(|_| busy) {
             intervals.insert(rows.len(), interval);
         }
         rows.push(row);
@@ -1371,7 +1446,7 @@ pub(super) mod tests {
                 "2026-12-08T10:00:00-06:00",
             ),
         ];
-        let rows = calendar_rows("synthetic", "Synthetic matter", events);
+        let rows = calendar_rows("synthetic", "Synthetic matter", events, &Default::default());
         assert_eq!(
             rows.iter()
                 .find(|r| r.title == "Consultation")
@@ -1406,6 +1481,7 @@ pub(super) mod tests {
                     "end": {"dateTime": "2026-12-01T16:00:00Z"},
                     "extendedProperties": {"private": {
                         (store::deadline_calendar::MARKER_KEY): store::deadline_calendar::MARKER_VALUE,
+                        (store::deadline_calendar::DEADLINE_ID_KEY): "synthetic-deadline",
                     }},
                 }),
                 serde_json::json!({
@@ -1421,14 +1497,24 @@ pub(super) mod tests {
             "synthetic",
             "Synthetic matter",
             events("2026-12-01T15:15:00Z", "2026-12-01T15:45:00Z"),
+            &Default::default(),
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Consultation");
         assert_eq!(rows[0].state, "Overlapping commitment");
+        let covered = calendar_rows(
+            "synthetic",
+            "Synthetic matter",
+            events("2026-12-01T15:15:00Z", "2026-12-01T15:45:00Z"),
+            &["synthetic-deadline"].into_iter().collect(),
+        );
+        assert_eq!(covered.len(), 1);
+        assert_ne!(covered[0].state, "Overlapping commitment");
         let moved = calendar_rows(
             "synthetic",
             "Synthetic matter",
             events("2026-12-01T16:00:00Z", "2026-12-01T16:30:00Z"),
+            &Default::default(),
         );
         assert_eq!(moved[0].state, "Zero-minute buffer");
     }

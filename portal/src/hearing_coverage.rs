@@ -112,9 +112,17 @@ pub(crate) async fn load(
         let mut proposed_invites = HashMap::new();
         for deadline in deadlines.iter().filter(|row| row.project_id == project.id) {
             if let Some(mut row) = deadline_row(project, deadline, zone) {
-                row.objectives_written = hearing_work
-                    .get(&deadline.id)
-                    .is_some_and(|work| !work.objectives.is_empty());
+                if let Some(work) = hearing_work.get(&deadline.id) {
+                    row.objectives_written = !work.objectives.is_empty();
+                    if let Some(offer) = work.current_coverage(
+                        deadline.owner_person_id,
+                        deadline.calendar_sequence,
+                        row.starts_at,
+                    ) {
+                        row.covering = Some(offer.substitute);
+                        row.coverage_accepted = offer.accepted_at.is_some();
+                    }
+                }
                 rows.push(row);
             }
         }
@@ -216,7 +224,7 @@ pub(crate) async fn load(
 
     let ids: Vec<_> = rows
         .iter()
-        .filter_map(|row| row.responsible)
+        .flat_map(|row| [row.responsible, row.covering].into_iter().flatten())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
@@ -228,6 +236,7 @@ pub(crate) async fn load(
         .collect();
     for row in &mut rows {
         row.responsible_name = row.responsible.and_then(|id| names.get(&id).cloned());
+        row.covering_name = row.covering.and_then(|id| names.get(&id).cloned());
     }
     let rows = hearing_coverage::board(rows, policy)
         .into_iter()
@@ -644,6 +653,48 @@ pub(crate) async fn show(
     };
     let now = Utc::now();
     let can_edit_objectives = row.responsible == viewer.person && now < row.starts_at;
+    let coverage = if lawyer {
+        let current =
+            work.current_coverage(row.responsible, deadline.calendar_sequence, row.starts_at);
+        let ids: Vec<_> = [row.responsible, current.map(|offer| offer.substitute)]
+            .into_iter()
+            .flatten()
+            .collect();
+        let people = store::persons::find_by_ids(db, &ids)
+            .await
+            .map_err(db_error)?;
+        let name = |id| {
+            people
+                .iter()
+                .find(|person| person.id == id)
+                .map(|person| person.name.clone())
+        };
+        let status = current.map_or("No coverage offer", |offer| {
+            if offer.accepted_at.is_some() {
+                "Accepted"
+            } else {
+                "Proposed"
+            }
+        });
+        sections.push(section(
+            "Coverage",
+            vec![
+                recorded("Responsible lawyer", row.responsible.and_then(name)),
+                recorded(
+                    "Covering lawyer",
+                    current.and_then(|offer| name(offer.substitute)),
+                ),
+                recorded("Coverage", Some(status.to_owned())),
+            ],
+        ));
+        if deadline.status == store::project_deadlines::STATUS_OPEN && now < row.starts_at {
+            coverage_form_options(db, project.id, viewer.person, row.responsible, current).await?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let forms = (lawyer
         && work.report.is_none()
         && deadline.status != store::project_deadlines::STATUS_CANCELLED)
@@ -653,6 +704,7 @@ pub(crate) async fn show(
             objectives: work.objectives,
             can_edit_objectives,
             can_report: now >= row.starts_at,
+            coverage,
         });
     Ok(Some(Page {
         heading: if client { "Hearing".into() } else { row.title },
@@ -660,6 +712,50 @@ pub(crate) async fn show(
         sections,
         forms,
     }))
+}
+
+async fn coverage_form_options(
+    db: &store::application_store::ApplicationStore,
+    project: Uuid,
+    actor: Option<Uuid>,
+    responsible: Option<Uuid>,
+    current: Option<&model::hearing_work::CoverageOffer>,
+) -> Result<Option<webapp::hearing_coverage::CoverageForms>, ApiError> {
+    let candidates = if actor.is_some() && actor == responsible {
+        let ids: Vec<_> = store::projects::participations_for_project(db, project)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .filter(|row| {
+                Some(row.person_id) != actor
+                    && !row.is_client_dri
+                    && !store::projects::PARTICIPATION_CLIENT_SIDE
+                        .contains(&row.participation.as_str())
+            })
+            .map(|row| row.person_id)
+            .collect();
+        store::persons::find_by_ids(db, &ids)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .filter(|person| person.role.is_lawyer_tier())
+            .map(|person| (person.id, person.name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let accept_offer_id = current
+        .filter(|offer| actor == Some(offer.substitute) && offer.accepted_at.is_none())
+        .map(|offer| offer.id);
+    Ok(
+        (!candidates.is_empty() || accept_offer_id.is_some()).then(|| {
+            webapp::hearing_coverage::CoverageForms {
+                offer_id: Uuid::now_v7(),
+                candidates,
+                accept_offer_id,
+            }
+        }),
+    )
 }
 
 fn store_role(role: webapp::people::ViewerRole) -> store::persons::Role {
