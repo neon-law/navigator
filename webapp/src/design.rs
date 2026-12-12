@@ -1732,6 +1732,7 @@ fn demo_offices() -> Vec<FooterOffice> {
     .map(|(state, address, note)| FooterOffice {
         state: state.to_string(),
         address: address.to_string(),
+        map: None,
         note: note.map(str::to_string),
     })
     .collect()

@@ -88,6 +88,8 @@ pub struct LetterheadView {
     pub email: String,
     pub site_url: String,
     pub postal_address: String,
+    #[serde(default)]
+    pub postal_preview: Option<crate::address_map::PostalAddress>,
     pub font_family: String,
     /// The Brand's uploaded font families a letterhead may be set in.
     #[serde(default)]
@@ -395,6 +397,10 @@ fn letterhead_view(
         phone: stored.phone.unwrap_or_default(),
         email: stored.email.unwrap_or_default(),
         site_url: stored.site_url.unwrap_or_default(),
+        postal_preview: stored
+            .postal_address
+            .as_ref()
+            .map(|text| crate::address_map::from_lines(text.lines().map(str::to_string).collect())),
         postal_address: stored.postal_address.unwrap_or_default(),
         font_family: stored.font_family.unwrap_or_default(),
         font_choices: brand
@@ -756,6 +762,11 @@ fn letterhead_section(view: &BrandsEditView) -> Element {
                         csrf_token: Some(view.csrf_token.clone()),
                         fields: letterhead_fields(letterhead),
                     }
+                    if let Some(address) = &letterhead.postal_preview {
+                        if address.map.is_some() {
+                            crate::address_map::AddressDisplay { address: address.clone() }
+                        }
+                    }
                     p { class: "muted",
                         match &letterhead.firm_legal_name {
                             Some(name) => rsx! { "Letters name the Firm as {name}." },
@@ -895,6 +906,7 @@ mod tests {
             email: String::new(),
             site_url: String::new(),
             postal_address: "1 Main St\nSpringfield".into(),
+            postal_preview: None,
             font_family: "Custom Sans".into(),
             font_choices: vec!["Custom Sans".into()],
             has_logo: false,

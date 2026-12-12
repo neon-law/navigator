@@ -55,6 +55,8 @@ pub struct ContactCard {
     /// The number in E.164, for the Call link.
     pub phone: Option<String>,
     pub email: Option<String>,
+    #[serde(default)]
+    pub addresses: Vec<crate::address_map::PostalAddress>,
     /// `phone`, `text` or `email`, when recorded.
     pub prefers: Option<String>,
     /// The client DRI.
@@ -151,6 +153,30 @@ pub(crate) async fn matter_contacts(
             phones.insert(*id, first.e164);
         }
     }
+    let entity_ids: Vec<Uuid> = entities.iter().map(|(id, ..)| *id).collect();
+    let addresses = store::addresses::for_parties(&person_ids, &entity_ids)
+        .await
+        .map_err(server_error)?;
+    use futures::{stream, StreamExt as _};
+    let mut addresses = stream::iter(addresses.into_iter().map(|address| async move {
+        let (person, entity) = (address.person_id, address.entity_id);
+        (
+            person,
+            entity,
+            crate::address_map::from_address(address).await,
+        )
+    }))
+    .buffered(8);
+    let mut by_person = BTreeMap::<_, Vec<_>>::new();
+    let mut by_entity = BTreeMap::<_, Vec<_>>::new();
+    while let Some((person, entity, address)) = addresses.next().await {
+        if let Some(person) = person {
+            by_person.entry(person).or_default().push(address.clone());
+        }
+        if let Some(entity) = entity {
+            by_entity.entry(entity).or_default().push(address);
+        }
+    }
     let mut out: Vec<ContactCard> = people
         .into_iter()
         .filter_map(|(id, role, side, primary)| {
@@ -166,12 +192,12 @@ pub(crate) async fn matter_contacts(
                     .or_else(|| person.phone.clone().filter(|p| !p.is_empty())),
                 email: Some(person.email.clone()).filter(|e| !e.is_empty()),
                 prefers: prefers.get(&id).cloned(),
+                addresses: by_person.get(&id).cloned().unwrap_or_default(),
                 primary,
                 matter: code.into(),
             })
         })
         .collect();
-    let entity_ids: Vec<Uuid> = entities.iter().map(|(id, ..)| *id).collect();
     let names: BTreeMap<Uuid, store::entities::Entity> =
         store::entities::find_by_ids(db, &entity_ids)
             .await
@@ -186,6 +212,7 @@ pub(crate) async fn matter_contacts(
             role,
             side: side.into(),
             phone: entity.phone.clone().filter(|p| !p.is_empty()),
+            addresses: by_entity.get(&id).cloned().unwrap_or_default(),
             matter: code.into(),
             ..ContactCard::default()
         })
@@ -239,6 +266,9 @@ pub(crate) fn card(contact: &ContactCard, edit: Option<&str>) -> Element {
                 span { em { "Phone" } match &contact.phone { Some(p) => rsx! { "{display_phone(p)}" }, None => rsx! { "—" } } }
                 span { em { "Email" } match &contact.email { Some(e) => rsx! { "{e}" }, None => rsx! { "—" } } }
                 span { em { "Prefers" } match &contact.prefers { Some(m) => rsx! { "{method_label(m)}" }, None => rsx! { "—" } } }
+            }
+            for address in &contact.addresses {
+                crate::address_map::AddressDisplay { address: address.clone() }
             }
             div { class: "ct-actions",
                 if let Some(phone) = &contact.phone { a { class: "btn sm", href: "tel:{phone}", "Call" } }
@@ -588,10 +618,43 @@ mod tests {
             side: side.into(),
             phone: Some("+17025550142".into()),
             email: Some("dana@example.com".into()),
+            addresses: Vec::new(),
             prefers: Some("text".into()),
             primary: false,
             matter: "sample-litigation".into(),
         }
+    }
+
+    #[test]
+    fn a_contact_shows_each_address_and_only_resolved_addresses_show_attribution() {
+        use crate::address_map::{AddressMap, PostalAddress};
+        let mut client = contact("Synthetic Client", "client", "Client");
+        client.addresses = vec![
+            PostalAddress {
+                lines: vec![
+                    "12 Example Lane".into(),
+                    "Unit 2".into(),
+                    "Example, EX 00001".into(),
+                    "US".into(),
+                ],
+                map: Some(AddressMap {
+                    png: "iVBORw0KGgo=".into(),
+                    x: 500,
+                    y: 500,
+                }),
+            },
+            PostalAddress {
+                lines: vec!["PO Box 1".into(), "Example, EX 00001".into()],
+                map: None,
+            },
+        ];
+        let html = dioxus_ssr::render_element(card(&client, None));
+        for line in ["12 Example Lane", "Unit 2", "Example, EX 00001", "PO Box 1"] {
+            assert!(html.contains(line), "{line}");
+        }
+        assert_eq!(html.matches("OpenStreetMap contributors").count(), 1);
+        assert!(html.contains("src=\"data:image/png;base64,"));
+        assert!(!html.contains("tile.openstreetmap.org"));
     }
 
     #[test]
@@ -822,6 +885,30 @@ mod tests {
                 .await
                 .unwrap();
 
+            for line1 in ["12 Example Lane", "PO Box 1"] {
+                store::addresses::create(
+                    &db,
+                    &store::addresses::NewAddress {
+                        person_id: Some(client.id),
+                        line1: line1.into(),
+                        postal_code: "00001".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            store::addresses::create(
+                &db,
+                &store::addresses::NewAddress {
+                    entity_id: Some(court),
+                    line1: "18 Example Square".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
             let data = matter_tab_data(&db, matter.id, &matter.code).await.unwrap();
             let sides: Vec<_> = data
                 .contacts
@@ -833,6 +920,12 @@ mod tests {
             assert_eq!(sides[2].1, "court", "{sides:?}");
             let casey = &data.contacts[0];
             assert!(casey.primary);
+            let postal = &data.contacts[0].addresses;
+            assert_eq!(postal.len(), 2);
+            assert_eq!(postal[0].lines, ["12 Example Lane", "00001"]);
+            assert_eq!(postal[1].lines, ["PO Box 1", "00001"]);
+            assert!(postal.iter().all(|address| address.map.is_none()));
+            assert_eq!(data.contacts[2].addresses[0].lines, ["18 Example Square"]);
             assert_eq!(casey.phone.as_deref(), Some("+17025550142"));
             assert_eq!(casey.prefers.as_deref(), Some("text"));
             assert_eq!(

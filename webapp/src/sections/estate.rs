@@ -61,6 +61,8 @@ pub struct CeremonyView {
     pub date: String,
     /// The recorded place; empty when none is recorded.
     pub place: String,
+    #[serde(default)]
+    pub place_map: Option<crate::address_map::AddressMap>,
     pub instruments: Vec<CeremonyInstrument>,
 }
 
@@ -237,7 +239,14 @@ pub fn SigningCeremonySection(view: CeremonyView) -> Element {
                         dt { "Date" }
                         dd { "{date}" }
                         dt { "Place" }
-                        dd { "{place}" }
+                        dd {
+                            crate::address_map::AddressDisplay {
+                                address: crate::address_map::PostalAddress {
+                                    lines: place.lines().map(str::to_string).collect(),
+                                    map: view.place_map.clone(),
+                                }
+                            }
+                        }
                     }
                     for instrument in view.instruments.iter() {
                         h3 { class: "matter-section__subhead", "{instrument.title}" }
@@ -578,9 +587,13 @@ pub mod derive {
                     .map(|row| row.due.clone())
             })
             .unwrap_or_default();
+        let place = answer(&["place", "location"]);
+        let place_map =
+            crate::address_map::from_lines(place.lines().map(str::to_string).collect()).map;
         CeremonyView {
             date,
-            place: answer(&["place", "location"]),
+            place,
+            place_map,
             instruments: estate
                 .iter()
                 .filter_map(|instrument| {
@@ -1001,6 +1014,7 @@ mod tests {
         let html = render(SectionView::SigningCeremony(CeremonyView {
             date: String::new(),
             place: "Firm office".into(),
+            place_map: None,
             instruments: vec![CeremonyInstrument {
                 title: "Pour-over will".into(),
                 steps: vec![step("Notarized", "In progress")],
