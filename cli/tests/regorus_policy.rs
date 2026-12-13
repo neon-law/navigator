@@ -570,9 +570,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The handoff preview requires an interactive Lawyer-tier session with matter content access.
     // The hearing board requires the lawyer tier. The hearing page admits interactive sessions;
     // its handler checks Project participation before rendering a lens.
+    // The Brand preview landing tests a lawyer's read and denies anonymous and CI sessions.
     assert_eq!(
         test_names.len(),
-        775,
+        776,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

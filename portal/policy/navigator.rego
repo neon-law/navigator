@@ -1486,6 +1486,18 @@ route_allow if {
     is_authenticated(input.session)
 }
 
+# The Brand portal landing renders a matter preview after the participation check.
+route_allow if {
+    input.method == "GET"
+    input.path == ["portal"]
+    is_authenticated(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path == ["portal"]
+}
+
 # A native form on `/app/profile` may also post to the sibling `/app/avatar`
 # when the browser replaces the last path segment. Same session-resolved
 # person id as `/app/me/avatar` above.

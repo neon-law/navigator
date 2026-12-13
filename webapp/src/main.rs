@@ -59,7 +59,7 @@ fn main() {
         let workspace = web_sys::window().and_then(|window| {
             let path = window.location().pathname().ok()?;
             let document = window.document()?;
-            if path.starts_with("/app/projects/")
+            if (path == webapp::client_preview::PORTAL_PATH || path.starts_with("/app/projects/"))
                 && document
                     .query_selector(":is(main, div):is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
                     .ok()
@@ -114,7 +114,8 @@ fn main() {
 /// Authenticated routes without a client entry keep their server-rendered document.
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
-    (path != "/app" && !path.starts_with("/app/")).then_some(webapp::App)
+    (path != webapp::client_preview::PORTAL_PATH && path != "/app" && !path.starts_with("/app/"))
+        .then_some(webapp::App)
 }
 
 /// Resume the same Dioxus component that rendered the authenticated workspace.
@@ -220,7 +221,12 @@ mod tests {
 
     #[test]
     fn authenticated_server_rendered_pages_do_not_mount_the_demo() {
-        for path in ["/app", "/app/team", "/app/projects/synthetic/unknown"] {
+        for path in [
+            "/app",
+            "/app/team",
+            "/app/projects/synthetic/unknown",
+            "/portal",
+        ] {
             assert!(super::fallback_root(path).is_none());
         }
         for path in ["/dioxus-demo", "/world", "/notations/sample"] {

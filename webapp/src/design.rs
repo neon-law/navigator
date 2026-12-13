@@ -1495,7 +1495,8 @@ fn ClientPreviewShowcase() -> Element {
                  session changes; the page only picks a lens, and the visit is logged."
             }
             crate::client_preview::ClientPreviewToggle {
-                path: "/app/projects/sample-transactional".to_string(),
+                path: crate::client_preview::PORTAL_PATH.to_string(),
+                code: "sample-transactional".to_string(),
             }
         }
     }

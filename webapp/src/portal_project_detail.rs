@@ -369,12 +369,12 @@ pub struct ProjectDetailView {
     pub past_deadlines: Vec<crate::project_deadlines::DeadlineRow>,
     pub csrf_token: String,
     pub role: ViewerRole,
-    /// Set when a firm-side reader previews this client page; the page then
-    /// carries the toggle back to the workbench.
+    /// The client lens a firm-side reader asked to preview.
     #[serde(default)]
     pub preview: Option<crate::client_preview::ClientPreview>,
+    /// Whether the preview opened at the Brand portal landing.
     #[serde(default)]
-    pub workbench_href: Option<String>,
+    pub portal_landing: bool,
     /// The Project Brand’s mark for the navbar. `None` when the Brand
     /// configures none.
     #[serde(default)]
@@ -500,9 +500,10 @@ pub(crate) fn format_usd(cents: i64) -> String {
 pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     use std::sync::Arc;
 
-    let axum::extract::Path(code) =
-        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Path<String>, _>()
-            .await?;
+    let uri = dioxus_fullstack_core::FullstackContext::extract::<axum::http::Uri, _>().await?;
+    let code = crate::client_preview::request_matter_code(&uri)
+        .await
+        .ok_or_else(|| ServerFnError::new("Missing Project code"))?;
     let PersonId(person_id) =
         dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<PersonId>, _>()
             .await
@@ -555,6 +556,12 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
             .map_err(server_error)?,
         crate::client_preview::requested().await,
     );
+    let portal_landing = uri.path() == crate::client_preview::PORTAL_PATH;
+    if portal_landing
+        && (preview.is_none() || crate::app_chrome::request_brand().await.as_str() != project.brand)
+    {
+        return Ok(not_found(id, role, logo, csrf_token));
+    }
     let client_person = match preview {
         None => person_id,
         Some(crate::client_preview::ClientPreview::Client) => None,
@@ -782,7 +789,6 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         .map(|person| person.name)
         .collect();
     Ok(ProjectDetailView {
-        workbench_href: crate::client_preview::workbench_href(preview, &project.code).await,
         lawyers,
         page_tabs,
         id: project.id.to_string(),
@@ -803,6 +809,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         csrf_token,
         role,
         preview,
+        portal_landing,
         logo,
         brand_name,
         tokens_href,
@@ -1295,7 +1302,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         if view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code), client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(), workbench_href: view.workbench_href.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: if view.portal_landing { crate::client_preview::PORTAL_PATH.to_string() } else { view.selected_tab.href(&view.code) }, client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(),
         div { id: "portal-project", class: "nav-theme portal-detail",
             nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
             {portal_head(&view)}

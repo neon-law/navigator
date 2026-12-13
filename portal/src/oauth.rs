@@ -1116,7 +1116,11 @@ pub fn routes(state: AuthState) -> Router {
         .route("/auth/logout", get(logout).post(logout))
         // A brand host's half of per-host sign-in: it redeems the signed
         // handoff the callback origin issued for it.
-        .route("/auth/handoff", get(crate::host_handoff::handoff));
+        .route("/auth/handoff", get(crate::host_handoff::handoff))
+        .route(
+            crate::host_handoff::PORTAL_SESSION_PATH,
+            get(crate::host_handoff::portal_session),
+        );
 
     // Self-service password reset + email confirmation only exist where
     // an email/password door does — an OIDC-only deploy has no passwords
@@ -1205,7 +1209,7 @@ pub struct LoginQuery {
 /// The neutral "no explicit destination" default. Empty rather than a concrete
 /// path because the landing is role-dependent and the role is not known until
 /// sign-in completes: [`post_login_landing`] resolves the empty default (and the
-/// retired `/portal`) into the caller's tier landing, while any explicit
+/// bare `/portal`) into the caller's tier landing, while any explicit
 /// `return_to` a deep-link bounce set is honored unchanged.
 fn default_return_to() -> String {
     String::new()
@@ -1213,7 +1217,7 @@ fn default_return_to() -> String {
 
 /// A return destination is a local absolute path, never another authority.
 /// Backslashes and control characters can change how a browser interprets it.
-fn safe_return_to(value: &str) -> &str {
+pub(crate) fn safe_return_to(value: &str) -> &str {
     if value.starts_with('/')
         && !value.starts_with("//")
         && !value.chars().any(|c| c == '\\' || c.is_control())
@@ -1226,7 +1230,7 @@ fn safe_return_to(value: &str) -> &str {
 
 /// Where a freshly authenticated person lands. A firm tier (owner/admin/lawyer/
 /// clerk) goes to the billing dashboard. A client goes to their matter list. The neutral
-/// default, retired `/portal`, and unsafe destinations use that tier landing.
+/// default, bare `/portal`, and unsafe destinations use that tier landing.
 /// Safe local `return_to` paths preserve the page and query the visitor sought.
 ///
 /// Public because it is the landing contract the Using workshop teaches in
@@ -5710,19 +5714,10 @@ mod tests {
         assert_eq!(post_login_landing(Role::Client, ""), "/app/projects");
     }
 
-    /// A stale `/portal` deep link is folded into the tier landing for every
-    /// tier, not just the two this once covered.
-    ///
-    /// The retired namespace is served by nothing and deliberately has no
-    /// redirect shim — `GET /portal` is a 404, pinned by
-    /// `server/tests/routes.rs::the_retired_project_prefixes_are_not_served`.
-    /// This is the one place the old path is still read, and it is not a shim
-    /// for it: it sanitizes `return_to` on the login door, where a link already
-    /// sitting in sent email arrives. Dropping the comparison would honor it as
-    /// an explicit deep link and land a person on a 404 the instant they
-    /// authenticated, which is worse than the one string compare it costs.
+    /// The preview landing requires a Project and lens. A bare landing uses
+    /// the same role-specific destination as a sign-in without a return path.
     #[test]
-    fn post_login_landing_resolves_the_retired_portal_path_per_role() {
+    fn post_login_landing_resolves_the_bare_portal_path_per_role() {
         for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
             assert_eq!(
                 post_login_landing(role, "/portal"),

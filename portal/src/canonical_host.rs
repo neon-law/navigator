@@ -103,7 +103,7 @@ impl CanonicalHost {
         self
     }
 
-    fn is_sign_in_host(&self, host: &str) -> bool {
+    pub(crate) fn is_sign_in_host(&self, host: &str) -> bool {
         let Some(origin) = &self.sign_in_origin else {
             return false;
         };

@@ -3035,6 +3035,12 @@ test_anonymous_denied_app_profile if {
 	not authz.allow with input as {"path": ["app", "profile"], "method": "GET", "session": null}
 }
 
+test_brand_portal_preview_requires_an_interactive_session if {
+    authz.allow with input as {"path": ["portal"], "method": "GET", "session": lawyer_session}
+    not authz.allow with input as {"path": ["portal"], "method": "GET", "session": null}
+    not authz.allow with input as {"path": ["portal"], "method": "GET", "session": {"role": "owner", "source": "ci"}}
+}
+
 # ---------- /app/client/{page} ----------
 # The client workspace. Every authenticated tier reaches the GET route — the
 # handler scopes it to the client, or to a firm-side preview — and nothing

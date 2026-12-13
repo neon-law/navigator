@@ -48,8 +48,6 @@ pub struct MatterPageView {
     /// Set when a firm-side reader previews this page through a client lens.
     #[serde(default)]
     pub preview: Option<crate::client_preview::ClientPreview>,
-    #[serde(default)]
-    pub workbench_href: Option<String>,
     /// The signed-in person, for the redesign's sidebar on the firm's view.
     #[serde(default)]
     pub shell_person: Option<crate::redesign::ShellPerson>,
@@ -85,7 +83,6 @@ impl MatterPageView {
             logo: None,
             tokens_href: String::new(),
             preview: None,
-            workbench_href: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }
@@ -312,7 +309,13 @@ pub async fn request_tab() -> Option<MatterTab> {
     dioxus_fullstack_core::FullstackContext::extract::<axum::http::Uri, _>()
         .await
         .ok()
-        .and_then(|uri| MatterTab::from_path(uri.path()))
+        .and_then(|uri| {
+            if uri.path() == crate::client_preview::PORTAL_PATH {
+                Some(MatterTab::Overview)
+            } else {
+                MatterTab::from_path(uri.path())
+            }
+        })
 }
 
 /// The core sections available after Overview for each Project viewer.
@@ -568,7 +571,6 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
     )
     .await?;
     Ok(MatterPageView {
-        workbench_href: crate::client_preview::workbench_href(preview, &project.code).await,
         preview,
         tabs: previewed(matter_tabs(&project.code, &entries, viewer), preview),
         code: project.code,
@@ -1269,7 +1271,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() && view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(), client: view.lens == PageLens::Client, code: view.code.clone(), logo: view.logo.clone(), workbench_href: view.workbench_href.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(), client: view.lens == PageLens::Client, code: view.code.clone(), logo: view.logo.clone(),
         div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
@@ -1344,7 +1346,6 @@ mod tests {
             logo: None,
             tokens_href: String::new(),
             preview: None,
-            workbench_href: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }

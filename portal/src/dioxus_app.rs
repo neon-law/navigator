@@ -410,12 +410,16 @@ fn is_public_page(html: &str) -> bool {
 /// public pages keep the firm-branded icon selected by
 /// [`webapp::components::SiteHeader`].
 fn is_navigator_page(path: &str) -> bool {
-    ["/lawyers", "/navigator", "/app"]
-        .iter()
-        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    path == webapp::client_preview::PORTAL_PATH
+        || ["/lawyers", "/navigator", "/app"]
+            .iter()
+            .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
 }
 
 fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
+    if path == webapp::client_preview::PORTAL_PATH {
+        return Some("client");
+    }
     req.extensions()
         .get::<crate::session::SessionData>()
         .filter(|_| path == "/app" || path.starts_with("/app/"))
@@ -440,7 +444,7 @@ fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) ->
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if path == "/app" || path.starts_with("/app/") {
+    let font_head = if workspace.is_some() || path == "/app" || path.starts_with("/app/") {
         workspace_font_head().to_string()
     } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
@@ -1461,6 +1465,10 @@ pub fn project_detail_router(
     // every one, so no page is shadowed.
     let mut router = Router::<FullstackState>::new()
         .route(PROJECT_DETAIL_PATH, show_page())
+        .route(
+            webapp::client_preview::PORTAL_PATH,
+            show_page().layer(axum::middleware::map_response(private_page_response)),
+        )
         .route(
             &format!("{PROJECT_DETAIL_PATH}/finances"),
             get(legacy_tab_redirect),

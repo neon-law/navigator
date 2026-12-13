@@ -560,6 +560,17 @@ pub async fn require_session(
             )
                 .into_response();
         }
+        if path == webapp::client_preview::PORTAL_PATH {
+            if webapp::client_preview::portal_preview(req.uri()).is_none() {
+                return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
+            }
+            return axum::response::Redirect::to(&format!(
+                "{}?return_to={}",
+                crate::host_handoff::PORTAL_SESSION_PATH,
+                crate::policy::percent_encode_path(&return_to)
+            ))
+            .into_response();
+        }
         tracing::info!(path, target = %login, "session boundary redirecting to /auth/login");
         return axum::response::Redirect::to(&login).into_response();
     };

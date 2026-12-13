@@ -134,7 +134,7 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                 }
                 div { class: "actions",
                     if let Some(path) = &view.client_portal_href {
-                        crate::client_preview::ClientPreviewToggle { path: path.clone() }
+                        crate::client_preview::ClientPreviewToggle { path: path.clone(), code: view.code.clone() }
                     }
                     if !timer_here {
                         form { method: "post", action: "/app/projects/{code}/timer/start", style: "display:contents",
@@ -1252,14 +1252,14 @@ mod tests {
     fn the_header_offers_both_client_previews() {
         let view = LawyerDetailView {
             code: "m".into(),
-            client_portal_href: Some("https://portal.example.test/app/projects/m".into()),
+            client_portal_href: Some("https://portal.example.test/portal".into()),
             ..Default::default()
         };
         let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m/tasks"));
         for mode in ["client", "client-dri"] {
             assert!(
                 html.contains(&format!(
-                    r#"href="https://portal.example.test/app/projects/m?as={mode}" target="_blank""#
+                    r#"href="https://portal.example.test/portal?as={mode}&#38;of=m" target="_blank""#
                 )),
                 "{html}"
             );
