@@ -2737,11 +2737,11 @@ fn mailbox_navigation(page: &InboxPage) -> Element {
             if let Some(work) = &page.work_queue {
                 input { r#type: "hidden", name: "work", value: "{work}" }
             }
-            input { class: "field", r#type: "search", name: "q",
+            input { class: "nav-input", r#type: "search", name: "q",
                 placeholder: "Search messages", aria_label: "Search Inbox",
                 value: page.search.as_deref().unwrap_or_default(),
             }
-            button { class: "btn", r#type: "submit", "Search" }
+            button { class: "nav-btn", r#type: "submit", "Search" }
         }
         nav { class: "actions", aria_label: "Inbox work queues",
             for (key, label) in [(None, "All work"), (Some("mine"), "Assigned to me"),
@@ -2787,6 +2787,7 @@ fn grant_controls(mailbox: &MailboxOption, conversation: Option<&str>, csrf: &st
     } else {
         "Add roster member"
     };
+    let email_id = format!("inbox-grant-{}", conversation.unwrap_or(&mailbox.id));
     let access_label = if conversation.is_some() {
         "Conversation access"
     } else {
@@ -2795,18 +2796,16 @@ fn grant_controls(mailbox: &MailboxOption, conversation: Option<&str>, csrf: &st
     rsx! {
         details { class: "card",
             summary { "{access_label}" }
-            form { action: "{action}", method: "post", class: "actions",
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 if let Some(conversation) = conversation {
                     input { r#type: "hidden", name: "conversation_id", value: "{conversation}" }
                 }
-                label { "Teammate email"
-                    input { r#type: "email", name: "email", required: true }
-                }
-                button { class: "btn", r#type: "submit", "{submit}" }
+                {Field::email("Teammate email", "email", "").id(&email_id).required().render()}
+                button { class: "nav-btn", r#type: "submit", "{submit}" }
             }
             for grant in mailbox.grants.iter().filter(|grant| grant.conversation.as_deref() == conversation) {
-                form { action: "{action}", method: "post", class: "actions",
+                form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                     input { r#type: "hidden", name: "revoke", value: "true" }
                     input { r#type: "hidden", name: "person_id", value: "{grant.person_id}" }
@@ -2814,7 +2813,7 @@ fn grant_controls(mailbox: &MailboxOption, conversation: Option<&str>, csrf: &st
                         input { r#type: "hidden", name: "conversation_id", value: "{conversation}" }
                     }
                     span { "{grant.person_name}" }
-                    button { class: "btn", r#type: "submit", "Revoke access" }
+                    button { class: "nav-btn", r#type: "submit", "Revoke access" }
                 }
             }
         }
@@ -2835,7 +2834,7 @@ fn gmail_archive_control(page: &InboxThreadPage) -> Element {
         } else {
             form { action: "{archive.action}", method: "post",
                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
-                button { class: "btn", r#type: "submit", "Archive in Gmail" }
+                button { class: "nav-btn", r#type: "submit", "Archive in Gmail" }
             }
         }
     }
@@ -2860,24 +2859,22 @@ fn work_controls(page: &InboxThreadPage) -> Element {
     rsx! {
         section { class: "card", aria_label: "Inbox work",
             p { "Work owner: {owner}" }
-            form { action: "{action}", method: "post", class: "actions",
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
-                button { class: "btn", r#type: "submit", name: "action", value: "claim", "Claim" }
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "claim", "Claim" }
                 if page.work.owner_name.is_some() {
-                    button { class: "btn", r#type: "submit", name: "action", value: "unassign", "Unassign" }
+                    button { class: "nav-btn", r#type: "submit", name: "action", value: "unassign", "Unassign" }
                 }
-                label { "Teammate email"
-                    input { r#type: "email", name: "email" }
-                }
-                button { class: "btn", r#type: "submit", name: "action", value: "assign", "Assign work" }
+                {Field::email("Teammate email", "email", "").id("inbox-work-email").render()}
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "assign", "Assign work" }
             }
-            form { action: "{action}", method: "post", class: "actions",
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
                 input { r#type: "hidden", name: "needs_review", value: needs_review }
                 input { r#type: "hidden", name: "review_revision", value: "{page.work.review_revision}" }
-                button { class: "btn", r#type: "submit", name: "action", value: "review", "{review_action}" }
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "review", "{review_action}" }
             }
-            div { class: "actions", aria_label: "Receipt tags",
+            div { class: "inbox-mailbox-form", aria_label: "Receipt tags",
                 for tag in ["Receipt", "Invoice", "Payment confirmation", "Court notice"] {
                     {
                         let tagged = page.work.receipt_tags.iter().any(|selected| selected.as_str() == tag);
@@ -2887,7 +2884,7 @@ fn work_controls(page: &InboxThreadPage) -> Element {
                                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
                                 input { r#type: "hidden", name: "receipt_tag", value: tag }
                                 input { r#type: "hidden", name: "enabled", value: "{enabled}" }
-                                button { class: "btn", r#type: "submit", name: "action", value: "tags",
+                                button { class: "nav-btn", r#type: "submit", name: "action", value: "tags",
                                     aria_pressed: tagged.to_string(), "{tag}"
                                 }
                             }

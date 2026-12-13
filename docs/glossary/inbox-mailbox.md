@@ -5,11 +5,12 @@ description: >-
 ---
 
 An Inbox Mailbox groups the Conversations received by one personal account or a separately routed shared address. The
-verified account owner can share one Conversation or delegate the whole mailbox to a named Firm teammate. A shared
-mailbox uses a Navigator roster. Revoking a grant removes access on the next list, search, thread, or attachment
-request.
+verified account owner uses an [Inbox Mailbox Grant](inbox-mailbox-grant.md) to share a Conversation or delegate the
+mailbox to a named Firm teammate. A shared mailbox uses a Navigator roster.
 
 An Inbox Mailbox scopes [Inbox Ingress](inbox-ingress.md). The same original can have independent receipt and review
 history in two mailboxes. [Project](project.md) participation continues to govern access to filed records.
 
-The tables are `inbox_mailbox` and `inbox_mailbox_grant`.
+The table is `inbox_mailbox`.
+
+Schema: [`inbox_mailbox`](../../store/postgres/schema.sql).

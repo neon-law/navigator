@@ -3806,7 +3806,7 @@ CREATE TABLE IF NOT EXISTS brand_letterhead (
 -- comes from the `navigator_owner` default privileges in roles.sql.
 
 CREATE VIEW person_directory AS
-SELECT p.id, p.name, p.given_name, p.family_name, p.middle_name, p.email, lower(p.email::text), p.oidc_subject, p.microsoft_subject, p.apple_subject, p.role, p.title, p.phone, p.xero_contact_id, p.profile_image_url, p.linkedin_url, p.email_confirmed, p.is_admitted, p.inserted_at, p.updated_at,
+SELECT p.id, p.name, p.given_name, p.family_name, p.middle_name, p.email, p.email_lower, p.oidc_subject, p.microsoft_subject, p.apple_subject, p.role, p.title, p.phone, p.xero_contact_id, p.profile_image_url, p.linkedin_url, p.email_confirmed, p.is_admitted, p.inserted_at, p.updated_at,
     COALESCE(m.firm_ids, '{}') AS firm_ids,
     COALESCE(m.firm_names, '{}') AS firm_names
 FROM person p
