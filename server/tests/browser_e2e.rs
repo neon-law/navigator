@@ -1315,6 +1315,7 @@ async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // The same browser verifies both Brands and the preview exit.
 async fn project_show_opens_and_exits_the_client_preview() {
     let Some(browser) = new_client_or_skip().await else {
         return;
@@ -1337,32 +1338,113 @@ async fn project_show_opens_and_exits_the_client_preview() {
         let links = browser.find_all(Locator::Css(&css)).await.unwrap();
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
-    // The matter's page head links the client page, which opens in its own
-    // tab; follow its address here, then leave the preview.
-    let preview = ".matter-head nav.client-preview-toggle a[href='/app/projects/sample-litigation?as=client'][target='_blank']";
-    browser
-        .find(Locator::Css(preview))
-        .await
-        .expect("the head links the client preview");
-    browser
-        .goto(&format!(
-            "{}/app/projects/sample-litigation?as=client",
-            base_url()
-        ))
-        .await
-        .unwrap();
-    browser
-        .wait()
-        .at_most(Duration::from_secs(20))
-        .for_element(Locator::Css(".client-preview #portal-project"))
-        .await
-        .expect("the client page renders in the preview shell");
     let db = postgres_browser_store().await.unwrap();
     let pg = db.postgres().await.unwrap();
     let client = store::persons::find_by_email_ci(&db, "client@neonlaw.com")
         .await
         .unwrap()
         .unwrap();
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let neon = store::projects::find_by_code(&db, "sample-litigation")
+        .await
+        .unwrap()
+        .unwrap();
+    let sibling = store::projects::create(
+        &db,
+        &store::projects::NewProject {
+            code: format!("browser-brand-preview-{}", Uuid::now_v7()),
+            name: "Browser Brand Preview".into(),
+            status: "open".into(),
+            brand: "delete-your-data".into(),
+            entity_id: neon.entity_id,
+            firm_id: neon.firm_id,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for (person, tier) in [(&lawyer, "lawyer"), (&client, "client")] {
+        store::projects::add_participation(&db, sibling.id, person.id, tier)
+            .await
+            .unwrap();
+    }
+    store::projects::designate_dri(&db, sibling.id, client.id, store::projects::DriSide::Client)
+        .await
+        .unwrap();
+
+    let primary = base_url();
+    let mut secondary = url::Url::parse(&primary).unwrap();
+    let sibling_port = env::var("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT")
+        .expect("browser harness provides the second Brand listener")
+        .parse()
+        .unwrap();
+    secondary.set_port(Some(sibling_port)).unwrap();
+    assert_ne!(
+        url::Url::parse(&primary).unwrap().origin(),
+        secondary.origin()
+    );
+    let secondary = secondary.origin().ascii_serialization();
+    let workbench_tab = browser.window().await.unwrap();
+    for (project, origin) in [(&neon, primary.as_str()), (&sibling, secondary.as_str())] {
+        let path = format!("/app/projects/{}", project.code);
+        let workbench = url::Url::parse(&format!("{primary}{path}")).unwrap();
+        browser.goto(workbench.as_str()).await.unwrap();
+        for mode in ["client", "client-dri"] {
+            let target = url::Url::parse(&format!("{origin}{path}?as={mode}")).unwrap();
+            let selector = format!(".matter-head a[href='{target}'][target='_blank']");
+            browser
+                .wait()
+                .for_element(Locator::Css(&selector))
+                .await
+                .unwrap();
+            scroll_and_js_click(&browser, &selector).await;
+            let tab = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(tab) = browser
+                        .windows()
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .find(|tab| tab != &workbench_tab)
+                    {
+                        break tab;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the preview opens a second tab");
+            browser.switch_to_window(tab).await.unwrap();
+            browser.wait().for_url(&target).await.unwrap();
+            browser
+                .wait()
+                .for_element(Locator::Css(&format!(
+                    ".client-preview[data-preview='{mode}'] #portal-project"
+                )))
+                .await
+                .unwrap();
+            wait_for_text(&browser, "This visit is logged.", Duration::from_secs(10)).await;
+            if origin != primary {
+                let exit = format!(".client-preview a.preview-exit[href='{workbench}']");
+                browser
+                    .wait()
+                    .for_element(Locator::Css(&exit))
+                    .await
+                    .unwrap();
+                scroll_and_js_click(&browser, &exit).await;
+                browser.wait().for_url(&workbench).await.unwrap();
+            }
+            browser.close_window().await.unwrap();
+            browser
+                .switch_to_window(workbench_tab.clone())
+                .await
+                .unwrap();
+            assert_eq!(browser.current_url().await.unwrap(), workbench);
+        }
+    }
     let firm = store::firms::firm_id_for_brand_key(&db, "neon")
         .await
         .unwrap()

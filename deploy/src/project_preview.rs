@@ -793,6 +793,7 @@ async fn page(
         logo: None,
         tokens_href: String::new(),
         preview: None,
+        workbench_href: None,
         shell_person: None,
         pinned_tabs: Vec::new(),
     };
@@ -1523,6 +1524,7 @@ mod tests {
                 logo: None,
                 tokens_href: String::new(),
                 preview: None,
+                workbench_href: None,
                 shell_person: None,
                 pinned_tabs: Vec::new(),
             },

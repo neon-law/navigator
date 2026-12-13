@@ -1311,6 +1311,10 @@ pub fn request_base_url(authority: Option<&str>) -> Option<String> {
             return Some(explicit);
         }
     }
+    authority_base_url(authority)
+}
+
+fn authority_base_url(authority: Option<&str>) -> Option<String> {
     let authority = authority.filter(|a| !a.is_empty())?;
     // Loopback hosts are dev-only and never TLS-terminated.
     let scheme = if authority.starts_with("localhost")
@@ -1324,15 +1328,19 @@ pub fn request_base_url(authority: Option<&str>) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-/// Where a Project of `brand` opens for a request on `authority`: that
-/// brand's portal origin, or `None` when it cannot be reached from here (a
-/// brand not live on this deployment, or one with no local port in
-/// development). The client preview handler and the matter page's View as
-/// client button both ask this, so the button is never offered for a preview
-/// the handler would refuse.
+/// Resolve the Project's portal in the environment serving the request.
+/// The registered host selects the environment independently of website copy.
 #[must_use]
 pub fn project_origin_for_request(brand: &str, authority: Option<&str>) -> Option<String> {
-    project_origin(brand, &request_base_url(authority)?)
+    let base = authority_base_url(authority).or_else(|| request_base_url(None))?;
+    project_origin(brand, &base)
+}
+
+/// The canonical client-facing Project link shared by invitations and previews.
+#[must_use]
+pub fn project_portal_href(brand: &str, code: &str, authority: Option<&str>) -> Option<String> {
+    let origin = project_origin_for_request(brand, authority)?;
+    Some(format!("{origin}/app/projects/{code}"))
 }
 
 /// The key whose *apex* this host is, if any — **registry order, not launch

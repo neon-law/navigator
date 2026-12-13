@@ -15,8 +15,7 @@ permissions:
 jobs:
   # CodeQL builds nothing (`build-mode: none`), so it runs in parallel with
   # `rust` on a standard hosted runner, which is free for this public
-  # repository. The required `CodeQL` check is posted by the code-scanning App
-  # from this upload, not by this job's own check run.
+  # repository. The branch ruleset requires this job's `codeql` check run.
   codeql:
     name: codeql
     runs-on: ubuntu-24.04
@@ -548,8 +547,8 @@ jobs:
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
 
-  # The one required check. The ruleset and auto-merge match it by the name
-  # `ci`, so the Rust suite and the browser gate run in parallel and this job
+  # The ruleset requires `ci` alongside the CodeQL job. The Rust suite and
+  # the browser gate run in parallel, and this job
   # reports both. `!cancelled()` lets it run, and fail, when either one fails.
   ci:
     name: ci

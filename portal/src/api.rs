@@ -4216,6 +4216,7 @@ async fn project_portal_invitation_door(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     if !participates_as_firm(&state, &lawyer, id).await {
         return Err(ApiError::NotFound);
@@ -4252,15 +4253,19 @@ async fn project_portal_invitation_door(
     if client.role != store::persons::Role::Client {
         return conflict("The member needs a client account for this Project's portal.");
     }
-    let base = crate::openapi::base_url_for(None);
-    let Some(origin) = crate::client_portal::project_origin(&project.brand, &base) else {
+    let authority = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let Some(portal_url) =
+        views::brand::project_portal_href(&project.brand, &project.code, authority)
+    else {
         return conflict("The Project Brand's portal origin could not be verified.");
     };
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(serde_json::json!({
             "recipient": client.email,
-            "portal_url": format!("{origin}/app/projects/{}", project.code),
+            "portal_url": portal_url,
         })),
     )
         .into_response())

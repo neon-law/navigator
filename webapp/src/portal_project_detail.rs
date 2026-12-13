@@ -373,6 +373,8 @@ pub struct ProjectDetailView {
     /// carries the toggle back to the workbench.
     #[serde(default)]
     pub preview: Option<crate::client_preview::ClientPreview>,
+    #[serde(default)]
+    pub workbench_href: Option<String>,
     /// The Project Brand’s mark for the navbar. `None` when the Brand
     /// configures none.
     #[serde(default)]
@@ -780,6 +782,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         .map(|person| person.name)
         .collect();
     Ok(ProjectDetailView {
+        workbench_href: crate::client_preview::workbench_href(preview, &project.code).await,
         lawyers,
         page_tabs,
         id: project.id.to_string(),
@@ -1292,7 +1295,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         if view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code), client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: view.selected_tab.href(&view.code), client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(), workbench_href: view.workbench_href.clone(),
         div { id: "portal-project", class: "nav-theme portal-detail",
             nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
             {portal_head(&view)}

@@ -1256,7 +1256,9 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
 /// is one click shorter without it. Firm-side deep links earn the welcome
 /// too — but only on a brand host, where the sign-in is the firm's own door.
 fn portal_project_code(return_to: &str) -> Option<&str> {
-    let mut segments = return_to.strip_prefix("/app/projects/")?.split('/');
+    let mut segments = return_path(return_to)
+        .strip_prefix("/app/projects/")?
+        .split('/');
     let code = segments.next().filter(|code| !code.is_empty())?;
     (segments.next() == Some(cloud::workspace::PORTAL_MOUNT_SEGMENT)).then_some(code)
 }
@@ -1264,7 +1266,7 @@ fn portal_project_code(return_to: &str) -> Option<&str> {
 /// The Project code a `return_to` names when it points anywhere into a
 /// Project (`/app/projects/<code>` or beneath), else `None`.
 fn project_code(return_to: &str) -> Option<&str> {
-    let code = return_to
+    let code = return_path(return_to)
         .strip_prefix("/app/projects/")?
         .split('/')
         .next()?;
@@ -1276,7 +1278,14 @@ fn project_code(return_to: &str) -> Option<&str> {
 /// widen the branded welcome: a lawyer arriving from a workbench link meets
 /// the same firm-branded sign-in a portal link shows.
 fn is_firm_side_return(return_to: &str) -> bool {
-    return_to == "/app" || (return_to.starts_with("/app/") && !return_to.contains("//"))
+    let path = return_path(return_to);
+    path == "/app" || (path.starts_with("/app/") && !path.contains("//"))
+}
+
+fn return_path(return_to: &str) -> &str {
+    return_to
+        .split_once('?')
+        .map_or(return_to, |(path, _)| path)
 }
 
 async fn login(
