@@ -116,7 +116,7 @@ The local Rauthy fixture supplies five role-named accounts, all using the passwo
 | `client@neonlaw.com` | client | client matter view and Matter Pages |
 
 Open `$NAV_BASE_URL/auth/login`. Owners, Admins, and Lawyers land on `/app/home`, Clerks land on `/app/team`, and
-Clients land on `/portal/projects`. For the staff walkthrough, open the sample litigation Project at the following URL.
+Clients land on `/portal/projects`. For the firm walkthrough, open the sample litigation Project at the following URL.
 
 ```text
 $NAV_BASE_URL/app/projects/sample-litigation

@@ -1292,14 +1292,15 @@ async fn check_two_brand_portal() {
     let url = url::Url::parse(invitation["portal_url"].as_str().unwrap()).unwrap();
     assert_eq!(url.host_str(), Some("www.deleteyourdata.com"));
     assert_eq!(url.path(), format!("/portal/projects/{}", sibling.code));
-    let staff_path = format!("/app/projects/{}", sibling.code);
-    assert_eq!(
-        request("www.neonlaw.com", url.path(), &lawyer)
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN,
-    );
+    let firm_path = format!("/app/projects/{}", sibling.code);
+    let policy = portal::policy::PolicyClient::embedded().unwrap();
+    let segments: Vec<_> = url.path().trim_start_matches('/').split('/').collect();
+    let firm_request = serde_json::json!({
+        "path": segments,
+        "method": "GET",
+        "session": &lawyer,
+    });
+    assert!(!policy.evaluate(&firm_request).unwrap().allow);
     let invited_host = url.host_str().unwrap();
     for (project, brand) in [
         (&project, views::brand::BrandKey::Neon),
@@ -1370,9 +1371,9 @@ async fn check_two_brand_portal() {
             StatusCode::NOT_FOUND,
         );
     }
-    let preview_path = format!("{staff_path}?as=client-dri");
+    let preview_path = format!("{firm_path}?as=client-dri");
     let source = response_text(
-        request("www.neonlaw.com", &staff_path, &lawyer)
+        request("www.neonlaw.com", &firm_path, &lawyer)
             .await
             .unwrap(),
     )
@@ -1556,7 +1557,7 @@ async fn check_two_brand_portal() {
         (invited_host, folder_path.clone(), &client),
         (
             invited_host,
-            format!("{staff_path}/documents?folder=Work%20Product&as=client"),
+            format!("{firm_path}/documents?folder=Work%20Product&as=client"),
             &lawyer,
         ),
     ] {

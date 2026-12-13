@@ -1,5 +1,5 @@
 # MCP authenticates the bearer in Navigator. Cloud Armor restricts the network
-# path when the deployment enables the staff access boundary.
+# path when the deployment enables the firm access boundary.
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:

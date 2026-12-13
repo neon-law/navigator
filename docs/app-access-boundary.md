@@ -1,8 +1,8 @@
 # Navigator access boundary
 
 Clients sign in at `/portal` and open their Projects under `/portal/projects` on the Project's Brand host. Navigator
-checks the session, Brand, Project participation, document visibility, and action permission. The staff workspace and
-its APIs use `/app`. The Firm's tailnet policy controls who can use the fixed egress. Navigator still authenticates and
+checks the session, Brand, Project participation, document visibility, and action permission. The firm workspace and its
+APIs use `/app`. The Firm's tailnet policy controls who can use the fixed egress. Navigator still authenticates and
 authorizes each request after Cloud Armor admits its source.
 
 ## Reissue client links
@@ -18,7 +18,7 @@ address.
 - **Review links, conversation links, document links and ZIP exports**. Open the client's matter and copy the
   corresponding current portal link. Regenerate signed download links from the document page.
 - **Invoice PDF links and Workspace Credit checkout returns**. Reissue the PDF from the existing invoice. Reconcile
-  outstanding checkout sessions that still return to the staff namespace.
+  outstanding checkout sessions that still return to the firm namespace.
 - **DocuSign captive signing links, return URLs and document links**. Reissue the portal signing link. Verify
   outstanding provider-side return settings and the existing envelope state before sending an update.
 - **Retired matter portal subtree and sign-in URLs carrying a client `return_to`**. Give the recipient the current
@@ -37,9 +37,9 @@ reissuing links. Require completion of the live inventory and reissues before at
   runner. Confirm another Project and writes outside the minted scope receive a refusal.
 - **GitHub project workflows**. Upgrade the reusable workflow and the CLI it installs. Check the document gate, seeds,
   and both notification events. The endpoints under `/integrations/ci` accept only signed, scoped CI bearers and reuse
-  the staff API handlers and policy.
+  the firm API handlers and policy.
 - **External browser or API CI with a general staging session**. Run from an approved private runner network that can
-  reach the staff backend, preserving TLS, OIDC audience, and the existing staging identity checks. Set the trusted
+  reach the firm backend, preserving TLS, OIDC audience, and the existing staging identity checks. Set the trusted
   runner label in the repository’s `STAGING_E2E_RUNNER_LABEL` variable and test the workflow itself.
 - **Hosted MCP**. Inventory active ChatGPT, Claude and Gemini registrations with the integration owners. Verify an
   approved private path for each required caller before enforcing. The MCP Ingress route carries the same Cloud Armor
@@ -50,7 +50,7 @@ reissuing links. Require completion of the live inventory and reissues before at
 
 ## Staging and production
 
-1. Provision and verify the reserved egress addresses in the separate network project. Confirm enrolled staff routing
+1. Provision and verify the reserved egress addresses in the separate network project. Confirm enrolled employee routing
    uses them, including when another exit node is selected. Store the coordinates in the private deployment inventory.
    For regional redundancy, assign both connectors to the same apps or advertise the same approved routes from both.
    Allow both reserved addresses in each environment before testing failover.
@@ -60,17 +60,17 @@ reissuing links. Require completion of the live inventory and reissues before at
    `NAVIGATOR_APP_EGRESS_IPS` to the comma-separated addresses in the private staging configuration. `ops ship` checks
    the policy rules against those addresses before applying the Ingress.
 4. Reconcile staging. Inspect the load-balancer URL map, backend services, and NEGs. Confirm each rendered Brand
-   host routes `/app` and `/app/*` to the staff backend and both MCP patterns to the dedicated MCP backend. Check CDN is
+   host routes `/app` and `/app/*` to the firm backend and both MCP patterns to the dedicated MCP backend. Check CDN is
    disabled and the policy is attached to both. Confirm the public backend serves `/portal` and the public site.
 5. Record each Brand host's off-tailnet HTTPS result for the exact path, trailing slash, child, and MCP paths. Exercise
    raw requests for encoded characters, repeated slashes and dot segments. Any normalization redirect must land on a
    protected route. Probe the load balancer by IP with the correct Host and TLS name, an unmatched Host, and every
    separately exposed origin. Confirm the pod and service ports lack an external path. Verify spoofed forwarding headers
    leave the decision unchanged.
-6. Repeat from an enrolled employee device. Check that an anonymous staff request still requires sign-in and that a
+6. Repeat from an enrolled employee device. Check that an anonymous firm request still requires sign-in and that a
    valid session opens the workspace. Compare the observed source on the load balancer to the reserved egress in the
    private inventory. Use synthetic clients off-tailnet to follow login, matter, conversation, review, intake, document
-   and invoice flows. Inspect browser requests for `/app` calls and check cross-Project and staff-action refusals.
+   and invoice flows. Inspect browser requests for `/app` calls and check cross-Project and firm-action refusals.
 7. Repeat the machine and callback checks with the policy attached. Isolate the outage to the staging test path and
    drill recovery using the Firm's independent operator access. Verify public and client service during the outage and
    that employee access returns through a verified egress address. With two connectors, take the primary offline and
@@ -83,7 +83,7 @@ reissuing links. Require completion of the live inventory and reissues before at
 For a recovery that preserves enforcement, restore the egress node through independent operator access or switch to
 another verified reserved egress. When an incident operator explicitly authorizes returning to application-only access,
 remove the policy coordinate from the affected deployment and reconcile the same release. The render restores the public
-routing for staff paths and clears the MCP policy binding. Verify the load balancer has converged before closing the
+routing for firm paths and clears the MCP policy binding. Verify the load balancer has converged before closing the
 incident. The portal remains on its published URLs throughout rollback.
 
 Google documents the per-Service policy binding and empty-name removal in its [GKE Ingress configuration

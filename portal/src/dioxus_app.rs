@@ -1151,8 +1151,8 @@ async fn reject_unadvertised_projects_sort(request: Request, next: Next) -> Resp
     }
 }
 
-/// The staff and client matter lists share a renderer and the session and policy checks.
-/// Client sign-in returns to the portal list. The staff list validates its sort parameter.
+/// The firm and client matter lists share a renderer and the session and policy checks.
+/// Client sign-in returns to the portal list. The firm list validates its sort parameter.
 pub fn projects_router(
     application_store: store::application_store::ApplicationStore,
     sessions: crate::session::SessionStore,

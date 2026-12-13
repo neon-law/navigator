@@ -3933,7 +3933,7 @@ async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
         .await
         .unwrap();
     assert_eq!(denied, 404);
-    let staff = browser
+    let write_status = browser
         .execute(
             "return fetch(arguments[0], {method:'POST'}).then(response => response.status);",
             vec![serde_json::json!(format!("{matter}/documents/upload"))],
@@ -3941,17 +3941,17 @@ async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
         .await
         .unwrap();
     assert!(
-        matches!(staff.as_u64(), Some(404 | 405)),
-        "The portal admitted a staff write: {staff}"
+        matches!(write_status.as_u64(), Some(404 | 405)),
+        "The portal admitted a firm action: {write_status}"
     );
-    let staff_resources = browser.execute(
+    let firm_resources = browser.execute(
         "return performance.getEntriesByType('resource').filter(entry => {
             const url = new URL(entry.name);
             return url.origin === location.origin && (url.pathname === '/app' || url.pathname.startsWith('/app/'));
         }).map(entry => entry.name);",
         vec![],
     ).await.unwrap();
-    assert_eq!(staff_resources, serde_json::json!([]));
+    assert_eq!(firm_resources, serde_json::json!([]));
     browser.close().await.unwrap();
 }
 

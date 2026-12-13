@@ -112,7 +112,7 @@ pub fn TestimonialsPage(
                 h1 { id: "testimonials-title", "Testimonials" }
                 TestimonialCards { cards: testimonials }
                 if let Some(invitation) = invitation {
-                    p { a { href: "/app/projects", "{invitation}" } }
+                    p { a { href: "/portal/projects", "{invitation}" } }
                 }
             }
         }

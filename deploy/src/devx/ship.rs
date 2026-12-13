@@ -1285,7 +1285,7 @@ fn app_egress_ips(get: &impl Fn(&str) -> Option<String>) -> Result<BTreeSet<std:
         .with_context(|| format!("{APP_EGRESS_IPS} must list the reserved egress IPs"))?
         .split(',')
         .map(|ip| {
-            single_source_ip(ip.trim()).context("staff egress must name individual IP addresses")
+            single_source_ip(ip.trim()).context("firm egress must name individual IP addresses")
         })
         .collect()
 }
@@ -1298,11 +1298,11 @@ fn verify_app_armor_rules(
 ) -> Result<()> {
     ensure!(
         policy["type"] == "CLOUD_ARMOR",
-        "staff access requires a global backend security policy"
+        "firm access requires a global backend security policy"
     );
     let rules = policy["rules"]
         .as_array()
-        .context("staff access policy has no rules")?;
+        .context("firm access policy has no rules")?;
     let mut allowed = BTreeSet::new();
     let mut default_deny = false;
     for rule in rules {
@@ -1311,38 +1311,38 @@ fn verify_app_armor_rules(
             rule["preview"].as_bool() != Some(true)
                 && source["versionedExpr"] == "SRC_IPS_V1"
                 && source.get("expr").is_none(),
-            "staff access policy requires enforced source-IP rules"
+            "firm access policy requires enforced source-IP rules"
         );
         let ranges = source["config"]["srcIpRanges"]
             .as_array()
-            .context("staff access rule has no source addresses")?;
+            .context("firm access rule has no source addresses")?;
         if rule["priority"].as_u64() == Some(2_147_483_647) {
             ensure!(
                 !default_deny
                     && rule["action"] == "deny(403)"
                     && ranges.len() == 1
                     && ranges[0] == "*",
-                "staff access requires a default HTTP 403 deny"
+                "firm access requires a default HTTP 403 deny"
             );
             default_deny = true;
         } else {
             ensure!(
                 rule["action"] == "allow",
-                "staff access policy has an unexpected action"
+                "firm access policy has an unexpected action"
             );
             for range in ranges {
                 allowed.insert(
                     range
                         .as_str()
                         .and_then(single_source_ip)
-                        .context("staff access policy allows an address range")?,
+                        .context("firm access policy allows an address range")?,
                 );
             }
         }
     }
     ensure!(
         default_deny && !expected.is_empty() && &allowed == expected,
-        "staff access policy differs from the reserved egress inventory"
+        "firm access policy differs from the reserved egress inventory"
     );
     Ok(())
 }
@@ -1364,12 +1364,12 @@ fn verify_app_armor_policy(cfg: &ShipConfig, get: &impl Fn(&str) -> Option<Strin
             "--format=json",
         ])
         .output()
-        .context("read staff access policy from Cloud Armor")?;
+        .context("read firm access policy from Cloud Armor")?;
     ensure!(
         output.status.success(),
         "could not read the configured Cloud Armor policy"
     );
-    let policy = serde_json::from_slice(&output.stdout).context("decode staff access policy")?;
+    let policy = serde_json::from_slice(&output.stdout).context("decode firm access policy")?;
     verify_app_armor_response(&policy, &expected)
 }
 
@@ -7677,7 +7677,7 @@ mod tests {
     #[test]
     fn app_boundary_renders_for_every_web_host_and_keeps_the_public_backend() {
         for env in [FULL_ENV, HUB_ENV] {
-            let policy = "synthetic-staff-egress";
+            let policy = "synthetic-firm-egress";
             let manifests = rendered_manifests(|key| match key {
                 APP_ARMOR_POLICY => Some(policy.to_string()),
                 APP_EGRESS_IPS => Some("192.0.2.1".to_string()),

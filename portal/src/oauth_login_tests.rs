@@ -227,12 +227,12 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
         for (host, landing, person) in [
             (
                 "localhost:30067",
-                "/app/projects/example-invitation",
+                "/portal/projects/example-invitation",
                 &client,
             ),
             (
                 "127.0.0.1:30068",
-                "/app/projects/example-sibling/documents?folder=Draft%20Work&term=A%2BB&next=https://example.test/parts",
+                "/portal/projects/example-sibling/documents?folder=Draft%20Work&term=A%2BB&next=https://example.test/parts",
                 &client,
             ),
             (

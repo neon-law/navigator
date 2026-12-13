@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn vesta_chart_opens_the_profile_until_birth_details_are_saved() {
         let empty = render("synthetic-csrf", ChartBirthSource::ProfileMissing);
-        assert!(empty.contains(r#"href="/app/profile#birth-details""#));
+        assert!(empty.contains(r#"href="/portal/profile#birth-details""#));
         assert!(!empty.contains("Calculate chart"));
 
         let saved = render("synthetic-csrf", ChartBirthSource::ProfileSaved);

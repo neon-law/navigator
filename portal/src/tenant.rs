@@ -27,7 +27,7 @@ use crate::AppState;
 /// home page from Navigator would put two front doors on one domain. Everything
 /// else 404s by construction, since nothing else is registered.
 ///
-/// Sign-in selects the client's portal or the staff workspace by role.
+/// Sign-in selects the client's portal or the firm workspace by role.
 pub fn public_routes() -> PublicRouter<AppState> {
     PublicRouter::new().route("/", get(|| async { Redirect::to("/auth/login") }))
 }

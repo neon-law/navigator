@@ -796,7 +796,11 @@ async fn new_chat(router: &Router, sessions: &SessionStore, session: &SessionDat
 }
 
 fn chat_id(href: &str) -> Uuid {
-    Uuid::parse_str(href.trim_start_matches("/app/chat/")).unwrap()
+    let encoded = href
+        .strip_prefix("/portal/chat/")
+        .or_else(|| href.strip_prefix("/app/chat/"))
+        .expect("chat detail route");
+    Uuid::parse_str(encoded).unwrap()
 }
 
 fn location(response: &Response) -> &str {

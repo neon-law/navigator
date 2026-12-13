@@ -95,7 +95,7 @@ impl ClientPage {
         }
     }
 
-    /// The staff-side address for previewing the client workspace.
+    /// The firm-side address for previewing the client workspace.
     #[must_use]
     pub fn preview_path(self) -> String {
         self.path().replacen("/portal/", "/app/", 1)

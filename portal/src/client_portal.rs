@@ -7,7 +7,7 @@ use axum::{
 };
 use store::{access::ClientPortal, application_store::ApplicationStore, projects};
 
-/// Mount a shared handler at the staff and client addresses.
+/// Mount a shared handler at the firm and client addresses.
 pub(crate) fn shared_route<S: Clone + Send + Sync + 'static>(
     router: axum::Router<S>,
     app_path: &str,
@@ -17,6 +17,17 @@ pub(crate) fn shared_route<S: Clone + Send + Sync + 'static>(
     router
         .route(app_path, handler.clone())
         .route(&format!("/portal{suffix}"), handler)
+}
+
+/// Choose the namespace for a client address rendered by either workspace.
+pub(crate) fn path_for_role(role: store::persons::Role, path: String) -> String {
+    if role == store::persons::Role::Client {
+        return path;
+    }
+    match path.strip_prefix("/portal/") {
+        Some(suffix) => format!("/app/{suffix}"),
+        None => path,
+    }
 }
 
 pub(crate) async fn no_store(

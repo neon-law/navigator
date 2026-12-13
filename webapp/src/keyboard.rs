@@ -742,8 +742,11 @@ mod tests {
     #[test]
     fn a_client_palette_lists_no_firm_or_admin_destination() {
         let out = palette_ssr(palette_destinations(crate::people::ViewerRole::Client));
-        assert!(out.contains(r#"data-href="/app/client/matters""#), "{out}");
-        assert!(out.contains(r#"data-href="/app/profile""#), "{out}");
+        assert!(
+            out.contains(r#"data-href="/portal/client/matters""#),
+            "{out}"
+        );
+        assert!(out.contains(r#"data-href="/portal/profile""#), "{out}");
         for refused in ["/app/team", "/app/inbox", "/app/admin"] {
             assert!(
                 !out.contains(refused),
