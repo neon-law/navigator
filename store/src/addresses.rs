@@ -35,8 +35,68 @@ pub struct Address {
     pub region: String,
     pub postal_code: String,
     pub country: String,
+    #[serde(skip)]
+    pub point: Option<AddressPoint>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// A WGS84 point, stored with seven decimal places of precision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressPoint {
+    longitude: i32,
+    latitude: i32,
+}
+
+impl AddressPoint {
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn new(longitude: f64, latitude: f64) -> Option<Self> {
+        if !(-180.0..=180.0).contains(&longitude) || !(-90.0..=90.0).contains(&latitude) {
+            return None;
+        }
+        Some(Self {
+            longitude: (longitude * 1e7).round() as i32,
+            latitude: (latitude * 1e7).round() as i32,
+        })
+    }
+
+    #[must_use]
+    pub fn degrees(self) -> (f64, f64) {
+        (
+            f64::from(self.longitude) / 1e7,
+            f64::from(self.latitude) / 1e7,
+        )
+    }
+}
+
+impl Address {
+    #[must_use]
+    pub fn postal_lines(&self) -> Vec<String> {
+        let locality = [&self.region, &self.postal_code]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let city_line = [&self.city, &locality]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        [
+            Some(&self.line1),
+            self.line2.as_ref(),
+            Some(&city_line),
+            Some(&self.country),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|line| !line.is_empty())
+        .cloned()
+        .collect()
+    }
 }
 
 /// Everything [`create`] needs. A struct rather than nine positional
@@ -54,7 +114,7 @@ pub struct NewAddress {
 }
 
 const SELECT: &str = "id, person_id, entity_id, line1, line2, city, region, postal_code, \
-                      country, inserted_at, updated_at";
+                      country, inserted_at, updated_at, ST_X(point) AS longitude, ST_Y(point) AS latitude";
 
 /// Errors reading or writing an address.
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +131,11 @@ pub enum AddressError {
 }
 
 fn from_pg(row: &PgRow) -> Result<Address, sqlx::Error> {
+    let longitude: Option<f64> = row.try_get("longitude")?;
+    let latitude: Option<f64> = row.try_get("latitude")?;
+    let point = longitude
+        .zip(latitude)
+        .and_then(|(lon, lat)| AddressPoint::new(lon, lat));
     Ok(Address {
         id: row.try_get("id")?,
         person_id: row.try_get("person_id")?,
@@ -81,6 +146,7 @@ fn from_pg(row: &PgRow) -> Result<Address, sqlx::Error> {
         region: row.try_get("region")?,
         postal_code: row.try_get("postal_code")?,
         country: row.try_get("country")?,
+        point,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -241,6 +307,55 @@ pub async fn find_or_create_for_person(
     Ok((create(db, new).await?, true))
 }
 
+/// Read addresses for the People and Entities already admitted by the caller.
+///
+/// # Errors
+/// Returns a storage error if the query fails.
+pub async fn for_parties(
+    person_ids: &[Uuid],
+    entity_ids: &[Uuid],
+) -> Result<Vec<Address>, AddressError> {
+    if person_ids.is_empty() && entity_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pg = authority().await?;
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {SELECT} FROM {TABLE} WHERE person_id = ANY($1) OR entity_id = ANY($2) \
+         ORDER BY inserted_at, id"
+    )))
+    .bind(person_ids)
+    .bind(entity_ids)
+    .fetch_all(&pg.0)
+    .await
+    .map_err(AuthorityError::from)?;
+    Ok(rows
+        .iter()
+        .map(from_pg)
+        .collect::<Result<_, _>>()
+        .map_err(AuthorityError::from)?)
+}
+
+/// Attach a reliable point if the postal address still matches the resolved version.
+///
+/// # Errors
+/// Returns a storage error if the point cannot be saved.
+pub async fn record_point(address: &Address, point: AddressPoint) -> Result<bool, AddressError> {
+    let (longitude, latitude) = point.degrees();
+    let pg = authority().await?;
+    let result = sqlx::query(
+        "UPDATE address SET point = ST_SetSRID(ST_MakePoint($1, $2), 4326) \
+         WHERE id = $3 AND updated_at = $4 AND point IS NULL",
+    )
+    .bind(longitude)
+    .bind(latitude)
+    .bind(address.id)
+    .bind(address.updated_at)
+    .execute(&pg.0)
+    .await
+    .map_err(AuthorityError::from)?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Every address, oldest first. The whole table, for listings and tests.
 ///
 /// # Errors
@@ -285,6 +400,29 @@ mod tests {
             country: "US".to_string(),
             ..NewAddress::default()
         }
+    }
+
+    #[tokio::test]
+    async fn changing_postal_fields_clears_the_point_and_rejects_a_stale_result() {
+        crate::test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let old = create(&db, &at("12 Example Lane")).await.unwrap();
+            let point = super::AddressPoint::new(-114.1, 36.2).unwrap();
+            assert!(super::record_point(&old, point).await.unwrap());
+            assert_eq!(
+                find_by_id(&db, old.id).await.unwrap().unwrap().point,
+                Some(point)
+            );
+            let pg = super::authority().await.unwrap();
+            sqlx::query("UPDATE address SET line2 = 'Unit 2' WHERE id = $1")
+                .bind(old.id)
+                .execute(&pg.0)
+                .await
+                .unwrap();
+            assert!(!super::record_point(&old, point).await.unwrap());
+            assert_eq!(find_by_id(&db, old.id).await.unwrap().unwrap().point, None);
+        })
+        .await;
     }
 
     #[tokio::test]

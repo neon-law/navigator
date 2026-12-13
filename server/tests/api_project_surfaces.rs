@@ -318,6 +318,32 @@ async fn assert_project_denied(
     );
 }
 
+async fn assert_access_after_project_grant(
+    app: &axum::Router,
+    pg: &PostgresDb,
+    admin: Uuid,
+    project: Uuid,
+    session: &str,
+) {
+    let local_content = format!("/app/api/projects/{project}");
+    assert_eq!(
+        request(app, "GET", &local_content, session).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query(
+        "INSERT INTO person_project_role(person_id, project_id, participation) VALUES ($1, $2, 'admin')",
+    )
+    .bind(admin)
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        request(app, "GET", &local_content, session).await.status(),
+        StatusCode::OK
+    );
+}
+
 async fn walk() {
     let pg = PostgresDb::application().await.unwrap();
     let fx = seed(&pg).await;
@@ -334,6 +360,44 @@ async fn walk() {
     let admin = signed_session("admin@example.test", fx.admin, Role::Admin);
     let owner = signed_session("owner@example.test", owner_id, Role::Owner);
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let contact = store::persons::create(
+        &db,
+        &store::persons::NewPerson::new("Synthetic Contact", "contact@example.test"),
+    )
+    .await
+    .unwrap();
+    store::projects::add_participation(&db, fx.local, contact.id, "client")
+        .await
+        .unwrap();
+    let address = store::addresses::create(
+        &db,
+        &store::addresses::NewAddress {
+            person_id: Some(contact.id),
+            line1: "23 Private Fixture Lane".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    store::addresses::record_point(
+        &address,
+        store::addresses::AddressPoint::new(-115.0, 36.0).unwrap(),
+    )
+    .await
+    .unwrap();
+    let contacts = request(
+        &app,
+        "GET",
+        &format!("/app/projects/{LOCAL}/contacts"),
+        &admin,
+    )
+    .await;
+    assert_eq!(contacts.status(), StatusCode::NOT_FOUND);
+    let body = contacts.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(!html.contains("23 Private Fixture Lane"));
+    assert!(!html.contains("postal-address__map"));
+
     assert_scope(&app, &db, fx.admin, &admin, &[LOCAL]).await;
     let all = vec![json!(FOREIGN), json!(LOCAL), json!(UNOWNED)];
     assert_eq!(inventory(&app, &owner).await, (all.clone(), all));
@@ -343,23 +407,7 @@ async fn walk() {
         request(&app, "POST", &local_handles, &admin).await.status(),
         StatusCode::OK
     );
-    let local_content = format!("/app/api/projects/{}", fx.local);
-    assert_eq!(
-        request(&app, "GET", &local_content, &admin).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    sqlx::query(
-        "INSERT INTO person_project_role(person_id, project_id, participation) VALUES ($1, $2, 'admin')",
-    )
-    .bind(fx.admin)
-    .bind(fx.local)
-    .execute(pg.pool())
-    .await
-    .unwrap();
-    assert_eq!(
-        request(&app, "GET", &local_content, &admin).await.status(),
-        StatusCode::OK
-    );
+    assert_access_after_project_grant(&app, &pg, fx.admin, fx.local, &admin).await;
 
     for (id, code) in [(fx.foreign, FOREIGN), (fx.unowned, UNOWNED)] {
         assert_project_denied(&app, &db, fx.admin, &admin, id, code).await;

@@ -179,6 +179,9 @@ pub struct AdminListingView {
     pub headers: Vec<String>,
     /// One `Vec<String>` of cell text per row, aligned to `headers`.
     pub rows: Vec<Vec<String>>,
+    /// Structured Address cells replace text in this column, row for row.
+    #[serde(default)]
+    pub address_column: Option<(usize, Vec<crate::address_map::PostalAddress>)>,
     /// The viewer's tier, for the lawyer nav chrome.
     pub role: ViewerRole,
     /// The `page[offset]` pagination state, for the paginated listings; `None`
@@ -579,6 +582,7 @@ pub async fn view(
         subtitle: None,
         headers: headers.iter().map(|h| (*h).to_string()).collect(),
         rows,
+        address_column: None,
         role,
         pagination: None,
     }
@@ -633,10 +637,19 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
                                 td { class: "admin-listing-empty empty", colspan: "{column_count}", "No rows yet." }
                             }
                         }
-                        for row in view.rows.iter() {
+                        for (row_index, row) in view.rows.iter().enumerate() {
                             tr { class: "admin-listing-row",
-                                for cell in row.iter() {
-                                    td { class: "admin-listing-cell", "{cell}" }
+                                for (column_index, cell) in row.iter().enumerate() {
+                                    td { class: "admin-listing-cell",
+                                        if let Some(address) = view.address_column.as_ref()
+                                            .filter(|(index, _)| *index == column_index)
+                                            .and_then(|(_, addresses)| addresses.get(row_index))
+                                        {
+                                            crate::address_map::AddressDisplay { address: address.clone() }
+                                        } else {
+                                            "{cell}"
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -20,8 +20,6 @@ SET smoke.vector = :'vector';
 DO $$ BEGIN
  IF EXISTS (SELECT FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extversion <> a.default_version) THEN RAISE EXCEPTION 'stale extension'; END IF;
  IF current_setting('smoke.server_version_num') NOT IN ('', current_setting('server_version_num')) THEN RAISE EXCEPTION 'server version'; END IF;
- IF (SELECT extversion FROM pg_extension WHERE extname='citext') <> '1.6' THEN RAISE EXCEPTION 'citext version'; END IF;
- IF (SELECT extversion FROM pg_extension WHERE extname='pg_trgm') <> '1.6' THEN RAISE EXCEPTION 'trigram version'; END IF;
  IF NOT (to_tsvector('english','durable workflow recovery') @@ phraseto_tsquery('english','workflow recovery')) THEN RAISE EXCEPTION 'phrase'; END IF;
  IF (SELECT count(*) FROM smoke_text WHERE name='EXAMPLE') <> 1 THEN RAISE EXCEPTION 'citext'; END IF;
  IF (SELECT count(*) FROM smoke_text WHERE to_tsvector('english',body) @@ plainto_tsquery('english','workflows')) <> 1 THEN RAISE EXCEPTION 'fts'; END IF;

@@ -22,7 +22,7 @@ pub struct LetterFields {
     pub recipient: String,
     pub summary: String,
     pub mailroom_name: String,
-    pub mailroom_address: String,
+    pub mailroom_address: crate::address_map::PostalAddress,
 }
 
 /// The rendered letter-detail view: the letter id, its fields (`None` when no
@@ -59,8 +59,6 @@ pub async fn get_letter() -> Result<LetterDetailView, ServerFnError> {
         dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Path<uuid::Uuid>, _>()
             .await?;
 
-    // The whole `letter -> mailroom -> address` chain lives in SurrealDB
-    // now, so the detail page is one engine's work end to end.
     let letter = store::letters::find_by_id(&application_store, id)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?
@@ -76,16 +74,19 @@ pub async fn get_letter() -> Result<LetterDetailView, ServerFnError> {
                 Some(m) => {
                     let address = store::addresses::find_by_id(&application_store, m.address_id)
                         .await
-                        .map_err(|e| ServerFnError::new(e.to_string()))?
-                        .map_or_else(
-                            || format!("(unknown address #{})", m.address_id),
-                            |a| format!("{}, {}, {}", a.line1, a.city, a.region),
-                        );
+                        .map_err(|e| ServerFnError::new(e.to_string()))?;
+                    let address = match address {
+                        Some(address) => crate::address_map::from_address(address).await,
+                        None => crate::address_map::PostalAddress {
+                            lines: vec![format!("(unknown address #{})", m.address_id)],
+                            map: None,
+                        },
+                    };
                     (m.name, address)
                 }
                 None => (
                     format!("(unknown mailroom #{})", letter.mailroom_id),
-                    String::new(),
+                    crate::address_map::PostalAddress::default(),
                 ),
             };
             Some(LetterFields {
@@ -153,7 +154,7 @@ pub fn LawyerLetterDetail() -> Element {
                         dt { "Mailroom" }
                         dd { "{fields.mailroom_name}" }
                         dt { "Mailroom address" }
-                        dd { "{fields.mailroom_address}" }
+                        dd { crate::address_map::AddressDisplay { address: fields.mailroom_address.clone() } }
                     }
                 },
                 None => rsx! {

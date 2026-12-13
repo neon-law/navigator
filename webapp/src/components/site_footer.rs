@@ -44,6 +44,7 @@ pub struct FooterDisclosure {
 pub struct FooterOffice {
     pub state: String,
     pub address: String,
+    pub map: Option<crate::address_map::AddressMap>,
     /// A qualification rendered under the address — e.g. an admission that has
     /// not issued yet. `None` publishes the address unqualified. See
     /// `views::brand::FirmOffice::note` for why this rides the address.
@@ -195,7 +196,7 @@ pub struct FooterAttorney {
 /// comma-separated parts are the final line, and each part before them is a
 /// line of its own. An address written with no comma at all is published as the
 /// one line it was written as, rather than broken at a guess.
-fn address_lines(address: &str) -> Vec<&str> {
+pub(crate) fn address_lines(address: &str) -> Vec<&str> {
     let mut commas = address.rmatch_indices(',').map(|(index, _)| index);
     // The last comma separates the city from `ST ZIP` and is not a break; the
     // one before it ends the last line above the city.
@@ -498,11 +499,10 @@ pub fn SiteFooterLegal(
                                         // line — street, unit, city — the way
                                         // the envelope would carry it.
                                         address { class: "site-footer__office-address",
-                                            for line in address_lines(&office.address) {
-                                                span {
-                                                    class: "site-footer__office-line",
-                                                    key: "{line}",
-                                                    "{line}"
+                                            crate::address_map::AddressDisplay {
+                                                address: crate::address_map::PostalAddress {
+                                                    lines: address_lines(&office.address).into_iter().map(str::to_string).collect(),
+                                                    map: office.map.clone(),
                                                 }
                                             }
                                         }
@@ -975,6 +975,7 @@ mod tests {
                     .map(|(state, address, note)| FooterOffice {
                         state: state.to_string(),
                         address: address.to_string(),
+                        map: None,
                         note: note.map(str::to_string),
                     })
                     .collect(),
@@ -1099,15 +1100,14 @@ mod tests {
             ("12 E 49th St", "18th Floor", "New York, NY 10017"),
             ("720 Seneca St", "Ste 107-715", "Seattle, WA 98101"),
         ] {
-            let line =
-                |text: &str| format!(r#"<span class="site-footer__office-line">{text}</span>"#);
+            let line = |text: &str| format!(r#"<span class="postal-address__line">{text}</span>"#);
             assert!(
                 out.contains(&format!("{}{}{}", line(street), line(unit), line(city))),
                 "{street} / {unit} / {city} are three lines: {out}"
             );
         }
         assert_eq!(
-            out.matches("site-footer__office-line").count(),
+            out.matches("postal-address__line").count(),
             12,
             "three lines for each of the four offices: {out}"
         );

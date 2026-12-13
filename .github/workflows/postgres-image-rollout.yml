@@ -1,0 +1,102 @@
+name: PostgreSQL image rollout
+on:
+  push:
+    branches: [main]
+    paths: ['k8s/postgres/kustomization.yaml']
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: Promote the checked-in digest after a successful staging restore in this run
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-deploy
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main' && github.repository == vars.DEPLOY_EXPECTED_REPOSITORY
+    runs-on: ubuntu-24.04
+    timeout-minutes: 480
+    environment: staging-deploy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
+          service_account: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          install_components: gke-gcloud-auth-plugin, kubectl
+      - name: Roll the digest and restore a fresh staging backup
+        env:
+          PROJECT: ${{ secrets.STAGING_GCP_PROJECT_ID }}
+          CLUSTER: ${{ secrets.POSTGRES_ROLLOUT_CLUSTER }}
+          LOCATION: ${{ secrets.POSTGRES_ROLLOUT_LOCATION }}
+          NAMESPACE: ${{ secrets.POSTGRES_ROLLOUT_NAMESPACE }}
+          LOG_SINK: ${{ secrets.STAGING_SHIP_LOG_SINK }}
+        run: |
+          set -euo pipefail
+          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}" "${LOG_SINK:?}"
+          log=$(mktemp)
+          report() {
+            status=$?
+            trap - EXIT
+            if ! gcloud storage cp --quiet "$log" "${LOG_SINK%/}/postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-staging.log" >/dev/null 2>&1; then
+              echo "::error::Could not store private PostgreSQL rollout evidence"
+              exit 1
+            fi
+            exit "$status"
+          }
+          trap report EXIT
+          {
+            gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT"
+            bash scripts/postgres-image-rollout.sh "$NAMESPACE" staging "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } > "$log" 2>&1
+  production:
+    needs: staging
+    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    environment: production-deploy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.PRODUCTION_SHIP_WIF_PROVIDER }}
+          service_account: ${{ secrets.PRODUCTION_SHIP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          install_components: gke-gcloud-auth-plugin, kubectl
+      - name: Promote the exact digest verified in staging
+        env:
+          PROJECT: ${{ secrets.PRODUCTION_GCP_PROJECT_ID }}
+          CLUSTER: ${{ secrets.POSTGRES_ROLLOUT_CLUSTER }}
+          LOCATION: ${{ secrets.POSTGRES_ROLLOUT_LOCATION }}
+          NAMESPACE: ${{ secrets.POSTGRES_ROLLOUT_NAMESPACE }}
+          LOG_SINK: ${{ secrets.PRODUCTION_SHIP_LOG_SINK }}
+        run: |
+          set -euo pipefail
+          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}" "${LOG_SINK:?}"
+          log=$(mktemp)
+          report() {
+            status=$?
+            trap - EXIT
+            if ! gcloud storage cp --quiet "$log" "${LOG_SINK%/}/postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-production.log" >/dev/null 2>&1; then
+              echo "::error::Could not store private PostgreSQL rollout evidence"
+              exit 1
+            fi
+            exit "$status"
+          }
+          trap report EXIT
+          {
+            gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT"
+            bash scripts/postgres-image-rollout.sh "$NAMESPACE" production "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } > "$log" 2>&1
