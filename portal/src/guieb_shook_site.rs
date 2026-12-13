@@ -474,7 +474,10 @@ mod tests {
         ] {
             let (status, headers, text) = get_text(&app, path, None).await;
             assert_eq!((status, text.as_str()), (StatusCode::OK, body), "{path}");
-            assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY), "{path}");
+            assert!(
+                headers.contains_key(header::CONTENT_SECURITY_POLICY),
+                "{path}"
+            );
         }
         // A page beneath a section's folder is still its own page.
         let (status, _, text) = get_text(&app, "/practice/real-estate", None).await;
