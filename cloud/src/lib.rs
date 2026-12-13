@@ -38,6 +38,8 @@ pub mod forgejo_user_keys;
 pub mod fs;
 pub mod gcloud;
 pub mod gcs;
+#[cfg(feature = "git-bundle")]
+pub mod git_bundle;
 pub mod kms;
 pub mod notion;
 pub mod notion_reconcile;

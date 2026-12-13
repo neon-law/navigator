@@ -1176,6 +1176,7 @@ The web application hosts DBOS and its authenticated ingress. These switches ena
 | Switch | What the operator controls |
 | --- | --- |
 | `NAVIGATOR_DBOS_DEADLINE_MIRROR_ENABLED` | Registers the DBOS deadline mirror in web. |
+| `NAVIGATOR_DBOS_FORGEJO_BACKUP_ENABLED` | Enables daily Forgejo Git backups and hourly coverage checks in staging. |
 | `NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED` | Registers Iceberg captures and Slack notices. |
 | `NAVIGATOR_DBOS_PROJECT_RECOVERY_ENABLED` | Registers project recovery in web. |
 | `NAVIGATOR_DBOS_PURCHASE_ACTIVATION_ENABLED` | Registers purchase activation in web. |

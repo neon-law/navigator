@@ -105,6 +105,24 @@ pending workflow, its application version, its executor identity, and the comple
 pod to disappear before the replacement takes that identity. The replacement retrieves the existing workflow. The
 rehearsal compares the journal and the synthetic effect receipt after recovery.
 
+## Forgejo repository backup
+
+The staging web executor runs the Git backup when `NAVIGATOR_DBOS_FORGEJO_BACKUP_ENABLED=true`. The schedule admits one
+workflow at 03:00 UTC per day. The DBOS queue serializes captures and a replacement executor resumes the original
+workflow and its per-repository checkpoints. The job reconciles open and closed Projects with their Firm's Forgejo
+inventory. It records empty, GitHub-only, unprovisioned, unavailable and unexpected sources explicitly.
+
+The job uses the deployment's locked Forgejo archives bucket and separate create-only writer and read-only verifier. It
+records fingerprints before upload, reads the exact stored generation, restores the captured Git refs and default branch
+and publishes a verified receipt. Its manifest records stable Project and capture IDs, observed capture times and object
+generations. Keep the manifest and receipts under the bucket's private access controls. Recovery uses `hudson ops
+forgejo restore` with the archived receipt.
+
+The hourly coverage workflow checks receipt and bundle generations and posts a private Operations alert for a missed
+daily run, inventory gaps or a verified capture older than 26 hours. After a scheduler outage, the newest slot takes a
+new capture with its actual observation time. Git LFS payloads, attachments and database state use their corresponding
+recovery mechanisms.
+
 ## ProjectRecovery
 
 The DBOS schedule uses the verified [Project recovery archive](project-recovery-archives.md) accessors. Durable

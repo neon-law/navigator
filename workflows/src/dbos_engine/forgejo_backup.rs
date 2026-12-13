@@ -1,0 +1,916 @@
+//! Daily restore-verified Git recovery points for Forgejo Project repositories.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use anyhow::{ensure, Context as _};
+use chrono::{DateTime, TimeDelta, Utc};
+use cloud::{
+    git_bundle::{self, BundleIntent},
+    ForgejoForge, GcsStorage, StorageError, StorageService,
+};
+use dbos::{
+    CancellationToken, QueueConflict, QueueOptions, QueueRequest, StartOptions, StepOptions,
+    WorkflowRef, DBOS,
+};
+use serde::{Deserialize, Serialize};
+use store::{
+    application_store::ApplicationStore,
+    postgres::{projects, PostgresDb},
+};
+use uuid::Uuid;
+
+use super::{required_channel, ScheduleStarter};
+use crate::{notify::OPS_CHANNEL_ENV, SlackBot};
+
+pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_FORGEJO_BACKUP_ENABLED";
+const WORKFLOW: &str = "ForgejoRepositoryBackup";
+const MONITOR: &str = "ForgejoRepositoryBackupMonitor";
+const QUEUE: &str = "forgejo-repository-backup";
+const TICK: Duration = Duration::from_secs(60);
+const MAX_AGE: TimeDelta = TimeDelta::hours(26);
+const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
+
+pub struct Context {
+    postgres: PostgresDb,
+    slack: Arc<dyn SlackBot>,
+    channel: String,
+}
+
+impl Context {
+    pub fn from_lookup(
+        postgres: PostgresDb,
+        slack: Arc<dyn SlackBot>,
+        real_bot: bool,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        if !enabled(&lookup)? {
+            return Ok(None);
+        }
+        ensure!(real_bot, "{ENABLED_ENV} requires the deployment Slack bot");
+        let channel = required_channel(&lookup, OPS_CHANNEL_ENV)?;
+        cloud::GcsStorageConfig::forgejo_archives_from_lookup(&lookup)?;
+        required_channel(&lookup, "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS")?;
+        required_channel(
+            &lookup,
+            cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+        )?;
+        required_channel(&lookup, cloud::forgejo_organization::FORGEJO_IDENTITY_DIR)?;
+        let git = std::process::Command::new("git")
+            .arg("--version")
+            .output()?;
+        ensure!(git.status.success(), "{ENABLED_ENV} requires Git");
+        Ok(Some(Self {
+            postgres,
+            slack,
+            channel,
+        }))
+    }
+
+    async fn forge(&self, firm: Uuid) -> anyhow::Result<ForgejoForge> {
+        let app = ApplicationStore::from(self.postgres.clone());
+        Ok(PostgresDb::with_application_db(
+            self.postgres.clone(),
+            store::project_surfaces::forgejo_for_firm(
+                &app,
+                Some(firm),
+                &cloud::NoRuntimeKms,
+                |key| std::env::var(key).ok(),
+            ),
+        )
+        .await??)
+    }
+}
+
+fn enabled(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<bool> {
+    Ok(
+        super::flag_enabled(ENABLED_ENV, lookup(ENABLED_ENV).as_deref())?
+            && store::config::staging_from(&lookup)?,
+    )
+}
+
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+pub enum BackupError {
+    #[error("Forgejo backup inventory unavailable")]
+    Inventory,
+    #[error("Forgejo backup archive preflight failed")]
+    Archive,
+    #[error("Forgejo backup source capture failed")]
+    Capture,
+    #[error("Forgejo backup publication or verification failed")]
+    Publish,
+    #[error("Forgejo backup operations alert was not acknowledged")]
+    Alert,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Source {
+    firm: Uuid,
+    project: Uuid,
+    repository: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Inventory {
+    eligible: Vec<Source>,
+    empty: usize,
+    github_source: usize,
+    unprovisioned: usize,
+    unavailable: usize,
+    unexpected: usize,
+    firm_library: usize,
+}
+
+type Repositories = BTreeMap<String, cloud::forgejo_forge::BackupRepository>;
+
+impl Inventory {
+    fn record_project(
+        &mut self,
+        firm: Uuid,
+        project: Uuid,
+        code: &str,
+        remote: Option<&str>,
+        repositories: Option<&mut Repositories>,
+    ) {
+        let Some(repositories) = repositories else {
+            self.unavailable += 1;
+            return;
+        };
+        match repositories.remove(code) {
+            Some(repository) if repository.empty => self.empty += 1,
+            Some(repository) => self.eligible.push(Source {
+                firm,
+                project,
+                repository: repository.id,
+            }),
+            None if remote.is_none() => self.unprovisioned += 1,
+            None if remote.is_some_and(github_source) => self.github_source += 1,
+            None => self.unavailable += 1,
+        }
+    }
+
+    fn record_other_repositories(&mut self, mut repositories: Repositories) {
+        if repositories
+            .remove(store::firm_library::REPOSITORY)
+            .is_some()
+        {
+            self.firm_library += 1;
+        }
+        self.unexpected += repositories.len();
+    }
+}
+
+async fn inventory(context: &Context) -> anyhow::Result<Inventory> {
+    let app = ApplicationStore::from(context.postgres.clone());
+    let firms = PostgresDb::with_application_db(context.postgres.clone(), store::firms::all(&app))
+        .await??;
+    reconcile_inventory(
+        firms.into_iter().map(|firm| firm.id),
+        |firm| async move { Ok(context.forge(firm).await?.backup_inventory().await?) },
+        |firm, after, limit| {
+            projects::firm_project_sources_on(&context.postgres, firm, after, limit)
+        },
+    )
+    .await
+}
+
+async fn reconcile_inventory<Forge, ForgeResult, Projects, ProjectsResult>(
+    firms: impl IntoIterator<Item = Uuid> + Send,
+    repositories_for: Forge,
+    projects_for: Projects,
+) -> anyhow::Result<Inventory>
+where
+    Forge: Fn(Uuid) -> ForgeResult + Sync,
+    ForgeResult: std::future::Future<Output = anyhow::Result<Repositories>> + Send,
+    Projects: Fn(Uuid, Option<Uuid>, i64) -> ProjectsResult + Sync,
+    ProjectsResult: std::future::Future<
+            Output = Result<Vec<projects::FirmProjectSource>, projects::ProjectError>,
+        > + Send,
+{
+    let mut inventory = Inventory::default();
+    for firm in firms {
+        let repositories =
+            tokio::time::timeout(Duration::from_secs(120), repositories_for(firm)).await;
+        let mut repositories = if let Ok(Ok(repositories)) = repositories {
+            Some(repositories)
+        } else {
+            inventory.unavailable += 1;
+            None
+        };
+        let mut after = None;
+        loop {
+            let page = projects_for(firm, after, 100).await?;
+            if page.is_empty() {
+                break;
+            }
+            after = page.last().map(|project| project.id);
+            for project in page {
+                inventory.record_project(
+                    firm,
+                    project.id,
+                    &project.code,
+                    project.repository_url.as_deref(),
+                    repositories.as_mut(),
+                );
+            }
+        }
+        if let Some(repositories) = repositories {
+            inventory.record_other_repositories(repositories);
+        }
+    }
+    Ok(inventory)
+}
+
+fn github_source(remote: &str) -> bool {
+    remote.starts_with("git@github.com:")
+        || remote.starts_with("git@ssh.github.com:")
+        || url::Url::parse(remote).is_ok_and(|url| {
+            matches!(
+                (url.scheme(), url.host_str()),
+                ("https", Some("github.com")) | ("ssh", Some("github.com" | "ssh.github.com"))
+            )
+        })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Prepared {
+    attempt: Uuid,
+    cutoff: DateTime<Utc>,
+    intent: BundleIntent,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Verified {
+    source: Source,
+    attempt: Uuid,
+    cutoff: DateTime<Utc>,
+    generation: u64,
+    receipt_generation: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    slot: DateTime<Utc>,
+    inventory: Inventory,
+    verified: Vec<Verified>,
+}
+
+async fn prepare(context: &Context, source: Source) -> anyhow::Result<(Prepared, Vec<u8>)> {
+    let project = projects::find_by_id_on(&context.postgres, source.project)
+        .await?
+        .filter(|project| project.firm_id == Some(source.firm))
+        .context("Forgejo backup Project binding changed")?;
+    let forge = context.forge(source.firm).await?;
+    prepare_repository(&forge, &project.code, source.repository).await
+}
+
+async fn prepare_repository(
+    forge: &ForgejoForge,
+    code: &str,
+    repository: u64,
+) -> anyhow::Result<(Prepared, Vec<u8>)> {
+    let scratch = tempfile::tempdir()?;
+    let expected = cloud::forgejo_forge::BackupRepository {
+        id: repository,
+        empty: false,
+    };
+    ensure!(
+        forge.backup_repository(code).await? == expected,
+        "Forgejo repository identity changed"
+    );
+    let cutoff = Utc::now();
+    let mirror = git_bundle::clone_backup_mirror(forge, code, scratch.path()).await?;
+    ensure!(
+        forge.backup_repository(code).await? == expected,
+        "Forgejo repository identity changed"
+    );
+    let (intent, bytes) =
+        tokio::task::spawn_blocking(move || git_bundle::prepared_bundle(&mirror, scratch.path()))
+            .await??;
+    Ok((
+        Prepared {
+            attempt: Uuid::new_v4(),
+            cutoff,
+            intent,
+        },
+        bytes,
+    ))
+}
+
+fn bundle_key(source: Source, attempt: Uuid) -> String {
+    format!(
+        "forgejo/{}/{}/{attempt}.bundle",
+        source.firm, source.project
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+enum Publication {
+    Verified(Verified),
+    Reprepare,
+}
+
+async fn uploaded(
+    writer: &GcsStorage,
+    reader: &GcsStorage,
+    key: &str,
+    bytes: &[u8],
+) -> anyhow::Result<cloud::VersionedObject> {
+    let write = writer
+        .put_immutable(key, bytes, git_bundle::BUNDLE_CONTENT_TYPE)
+        .await;
+    let generation = write.as_ref().ok().map(|object| object.generation);
+    let read = git_bundle::read_prepared_upload(reader, key, generation).await?;
+    read.context("immutable Forgejo upload could not be read back")
+}
+
+async fn publish_capture(
+    writer: &GcsStorage,
+    reader: &GcsStorage,
+    source: Source,
+    plan: &Prepared,
+    bytes: Option<Vec<u8>>,
+    prepare_again: impl std::future::Future<Output = anyhow::Result<(Prepared, Vec<u8>)>>,
+) -> anyhow::Result<Publication> {
+    let key = bundle_key(source, plan.attempt);
+    let object = if let Some(object) = git_bundle::read_prepared_upload(reader, &key, None).await? {
+        object
+    } else {
+        let bytes = if let Some(bytes) = bytes {
+            bytes
+        } else {
+            let (rebuilt, bytes) = prepare_again.await?;
+            if rebuilt.intent != plan.intent {
+                return Ok(Publication::Reprepare);
+            }
+            bytes
+        };
+        uploaded(writer, reader, &key, &bytes).await?
+    };
+    let intent = plan.intent.clone();
+    let receipt = tokio::task::spawn_blocking(move || {
+        git_bundle::verify_uploaded_bundle(key, object, &intent)
+    })
+    .await??;
+    let generation = receipt.generation;
+    git_bundle::publish(writer, reader, &receipt).await?;
+    let stored = reader
+        .archive_read_bounded(
+            &format!("{}.receipt.json", receipt.object),
+            None,
+            MANIFEST_LIMIT,
+        )
+        .await?;
+    ensure!(
+        stored.object.bytes == serde_json::to_vec(&receipt)?,
+        "published receipt changed"
+    );
+    Ok(Publication::Verified(Verified {
+        source,
+        attempt: plan.attempt,
+        cutoff: plan.cutoff,
+        generation,
+        receipt_generation: stored.generation,
+    }))
+}
+
+fn retries() -> StepOptions<BackupError> {
+    StepOptions {
+        max_attempts: 3,
+        interval: Duration::from_secs(10),
+        ..StepOptions::default()
+    }
+}
+
+async fn capture_project<Prepare, PrepareResult, Publish, PublishResult>(
+    prepare: Prepare,
+    publish: Publish,
+) -> dbos::Result<Option<Verified>, BackupError>
+where
+    Prepare: Fn() -> PrepareResult + Sync,
+    PrepareResult: std::future::Future<Output = anyhow::Result<(Prepared, Vec<u8>)>> + Send,
+    Publish: Fn(Prepared, Option<Vec<u8>>) -> PublishResult + Sync,
+    PublishResult: std::future::Future<Output = anyhow::Result<Publication>> + Send,
+{
+    for _ in 0..2 {
+        // Save only the attempt and fingerprints in DBOS. Keep the prepared bytes
+        // in memory until upload; a replacement process reads or rebuilds them.
+        let bytes = Arc::new(tokio::sync::Mutex::new(None));
+        let prepare = &prepare;
+        let plan = dbos::step_with("prepare-git-bundle", retries(), || {
+            let bytes = Arc::clone(&bytes);
+            async move {
+                let (plan, prepared) = prepare()
+                    .await
+                    .map_err(|_| dbos::Error::Application(BackupError::Capture))?;
+                *bytes.lock().await = Some(prepared);
+                Ok(plan)
+            }
+        })
+        .await?;
+        let publish = &publish;
+        let result = dbos::step_with("publish-and-restore-git-bundle", retries(), || {
+            let bytes = Arc::clone(&bytes);
+            let plan = plan.clone();
+            async move {
+                let bytes = bytes.lock().await.take();
+                publish(plan, bytes)
+                    .await
+                    .map_err(|_| dbos::Error::Application(BackupError::Publish))
+            }
+        })
+        .await?;
+        if let Publication::Verified(verified) = result {
+            return Ok(Some(verified));
+        }
+    }
+    Ok(None)
+}
+
+fn manifest_key(slot: DateTime<Utc>) -> String {
+    format!("forgejo-runs/{}.json", slot.format("%Y-%m-%d"))
+}
+
+async fn store_manifest(
+    writer: &GcsStorage,
+    reader: &GcsStorage,
+    manifest: &Manifest,
+) -> anyhow::Result<()> {
+    let key = manifest_key(manifest.slot);
+    let bytes = serde_json::to_vec(manifest)?;
+    ensure!(
+        bytes.len() <= MANIFEST_LIMIT,
+        "Forgejo backup inventory exceeds manifest limit"
+    );
+    let write = writer.put_immutable(&key, &bytes, "application/json").await;
+    let generation = write.as_ref().ok().map(|object| object.generation);
+    let read = reader
+        .archive_read_bounded(&key, generation, MANIFEST_LIMIT)
+        .await?;
+    ensure!(
+        read.object.bytes == bytes,
+        "Forgejo backup manifest readback mismatch"
+    );
+    Ok(())
+}
+
+async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Result<(), BackupError> {
+    let inventory = dbos::step_with("read-forgejo-backup-inventory", retries(), || async {
+        inventory(context)
+            .await
+            .map_err(|_| dbos::Error::Application(BackupError::Inventory))
+    })
+    .await?;
+    let (writer, reader) = git_bundle::archive_clients()
+        .await
+        .map_err(|_| dbos::Error::Application(BackupError::Archive))?;
+    cloud::archives_project::verify_archives_project(&reader, |key| std::env::var(key).ok())
+        .await
+        .map_err(|_| dbos::Error::Application(BackupError::Archive))?;
+    let manifest = capture_inventory(inventory, selected_slot, &writer, &reader, |source| {
+        prepare(context, source)
+    })
+    .await?;
+    tracing::info!(
+        eligible = manifest.inventory.eligible.len(),
+        verified = manifest.verified.len(),
+        empty = manifest.inventory.empty,
+        github_source = manifest.inventory.github_source,
+        unprovisioned = manifest.inventory.unprovisioned,
+        unavailable = manifest.inventory.unavailable,
+        unexpected = manifest.inventory.unexpected,
+        firm_library = manifest.inventory.firm_library,
+        "daily Forgejo Git backup inventory recorded"
+    );
+    Ok(())
+}
+
+async fn capture_inventory<Prepare, PrepareResult>(
+    inventory: Inventory,
+    selected_slot: DateTime<Utc>,
+    writer: &GcsStorage,
+    reader: &GcsStorage,
+    prepare: Prepare,
+) -> dbos::Result<Manifest, BackupError>
+where
+    Prepare: Fn(Source) -> PrepareResult + Sync,
+    PrepareResult: std::future::Future<Output = anyhow::Result<(Prepared, Vec<u8>)>> + Send,
+{
+    let mut verified = Vec::new();
+    for source in inventory.eligible.iter().copied() {
+        let prepare = &prepare;
+        match capture_project(
+            || prepare(source),
+            |plan, bytes| async move {
+                publish_capture(writer, reader, source, &plan, bytes, prepare(source)).await
+            },
+        )
+        .await
+        {
+            Ok(Some(result)) => verified.push(result),
+            Ok(None) | Err(dbos::Error::MaxStepRetriesExceeded { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let manifest = Manifest {
+        slot: selected_slot,
+        inventory,
+        verified,
+    };
+    dbos::step_with("publish-daily-git-backup-manifest", retries(), || async {
+        store_manifest(writer, reader, &manifest)
+            .await
+            .map_err(|_| dbos::Error::Application(BackupError::Publish))
+    })
+    .await?;
+    Ok(manifest)
+}
+
+async fn load_manifest(
+    reader: &GcsStorage,
+    slot: DateTime<Utc>,
+) -> anyhow::Result<Option<Manifest>> {
+    match reader
+        .archive_read_bounded(&manifest_key(slot), None, MANIFEST_LIMIT)
+        .await
+    {
+        Ok(object) => {
+            let manifest: Manifest = serde_json::from_slice(&object.object.bytes)?;
+            ensure!(
+                manifest.slot == slot,
+                "Forgejo backup manifest slot mismatch"
+            );
+            Ok(Some(manifest))
+        }
+        Err(StorageError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn check_coverage(
+    context: &Context,
+    checked_at: DateTime<Utc>,
+) -> anyhow::Result<Option<String>> {
+    let inventory = inventory(context).await?;
+    let reader = git_bundle::archive_storage().await?;
+    verify_coverage(&inventory, &reader, checked_at).await
+}
+
+async fn verify_coverage(
+    inventory: &Inventory,
+    reader: &GcsStorage,
+    checked_at: DateTime<Utc>,
+) -> anyhow::Result<Option<String>> {
+    let current = slot(checked_at);
+    let previous = current - TimeDelta::days(1);
+    let manifests = [
+        load_manifest(reader, current).await?,
+        load_manifest(reader, previous).await?,
+    ];
+    let mut latest = BTreeMap::new();
+    for entry in manifests
+        .iter()
+        .flatten()
+        .flat_map(|manifest| &manifest.verified)
+    {
+        let key = (
+            entry.source.firm,
+            entry.source.project,
+            entry.source.repository,
+        );
+        if entry.cutoff >= checked_at - MAX_AGE && entry.cutoff <= checked_at {
+            latest.entry(key).or_insert(entry);
+        }
+    }
+    let mut stale = 0;
+    for source in &inventory.eligible {
+        let key = (source.firm, source.project, source.repository);
+        let Some(entry) = latest.get(&key) else {
+            stale += 1;
+            continue;
+        };
+        let bundle = bundle_key(*source, entry.attempt);
+        let receipt = format!("{bundle}.receipt.json");
+        let (stored_bundle, stored_receipt) = tokio::join!(
+            reader.archive_generation_for_verifier(&bundle),
+            reader.archive_generation_for_verifier(&receipt),
+        );
+        if !stored_bundle.is_ok_and(|generation| generation == entry.generation)
+            || !stored_receipt.is_ok_and(|generation| generation == entry.receipt_generation)
+        {
+            stale += 1;
+        }
+    }
+    let overdue_slot = slot(checked_at - TimeDelta::hours(2));
+    let due = manifests
+        .iter()
+        .flatten()
+        .find(|manifest| manifest.slot == overdue_slot);
+    let missed = due.is_none();
+    let failed = due.map_or(0, |manifest| {
+        manifest
+            .inventory
+            .eligible
+            .len()
+            .saturating_sub(manifest.verified.len())
+    });
+    if stale == 0
+        && failed == 0
+        && !missed
+        && inventory.unavailable == 0
+        && inventory.unexpected == 0
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "Forgejo Git backup coverage needs attention. Missing or stale: {stale}. Failed captures: {failed}. Unavailable: {}. Unexpected: {}. Overdue daily run: {missed}.",
+        inventory.unavailable, inventory.unexpected
+    )))
+}
+
+async fn monitor(context: &Context, checked_at: DateTime<Utc>) -> dbos::Result<(), BackupError> {
+    monitor_coverage(context.slack.as_ref(), &context.channel, checked_at, || {
+        check_coverage(context, checked_at)
+    })
+    .await
+}
+
+async fn monitor_coverage<Check, CheckResult>(
+    slack: &dyn SlackBot,
+    channel: &str,
+    checked_at: DateTime<Utc>,
+    check: Check,
+) -> dbos::Result<(), BackupError>
+where
+    Check: Fn() -> CheckResult + Sync,
+    CheckResult: std::future::Future<Output = anyhow::Result<Option<String>>> + Send,
+{
+    let problem = dbos::step("read-daily-git-backup-coverage", || async {
+        let problem = check().await.unwrap_or_else(|_| {
+            Some("Forgejo Git backup coverage could not be verified.".to_owned())
+        });
+        Ok(problem)
+    })
+    .await?;
+    let Some(problem) = problem else {
+        tracing::info!("Forgejo Git backup coverage is current");
+        return Ok(());
+    };
+    tracing::warn!("{problem}");
+    dbos::step_with("alert-forgejo-backup-gap", retries(), || async {
+        if super::post_once(slack, channel, &problem, checked_at).await {
+            Ok(())
+        } else {
+            Err(dbos::Error::Application(BackupError::Alert))
+        }
+    })
+    .await
+}
+
+type Scheduled = WorkflowRef<DateTime<Utc>, (), BackupError>;
+
+pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ScheduleStarter> {
+    let context = Arc::new(context);
+    let capture_context = Arc::clone(&context);
+    let capture = dbos.register_workflow(WORKFLOW, move |slot| {
+        let context = Arc::clone(&capture_context);
+        async move { capture(&context, slot).await }
+    })?;
+    let monitor = dbos.register_workflow(MONITOR, move |hour| {
+        let context = Arc::clone(&context);
+        async move { monitor(&context, hour).await }
+    })?;
+    let dbos = dbos.clone();
+    Ok(Box::new(move |stop| {
+        tokio::spawn(schedule(dbos, capture, monitor, stop))
+    }))
+}
+
+fn slot(now: DateTime<Utc>) -> DateTime<Utc> {
+    const OFFSET: i64 = 3 * 3600;
+    let elapsed = (now.timestamp() - OFFSET).rem_euclid(86400);
+    DateTime::from_timestamp(now.timestamp() - elapsed, 0).unwrap_or(now)
+}
+
+async fn schedule(dbos: DBOS, capture: Scheduled, monitor: Scheduled, stop: CancellationToken) {
+    let mut queued = false;
+    let mut last_capture = None;
+    let mut last_monitor = None;
+    loop {
+        if !queued {
+            queued = dbos
+                .register_queue(
+                    QUEUE,
+                    QueueOptions {
+                        concurrency: Some(1),
+                        ..QueueOptions::default()
+                    },
+                    QueueConflict::UpdateIfLatestVersion,
+                )
+                .await
+                .is_ok();
+        }
+        let now = Utc::now();
+        let current = slot(now);
+        if queued && last_capture != Some(current) {
+            let id = format!("{WORKFLOW}:staging:{}", current.timestamp());
+            if capture
+                .start_with(
+                    current,
+                    StartOptions {
+                        workflow_id: Some(&id),
+                        queue: Some(QueueRequest::new(QUEUE)),
+                        ..StartOptions::default()
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                last_capture = Some(current);
+            } else {
+                tracing::error!("daily Forgejo Git backup admission failed");
+            }
+        }
+        let hour =
+            DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0).unwrap_or(now);
+        if last_monitor != Some(hour) {
+            let id = format!("{MONITOR}:staging:{}", hour.timestamp());
+            if monitor
+                .start_with(
+                    hour,
+                    StartOptions {
+                        workflow_id: Some(&id),
+                        ..StartOptions::default()
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                last_monitor = Some(hour);
+            } else {
+                tracing::error!("Forgejo Git backup monitor admission failed");
+            }
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(TICK) => {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    mod archive;
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Both executor lifetimes are part of the same recovery drill.
+    async fn a_replacement_executor_reuses_an_upload_after_its_acknowledgement_is_lost() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Upload {
+            prepared: AtomicUsize,
+            committed: tokio::sync::Mutex<Option<(Uuid, Vec<u8>)>>,
+            accepted: tokio::sync::Notify,
+        }
+
+        let port = store::test_support::postgres_test_port();
+        let database =
+            std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE").unwrap_or_else(|_| "smoke".into());
+        let url =
+            format!("postgresql://postgres:synthetic@127.0.0.1:{port}/{database}?sslmode=disable");
+        let mut config = crate::dbos_engine::config(&url, "forgejo-backup-restart-test");
+        config.schema = format!("forgejo_backup_{}", Uuid::new_v4().simple());
+
+        let state = Arc::new(Upload {
+            prepared: AtomicUsize::new(0),
+            committed: tokio::sync::Mutex::new(None),
+            accepted: tokio::sync::Notify::new(),
+        });
+        let source = Source {
+            firm: Uuid::new_v4(),
+            project: Uuid::new_v4(),
+            repository: 42,
+        };
+        let register = |executor: &DBOS, interrupt| {
+            let state = Arc::clone(&state);
+            executor
+                .register_workflow("TestForgejoBackupReplay", move |()| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        let result = capture_project(
+                            || async {
+                                state.prepared.fetch_add(1, Ordering::Relaxed);
+                                let bytes = b"synthetic immutable upload".to_vec();
+                                Ok((
+                                    Prepared {
+                                        attempt: Uuid::new_v4(),
+                                        cutoff: Utc::now(),
+                                        intent: BundleIntent {
+                                            size_bytes: bytes.len() as u64,
+                                            sha256: git_bundle::sha256_hex(&bytes),
+                                            refs_sha256: "synthetic".into(),
+                                            head_sha256: "synthetic".into(),
+                                        },
+                                    },
+                                    bytes,
+                                ))
+                            },
+                            |plan, bytes| {
+                                let state = Arc::clone(&state);
+                                async move {
+                                    if interrupt {
+                                        let bytes =
+                                            bytes.expect("initial process holds the bundle");
+                                        assert!(state
+                                            .committed
+                                            .lock()
+                                            .await
+                                            .replace((plan.attempt, bytes))
+                                            .is_none());
+                                        state.accepted.notify_one();
+                                        return std::future::pending().await;
+                                    }
+                                    assert!(
+                                        bytes.is_none(),
+                                        "replacement has only durable fingerprints"
+                                    );
+                                    let committed = state.committed.lock().await;
+                                    let (attempt, bytes) =
+                                        committed.as_ref().expect("upload survived");
+                                    assert_eq!(*attempt, plan.attempt);
+                                    assert_eq!(git_bundle::sha256_hex(bytes), plan.intent.sha256);
+                                    Ok(Publication::Verified(Verified {
+                                        source,
+                                        attempt: *attempt,
+                                        cutoff: plan.cutoff,
+                                        generation: 17,
+                                        receipt_generation: 18,
+                                    }))
+                                }
+                            },
+                        )
+                        .await?;
+                        Ok::<_, dbos::Error<BackupError>>(result.expect("verified archive").attempt)
+                    }
+                })
+                .unwrap()
+        };
+        let first = DBOS::new(config.clone());
+        let workflow = register(&first, true);
+        first.launch().await.unwrap();
+        let options = || StartOptions {
+            workflow_id: Some("daily-synthetic-backup"),
+            ..StartOptions::default()
+        };
+        workflow.start_with((), options()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), state.accepted.notified())
+            .await
+            .unwrap();
+        first.shutdown().await;
+
+        let second = DBOS::new(config.clone());
+        let workflow = register(&second, false);
+        second.launch().await.unwrap();
+        let handle = workflow.start_with((), options()).await.unwrap();
+        let attempt = tokio::time::timeout(Duration::from_secs(30), handle.result())
+            .await
+            .unwrap()
+            .unwrap();
+        let committed = state.committed.lock().await;
+        assert_eq!(attempt, committed.as_ref().unwrap().0);
+        assert_eq!(state.prepared.load(Ordering::Relaxed), 1);
+        second.shutdown().await;
+
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        // The schema name is derived only from a synthetic UUID above.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {} CASCADE",
+            config.schema
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    #[test]
+    fn production_never_admits_the_backup_schedule() {
+        let lookup = |key: &str| match key {
+            ENABLED_ENV => Some("true".to_owned()),
+            _ => None,
+        };
+        assert!(!enabled(lookup).unwrap());
+    }
+
+    #[test]
+    fn exactly_one_slot_per_utc_day_with_latest_slot_catchup() {
+        let at = |day, hour| Utc.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap();
+
+        assert_eq!(slot(at(12, 2)), at(11, 3));
+        assert_eq!(slot(at(12, 3)), at(12, 3));
+        assert_eq!(slot(at(12, 23)), at(12, 3));
+        assert_eq!(slot(at(13, 0)), at(12, 3));
+    }
+}

@@ -70,12 +70,22 @@ struct CreateRepository<'a> {
 
 #[derive(Deserialize)]
 struct RepositoryBody {
+    #[cfg(feature = "git-bundle")]
+    id: Option<u64>,
     empty: Option<bool>,
     archived: Option<bool>,
     html_url: Option<String>,
     name: Option<String>,
     private: Option<bool>,
     owner: Option<OwnerBody>,
+}
+
+/// Forgejo identity and emptiness for one private repository in a Firm namespace.
+#[cfg(feature = "git-bundle")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupRepository {
+    pub id: u64,
+    pub empty: bool,
 }
 
 #[derive(Deserialize)]
@@ -605,6 +615,94 @@ impl ForgejoForge {
         ))
     }
 
+    /// Inventory the complete visible Firm organization for repository backup.
+    #[cfg(feature = "git-bundle")]
+    pub async fn backup_inventory(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, BackupRepository>, ForgeError> {
+        const PAGE_SIZE: usize = 50;
+        let action = "reading Forgejo backup inventory";
+        let mut inventory = std::collections::BTreeMap::new();
+        let mut ids = std::collections::BTreeSet::new();
+        for page in 1.. {
+            let response = self
+                .request(self.http.get(format!(
+                    "{}/orgs/{}/repos?page={page}&limit={PAGE_SIZE}",
+                    self.api_base, self.owner
+                )))
+                .await?
+                .send()
+                .await;
+            let rows = Self::checked(response, action)?
+                .json::<Vec<RepositoryBody>>()
+                .await
+                .map_err(|source| ForgeError::Response { action, source })?;
+            let last = rows.len() < PAGE_SIZE;
+            for row in rows {
+                let name = row.name.clone().ok_or(ForgeError::Unsupported(
+                    "Forgejo backup inventory lacks repository names",
+                ))?;
+                let identity = self.backup_identity(&name, row)?;
+                if !ids.insert(identity.id) || inventory.insert(name, identity).is_some() {
+                    return Err(ForgeError::Unsupported(
+                        "duplicate Forgejo backup inventory",
+                    ));
+                }
+            }
+            if last {
+                return Ok(inventory);
+            }
+        }
+        Err(ForgeError::Unsupported(
+            "Forgejo backup inventory did not terminate",
+        ))
+    }
+
+    /// Recheck a capture's exact repository before and after reading Git refs.
+    #[cfg(feature = "git-bundle")]
+    pub async fn backup_repository(&self, code: &str) -> Result<BackupRepository, ForgeError> {
+        let action = "confirming Forgejo backup repository identity";
+        let response = self
+            .request(self.http.get(self.repo_url(code)?))
+            .await?
+            .send()
+            .await;
+        let row = Self::checked(response, action)?
+            .json::<RepositoryBody>()
+            .await
+            .map_err(|source| ForgeError::Response { action, source })?;
+        self.backup_identity(code, row)
+    }
+
+    #[cfg(feature = "git-bundle")]
+    fn backup_identity(
+        &self,
+        code: &str,
+        row: RepositoryBody,
+    ) -> Result<BackupRepository, ForgeError> {
+        if row.name.as_deref() != Some(code)
+            || row.owner.and_then(|owner| owner.login).as_deref() != Some(self.owner.as_str())
+            || !row
+                .html_url
+                .is_some_and(|url| self.verify_repository_url(code, &url))
+        {
+            return Err(ForgeError::ForeignRepository {
+                name: code.to_owned(),
+            });
+        }
+        if row.private != Some(true) {
+            return Err(ForgeError::NotPrivate {
+                name: code.to_owned(),
+            });
+        }
+        match (row.id, row.empty) {
+            (Some(id), Some(empty)) if id > 0 => Ok(BackupRepository { id, empty }),
+            _ => Err(ForgeError::Unsupported(
+                "Forgejo backup repository identity is incomplete",
+            )),
+        }
+    }
+
     async fn branch(&self, project_code: &str) -> Result<Option<BranchCommit>, ForgeError> {
         let action = "reading the default branch";
         let url = format!("{}/branches/{DEFAULT_BRANCH}", self.repo_url(project_code)?);
@@ -1079,6 +1177,29 @@ mod tests {
             Err(ForgeError::InvalidConfig(_))
         ));
         assert_eq!(forge.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[cfg(feature = "git-bundle")]
+    #[tokio::test]
+    async fn organization_backup_inventory_refuses_duplicate_repository_identities() {
+        let server = MockServer::start().await;
+        let repository = |name: &str| {
+            serde_json::json!({
+                "id": 42, "name": name, "owner": {"login": "firm-a"},
+                "html_url": format!("{}/firm-a/{name}", server.uri()),
+                "private": true, "empty": false, "archived": true
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/firm-a/repos"))
+            .respond_with(ResponseTemplate::new(200).set_body_json([
+                repository("closed-project"),
+                repository("unrelated-project"),
+            ]))
+            .mount(&server)
+            .await;
+        let forge = ForgejoForge::new(&server.uri(), "firm-a", "synthetic-token").unwrap();
+        assert!(forge.backup_inventory().await.is_err());
     }
 
     #[tokio::test]

@@ -31,6 +31,7 @@ pub mod daily;
 pub mod deadline_mirror;
 pub mod dri_digest;
 mod forge_parity;
+pub mod forgejo_backup;
 pub mod gcp_cost_daily;
 pub mod general_nag;
 pub mod heartbeat;

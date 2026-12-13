@@ -465,6 +465,13 @@ async fn run_host(
         let recovery_version = settings.config().app_version.ok_or_else(|| {
             anyhow::anyhow!("summary recovery requires the configured DBOS version")
         })?;
+        let forgejo_backup = dbos_engine::forgejo_backup::Context::from_lookup(
+            postgres.clone(),
+            Arc::clone(&slack_bot),
+            slack_bot_enabled,
+            lookup,
+        )
+        .context("configure Forgejo Git backups")?;
         let archive = dbos_engine::iceberg_archive::Context::from_lookup(
             postgres.clone(),
             slack_bot,
@@ -483,6 +490,9 @@ async fn run_host(
             },
             move |dbos| {
                 let mut launchers = register_external(dbos)?;
+                if let Some(backup) = forgejo_backup {
+                    launchers.push(dbos_engine::forgejo_backup::register(dbos, backup)?);
+                }
                 if let Some(archive) = archive {
                     launchers.push(dbos_engine::iceberg_archive::register(dbos, archive)?);
                 }
