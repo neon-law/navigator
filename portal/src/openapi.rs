@@ -2365,6 +2365,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/slack/interactivity": {
+          "post": {
+            "summary": "Slack interactivity Request URL: complete a Deadline from its reminder",
+            "description": "Receives Slack interactive callbacks for a reminder's **Mark complete** button. The callback is verified against the Firm's own Slack signing secret (`slack_signing_secret`) with Slack's `v0` HMAC signature and a timestamp window, never a session. The clicking Slack member is resolved to a currently admitted lawyer holding a firm-side participation on the named Project, and the durable `DeadlineSlackAction` workflow completes the Deadline, records the lawyer and Slack as the source in Deadline history, and updates the clicked message while preserving its Review in Navigator link. A retried delivery or a second click joins the first run, so one click records one completion. Callbacks whose interaction the door does not implement are acknowledged without changing anything. The Firm must enable Interactivity & Shortcuts in its Slack app and store the app's Signing Secret; without it the callback is refused with `409 interactivity_not_configured`. Authorization: Slack signature verification plus an admitted lawyer with firm-side participation.",
+            "requestBody": { "required": true, "content": { "application/x-www-form-urlencoded": {
+              "schema": { "type": "object", "required": ["payload"], "properties": {
+                "payload": { "type": "string", "description": "Slack's JSON-encoded interactive callback, urlencoded" }
+              } }
+            } } },
+            "responses": {
+              "200": { "description": "The verified click was accepted and the durable completion queued (`{\"outcome\": \"queued\"}`), or an unimplemented interaction was acknowledged (`{\"ignored\": true}`)" },
+              "400": { "description": "The callback is not a readable `block_actions` payload or names no implemented action" },
+              "401": { "description": "The callback's Slack signature is missing, stale, or invalid" },
+              "403": { "description": "The clicker holds no linked Navigator Person, is not an admitted lawyer, or holds no firm-side participation on the Project" },
+              "404": { "description": "The callback names no known Project" },
+              "409": { "description": "The Firm's Slack interactivity signing secret is not configured, so the callback cannot be verified" },
+              "500": { "description": "An internal failure while resolving the clicker or queuing the completion" },
+              "503": { "description": "The durable workflow ingress is unavailable" }
+            }
+          }
+        },
         "/app/api/authorities": {
           "post": {
             "summary": "Create (or find) the global Authority for a citation, archiving its artifact",

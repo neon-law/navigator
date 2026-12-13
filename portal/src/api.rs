@@ -1945,6 +1945,8 @@ pub fn documented_api_operations() -> Vec<(&'static str, &'static str)> {
     api_operation_table()
         .into_iter()
         .map(|(method, path, _handler)| (method, path))
+        // The signed callback mounts outside the session-authenticated table.
+        .chain(std::iter::once(("POST", crate::slack_interactivity::PATH)))
         .collect()
 }
 
@@ -14897,17 +14899,14 @@ mod tests {
     }
 
     #[test]
-    fn documented_operations_are_derived_from_the_route_table() {
-        // The inventory the drift guard checks is exactly the table's
-        // (method, path) projection — it cannot silently omit a
-        // registered route, which is what closes the "new undocumented
-        // path stays unprobed" gap: any row added to the table appears
-        // here, and `openapi_drift.rs` then compares it to the document.
-        let table: Vec<(&str, &str)> = api_operation_table()
+    fn documented_operations_include_every_session_route_and_the_signed_callback() {
+        let mut expected: Vec<(&str, &str)> = api_operation_table()
             .into_iter()
             .map(|(method, path, _handler)| (method, path))
             .collect();
-        assert_eq!(documented_api_operations(), table);
+        // The mounted Slack callback tests exercise this operation without a session.
+        expected.push(("POST", crate::slack_interactivity::PATH));
+        assert_eq!(documented_api_operations(), expected);
     }
 
     #[test]

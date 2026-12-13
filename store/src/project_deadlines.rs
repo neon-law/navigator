@@ -1683,10 +1683,16 @@ async fn transition(
     next: &str,
     reopen_complete: bool,
     confirm_overdue: Option<bool>,
+    slack_completion: Option<(&str, Uuid)>,
 ) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
+    if let Some((revision, _)) = slack_completion {
+        if existing.updated_at != revision || existing.status != STATUS_OPEN {
+            return Err(DeadlineError::Conflict);
+        }
+    }
     if existing.category.as_deref() == Some("trial_day")
         && existing.status != next
         && matches!(next, STATUS_CANCELLED | STATUS_OPEN)
@@ -1740,21 +1746,31 @@ async fn transition(
         }
     }
     let normalized = deadline_schedule(&existing)?;
-    persist(
-        application_store,
-        existing.id,
-        project_id,
-        &StoredDeadline {
-            normalized: &normalized,
-            source_document_id: existing.source_document_id,
-            owner_person_id: existing.owner_person_id,
-            expected_status: Some(&existing.status),
-            expected_updated_at: Some(&existing.updated_at),
-            status: next,
-            inserted_at: &existing.inserted_at,
-        },
-    )
-    .await
+    let stored = StoredDeadline {
+        normalized: &normalized,
+        source_document_id: existing.source_document_id,
+        owner_person_id: existing.owner_person_id,
+        expected_status: Some(&existing.status),
+        expected_updated_at: Some(&existing.updated_at),
+        status: next,
+        inserted_at: &existing.inserted_at,
+    };
+    if let Some((_, actor)) = slack_completion {
+        use crate::postgres::{
+            matter::MatterAuthorityError as PgError, project_deadlines::persist_on,
+        };
+        let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+        let mut tx = pg.pool().begin().await.map_err(PgError::from)?;
+        sqlx::query("SELECT set_config('navigator.actor', $1, true), set_config('navigator.change_source', 'slack', true)")
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(PgError::from)?;
+        let deadline = persist_on(&mut tx, id, project_id, &stored, false).await?;
+        tx.commit().await.map_err(PgError::from)?;
+        return Ok(deadline);
+    }
+    persist(application_store, id, project_id, &stored).await
 }
 
 /// Completed Deadlines in the caller's admitted Projects, grouped by UTC ISO week.
@@ -1785,6 +1801,27 @@ pub async fn complete(
         STATUS_COMPLETE,
         false,
         None,
+        None,
+    )
+    .await
+}
+
+/// Complete an open Deadline at the revision shown in its Slack reminder, recording the actor in the same write.
+pub async fn complete_from_slack(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    revision: &str,
+    actor: Uuid,
+) -> Result<Deadline, DeadlineError> {
+    transition(
+        application_store,
+        project_id,
+        id,
+        STATUS_COMPLETE,
+        false,
+        None,
+        Some((revision, actor)),
     )
     .await
 }
@@ -1800,6 +1837,7 @@ pub async fn cancel(
         id,
         STATUS_CANCELLED,
         false,
+        None,
         None,
     )
     .await
@@ -1825,6 +1863,7 @@ pub async fn triage_overdue(
         next,
         false,
         Some(confirmed),
+        None,
     )
     .await
 }
@@ -2011,7 +2050,16 @@ pub async fn reopen(
 ) -> Result<Deadline, DeadlineError> {
     // A lawyer reopens a completed deadline as freely as a cancelled one (Waleed, 2026-12-05: lawyers keep full
     // control); `project_deadline_events` keeps the completion and the reopening in the deadline's history.
-    transition(application_store, project_id, id, STATUS_OPEN, true, None).await
+    transition(
+        application_store,
+        project_id,
+        id,
+        STATUS_OPEN,
+        true,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Undo a check-off: reopen a Deadline completed within the last
@@ -2036,7 +2084,16 @@ pub async fn undo_complete(
     // A completion with no recorded instant predates the window and is final too.
     match recent {
         Some(Some(true)) => {
-            transition(application_store, project_id, id, STATUS_OPEN, true, None).await
+            transition(
+                application_store,
+                project_id,
+                id,
+                STATUS_OPEN,
+                true,
+                None,
+                None,
+            )
+            .await
         }
         Some(_) => Err(DeadlineError::Invalid(
             "a check-off can be undone only in the first five minutes".into(),
