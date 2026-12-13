@@ -824,6 +824,25 @@ Google Cloud. We pass through the cost of inference. You can share drafts with y
 Today we pass through vendor expenses we pay on the client's behalf. We plan to let clients pay discovery providers
 directly with an authorized card on file.
 
+### Navigator terms in legal practice
+
+| Navigator | Legal term |
+| --- | --- |
+| Project | Matter |
+| Lawyer DRI | Lead Attorney |
+| Upload | File |
+| Share | Serve |
+
+**File & Serve** means submitting to the court and delivering to recipients by an authorized method.
+
+---
+
+Matter and Project refer to the same PostgreSQL row. Navigator stores each Lead Attorney as a Lawyer DRI flag on a
+participation row. A matter can have multiple Lead Attorneys.
+
+A completed upload creates a document asset. An Evidence Share grants access. Navigator tracks court e-filing
+transactions and records service separately for each document, recipient, method, and date.
+
 ### github.com/neon-law/navigator
 
 If it helps you build something, we’d appreciate a GitHub star.
