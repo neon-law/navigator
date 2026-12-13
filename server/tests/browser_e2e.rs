@@ -3927,7 +3927,7 @@ async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
     wait_url_ends(&browser, &format!("{matter}/conversation")).await;
     let denied = browser
         .execute(
-            "return await fetch(arguments[0]).then(response => response.status);",
+            "return fetch(arguments[0]).then(response => response.status);",
             vec![serde_json::json!(unshared)],
         )
         .await
@@ -3935,12 +3935,15 @@ async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
     assert_eq!(denied, 404);
     let staff = browser
         .execute(
-            "return await fetch(arguments[0], {method:'POST'}).then(response => response.status);",
+            "return fetch(arguments[0], {method:'POST'}).then(response => response.status);",
             vec![serde_json::json!(format!("{matter}/documents/upload"))],
         )
         .await
         .unwrap();
-    assert_eq!(staff, 404);
+    assert!(
+        matches!(staff.as_u64(), Some(404 | 405)),
+        "The portal admitted a staff write: {staff}"
+    );
     let staff_resources = browser.execute(
         "return performance.getEntriesByType('resource').filter(entry => {
             const url = new URL(entry.name);

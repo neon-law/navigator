@@ -7747,7 +7747,7 @@ mod tests {
                     "versionedExpr": "SRC_IPS_V1",
                     "config": {"srcIpRanges": ["192.0.2.1/32", "2001:db8::1/128"]}
                 }},
-                {"priority": 2147483647, "action": "deny(403)", "match": {
+                {"priority": 2_147_483_647, "action": "deny(403)", "match": {
                     "versionedExpr": "SRC_IPS_V1",
                     "config": {"srcIpRanges": ["*"]}
                 }}
