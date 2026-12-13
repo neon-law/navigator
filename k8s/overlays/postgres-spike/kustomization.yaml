@@ -6,4 +6,4 @@ resources:
 images:
   - name: navigator/postgres
     newName: ghcr.io/neon-law/navigator/postgres
-    digest: sha256:baf1fda14baddaf473364e8341b9af20244c344bfd35de842b7c4aad136a7378
+    digest: sha256:c206bb1bc4ed84be7ae974291bb0114617b757340416c006ed8eddeba95ff83c
