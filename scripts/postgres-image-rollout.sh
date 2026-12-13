@@ -12,7 +12,49 @@ ref="ghcr.io/neon-law/navigator/postgres@$(sed -n 's/^    digest: //p' k8s/postg
 [[ "$ref" =~ @sha256:[a-f0-9]{64}$ ]]
 major=$(sed -n 's/^ARG PG_MAJOR=//p' images/postgres/Containerfile)
 
-kube() { kubectl --namespace "$namespace" "$@"; }
+scratch=$(mktemp -d)
+KUBE_INPUT=
+trap 'rm -rf "$scratch"' EXIT
+
+# Every server write below reconciles a named object. Keep the input and
+# output for each attempt so an interrupted request can be retried safely.
+kube() {
+  local attempt status
+  for attempt in 1 2 3; do
+    status=0
+    kubectl --namespace "$namespace" "$@" < "${KUBE_INPUT:-/dev/null}" > "$scratch/out" 2> "$scratch/err" || status=$?
+    if [[ "$status" == 0 || "$attempt" == 3 ]] ||
+      ! grep -qiE 'TLS handshake timeout|connection reset by peer|i/o timeout' "$scratch/err"; then
+      cat "$scratch/out"
+      cat "$scratch/err" >&2
+      return "$status"
+    fi
+    sleep 2
+  done
+}
+
+wait_job() {
+  local job=$1 timeout=$2 state
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    state=$(kube get job "$job" --request-timeout=20s -o json | jq -r '
+      [.status.conditions[]? | select(.status == "True") | .type]
+      | if index("Failed") or index("FailureTarget") then "failed"
+        elif index("Complete") then "complete"
+        else "running" end')
+    case "$state" in
+      complete) return 0 ;;
+      failed)
+        echo "Job $job failed" >&2
+        kube logs "job/$job" --all-containers=true --tail=100 >&2 || true
+        return 1
+        ;;
+    esac
+    sleep 5
+  done
+  echo "Job $job did not complete in $timeout seconds" >&2
+  return 1
+}
 sql() {
   local database=$1
   shift
@@ -24,10 +66,7 @@ sql() {
 claim_uid() {
   kube get pvc data-navigator-postgres-0 -o jsonpath='{.metadata.uid}'
 }
-snapshot() {
-  for database in "${databases[@]}"; do
-    echo "database=$database"
-    sql "$database" -At <<'SQL'
+cat > "$scratch/snapshot.sql" <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT 'server', current_setting('server_version_num');
 SELECT extname, extversion FROM pg_extension ORDER BY extname;
@@ -45,6 +84,10 @@ ORDER BY n.nspname, c.relname
 \endif
 COMMIT;
 SQL
+snapshot() {
+  for database in "${databases[@]}"; do
+    echo "database=$database"
+    KUBE_INPUT="$scratch/snapshot.sql" sql "$database" -At
   done
 }
 
@@ -52,6 +95,23 @@ SQL
 # across a major, including an attempted rollback across that boundary.
 live_major=$(sql postgres -Atc "SELECT current_setting('server_version_num')::int / 10000")
 [[ "$live_major" == "$major" ]] || { echo "Run the PostgreSQL major-upgrade procedure first"; exit 1; }
+# A failed workflow attempt can leave a Job running after its caller exits.
+# Reuse that attempt's objects when rerunning the same GitHub workflow.
+active_run=$(kube get jobs -o json | jq -r '
+  .items[]
+  | select(.metadata.name | test("^postgres-image-(roles|backup|restore)-[0-9]+-[0-9]+$"))
+  | select(([.status.conditions[]? | select(.status == "True") | .type]
+    | index("Complete") or index("Failed") or index("FailureTarget")) | not)
+  | .metadata.name
+  | capture("(?<run>[0-9]+-[0-9]+)$").run' | sort -u)
+if [[ -n "$active_run" && "$active_run" != "$run" ]]; then
+  if [[ ! "$active_run" =~ ^[0-9]+-[0-9]+$ || "${active_run%-*}" != "${run%-*}" ]]; then
+    echo 'Another PostgreSQL image rollout has active Jobs' >&2
+    exit 1
+  fi
+  echo "Resuming PostgreSQL rollout Jobs for $active_run"
+  run=$active_run
+fi
 uid=$(claim_uid)
 [[ -n "$uid" ]]
 database_list=$(sql postgres -Atc "
@@ -73,10 +133,11 @@ kube rollout status statefulset/navigator-postgres --timeout=15m
 roles="postgres-image-roles-$run"
 kubectl kustomize k8s/postgres/access |
   sed -e "s/^  namespace: navigator$/  namespace: $namespace/" \
-    -e "s/name: navigator-postgres-roles$/name: $roles/" | kube apply -f -
-kube wait --for=condition=complete "job/$roles" --timeout=15m
+    -e "s/name: navigator-postgres-roles$/name: $roles/" > "$scratch/roles.yaml"
+kube apply -f "$scratch/roles.yaml"
+wait_job "$roles" 900
 kube logs "job/$roles"
-kube delete configmap "$roles"
+kube delete configmap "$roles" --ignore-not-found
 for database in "${databases[@]}"; do
   [[ "$database" != forgejo ]] || continue
   [[ $(sql "$database" -Atc "SELECT count(*) FROM pg_available_extensions
@@ -91,8 +152,9 @@ kube set image statefulset/navigator-postgres-wal-archive "receive=$ref"
 kube rollout status statefulset/navigator-postgres-wal-archive --timeout=15m
 kube set image cronjob/navigator-postgres-base-backup "basebackup=$ref"
 backup="postgres-image-backup-$run"
-kube create job "$backup" --from=cronjob/navigator-postgres-base-backup
-kube wait --for=condition=complete "job/$backup" --timeout=3h
+kube create job "$backup" --from=cronjob/navigator-postgres-base-backup --dry-run=client -o yaml > "$scratch/backup.yaml"
+kube apply -f "$scratch/backup.yaml"
+wait_job "$backup" 10800
 stamp=$(kube logs "job/$backup" -c upload | sed -n 's/^base backup \([0-9TZ-]*\) uploaded$/\1/p')
 [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
 if [[ "$tier" == staging ]]; then
@@ -100,11 +162,11 @@ if [[ "$tier" == staging ]]; then
   kubectl kustomize k8s/postgres/restore-drill |
     sed -e "s/^  namespace: navigator$/  namespace: $namespace/" \
       -e "s/name: navigator-postgres-restore-drill$/name: $drill/" \
-      -e "/name: RESTORE_BASE_BACKUP$/{n;s/value: .*/value: \"$stamp\"/;}" |
-    kube apply -f -
-  kube wait --for=condition=complete "job/$drill" --timeout=4h
+      -e "/name: RESTORE_BASE_BACKUP$/{n;s/value: .*/value: \"$stamp\"/;}" > "$scratch/restore.yaml"
+  kube apply -f "$scratch/restore.yaml"
+  wait_job "$drill" 14400
   kube logs "job/$drill" -c restore
-  kube delete "job/$drill" "configmap/$drill" --wait=true
+  kube delete "job/$drill" "configmap/$drill" --wait=true --ignore-not-found
 fi
 [[ "$uid" == "$(claim_uid)" ]]
 echo "verified tier=$tier ref=$ref pvc_uid=$uid backup=$stamp"
