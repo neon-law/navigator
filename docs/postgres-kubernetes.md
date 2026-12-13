@@ -266,11 +266,13 @@ workflow verifies the installed versions, exercises the application role, makes 
 that backup into scratch storage.
 
 Review the before-and-after evidence and the restore report in the deployment's private ship log sink under
-`postgres-rollout/`. The workflow shares deployment concurrency with regular releases. Each protected GitHub Environment
-uses the existing ship identity and needs `POSTGRES_ROLLOUT_CLUSTER`, `POSTGRES_ROLLOUT_LOCATION`, and
-`POSTGRES_ROLLOUT_NAMESPACE` set to its own coordinates. The staging identity needs permission to run the backup and
-scratch restore Jobs and upload evidence to the configured log sink. A release can reconcile the installed PostgreSQL
-image and initialize a fresh StatefulSet. A digest change on a retained installation goes through the database rollout.
+`ship/postgres-rollout/`, or `ship/<prefix>/postgres-rollout/` when the sink includes a prefix.
+
+The workflow shares deployment concurrency with regular releases. Each protected GitHub Environment uses the existing
+ship identity and needs `POSTGRES_ROLLOUT_CLUSTER`, `POSTGRES_ROLLOUT_LOCATION`, and `POSTGRES_ROLLOUT_NAMESPACE` set to
+its own coordinates. The staging identity needs permission to run the backup and scratch restore Jobs and upload
+evidence to the configured log sink. A release can reconcile the installed PostgreSQL image and initialize a fresh
+StatefulSet. A digest change on a retained installation goes through the database rollout.
 
 Production promotion requires separate authorization for the exact digest. After merging the pin, dispatch the rollout
 with the digest approved for production. The workflow checks it against the pin on `main` before staging starts.

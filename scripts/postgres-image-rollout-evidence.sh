@@ -8,7 +8,8 @@ tier=${1:?staging or production required}
 bucket=${BASH_REMATCH[1]}
 prefix=${BASH_REMATCH[2]#/}
 prefix=${prefix%/}
-object="${prefix:+$prefix/}postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$tier.log"
+# Keep any sink subdirectory inside the release identity's ship/ grant.
+object="ship/${prefix:+$prefix/}postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$tier.log"
 encoded=$(jq -rn --arg object "$object" '$object | @uri')
 token=$(gcloud auth print-access-token 2>/dev/null)
 
