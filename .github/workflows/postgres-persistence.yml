@@ -158,6 +158,11 @@ jobs:
       if: always()
       run: kind delete cluster --name postgres-persistence
 'on':
+  pull_request:
+    branches: [main]
+    paths:
+    - k8s/postgres/kustomization.yaml
+    - .github/workflows/postgres-persistence.yml
   push:
     branches: [main]
     paths:
