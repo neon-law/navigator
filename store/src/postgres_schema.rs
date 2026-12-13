@@ -1629,6 +1629,8 @@ mod tests {
             ("20261212100000_deadline_hearing_setting.sql", include_str!("../postgres/migrations/20261212100000_deadline_hearing_setting.sql")),
             ("20261212101000_deadline_effort_source.sql", include_str!("../postgres/migrations/20261212101000_deadline_effort_source.sql")),
             ("20261212110000_address_point.sql", include_str!("../postgres/migrations/20261212110000_address_point.sql")),
+            ("20261213120000_project_task_dispositions.sql", include_str!("../postgres/migrations/20261213120000_project_task_dispositions.sql")),
+            ("20261213121000_deadline_closeout_receipts.sql", include_str!("../postgres/migrations/20261213121000_deadline_closeout_receipts.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -8544,3 +8544,54 @@ $$;
 
 CREATE TRIGGER address_invalidate_point
 BEFORE UPDATE ON address FOR EACH ROW EXECUTE FUNCTION invalidate_address_point();
+
+-- Migration: 20261213120000_project_task_dispositions.sql
+-- ENG-1530 closeout cascade. A retired Task keeps its workflow state, gains a
+-- receipt row and a `retired` audit event, and leaves every active list
+-- through the existing soft delete. One receipt row per Task; a Task retired
+-- again after a reopen updates its receipt with the new closeout.
+CREATE TABLE project_task_dispositions (
+    id UUID PRIMARY KEY,
+    project_id UUID NOT NULL REFERENCES project(id),
+    task_id UUID NOT NULL UNIQUE REFERENCES project_task(id),
+    decision TEXT NOT NULL CHECK (decision IN ('retired', 'kept_completed')),
+    closeout_reason TEXT,
+    decided_by UUID NOT NULL REFERENCES person(id),
+    decided_at TIMESTAMPTZ NOT NULL,
+    closeout_id UUID NOT NULL
+);
+CREATE INDEX project_task_dispositions_closeout ON project_task_dispositions (closeout_id);
+CREATE INDEX project_task_dispositions_project ON project_task_dispositions (project_id);
+
+ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_event_kind_check;
+ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_event_kind_check CHECK (event_kind IN ('created', 'assignee_changed', 'state_changed', 'details_changed', 'deleted', 'retired'));
+
+CREATE OR REPLACE FUNCTION enforce_project_task_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE actor_id UUID;
+        event_kind_value TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' OR OLD.deleted_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Deleted Project tasks are retained for audit';
+    END IF;
+    actor_id := nullif(current_setting('navigator.project_task_actor', true), '')::UUID;
+    event_kind_value := current_setting('navigator.project_task_event_kind', true);
+    IF actor_id IS NULL OR event_kind_value IS NULL
+       OR event_kind_value NOT IN ('assignee_changed', 'state_changed', 'details_changed', 'deleted', 'retired')
+       OR (NEW.deleted_at IS NOT NULL) <> (event_kind_value IN ('deleted', 'retired')) THEN
+        RAISE EXCEPTION 'Project task updates require an actor and matching audit event';
+    END IF;
+    INSERT INTO project_task_events(id,project_task_id,actor_person_id,event_kind,before_state,after_state,occurred_at,source)
+    VALUES(gen_random_uuid(),NEW.id,actor_id,event_kind_value,to_jsonb(OLD),to_jsonb(NEW),now(),
+           nullif(current_setting('navigator.project_task_source', true), ''));
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261213121000_deadline_closeout_receipts.sql
+-- ENG-1530 closeout receipts share the reviewed task_disposition column. A
+-- reviewed receipt (no closeout_id) still requires status='cancelled'. A
+-- closeout receipt names its decision and the row's resulting status: keep
+-- leaves the Deadline open, complete completes it, cancel and retire cancel
+-- it. No new Deadline status value is introduced.
+ALTER TABLE project_deadlines DROP CONSTRAINT deadline_task_disposition_cancelled;
+ALTER TABLE project_deadlines ADD CONSTRAINT deadline_task_disposition_cancelled CHECK ( task_disposition IS NULL OR ( jsonb_typeof(task_disposition) = 'object' AND CASE WHEN task_disposition ? 'closeout_id' THEN (task_disposition->>'decision' = 'keep' AND status = 'open') OR (task_disposition->>'decision' = 'complete' AND status = 'complete') OR (task_disposition->>'decision' IN ('cancel', 'retire') AND status = 'cancelled') ELSE status = 'cancelled' END ) );

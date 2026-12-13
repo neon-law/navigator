@@ -1585,12 +1585,16 @@ pub async fn transition_project_attested(
         application_store,
         id,
         transition,
-        reason,
-        reopen_reason,
-        effective_at,
-        attesting_person_id,
+        TransitionRequest {
+            reason,
+            reopen_reason,
+            effective_at,
+            attesting_person_id,
+            closeout: None,
+        },
     ))
     .await
+    .map(|(project, _)| project)
 }
 
 fn lifecycle_db_error(error: impl std::fmt::Display) -> ProjectCommandError {
@@ -1680,29 +1684,60 @@ async fn lifecycle_projection(
     Ok((closed_at, closure_reason))
 }
 
-async fn transition_on_postgres(
-    application_store: &ApplicationStore,
-    id: Uuid,
-    transition: Transition,
+/// Everything a lifecycle transition may carry beside its target and kind.
+/// Grouped so the shared transaction entry keeps a readable arity.
+#[derive(Default)]
+struct TransitionRequest {
     reason: Option<ClosureReason>,
     reopen_reason: Option<ReopenReason>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
     attesting_person_id: Option<Uuid>,
-) -> Result<Project, ProjectCommandError> {
-    use crate::postgres::project_lifecycle as ledger;
+    closeout: Option<CloseoutPlan>,
+}
 
+/// A reopen needs its reason and attesting Person; a closeout plan applies
+/// only to a close; a reopen reason applies only to a reopen.
+fn validate_transition(
+    transition: Transition,
+    request: &TransitionRequest,
+) -> Result<(), ProjectCommandError> {
     if transition == Transition::Reopen
-        && (reopen_reason.is_none() || attesting_person_id.is_none())
+        && (request.reopen_reason.is_none() || request.attesting_person_id.is_none())
     {
         return Err(ProjectCommandError::Invalid(
             "A reopen reason and an attesting Person are required.",
         ));
     }
-    if transition != Transition::Reopen && reopen_reason.is_some() {
+    if transition != Transition::Reopen && request.reopen_reason.is_some() {
         return Err(ProjectCommandError::Invalid(
             "A reopen reason applies only to reopening a Project.",
         ));
     }
+    if request.closeout.is_some() && transition != Transition::Close {
+        return Err(ProjectCommandError::Invalid(
+            "A closeout plan applies only to closing a Project.",
+        ));
+    }
+    Ok(())
+}
+
+async fn transition_on_postgres(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    transition: Transition,
+    request: TransitionRequest,
+) -> Result<(Project, CloseoutReport), ProjectCommandError> {
+    use crate::postgres::project_lifecycle as ledger;
+
+    validate_transition(transition, &request)?;
+    let TransitionRequest {
+        reason,
+        reopen_reason,
+        effective_at,
+        attesting_person_id,
+        closeout,
+    } = request;
+
     let pg = PostgresDb::application()
         .await
         .map_err(lifecycle_db_error)?;
@@ -1727,6 +1762,16 @@ async fn transition_on_postgres(
     )
     .await?;
     let target = transition.target_status();
+    // The closeout cascade runs inside this one transaction, before the
+    // lifecycle ledger append: dispositions and the close commit together or
+    // not at all.
+    let closeout_report = match closeout.as_ref() {
+        Some(plan) => apply_closeout_cascade(&mut tx, id, plan).await?,
+        None => CloseoutReport {
+            closeout_id: id,
+            ..CloseoutReport::default()
+        },
+    };
     if row.status != target || row.closed_at != closed_at || row.closure_reason != closure_reason {
         if !ledger::has_history(&mut tx, id)
             .await
@@ -1768,10 +1813,11 @@ async fn transition_on_postgres(
     }
     tx.commit().await.map_err(lifecycle_db_error)?;
 
-    crate::postgres::projects::find_by_id_on(&pg, id)
+    let project = crate::postgres::projects::find_by_id_on(&pg, id)
         .await
         .map_err(lifecycle_db_error)?
-        .ok_or(ProjectCommandError::NotFound)
+        .ok_or(ProjectCommandError::NotFound)?;
+    Ok((project, closeout_report))
 }
 
 async fn lifecycle_baseline(
@@ -3926,6 +3972,514 @@ pub async fn matter_open_pitch_counts(
     Ok(open_pitch_counts(&brands, &rows))
 }
 
+/// The disposition a closeout records for one open Deadline. No new Deadline
+/// status: `retire` and `cancel` leave the row `cancelled`, `complete`
+/// completes it, and `keep` leaves it open and untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadlineCloseoutDecision {
+    Complete,
+    Cancel,
+    Keep,
+    Retire,
+}
+
+impl DeadlineCloseoutDecision {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Cancel => "cancel",
+            Self::Keep => "keep",
+            Self::Retire => "retire",
+        }
+    }
+}
+
+/// One planned Deadline decision inside a [`CloseoutPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseoutDeadlineDecision {
+    pub deadline_id: Uuid,
+    pub decision: DeadlineCloseoutDecision,
+}
+
+/// The caller's closeout plan: the closeout id that keys idempotent retries,
+/// every planned Deadline decision, and the open Task ids a preview proposed
+/// to retire (Tasks found completed at apply are skipped, not retired).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseoutPlan {
+    pub closeout_id: Uuid,
+    pub closeout_reason: Option<String>,
+    pub actor_person_id: Uuid,
+    pub deadlines: Vec<CloseoutDeadlineDecision>,
+    pub expected_open_task_ids: Vec<Uuid>,
+}
+
+/// The receipt stored on a dispositioned Deadline row (its `task_disposition`
+/// column) and returned in a [`CloseoutReport`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeadlineDispositionReceipt {
+    pub deadline_id: Uuid,
+    pub decision: DeadlineCloseoutDecision,
+    pub closeout_id: Uuid,
+    pub actor_person_id: Uuid,
+    pub applied_at: chrono::DateTime<chrono::Utc>,
+    pub closeout_reason: Option<String>,
+}
+
+/// A planned decision a concurrent edit already outran. The closeout names it
+/// and leaves the row exactly as the other actor left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseoutConflict {
+    pub deadline_id: Uuid,
+    pub decision: DeadlineCloseoutDecision,
+    pub actual_status: String,
+}
+
+/// What one closeout applied, replayed, or found already decided. Returned by
+/// [`close_with_dispositions`]; the receipts it carries are the audit trail.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloseoutReport {
+    pub closeout_id: Uuid,
+    /// True when the same closeout had already been applied and this call
+    /// changed nothing, returning the original receipts.
+    pub replayed: bool,
+    pub retired_task_ids: Vec<Uuid>,
+    /// Tasks the preview expected open but that were completed before apply.
+    pub skipped_completed_task_ids: Vec<Uuid>,
+    pub applied_deadline_receipts: Vec<DeadlineDispositionReceipt>,
+    pub replayed_deadline_receipts: Vec<DeadlineDispositionReceipt>,
+    pub conflicts: Vec<CloseoutConflict>,
+}
+
+/// One open Task a closeout proposes to retire.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CloseoutPreviewTask {
+    pub id: Uuid,
+    pub title: String,
+    pub state: String,
+    pub proposed_decision: String,
+}
+
+/// One open Deadline a closeout proposes to retire by default; the caller may
+/// override with complete, cancel, or an authorized keep.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CloseoutPreviewDeadline {
+    pub id: Uuid,
+    pub title: Option<String>,
+    pub due_at: String,
+    pub status: String,
+    pub proposed_decision: String,
+}
+
+/// An item a closeout proposes nothing for, with the reason why.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CloseoutUnproposed {
+    pub kind: String,
+    pub id: Uuid,
+    pub why: String,
+}
+
+/// The read-only closeout preview: every open Task and open Deadline with its
+/// proposed disposition, plus the items that get no proposal and why.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+pub struct CloseoutPreview {
+    pub tasks: Vec<CloseoutPreviewTask>,
+    pub deadlines: Vec<CloseoutPreviewDeadline>,
+    pub unproposed: Vec<CloseoutUnproposed>,
+}
+
+/// Close a Project and dispose its open Tasks and Deadlines in one
+/// transaction: Task retirements (soft delete + receipt + `retired` audit
+/// event), the planned Deadline decisions, the lifecycle ledger, and the
+/// close itself commit together or not at all. Replaying the same
+/// [`CloseoutPlan`] `closeout_id` applies nothing twice and returns the
+/// original receipts.
+///
+/// # Errors
+/// Invalid plans, refused decisions, and database failures; a failure leaves
+/// the Project open with zero dispositions applied.
+pub async fn close_with_dispositions(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    reason: ClosureReason,
+    plan: CloseoutPlan,
+) -> Result<(Project, CloseoutReport), ProjectCommandError> {
+    Box::pin(transition_on_postgres(
+        application_store,
+        id,
+        Transition::Close,
+        TransitionRequest {
+            reason: Some(reason),
+            closeout: Some(plan),
+            ..TransitionRequest::default()
+        },
+    ))
+    .await
+}
+
+/// Read-only closeout preview for a Project: every open Task and open
+/// Deadline with its proposed disposition, plus items with no proposal and
+/// why. Mutates nothing.
+///
+/// # Errors
+/// Database failures.
+pub async fn preview_closeout(
+    application_store: &ApplicationStore,
+    id: Uuid,
+) -> Result<CloseoutPreview, ProjectCommandError> {
+    find_by_id(application_store, id)
+        .await
+        .map_err(lifecycle_db_error)?
+        .ok_or(ProjectCommandError::NotFound)?;
+    let pg = PostgresDb::application()
+        .await
+        .map_err(lifecycle_db_error)?;
+
+    let mut preview = CloseoutPreview::default();
+    let open_tasks: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, title, state FROM project_task \
+         WHERE project_id=$1 AND deleted_at IS NULL AND state <> 'done' ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(lifecycle_db_error)?;
+    preview.tasks = open_tasks
+        .into_iter()
+        .map(|(row_id, title, state)| CloseoutPreviewTask {
+            id: row_id,
+            title,
+            proposed_decision: DeadlineCloseoutDecision::Retire.as_str().to_owned(),
+            state,
+        })
+        .collect();
+
+    let done_tasks: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, state FROM project_task \
+         WHERE project_id=$1 AND deleted_at IS NULL AND state = 'done' ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(lifecycle_db_error)?;
+    preview.unproposed = done_tasks
+        .into_iter()
+        .map(|(row_id, state)| CloseoutUnproposed {
+            kind: "task".to_owned(),
+            id: row_id,
+            why: format!("already {state}; completed work is never retired"),
+        })
+        .collect();
+
+    let open_deadlines: Vec<(Uuid, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT id, title, due_at::text, status FROM project_deadlines \
+         WHERE project_id=$1 AND status='open' ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(lifecycle_db_error)?;
+    preview.deadlines = open_deadlines
+        .into_iter()
+        .map(|(row_id, title, due_at, status)| CloseoutPreviewDeadline {
+            id: row_id,
+            title,
+            due_at,
+            proposed_decision: DeadlineCloseoutDecision::Retire.as_str().to_owned(),
+            status,
+        })
+        .collect();
+
+    let decided_deadlines: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
+        "SELECT id, title, status FROM project_deadlines \
+         WHERE project_id=$1 AND status <> 'open' ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(lifecycle_db_error)?;
+    preview.unproposed.extend(
+        decided_deadlines
+            .into_iter()
+            .map(|(row_id, _title, status)| CloseoutUnproposed {
+                kind: "deadline".to_owned(),
+                id: row_id,
+                why: format!("already {status}; no closeout decision applies"),
+            }),
+    );
+
+    Ok(preview)
+}
+
+/// Apply one closeout plan on the already-locked Project row: retire the
+/// still-open Tasks with receipts and `retired` events, apply each planned
+/// Deadline decision, and return the report. Runs inside the closeout
+/// transaction; any error rolls the whole close back.
+async fn apply_closeout_cascade(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    plan: &CloseoutPlan,
+) -> Result<CloseoutReport, ProjectCommandError> {
+    let mut report = CloseoutReport {
+        closeout_id: plan.closeout_id,
+        ..CloseoutReport::default()
+    };
+
+    retire_open_tasks(tx, project_id, plan, &mut report).await?;
+
+    // Deadlines: apply each planned decision to its locked row.
+    crate::postgres::project_deadlines::lock_project(tx, project_id)
+        .await
+        .map_err(lifecycle_db_error)?;
+    for planned in &plan.deadlines {
+        apply_deadline_decision(tx, project_id, plan, planned, &mut report).await?;
+    }
+
+    report.replayed = !plan.deadlines.is_empty()
+        && report.applied_deadline_receipts.is_empty()
+        && report.replayed_deadline_receipts.len() == plan.deadlines.len()
+        && report.retired_task_ids.is_empty()
+        && report.skipped_completed_task_ids.is_empty()
+        && report.conflicts.is_empty();
+
+    Ok(report)
+}
+
+/// Retire the still-open Tasks of a closeout: soft-delete with a receipt row
+/// and a `retired` audit event, except ones this closeout already receipted
+/// (an exact replay re-reads its receipts). Runs inside the closeout
+/// transaction.
+async fn retire_open_tasks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    plan: &CloseoutPlan,
+    report: &mut CloseoutReport,
+) -> Result<(), ProjectCommandError> {
+    // Tasks: retire every Task still open at apply time, except ones this
+    // closeout already receipted (an exact replay re-reads its receipts).
+    let open_task_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM project_task \
+         WHERE project_id=$1 AND deleted_at IS NULL AND state <> 'done' \
+         AND NOT EXISTS (SELECT 1 FROM project_task_dispositions d \
+                         WHERE d.task_id = project_task.id AND d.closeout_id = $2) \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(plan.closeout_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(lifecycle_db_error)?;
+
+    if !plan.expected_open_task_ids.is_empty() {
+        report.skipped_completed_task_ids = sqlx::query_scalar(
+            "SELECT id FROM project_task \
+             WHERE project_id=$1 AND state='done' AND id = ANY($2) ORDER BY id",
+        )
+        .bind(project_id)
+        .bind(&plan.expected_open_task_ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(lifecycle_db_error)?;
+    }
+
+    if !open_task_ids.is_empty() {
+        let now = chrono::Utc::now();
+        crate::tasks::set_audit_context(tx, plan.actor_person_id, "retired")
+            .await
+            .map_err(lifecycle_db_error)?;
+        sqlx::query("UPDATE project_task SET deleted_at=$2, updated_at=$2 WHERE id = ANY($1)")
+            .bind(&open_task_ids)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(lifecycle_db_error)?;
+        for task_id in &open_task_ids {
+            sqlx::query(
+                "INSERT INTO project_task_dispositions \
+                 (id, project_id, task_id, decision, closeout_reason, decided_by, decided_at, closeout_id) \
+                 VALUES ($1,$2,$3,'retired',$4,$5,$6,$7) \
+                 ON CONFLICT (task_id) DO UPDATE SET \
+                   closeout_id=EXCLUDED.closeout_id, closeout_reason=EXCLUDED.closeout_reason, \
+                   decided_by=EXCLUDED.decided_by, decided_at=EXCLUDED.decided_at",
+            )
+            .bind(Uuid::now_v7())
+            .bind(project_id)
+            .bind(task_id)
+            .bind(plan.closeout_reason.as_deref())
+            .bind(plan.actor_person_id)
+            .bind(now)
+            .bind(plan.closeout_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(lifecycle_db_error)?;
+        }
+        report.retired_task_ids = open_task_ids;
+    }
+    Ok(())
+}
+
+/// Apply one planned Deadline decision to its locked row: change the status
+/// the CHECK admits, record the closeout receipt, and bump the calendar
+/// revision only when the row actually changes. A replayed receipt, a
+/// concurrent completion, or a reviewed disposition is reported, never
+/// overwritten.
+#[allow(clippy::too_many_lines)]
+async fn apply_deadline_decision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    plan: &CloseoutPlan,
+    planned: &CloseoutDeadlineDecision,
+    report: &mut CloseoutReport,
+) -> Result<(), ProjectCommandError> {
+    let (sqlx::types::Json(deadline), stored_receipt): (
+        sqlx::types::Json<crate::project_deadlines::Deadline>,
+        Option<serde_json::Value>,
+    ) = sqlx::query_as(
+        "SELECT to_jsonb(d), d.task_disposition FROM project_deadlines d \
+     WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(planned.deadline_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(lifecycle_db_error)?
+    .ok_or(ProjectCommandError::Invalid(
+        "The closeout plan names a Deadline this matter does not hold.",
+    ))?;
+
+    let now = chrono::Utc::now();
+    let receipt_for = |decision| DeadlineDispositionReceipt {
+        deadline_id: planned.deadline_id,
+        decision,
+        closeout_id: plan.closeout_id,
+        actor_person_id: plan.actor_person_id,
+        applied_at: now,
+        closeout_reason: plan.closeout_reason.clone(),
+    };
+
+    // An already-receipted row is either this closeout replaying itself,
+    // a decision another closeout already recorded, or a reviewed
+    // disposition with its own evidence.
+    if let Some(stored) = stored_receipt {
+        match serde_json::from_value::<DeadlineDispositionReceipt>(stored) {
+            Ok(existing) => {
+                if existing.closeout_id == plan.closeout_id || existing.decision == planned.decision
+                {
+                    report.replayed_deadline_receipts.push(existing);
+                } else {
+                    report.conflicts.push(CloseoutConflict {
+                        deadline_id: planned.deadline_id,
+                        decision: planned.decision,
+                        actual_status: deadline.status.clone(),
+                    });
+                }
+            }
+            // A reviewed disposition already owns the row (always
+            // cancelled, evidence intact); retire and cancel decisions are
+            // already satisfied, and any other decision is outrun.
+            Err(_) => {
+                if !matches!(
+                    planned.decision,
+                    DeadlineCloseoutDecision::Retire | DeadlineCloseoutDecision::Cancel
+                ) {
+                    report.conflicts.push(CloseoutConflict {
+                        deadline_id: planned.deadline_id,
+                        decision: planned.decision,
+                        actual_status: deadline.status.clone(),
+                    });
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // Receipts are written only through rows the CHECK admits: a keep on
+    // an open row, a complete on a completed row, and cancel or retire on
+    // a cancelled row.
+    let mut write_receipt_only = false;
+    let next_status = match (planned.decision, deadline.status.as_str()) {
+        (decision, "open") => match decision {
+            DeadlineCloseoutDecision::Keep => {
+                write_receipt_only = true;
+                deadline.status.clone()
+            }
+            DeadlineCloseoutDecision::Complete => "complete".to_owned(),
+            DeadlineCloseoutDecision::Cancel | DeadlineCloseoutDecision::Retire => {
+                "cancelled".to_owned()
+            }
+        },
+        // A concurrent completion wins over a stale retire or keep; the
+        // report names it and the row is never overwritten.
+        (decision, other) => {
+            match decision {
+                DeadlineCloseoutDecision::Retire | DeadlineCloseoutDecision::Keep => {
+                    report.conflicts.push(CloseoutConflict {
+                        deadline_id: planned.deadline_id,
+                        decision: planned.decision,
+                        actual_status: other.to_owned(),
+                    });
+                    return Ok(());
+                }
+                // Retiring or cancelling an already-cancelled row, or
+                // completing an already-completed row, is satisfied:
+                // record the closeout receipt, change nothing else.
+                DeadlineCloseoutDecision::Cancel if other == "cancelled" => {
+                    write_receipt_only = true;
+                    other.to_owned()
+                }
+                DeadlineCloseoutDecision::Complete if other == "complete" => {
+                    write_receipt_only = true;
+                    other.to_owned()
+                }
+                // A decision the Deadline machinery itself would refuse.
+                _ => {
+                    return Err(ProjectCommandError::Invalid(
+                        "cannot move a non-open deadline to the planned status",
+                    ));
+                }
+            }
+        }
+    };
+
+    let receipt = receipt_for(planned.decision);
+    if write_receipt_only {
+        sqlx::query(
+            "UPDATE project_deadlines SET task_disposition=$2, updated_at=$3 \
+         WHERE id=$1 AND project_id=$4",
+        )
+        .bind(planned.deadline_id)
+        .bind(sqlx::types::Json(&receipt))
+        .bind(now)
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(lifecycle_db_error)?;
+    } else {
+        // The calendar revision bumps only when the row actually changes;
+        // a kept Deadline keeps its revision so the mirror never re-syncs
+        // an untouched row.
+        let sequence = crate::postgres::project_deadlines::next_sequence(&deadline)
+            .map_err(lifecycle_db_error)?;
+        sqlx::query(
+            "UPDATE project_deadlines SET status=$2, task_disposition=$3, updated_at=$4, \
+         calendar_sequence=$5 WHERE id=$1 AND project_id=$6",
+        )
+        .bind(planned.deadline_id)
+        .bind(next_status)
+        .bind(sqlx::types::Json(&receipt))
+        .bind(now)
+        .bind(sequence)
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(lifecycle_db_error)?;
+    }
+
+    report.applied_deadline_receipts.push(receipt);
+    Ok(())
+}
+
 #[cfg(test)]
 mod surreal_read_tests {
     use super::open_pitch_counts;
@@ -4202,3 +4756,656 @@ mod onboarding_status_tests {
 /// (`unmigrated` is not a ratchet-counted symbol).
 #[cfg(test)]
 mod matter_command_tests {}
+
+/// Store-level closeout cascade tests over genuine migrated fixtures: mixed
+/// states, atomicity, idempotent replay, and concurrent-edit conflicts.
+#[cfg(test)]
+mod closeout_tests {
+    use super::{
+        close_with_dispositions, preview_closeout, CloseoutDeadlineDecision, CloseoutPlan,
+        DeadlineCloseoutDecision,
+    };
+    use crate::application_store::ApplicationStore;
+    use crate::postgres::PostgresDb;
+    use crate::test_support;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    async fn lawyer(pg: &PostgresDb, project: Option<Uuid>) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Lawyer',$2,'lawyer')",
+        )
+        .bind(id)
+        .bind(format!("{id}@example.com"))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        if let Some(project) = project {
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id,project_id,participation) \
+                 VALUES ($1,$2,'lawyer')",
+            )
+            .bind(id)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    async fn seed_task(
+        pg: &PostgresDb,
+        project: Uuid,
+        title: &str,
+        state: &str,
+        actor: Uuid,
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('navigator.project_task_actor',$1,true), \
+             set_config('navigator.project_task_event_kind','created',true)",
+        )
+        .bind(actor.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_task (id, project_id, title, state, inserted_at, updated_at) \
+             VALUES ($1,$2,$3,$4,now(),now())",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(title)
+        .bind(state)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    async fn complete_task_concurrently(pg: &PostgresDb, id: Uuid, actor: Uuid) {
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('navigator.project_task_actor',$1,true), \
+             set_config('navigator.project_task_event_kind','state_changed',true)",
+        )
+        .bind(actor.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE project_task SET state='done', updated_at=now() WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn complete_deadline_concurrently(pg: &PostgresDb, id: Uuid) {
+        sqlx::query(
+            "UPDATE project_deadlines SET status='complete', updated_at=now(), \
+             calendar_sequence=coalesce(calendar_sequence,0)+1 WHERE id=$1",
+        )
+        .bind(id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn seed_deadline(
+        pg: &PostgresDb,
+        project: Uuid,
+        owner: Uuid,
+        status: &str,
+        sequence: Option<i64>,
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        // The source document is a real filed asset: the FK demands it and
+        // the closeout assertions read it back.
+        let document = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO asset \
+             (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+             VALUES ($1,'blobs/deadline','application/pdf',1,'deadline',$2,'deadline','{}')",
+        )
+        .bind(document)
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_deadlines \
+             (id, project_id, title, description, owner_person_id, due_at, authority_kind, \
+              authority, source, source_document_id, status, calendar_role, inserted_at, \
+              updated_at, calendar_sequence) \
+             VALUES ($1,$2,'Synthetic deadline','Confirm the synthetic result.',$3, \
+              '2026-12-12T04:00:00Z','court_order','reviewed authority','synthetic review',$4, \
+              $5,'firm',now(),now(),$6)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(owner)
+        .bind(document)
+        .bind(status)
+        .bind(sequence)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    /// Verified onboarding evidence (a filed asset naming the same verified
+    /// and DocuSign envelope) so the close validation admits the Project.
+    async fn make_closeable(pg: &PostgresDb, project: Uuid) {
+        let envelope = Uuid::now_v7().to_string();
+        sqlx::query(
+            "INSERT INTO asset \
+             (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+             VALUES ($1,'blobs/closeout','application/pdf',1,'closeout',$2,'onboarding',$3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .bind(json!({
+            "docusign_envelope_id": envelope,
+            "verified_onboarding_envelope_id": envelope,
+        }))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    }
+
+    fn plan(
+        closeout_id: Uuid,
+        actor: Uuid,
+        reason: Option<&str>,
+        deadlines: &[(Uuid, DeadlineCloseoutDecision)],
+        expected_open_task_ids: Vec<Uuid>,
+    ) -> CloseoutPlan {
+        CloseoutPlan {
+            closeout_id,
+            closeout_reason: reason.map(str::to_owned),
+            actor_person_id: actor,
+            deadlines: deadlines
+                .iter()
+                .map(|(deadline_id, decision)| CloseoutDeadlineDecision {
+                    deadline_id: *deadline_id,
+                    decision: *decision,
+                })
+                .collect(),
+            expected_open_task_ids,
+        }
+    }
+
+    async fn task_row(pg: &PostgresDb, id: Uuid) -> (bool, String, i64) {
+        sqlx::query_as(
+            "SELECT deleted_at IS NOT NULL, state, \
+             (SELECT count(*) FROM project_task_dispositions d WHERE d.task_id=project_task.id) \
+             FROM project_task WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn deadline_row(
+        pg: &PostgresDb,
+        id: Uuid,
+    ) -> (
+        String,
+        Option<i64>,
+        String,
+        String,
+        Option<Uuid>,
+        String,
+        Option<serde_json::Value>,
+    ) {
+        sqlx::query_as(
+            "SELECT status, calendar_sequence, authority, source, source_document_id, \
+             due_at::text, task_disposition FROM project_deadlines WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn retired_event_count(pg: &PostgresDb, task_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM project_task_events \
+             WHERE project_task_id=$1 AND event_kind='retired'",
+        )
+        .bind(task_id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+    }
+
+    /// A Project holding every state the cascade must distinguish: two open
+    /// Tasks, a done Task, a pre-soft-deleted Task, and Deadlines in all
+    /// three statuses plus a second open one. The Project carries verified
+    /// onboarding evidence so the close is admitted.
+    struct MixedFixture {
+        project: Uuid,
+        actor: Uuid,
+        todo_task: Uuid,
+        in_progress_task: Uuid,
+        done_task: Uuid,
+        deleted_task: Uuid,
+        retiring: Uuid,
+        keeping: Uuid,
+        completed: Uuid,
+        cancelled: Uuid,
+        keep_authority: String,
+        keep_source: String,
+        keep_source_document: Option<Uuid>,
+        keep_due: String,
+    }
+
+    async fn seed_mixed_project(db: &ApplicationStore, name: &str) -> MixedFixture {
+        let project = test_support::seed_project_on_firm(db, None, name).await.id;
+        let pg = PostgresDb::application().await.unwrap();
+        let actor = lawyer(&pg, Some(project)).await;
+        let todo_task = seed_task(&pg, project, "Draft the file", "todo", actor).await;
+        let in_progress_task =
+            seed_task(&pg, project, "Call the client", "in_progress", actor).await;
+        let done_task = seed_task(&pg, project, "Serve the paper", "done", actor).await;
+        let deleted_task = seed_task(&pg, project, "Withdrawn item", "todo", actor).await;
+        crate::tasks::delete(&pg, project, deleted_task, actor)
+            .await
+            .unwrap();
+
+        let retiring = seed_deadline(&pg, project, actor, "open", Some(5)).await;
+        let keeping = seed_deadline(&pg, project, actor, "open", Some(5)).await;
+        let completed = seed_deadline(&pg, project, actor, "complete", None).await;
+        let cancelled = seed_deadline(&pg, project, actor, "cancelled", None).await;
+        let (keep_authority, keep_source, keep_source_document, keep_due): (
+            String,
+            String,
+            Option<Uuid>,
+            String,
+        ) = sqlx::query_as(
+            "SELECT authority, source, source_document_id, due_at::text \
+             FROM project_deadlines WHERE id=$1",
+        )
+        .bind(keeping)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        make_closeable(&pg, project).await;
+        MixedFixture {
+            project,
+            actor,
+            todo_task,
+            in_progress_task,
+            done_task,
+            deleted_task,
+            retiring,
+            keeping,
+            completed,
+            cancelled,
+            keep_authority,
+            keep_source,
+            keep_source_document,
+            keep_due,
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_state_closeout_receipts_events_and_soft_deletes() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let f = seed_mixed_project(&db, "Closeout cascade").await;
+            let (project, actor) = (f.project, f.actor);
+            let pg = PostgresDb::application().await.unwrap();
+            let closeout_id = Uuid::now_v7();
+            let (closed, report) = close_with_dispositions(
+                &db,
+                project,
+                crate::projects::ClosureReason::EngagementCompleted,
+                plan(
+                    closeout_id,
+                    actor,
+                    Some("client obligations survive"),
+                    &[
+                        (f.retiring, DeadlineCloseoutDecision::Retire),
+                        (f.keeping, DeadlineCloseoutDecision::Keep),
+                    ],
+                    vec![f.todo_task, f.in_progress_task],
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(closed.status, "closed");
+            assert_eq!(report.closeout_id, closeout_id);
+            let mut retired = report.retired_task_ids.clone();
+            retired.sort();
+            let mut expected_retired = vec![f.todo_task, f.in_progress_task];
+            expected_retired.sort();
+            assert_eq!(retired, expected_retired);
+            assert!(report.conflicts.is_empty());
+            assert_eq!(report.applied_deadline_receipts.len(), 2);
+
+            for task in [f.todo_task, f.in_progress_task] {
+                let (deleted, state, receipts) = task_row(&pg, task).await;
+                assert!(deleted, "retired task {task} must leave active lists");
+                assert!(state == "todo" || state == "in_progress", "{state}");
+                assert_eq!(receipts, 1);
+                assert_eq!(retired_event_count(&pg, task).await, 1);
+            }
+            let receipts: Vec<(String, Uuid)> = sqlx::query_as(
+                "SELECT decision, closeout_id FROM project_task_dispositions \
+                 WHERE project_id=$1 ORDER BY task_id",
+            )
+            .bind(project)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(receipts.len(), 2);
+            assert!(receipts
+                .iter()
+                .all(|(decision, row_closeout)| decision == "retired"
+                    && *row_closeout == closeout_id));
+
+            // Done work is never retired: untouched row, no receipt, no event.
+            let (deleted, state, receipts) = task_row(&pg, f.done_task).await;
+            assert!(!deleted);
+            assert_eq!(state, "done");
+            assert_eq!(receipts, 0);
+            assert_eq!(retired_event_count(&pg, f.done_task).await, 0);
+
+            // A Task soft-deleted before the closeout gains no new receipt.
+            let (_, _, receipts) = task_row(&pg, f.deleted_task).await;
+            assert_eq!(receipts, 0);
+
+            // The retired Deadline cancels with a receipt and one calendar bump.
+            let (status, sequence, authority, source, source_document, due, receipt) =
+                deadline_row(&pg, f.retiring).await;
+            assert_eq!(status, "cancelled");
+            assert_eq!(sequence, Some(6));
+            assert_eq!(authority, "reviewed authority");
+            assert_eq!(source, "synthetic review");
+            assert!(source_document.is_some());
+            assert_eq!(due, "2026-12-12 04:00:00+00");
+            assert_eq!(receipt.as_ref().unwrap()["decision"], "retire");
+            assert_eq!(
+                receipt.as_ref().unwrap()["closeout_id"],
+                closeout_id.to_string()
+            );
+
+            // The kept Deadline stays open with every authority field intact.
+            let (status, sequence, authority, source, source_document, due, receipt) =
+                deadline_row(&pg, f.keeping).await;
+            assert_eq!(status, "open");
+            assert_eq!(
+                sequence,
+                Some(5),
+                "a kept Deadline keeps its calendar revision"
+            );
+            assert_eq!(authority, f.keep_authority);
+            assert_eq!(source, f.keep_source);
+            assert_eq!(source_document, f.keep_source_document);
+            assert_eq!(due, f.keep_due);
+            assert_eq!(receipt.as_ref().unwrap()["decision"], "keep");
+            assert_eq!(
+                receipt.as_ref().unwrap()["closeout_reason"],
+                "client obligations survive"
+            );
+
+            // Pre-existing f.completed and f.cancelled Deadlines get no receipts.
+            for deadline in [f.completed, f.cancelled] {
+                let (_, _, _, _, _, _, receipt) = deadline_row(&pg, deadline).await;
+                assert!(receipt.is_none());
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn failed_closeout_applies_nothing() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Closeout atomicity")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            let todo_task = seed_task(&pg, project, "Draft the file", "todo", actor).await;
+            let open = seed_deadline(&pg, project, actor, "open", Some(1)).await;
+            let cancelled = seed_deadline(&pg, project, actor, "cancelled", None).await;
+            make_closeable(&pg, project).await;
+
+            let closeout_id = Uuid::now_v7();
+            let error = close_with_dispositions(
+                &db,
+                project,
+                crate::projects::ClosureReason::EngagementCompleted,
+                plan(
+                    closeout_id,
+                    actor,
+                    None,
+                    &[
+                        (open, DeadlineCloseoutDecision::Retire),
+                        // Completing a cancelled Deadline is refused mid-cascade.
+                        (cancelled, DeadlineCloseoutDecision::Complete),
+                    ],
+                    vec![todo_task],
+                ),
+            )
+            .await
+            .unwrap_err();
+
+            assert!(error.to_string().contains("cannot move"), "{error}");
+            let (status,): (String,) = sqlx::query_as("SELECT status FROM project WHERE id=$1")
+                .bind(project)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(status, "open");
+            let (deleted, _, receipts) = task_row(&pg, todo_task).await;
+            assert!(!deleted);
+            assert_eq!(receipts, 0);
+            assert_eq!(retired_event_count(&pg, todo_task).await, 0);
+            let (open_status, _, _, _, _, _, receipt) = deadline_row(&pg, open).await;
+            assert_eq!(open_status, "open");
+            assert!(receipt.is_none());
+            let (cancelled_status, _, _, _, _, _, _) = deadline_row(&pg, cancelled).await;
+            assert_eq!(cancelled_status, "cancelled");
+            let total_receipts: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM project_task_dispositions")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(total_receipts, 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn replaying_a_closeout_is_a_no_op_returning_the_original_receipts() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Closeout replay")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            let todo_task = seed_task(&pg, project, "Draft the file", "todo", actor).await;
+            let open = seed_deadline(&pg, project, actor, "open", Some(5)).await;
+            make_closeable(&pg, project).await;
+
+            let closeout_id = Uuid::now_v7();
+            let the_plan = plan(
+                closeout_id,
+                actor,
+                Some("matter closed"),
+                &[(open, DeadlineCloseoutDecision::Retire)],
+                vec![todo_task],
+            );
+            let (first, first_report) = close_with_dispositions(
+                &db,
+                project,
+                crate::projects::ClosureReason::EngagementCompleted,
+                the_plan.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.status, "closed");
+            assert_eq!(first_report.retired_task_ids, vec![todo_task]);
+            assert_eq!(first_report.applied_deadline_receipts.len(), 1);
+
+            let (_, replay_report) = close_with_dispositions(
+                &db,
+                project,
+                crate::projects::ClosureReason::EngagementCompleted,
+                the_plan,
+            )
+            .await
+            .unwrap();
+            assert!(replay_report.replayed);
+            assert!(replay_report.retired_task_ids.is_empty());
+            assert!(replay_report.applied_deadline_receipts.is_empty());
+            assert_eq!(
+                replay_report.replayed_deadline_receipts,
+                first_report.applied_deadline_receipts
+            );
+
+            let (_, sequence, _, _, _, _, receipt) = deadline_row(&pg, open).await;
+            assert_eq!(
+                sequence,
+                Some(6),
+                "replay must not double-charge the calendar revision"
+            );
+            assert_eq!(receipt.as_ref().unwrap()["decision"], "retire");
+            let (deleted, state, receipts) = task_row(&pg, todo_task).await;
+            assert!(deleted);
+            assert_eq!(state, "todo");
+            assert_eq!(receipts, 1);
+            assert_eq!(retired_event_count(&pg, todo_task).await, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_edits_are_reported_and_never_overwritten() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Closeout conflicts")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            let todo_task = seed_task(&pg, project, "Draft the file", "todo", actor).await;
+            let retiring = seed_deadline(&pg, project, actor, "open", Some(2)).await;
+            make_closeable(&pg, project).await;
+
+            // Between the preview and the apply, other actors complete both.
+            complete_task_concurrently(&pg, todo_task, actor).await;
+            complete_deadline_concurrently(&pg, retiring).await;
+
+            let closeout_id = Uuid::now_v7();
+            let (_, report) = close_with_dispositions(
+                &db,
+                project,
+                crate::projects::ClosureReason::EngagementCompleted,
+                plan(
+                    closeout_id,
+                    actor,
+                    Some("matter closed"),
+                    &[(retiring, DeadlineCloseoutDecision::Retire)],
+                    vec![todo_task],
+                ),
+            )
+            .await
+            .unwrap();
+
+            // The Task completed first: skipped as completed, never retired.
+            assert_eq!(report.skipped_completed_task_ids, vec![todo_task]);
+            let (deleted, state, receipts) = task_row(&pg, todo_task).await;
+            assert!(!deleted);
+            assert_eq!(state, "done");
+            assert_eq!(receipts, 0);
+
+            // The Deadline completion wins over the stale retire decision.
+            assert_eq!(report.conflicts.len(), 1);
+            let conflict = &report.conflicts[0];
+            assert_eq!(conflict.deadline_id, retiring);
+            assert_eq!(conflict.decision, DeadlineCloseoutDecision::Retire);
+            assert_eq!(conflict.actual_status, "complete");
+            let (status, sequence, _, _, _, _, receipt) = deadline_row(&pg, retiring).await;
+            assert_eq!(status, "complete", "concurrent completion stands");
+            assert_eq!(sequence, Some(3));
+            assert!(
+                receipt.is_none(),
+                "the stale retire receipt never overwrites"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn preview_proposes_retirement_and_mutates_nothing() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Closeout preview")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            let todo_task = seed_task(&pg, project, "Draft the file", "todo", actor).await;
+            let done_task = seed_task(&pg, project, "Serve the paper", "done", actor).await;
+            let open = seed_deadline(&pg, project, actor, "open", Some(1)).await;
+            let cancelled = seed_deadline(&pg, project, actor, "cancelled", None).await;
+
+            let before: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, updated_at::text FROM project_task WHERE project_id=$1 ORDER BY id",
+            )
+            .bind(project)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+
+            let preview = preview_closeout(&db, project).await.unwrap();
+            assert_eq!(
+                preview.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+                vec![todo_task]
+            );
+            assert_eq!(preview.tasks[0].proposed_decision, "retire");
+            assert_eq!(
+                preview
+                    .deadlines
+                    .iter()
+                    .map(|deadline| deadline.id)
+                    .collect::<Vec<_>>(),
+                vec![open]
+            );
+            assert_eq!(preview.deadlines[0].proposed_decision, "retire");
+            let unproposed_ids: Vec<Uuid> = preview.unproposed.iter().map(|item| item.id).collect();
+            assert!(unproposed_ids.contains(&done_task));
+            assert!(unproposed_ids.contains(&cancelled));
+
+            let after: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, updated_at::text FROM project_task WHERE project_id=$1 ORDER BY id",
+            )
+            .bind(project)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(before, after, "the preview must mutate nothing");
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM project_task_dispositions WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(receipts, 0);
+        })
+        .await;
+    }
+}
