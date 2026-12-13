@@ -20,6 +20,8 @@ use sha2::Sha256;
 use crate::api::ApiState;
 use workflows::deadline_action::{parse_complete_action_value, COMPLETE_ACTION_ID};
 
+pub(crate) const PATH: &str = "/app/api/slack/interactivity";
+
 /// How far a callback's timestamp may drift from now before the signature
 /// counts as expired — Slack's own recommendation.
 const SIGNATURE_CLOCK_TOLERANCE_SECONDS: i64 = 300;
@@ -315,6 +317,186 @@ fn unauthorized() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use axum::Router;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use store::application_store::ApplicationStore;
+    use store::external_identities::{self, ExternalSystem};
+    use store::firm_secrets::{self, IntegrationProvider, IntegrationSecretKind, SecretPutRequest};
+    use store::persons::{self, NewPerson, Role};
+    use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+    use tower::ServiceExt as _;
+    use uuid::Uuid;
+
+    async fn callback(
+        router: &Router,
+        payload: &Value,
+        secret: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        let mut request =
+            Request::post(PATH).header("content-type", "application/x-www-form-urlencoded");
+        if let Some(secret) = secret {
+            let now = chrono::Utc::now().timestamp();
+            request = request
+                .header("x-slack-request-timestamp", now.to_string())
+                .header(
+                    "x-slack-signature",
+                    sign_slack_body(secret, now, body.as_bytes()),
+                );
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_mounted_slack_callback_validates_the_event_without_a_browser_session() {
+        let router =
+            crate::router(crate::test_support::app_state(ApplicationStore::uninitialized()).await);
+        for (payload, expected) in [
+            (json!({}), "invalid_payload"),
+            (json!({"type": "block_actions"}), "unknown_action"),
+            (
+                json!({"type": "block_actions", "actions": [{"action_id": COMPLETE_ACTION_ID, "value": "invalid"}]}),
+                "unknown_action",
+            ),
+        ] {
+            let (status, body) = callback(&router, &payload, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], expected);
+        }
+        assert_eq!(
+            callback(&router, &json!({"type": "view_closed"}), None).await,
+            (StatusCode::OK, json!({"ignored": true}))
+        );
+    }
+
+    fn reminder(project_id: Uuid) -> Value {
+        let action = workflows::deadline_action::CompleteAction {
+            project_id,
+            deadline_id: Uuid::now_v7(),
+            revision: "2026-12-12T18:00:00Z".into(),
+        };
+        json!({
+            "type": "block_actions",
+            "actions": [{"action_id": COMPLETE_ACTION_ID,
+                         "value": workflows::deadline_action::complete_action_value(&action)}],
+            "user": {"id": "UEXAMPLE"},
+            "channel": {"id": "CEXAMPLE"},
+            "message": {"ts": "1700000000.000100"}
+        })
+    }
+
+    #[tokio::test]
+    async fn signed_callbacks_require_a_project_channel_and_an_admitted_participant() {
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm, admin) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm), "Synthetic Slack Callback").await;
+            store::projects::set_internal_slack_channel_id(&db, project.id, "CEXAMPLE")
+                .await
+                .unwrap();
+            let payload = reminder(project.id);
+            let mut app = crate::test_support::app_state(db.clone()).await;
+            let unconfigured = crate::router(app.clone());
+            assert_eq!(
+                callback(&unconfigured, &reminder(Uuid::now_v7()), None)
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, body) = callback(&unconfigured, &payload, None).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"], "interactivity_not_configured");
+
+            let secret = signing_secret();
+            let kms = Arc::new(cloud::FakeKms::new(signing_secret()));
+            firm_secrets::put(
+                &db,
+                SecretPutRequest {
+                    actor_role: Role::Admin,
+                    actor_person_id: Some(admin),
+                    firm_id: firm,
+                    provider: IntegrationProvider::Slack,
+                    kind: IntegrationSecretKind::SlackSigningSecret,
+                    value: &secret,
+                },
+                kms.as_ref(),
+            )
+            .await
+            .unwrap();
+            app.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+            let router = crate::router(app);
+
+            assert_eq!(
+                callback(&router, &payload, None).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                callback(&router, &payload, Some(&signing_secret())).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            for (field, value, expected) in [
+                ("message", Value::Null, StatusCode::BAD_REQUEST),
+                ("channel", json!({"id": "COTHER"}), StatusCode::FORBIDDEN),
+                ("user", Value::Null, StatusCode::UNAUTHORIZED),
+            ] {
+                let mut incomplete = payload.clone();
+                incomplete[field] = value;
+                assert_eq!(
+                    callback(&router, &incomplete, Some(&secret)).await.0,
+                    expected
+                );
+            }
+
+            let (status, body) = callback(&router, &payload, Some(&secret)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                body["message"],
+                "no Navigator person is linked to this Slack member"
+            );
+
+            let lawyer = persons::create(
+                &db,
+                &NewPerson::with_role(
+                    "Synthetic lawyer",
+                    "slack-callback@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            external_identities::link(&db, lawyer.id, ExternalSystem::Slack, "UEXAMPLE", None)
+                .await
+                .unwrap();
+            persons::set_admitted(&db, lawyer.id, false).await.unwrap();
+            let (status, body) = callback(&router, &payload, Some(&secret)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                body["message"],
+                "only an admitted lawyer may complete a Deadline from Slack"
+            );
+
+            persons::set_admitted(&db, lawyer.id, true).await.unwrap();
+            let (status, body) = callback(&router, &payload, Some(&secret)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                body["message"],
+                "you do not hold a firm-side participation on this Project"
+            );
+        })
+        .await;
+    }
 
     fn signing_secret() -> String {
         hex::encode(rand::random::<[u8; 32]>())

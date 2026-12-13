@@ -1784,13 +1784,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/projects/{id}/events/pull-request",
             post(crate::integrations_api::pull_request_event_door),
         ),
-        // Slack's Request URL for the Project channel's Mark complete button
-        // (LAW-714): verified by the Firm's signing secret, not a session.
-        (
-            "POST",
-            "/app/api/slack/interactivity",
-            post(crate::slack_interactivity::slack_interactivity_door),
-        ),
         ("POST", "/app/api/playbooks", post(create_playbook_door)),
         ("PUT", "/app/api/playbooks/{id}", put(update_playbook_door)),
         (
@@ -1937,6 +1930,8 @@ pub fn documented_api_operations() -> Vec<(&'static str, &'static str)> {
     api_operation_table()
         .into_iter()
         .map(|(method, path, _handler)| (method, path))
+        // The signed callback mounts outside the session-authenticated table.
+        .chain(std::iter::once(("POST", crate::slack_interactivity::PATH)))
         .collect()
 }
 

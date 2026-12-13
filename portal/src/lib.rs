@@ -1235,6 +1235,14 @@ pub fn bootstrap_with_forgejo_oidc(
     };
     crate::deadlines_api::install_mirror(api_state.clone());
     let hearing_reader = Arc::new(crate::hearing_coverage::reader(api_state.clone()));
+    // Slack callbacks authenticate with the Firm's signature and Project participation.
+    let slack_callbacks = Router::new()
+        .route(
+            slack_interactivity::PATH,
+            axum::routing::post(slack_interactivity::slack_interactivity_door),
+        )
+        .with_state(api_state.clone())
+        .layer(axum::middleware::from_fn(crate::private_chart::no_store));
     let api = session_boundary(
         api::routes()
             .with_state(api_state)
@@ -1275,10 +1283,9 @@ pub fn bootstrap_with_forgejo_oidc(
     // `/app/api/openapi.json`. Unlike `api::routes()` above, these mount with
     // no session boundary and no `require_policy` at all: the reference is
     // public, precisely so a reader never needs a session just to see what
-    // the API looks like. What stays gated is the API `api::routes()`
-    // describes, not the description of it — `/app/api/people` and every
-    // other operation still runs the full session + policy stack above, so
-    // "Try it out" against a real operation still needs a session, and
+    // the API looks like. The session-authenticated operations, including
+    // `/app/api/people`, run the full session and policy stack above.
+    // "Try it out" against a session-authenticated operation needs a session, and
     // `crate::policy::swagger_ui_unauthenticated` is what that failure
     // renders (a friendly 401 rather than a redirect an XHR can't follow).
     let api_docs = api::doc_routes();
@@ -2530,6 +2537,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .layer(axum::middleware::from_fn(clax_feedback::gate))
         .with_state(state)
         .merge(api)
+        .merge(slack_callbacks)
         .merge(api_docs)
         .merge(admin)
         .merge(formation_routes)
