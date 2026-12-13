@@ -352,14 +352,18 @@ impl Site {
                         .await?;
                 }
                 (None, RetireMode::Close { reason, deadlines }) if !closed => {
-                    crate::projects::archive::plan_deadlines(
+                    let closeout = crate::projects::archive::prepare_close_plan(
                         Some(&self.base),
                         &project.code,
                         deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
                         false,
                     )
                     .await?;
-                    let body = serde_json::json!({ "transition": "close", "reason": reason });
+                    let mut body =
+                        serde_json::json!({ "transition": "close", "reason": reason });
+                    if let Some(closeout) = closeout {
+                        body["closeout"] = closeout;
+                    }
                     let path = format!("/app/api/projects/{}/lifecycle", project.id);
                     self.send(Method::POST, &path, &body, "close Project")
                         .await?;

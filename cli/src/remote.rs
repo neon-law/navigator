@@ -4193,18 +4193,29 @@ pub async fn post_integration_door(
 /// (`POST /app/api/projects/{id}/lifecycle`). Resolves the human-facing code
 /// to the matter id the same way `document upload` and `projects surfaces
 /// reconcile` do, through the visible-projects list, then posts the
-/// transition and optional effective time. The server derives `closed_at`
-/// from those command inputs; without an effective time, closing an
-/// already-`closed` matter reports it unchanged, while an `archived` matter
-/// refuses with a caller-readable error.
+/// transition and optional effective time. A closeout plan — built from the
+/// live preview by `project close` — rides the same call, so the
+/// dispositions and the close commit in one server-side transaction. The
+/// server derives `closed_at` from those command inputs; without an
+/// effective time, closing an already-`closed` matter reports it unchanged,
+/// while an `archived` matter refuses with a caller-readable error.
 pub async fn matter_close(
     host: Option<&str>,
     project_code: &str,
     reason: model::projects::ClosureReason,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    closeout_plan: Option<serde_json::Value>,
 ) -> ExitCode {
     run(async {
-        post_project_transition(host, project_code, "close", reason, effective_at).await?;
+        post_project_transition(
+            host,
+            project_code,
+            "close",
+            reason,
+            effective_at,
+            closeout_plan,
+        )
+        .await?;
         println!(
             "{} {}",
             palette::dim("closed matter"),
@@ -4222,7 +4233,15 @@ pub async fn matter_reopen(
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> ExitCode {
     run(async {
-        post_project_transition(host, project_code, "reopen", reason, effective_at).await?;
+        post_project_transition(
+            host,
+            project_code,
+            "reopen",
+            reason,
+            effective_at,
+            None,
+        )
+        .await?;
         println!(
             "Project reopened. If its source repository is archived, unarchive it in the forge."
         );
@@ -4237,6 +4256,7 @@ async fn post_project_transition(
     transition: &str,
     reason: impl serde::Serialize,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    closeout_plan: Option<serde_json::Value>,
 ) -> Result<()> {
     let (base, token) = resolve(host)?;
     let client = reqwest::Client::new();
@@ -4252,10 +4272,77 @@ async fn post_project_transition(
     if let Some(effective_at) = effective_at {
         payload["effective_at"] = serde_json::json!(effective_at);
     }
+    if let Some(closeout_plan) = closeout_plan {
+        payload["closeout"] = closeout_plan;
+    }
     let action = format!("{transition} project `{project_code}`");
     let request = client.post(&url).json(&payload);
     send_for_body(request, &token, &format!("POST {url}"), &action).await?;
     Ok(())
+}
+
+/// Resolve a matter's human-facing code to the id the closeout doors take,
+/// the same way the lifecycle door does.
+async fn resolve_project_id(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    project_code: &str,
+) -> Result<Uuid> {
+    let list_body = fetch_project_list(client, base, token).await?;
+    let projects: Vec<VisibleProject> =
+        serde_json::from_str(&list_body).context("parse GET /app/api/projects")?;
+    projects
+        .iter()
+        .find(|project| project.code == project_code)
+        .map(|project| project.id)
+        .ok_or_else(|| anyhow!("no visible matter with code `{project_code}`"))
+}
+
+/// `GET /app/api/projects/{id}/closeout/preview` — the read-only preview:
+/// every open Task and open Deadline with its proposed disposition, plus the
+/// items that get no proposal and why.
+pub async fn closeout_preview(host: Option<&str>, project_code: &str) -> Result<serde_json::Value> {
+    let (base, token) = resolve(host)?;
+    let client = reqwest::Client::new();
+    let id = resolve_project_id(&client, &base, &token, project_code).await?;
+    let url = format!("{base}/app/api/projects/{id}/closeout/preview");
+    let request = client.get(&url).bearer_auth(&token);
+    send_for_json(request, &token, &format!("GET {url}"), "closeout preview").await
+}
+
+/// `GET /app/api/projects/{id}/closeout/reconcile` — the reconciliation
+/// report for a Project that already closed: its open items with proposed
+/// dispositions, changing nothing.
+pub async fn closeout_reconcile_report(
+    host: Option<&str>,
+    project_code: &str,
+) -> Result<serde_json::Value> {
+    let (base, token) = resolve(host)?;
+    let client = reqwest::Client::new();
+    let id = resolve_project_id(&client, &base, &token, project_code).await?;
+    let url = format!("{base}/app/api/projects/{id}/closeout/reconcile");
+    let request = client.get(&url).bearer_auth(&token);
+    send_for_json(request, &token, &format!("GET {url}"), "closeout reconcile report").await
+}
+
+/// `POST /app/api/projects/{id}/closeout/reconcile` — apply the receipted
+/// dispositions the report proposes to a Project that already closed.
+pub async fn closeout_reconcile_apply(
+    host: Option<&str>,
+    project_code: &str,
+    closeout_reason: Option<&str>,
+) -> Result<serde_json::Value> {
+    let (base, token) = resolve(host)?;
+    let client = reqwest::Client::new();
+    let id = resolve_project_id(&client, &base, &token, project_code).await?;
+    let url = format!("{base}/app/api/projects/{id}/closeout/reconcile");
+    let mut body = serde_json::json!({ "apply": true });
+    if let Some(reason) = closeout_reason {
+        body["closeout_reason"] = serde_json::json!(reason);
+    }
+    let request = client.post(&url).json(&body);
+    send_for_json(request, &token, &format!("POST {url}"), "closeout reconcile apply").await
 }
 
 #[derive(Debug, Deserialize)]
@@ -4413,6 +4500,17 @@ async fn send_for_body(
         return Err(anyhow!("{action} failed: {status}: {}", first_line(&body)));
     }
     Ok(body)
+}
+
+/// [`send_for_body`] for the closeout doors, whose successes carry a JSON body.
+async fn send_for_json(
+    request: reqwest::RequestBuilder,
+    token: &str,
+    call: &str,
+    action: &str,
+) -> Result<serde_json::Value> {
+    let body = send_for_body(request, token, call, action).await?;
+    serde_json::from_str(&body).with_context(|| format!("parse {call}"))
 }
 
 /// Send `request` as the caller and return the status and body it answered.
@@ -7346,8 +7444,8 @@ mod tests {
         notation_request_changes, notation_send, notation_status, notation_update,
         picker_selection_fields, project_code_exists, projects_create, projects_create_named,
         read_reviewed_transcript, seed, seed_directory, select_candidate, source_revision,
-        DocumentClient, DocumentExecution, PublishedDraft, RevisionSummary, SeedCredential,
-        SeedOptions, StepResponse,
+        closeout_reconcile_apply, closeout_reconcile_report, DocumentClient, DocumentExecution,
+        PublishedDraft, RevisionSummary, SeedCredential, SeedOptions, StepResponse,
     };
     use super::{
         exit_code_for, fetch_step, first_line, integrity_failure, mint_refusal_annotation,
@@ -7356,7 +7454,7 @@ mod tests {
     use super::{fetch_project_list_with, trimmed_body, UploadSessionExpired};
     use crate::credentials::{self, Credentials, HostCredential};
     use uuid::Uuid;
-    use wiremock::matchers::{body_json, header, method, path, query_param};
+    use wiremock::matchers::{body_json, body_partial_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     static CREDENTIALS_ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -10292,6 +10390,7 @@ mod tests {
                 Some(server_uri.as_str()),
                 "not-a-matter",
                 store::projects::ClosureReason::PitchDeclined,
+                None,
                 None
             )
             .await,
@@ -10330,6 +10429,7 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
+                None,
                 None
             )
             .await,
@@ -10375,11 +10475,231 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                Some(effective_at)
+                Some(effective_at),
+                None
             )
             .await,
             ExitCode::SUCCESS
         );
+    }
+
+    /// The preview endpoint and the closeout plan a close carries: build the
+    /// plan from a mocked preview and post it with the close in one call.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_close_with_a_choice_builds_a_full_plan_and_posts_it_with_the_close() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        let project_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let deadline_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/closeout/preview")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tasks": [{"id": task_id, "title": "Confirm the filing", "state": "todo", "proposed_decision": "retire"}],
+                "deadlines": [{"id": deadline_id, "title": "Answer date", "due_at": "2026-12-20T04:00:00Z", "status": "open", "proposed_decision": "retire"}],
+                "unproposed": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project_id}/lifecycle")))
+            .and(body_partial_json(serde_json::json!({
+                "transition": "close",
+                "reason": "engagement_completed",
+                "closeout": {
+                    "deadlines": [{"deadline_id": deadline_id, "decision": "keep"}],
+                    "expected_open_task_ids": [task_id],
+                }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": project_id, "status": "closed"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let plan = crate::projects::archive::prepare_close_plan(
+            Some(server_uri.as_str()),
+            "acme",
+            Some(crate::projects::deadline::DeadlineChoice::Keep),
+            false,
+        )
+        .await
+        .expect("the plan builds from the preview");
+        let plan = plan.expect("a matter with open items plans a closeout");
+
+        assert_eq!(
+            matter_close(
+                Some(server_uri.as_str()),
+                "acme",
+                store::projects::ClosureReason::EngagementCompleted,
+                None,
+                Some(plan)
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    /// `--plan-only` prints the proposed table and never plans, closes, or
+    /// posts anything.
+    #[tokio::test(flavor = "current_thread")]
+    async fn plan_only_prints_the_preview_and_never_posts_a_close() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        let project_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/closeout/preview")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tasks": [{"id": task_id, "title": "Confirm the filing", "state": "todo", "proposed_decision": "retire"}],
+                "deadlines": [],
+                "unproposed": []
+            })))
+            .mount(&server)
+            .await;
+
+        let planned = crate::projects::archive::prepare_close_plan(
+            Some(server_uri.as_str()),
+            "acme",
+            None,
+            true,
+        )
+        .await
+        .expect("plan-only reads the preview");
+        assert!(planned.is_none(), "plan-only plans nothing");
+
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method == "GET"),
+            "plan-only must never POST: {:?}",
+            requests.iter().map(|request| request.url.path()).collect::<Vec<_>>()
+        );
+    }
+
+    /// A non-interactive close of a matter with open items and no `--deadlines`
+    /// choice is refused with the proposed-disposition table.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_close_without_a_choice_refuses_with_the_preview_table() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        let project_id = Uuid::now_v7();
+        let deadline_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/closeout/preview")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tasks": [],
+                "deadlines": [{"id": deadline_id, "title": "Answer date", "due_at": "2026-12-20T04:00:00Z", "status": "open", "proposed_decision": "retire"}],
+                "unproposed": []
+            })))
+            .mount(&server)
+            .await;
+
+        let error = crate::projects::archive::prepare_close_plan(
+            Some(server_uri.as_str()),
+            "acme",
+            None,
+            false,
+        )
+        .await
+        .expect_err("a choice-less non-interactive close is refused");
+        let message = error.to_string();
+        assert!(
+            message.contains(&deadline_id.to_string())
+                && message.contains("Answer date")
+                && message.contains("--plan-only"),
+            "{message}"
+        );
+    }
+
+    /// Reconcile reports through the GET door and applies through the POST
+    /// door — the apply body always says `apply: true`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closeout_reconcile_reports_then_applies() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        let project_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/closeout/reconcile")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "project_id": project_id,
+                "project_status": "closed",
+                "tasks": [{"id": task_id, "title": "Confirm the filing", "state": "todo", "proposed_decision": "retire"}],
+                "deadlines": [],
+                "unproposed": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project_id}/closeout/reconcile")))
+            .and(body_json(serde_json::json!({"apply": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "closeout_id": Uuid::now_v7(),
+                "replayed": false,
+                "retired_task_ids": [task_id],
+                "skipped_completed_task_ids": [],
+                "applied_deadline_receipts": [],
+                "replayed_deadline_receipts": [],
+                "conflicts": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let report = closeout_reconcile_report(Some(server_uri.as_str()), "acme")
+            .await
+            .expect("the report reads");
+        assert_eq!(report["project_status"], "closed");
+        assert_eq!(report["tasks"].as_array().map(Vec::len), Some(1));
+
+        let applied = closeout_reconcile_apply(Some(server_uri.as_str()), "acme", None)
+            .await
+            .expect("the apply posts");
+        assert_eq!(applied["retired_task_ids"].as_array().map(Vec::len), Some(1));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -11366,6 +11686,7 @@ mod tests {
                 host,
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
+                None,
                 None
             )
             .await,

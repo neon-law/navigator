@@ -14,6 +14,7 @@
 
 pub(crate) mod archive;
 pub(crate) mod calendar;
+pub(crate) mod closeout;
 pub mod cli_docs;
 pub mod communication;
 pub mod cost;

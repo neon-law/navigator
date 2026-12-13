@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use model::projects::ClosureReason;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, process::ExitCode};
+use uuid::Uuid;
 
 use super::{
     forge_forgejo::ForgejoForge,
@@ -267,6 +268,8 @@ pub(crate) struct CloseOptions {
     pub effective_at: Option<DateTime<Utc>>,
     pub no_archive: bool,
     pub dry_run: bool,
+    /// Print the closeout plan and exit without closing or committing.
+    pub plan_only: bool,
     pub deadlines: Option<super::deadline::DeadlineChoice>,
     /// Close the live Project with no checkout and file no repository snapshot.
     pub no_repository: bool,
@@ -298,28 +301,128 @@ pub(crate) async fn warn_closeout(host: Option<&str>, code: &str) {
     }
 }
 
-/// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
-pub(crate) async fn plan_deadlines(
+/// Build the closeout plan from the live preview: every open Task retires,
+/// every open Deadline takes the chosen or prompted decision. The plan rides
+/// the close call itself, so the dispositions and the close commit in one
+/// server-side transaction — the per-deadline HTTP calls are gone. With
+/// `plan_only` the ID-and-disposition table prints and nothing is planned:
+/// no close, no commit.
+///
+/// `None` means the matter holds no open items and closes without a plan.
+pub(crate) async fn prepare_close_plan(
     host: Option<&str>,
     code: &str,
     choice: Option<super::deadline::DeadlineChoice>,
-    dry_run: bool,
-) -> Result<()> {
-    let open = super::deadline::fetch_open_deadlines(host, code).await?;
-    let plan = match choice {
-        Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
+    plan_only: bool,
+) -> Result<Option<serde_json::Value>> {
+    let preview = crate::remote::closeout_preview(host, code).await?;
+    let open_tasks: Vec<Uuid> = preview["tasks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|task| task["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()))
+        .collect();
+    let open_deadlines: Vec<super::deadline::OpenDeadline> = preview["deadlines"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|deadline| {
+            let id = deadline["id"].as_str().and_then(|id| Uuid::parse_str(id).ok())?;
+            let title = deadline["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())
+                .unwrap_or("Deadline")
+                .to_string();
+            Some(super::deadline::OpenDeadline { id, title })
+        })
+        .collect();
+
+    if plan_only {
+        print_plan_table(&preview_table_rows(&preview, choice));
+        println!("plan only: nothing was closed or dispositioned");
+        return Ok(None);
+    }
+    if open_tasks.is_empty() && open_deadlines.is_empty() {
+        return Ok(None);
+    }
+
+    let decisions = match choice {
+        Some(choice) => open_deadlines
+            .iter()
+            .map(|deadline| {
+                serde_json::json!({ "deadline_id": deadline.id, "decision": choice.as_str() })
+            })
+            .collect::<Vec<_>>(),
         None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
-            super::deadline::prompt_deadline_plan(&open)?
+            super::deadline::prompt_deadline_plan(&open_deadlines)?
+                .into_iter()
+                .map(|(id, chosen)| {
+                    serde_json::json!({ "deadline_id": id, "decision": chosen.as_str() })
+                })
+                .collect::<Vec<_>>()
         }
-        None => super::deadline::scripted_deadline_plan(&open, None)?,
+        None => {
+            // The refusal is the preview table itself: the same rows a
+            // plan-only run prints, so the next close can carry the plan.
+            // The table rides in the error too, where the CLI and MCP
+            // surfaces surface it verbatim.
+            print_plan_table(&preview_table_rows(&preview, None));
+            let table = preview_table_rows(&preview, None).join("\n");
+            anyhow::bail!(
+                "open items need a decision before this Project can close. \
+                 Pass --deadlines complete, --deadlines cancel, or --deadlines keep; \
+                 run with --plan-only to print the proposed table.
+{table}"
+            );
+        }
     };
-    if !dry_run {
-        super::deadline::apply_deadline_plan(host, code, &plan).await?;
+
+    if !decisions.is_empty() || !open_tasks.is_empty() {
+        print_plan_table(&preview_table_rows(&preview, choice));
     }
-    for (id, choice) in &plan {
-        println!("Deadline {id}: {}", choice.as_str());
+    Ok(Some(serde_json::json!({
+        "closeout_id": Uuid::new_v4(),
+        "closeout_reason": serde_json::Value::Null,
+        "deadlines": decisions,
+        "expected_open_task_ids": open_tasks,
+    })))
+}
+
+/// The ID-and-disposition rows the plan-only table prints: the open Tasks
+/// (always proposed retired) and each open Deadline under its chosen or
+/// proposed decision.
+fn preview_table_rows(
+    preview: &serde_json::Value,
+    choice: Option<super::deadline::DeadlineChoice>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for task in preview["tasks"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let id = task["id"].as_str().unwrap_or("?");
+        let title = task["title"].as_str().unwrap_or("Task");
+        let state = task["state"].as_str().unwrap_or("?");
+        lines.push(format!("  Task {id} \"{title}\" (state {state}) — retire"));
     }
-    Ok(())
+    for deadline in preview["deadlines"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let id = deadline["id"].as_str().unwrap_or("?");
+        let title = deadline["title"].as_str().unwrap_or("Deadline");
+        let due = deadline["due_at"].as_str().unwrap_or("?");
+        let decision = choice
+            .map(|choice| choice.as_str())
+            .unwrap_or_else(|| deadline["proposed_decision"].as_str().unwrap_or("retire"));
+        lines.push(format!("  Deadline {id} \"{title}\" (due {due}) — {decision}"));
+    }
+    lines
+}
+
+fn print_plan_table(lines: &[String]) {
+    if !lines.is_empty() {
+        println!("Closeout plan (nothing committed yet):");
+        for line in lines {
+            println!("{line}");
+        }
+    }
 }
 
 /// Close a Project that has no checkout, or whose checkout can never match the
@@ -339,15 +442,16 @@ async fn close_without_repository(
         "Project is not open or in pitch (status {status})"
     );
     warn_closeout(host, code).await;
-    plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
-    if options.dry_run {
+    let plan = prepare_close_plan(host, code, options.deadlines, options.plan_only).await?;
+    if options.plan_only || options.dry_run {
         println!(
             "dry run: would close {code} ({}) and file no repository snapshot",
             options.reason.as_str()
         );
         return Ok(());
     }
-    let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
+    let closed =
+        remote::matter_close(host, code, options.reason, options.effective_at, plan).await;
     ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
     let client = DocumentClient::connect(host, code).await?;
     client
@@ -394,9 +498,13 @@ pub(crate) async fn close(
         states.verify(&commit)?;
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
+        let mut plan = None;
         if project.status != "closed" {
             warn_closeout(host, code).await;
-            plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
+            plan = prepare_close_plan(host, code, options.deadlines, options.plan_only).await?;
+            if options.plan_only {
+                return Ok(());
+            }
         }
         if options.dry_run {
             println!("{}", serde_json::to_string(&states)?);
@@ -415,7 +523,8 @@ pub(crate) async fn close(
                 "the Project already has a filed repository archive"
             );
             let closed =
-                remote::matter_close(host, code, options.reason, options.effective_at).await;
+                remote::matter_close(host, code, options.reason, options.effective_at, plan)
+                    .await;
             ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
         }
         let same_commit = filed
@@ -754,6 +863,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run: true,
+            plan_only: false,
             deadlines: Some(super::super::deadline::DeadlineChoice::Cancel),
             no_repository: true,
         };
@@ -792,6 +902,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run: true,
+            plan_only: false,
             deadlines: None,
             no_repository: false,
         };
@@ -981,6 +1092,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run,
+            plan_only: false,
             deadlines: None,
             no_repository: false,
         };

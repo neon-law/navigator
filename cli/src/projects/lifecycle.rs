@@ -243,6 +243,7 @@ async fn run_offboard(
                     no_archive: false,
                     no_repository: false,
                     dry_run: false,
+                    plan_only: false,
                     deadlines: None,
                 },
             )
@@ -367,6 +368,7 @@ async fn run_offboard(
                 no_archive: false,
                     no_repository: false,
                 dry_run: false,
+                plan_only: false,
                 deadlines: None,
             },
         )
