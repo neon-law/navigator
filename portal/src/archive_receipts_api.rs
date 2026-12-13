@@ -67,7 +67,11 @@ pub(crate) async fn request(
     .await
     {
         Ok(receipt) => Ok((StatusCode::ACCEPTED, Json(receipt)).into_response()),
-        Err(ReceiptError::InvalidRolloutId | ReceiptError::InvalidRelease) => Ok(answer(
+        Err(
+            ReceiptError::InvalidRolloutId
+            | ReceiptError::InvalidRelease
+            | ReceiptError::ReservedSchedule,
+        ) => Ok(answer(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_archive_receipt_request",
         )),

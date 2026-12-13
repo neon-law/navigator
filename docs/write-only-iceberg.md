@@ -81,9 +81,10 @@ atomic.
 
 ## Capture and recover an exact generation
 
-Give a CLI capture an explicit stable identity. The DBOS schedule uses its existing workflow identity. GKE metadata
-capture runs in the deployed executor or an approved GKE operator runtime. An operator machine uses explicit-file source
-authentication and separate writer ADC; setting writer ADC does not provide a GKE metadata endpoint:
+Give a CLI capture an explicit stable identity. The archive worker derives each capture ID from its stable request. GKE
+metadata capture runs in the deployed executor or an approved GKE operator runtime. An operator machine uses
+explicit-file source authentication and separate writer ADC; setting writer ADC does not provide a GKE metadata
+endpoint:
 
 ```bash
 GOOGLE_APPLICATION_CREDENTIALS="$WRITER_ADC" hudson ops archives capture \
@@ -182,6 +183,36 @@ To check a saved `verify-sealed` or `verify-cloud` output against the receipt fo
 ```bash
 hudson ops archives receipt --verification verification.json
 ```
+
+## Schedule and check delivery
+
+Deploy the Archive Receipts worker and its database migration before setting
+`NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED=true` in the web deployment. Set the reviewed worker settings and paired
+coverage before enabling the flag. The deployment Firm bot needs access to read the history of and post to
+`SLACK_OPS_CHANNEL_ID`. DBOS submits one request per environment at 05:55 and 17:55 UTC, including the most recent slot
+if startup missed it. The Archive Receipts worker claims the same durable queue for scheduled and rollout captures.
+
+Recording a verified receipt queues one operations notice per generation. DBOS records delivery independently of
+capture, checks for its correlation in Slack history before posting, and retries transient or ambiguous outcomes without
+recapturing. The message names the verification scope. An exhausted delivery is recorded and logged with the generation
+ID so an operator can reconcile it in the configured channel.
+
+Run `hudson ops archives freshness` from a separate monitor with deployment database read access. It returns nonzero
+when there is no scheduled verified capture or either database cutoff is more than 13 hours old. Rollout captures do not
+satisfy this check. Route the monitor failure to ops and exercise a missed slot and subsequent recovery in staging.
+
+For the staging release, confirm the receipt worker's settings and coverage ConfigMaps, provision the reviewed source
+read/create and destination create-only grants, and use the staging Firm's configured operations channel. Use a fresh
+synthetic rollout ID and a read-only Slack channel-history credential to exercise both rollout phases:
+
+```bash
+python3 scripts/staging-iceberg-e2e.py --tag "$RELEASE_TAG" --rollout-id "$ROLLOUT_ID" --channel "$OPS_CHANNEL_ID"
+```
+
+The script uses the signed-in Navigator CLI and reads the Slack credential from `SLACK_ARCHIVE_E2E_READ_TOKEN`. It
+repeats the pre-phase request, checks distinct verified generations across both phases, and matches each to exactly one
+channel message. Set up the staging login before running it. Check the next scheduled receipt separately and run an
+independent offsite verifier and isolated restore before accepting offsite recovery.
 
 ## Test, approve, then lock
 

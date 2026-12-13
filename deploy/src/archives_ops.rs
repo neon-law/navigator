@@ -92,6 +92,11 @@ pub enum ArchivesCmd {
         #[arg(long)]
         coverage: PathBuf,
     },
+    /// Independently check both source watermarks of the latest verified scheduled receipt.
+    Freshness {
+        #[arg(long, default_value_t = 13, value_parser = clap::value_parser!(i64).range(1..=168))]
+        max_age_hours: i64,
+    },
     /// Print the public Archive Receipt facts a saved `verify-sealed` or `verify-cloud` output yields.
     Receipt {
         #[arg(long)]
@@ -234,6 +239,7 @@ async fn execute(command: ArchivesCmd) -> Result<ExitCode> {
         ArchivesCmd::ReceiptsWorker { settings, coverage } => {
             receipts_worker(&settings, &coverage).await
         }
+        ArchivesCmd::Freshness { max_age_hours } => freshness(max_age_hours).await,
         ArchivesCmd::Receipt { verification } => print_receipt(&verification).await,
         ArchivesCmd::ProvisioningPlan {
             config,
@@ -332,6 +338,33 @@ async fn print_receipt(verification: &PathBuf) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+async fn freshness(max_age_hours: i64) -> Result<ExitCode> {
+    let environment = if store::config::staging_from(|key| std::env::var(key).ok())? {
+        "staging"
+    } else {
+        "production"
+    };
+    let pg = store::postgres::PostgresDb::application().await?;
+    let cutoff = store::archive_receipts::latest_scheduled_cutoff(&pg, environment).await?;
+    let now = chrono::Utc::now();
+    let fresh = cutoff.is_some_and(|cutoff| {
+        cutoff <= now && now - cutoff <= chrono::Duration::hours(max_age_hours)
+    });
+    println!(
+        "{}",
+        serde_json::json!({
+            "environment": environment,
+            "state": if fresh { "fresh" } else { "stale" },
+            "oldest_source_cutoff_at": cutoff,
+        })
+    );
+    Ok(if fresh {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 /// One claimed request per run. A failure is recorded as a stable code; details that can name private storage or
 /// relations never leave the process.
 async fn receipts_worker(settings: &PathBuf, coverage: &PathBuf) -> Result<ExitCode> {
@@ -357,7 +390,11 @@ async fn receipts_worker(settings: &PathBuf, coverage: &PathBuf) -> Result<ExitC
         receipt.attempt,
         receipt.state.as_str()
     );
-    Ok(ExitCode::SUCCESS)
+    Ok(if receipt.state == receipts::State::Verified {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 async fn capture_and_verify(
@@ -692,7 +729,7 @@ mod tests {
                 r#"{"destinations": [], "source_project_number": 7}"#,
             )
             .unwrap();
-            assert_eq!(run(worker()).await, ExitCode::SUCCESS);
+            assert_eq!(run(worker()).await, ExitCode::FAILURE);
             let failed = state().await;
             assert_eq!(failed.state, State::Failed);
             assert_eq!(failed.failure.as_deref(), Some("configuration_refused"));

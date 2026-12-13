@@ -18,6 +18,8 @@ pub const STALE_CLAIM: chrono::Duration = chrono::Duration::minutes(45);
 pub enum ReceiptError {
     #[error("rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'")]
     InvalidRolloutId,
+    #[error("scheduled archive requests are reserved for the deployment scheduler")]
+    ReservedSchedule,
     #[error("releases are YY.M.D, optionally -rc.N")]
     InvalidRelease,
     #[error("the rollout already names release {0}")]
@@ -36,7 +38,7 @@ pub struct Claim {
     pub sealed_report: Option<serde_json::Value>,
 }
 
-const COLUMNS: &str = "id, environment, release, rollout_id, phase, attempt, state, requested_at, sealed_report, \
+const COLUMNS: &str = "id, environment, release, rollout_id, phase, attempt, state, requested_at, \
      generation_id, inventory_sha256, navigator_cutoff_at, forgejo_cutoff_at, verified_at, object_count, \
      table_count, row_count, verification_scope, failure";
 
@@ -112,6 +114,9 @@ pub async fn request(
     person_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<ArchiveReceipt, ReceiptError> {
+    if phase == Phase::Scheduled || rollout_id.starts_with("scheduled-archive-") {
+        return Err(ReceiptError::ReservedSchedule);
+    }
     if !valid_rollout_id(rollout_id) {
         return Err(ReceiptError::InvalidRolloutId);
     }
@@ -177,7 +182,7 @@ pub async fn claim_next(
            SELECT id FROM archive_receipt \
            WHERE state = 'pending' OR (state = 'capturing' AND claimed_at < $2) \
            ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
-         RETURNING {COLUMNS}"
+         RETURNING {COLUMNS}, sealed_report"
     )))
     .bind(now)
     .bind(now - STALE_CLAIM)
@@ -264,4 +269,98 @@ pub async fn record_failed(
     .await?
     .ok_or(ReceiptError::NotClaimed)?;
     Ok(receipt_from(&row)?.1)
+}
+
+/// Admit one paired capture for a UTC schedule slot, independently of the deployed release.
+pub async fn request_scheduled(
+    pg: &PostgresDb,
+    environment: &str,
+    release: &str,
+    slot: DateTime<Utc>,
+) -> Result<(), ReceiptError> {
+    if !valid_release(release) {
+        return Err(ReceiptError::InvalidRelease);
+    }
+    sqlx::query(
+        "INSERT INTO archive_receipt (id, environment, release, rollout_id, phase, attempt, state, requested_at) \
+         VALUES ($1, $2, $3, $4, 'scheduled', 1, 'pending', now()) \
+         ON CONFLICT (rollout_id, phase, attempt) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(environment)
+    .bind(release)
+    .bind(format!("scheduled-archive-{environment}-{}", slot.timestamp()))
+    .execute(pg.pool())
+    .await?;
+    Ok(())
+}
+
+/// List verified generations awaiting delivery, oldest first. A new verification
+/// queues its notice in the transaction that seals the corresponding receipt.
+pub async fn pending_slack_deliveries(
+    pg: &PostgresDb,
+    environment: &str,
+) -> Result<Vec<Uuid>, ReceiptError> {
+    Ok(sqlx::query_scalar(
+        "SELECT generation_id FROM archive_receipt_slack_delivery \
+         WHERE environment = $1 AND delivered_at IS NULL AND failed_at IS NULL \
+         ORDER BY queued_at, generation_id LIMIT 32",
+    )
+    .bind(environment)
+    .fetch_all(pg.pool())
+    .await?)
+}
+
+/// Read the immutable evidence for a queued generation. Do not fetch its sealed report.
+pub async fn slack_delivery_receipt(
+    pg: &PostgresDb,
+    environment: &str,
+    generation: Uuid,
+) -> Result<Option<ArchiveReceipt>, ReceiptError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM archive_receipt WHERE id = ( \
+         SELECT archive_receipt_id FROM archive_receipt_slack_delivery \
+         WHERE environment = $1 AND generation_id = $2 AND delivered_at IS NULL AND failed_at IS NULL)"
+    )))
+    .bind(environment)
+    .bind(generation)
+    .fetch_optional(pg.pool())
+    .await?;
+    row.map(|row| receipt_from(&row).map(|(_, receipt)| receipt))
+        .transpose()
+}
+
+/// Record a terminal delivery outcome without changing capture state.
+pub async fn finish_slack_delivery(
+    pg: &PostgresDb,
+    environment: &str,
+    generation: Uuid,
+    delivered: bool,
+) -> Result<(), ReceiptError> {
+    sqlx::query(
+        "UPDATE archive_receipt_slack_delivery SET \
+            delivered_at = CASE WHEN $3 THEN now() END, failed_at = CASE WHEN NOT $3 THEN now() END \
+         WHERE environment = $1 AND generation_id = $2 AND delivered_at IS NULL AND failed_at IS NULL",
+    )
+    .bind(environment)
+    .bind(generation)
+    .bind(delivered)
+    .execute(pg.pool())
+    .await?;
+    Ok(())
+}
+
+/// The oldest database cutoff of the newest verified scheduled pair.
+/// Rollout receipts do not hide a stopped scheduled capture lane.
+pub async fn latest_scheduled_cutoff(
+    pg: &PostgresDb,
+    environment: &str,
+) -> Result<Option<DateTime<Utc>>, ReceiptError> {
+    Ok(sqlx::query_scalar(
+        "SELECT max(least(navigator_cutoff_at, forgejo_cutoff_at)) FROM archive_receipt \
+         WHERE environment = $1 AND phase = 'scheduled' AND state = 'verified'",
+    )
+    .bind(environment)
+    .fetch_one(pg.pool())
+    .await?)
 }

@@ -40,7 +40,7 @@ pub(crate) struct Target {
     tag: String,
     #[arg(long)]
     rollout_id: Option<String>,
-    #[arg(long, value_parser = ["pre", "post"])]
+    #[arg(long, value_parser = ["pre", "post", "scheduled"])]
     phase: String,
 }
 
@@ -50,6 +50,10 @@ pub(crate) async fn run(action: ArchiveReceiptCmd) -> ExitCode {
         ArchiveReceiptCmd::Status { target } => (target, false),
     };
     let phase = Phase::parse(&target.phase).expect("clap restricts the phase");
+    if phase == Phase::Scheduled && (requested || target.rollout_id.is_none()) {
+        eprintln!("navigator release archive-receipt: scheduled receipts can only be read with an explicit rollout ID");
+        return ExitCode::FAILURE;
+    }
     let rollout_id = target
         .rollout_id
         .unwrap_or_else(|| default_rollout_id(&target.tag));

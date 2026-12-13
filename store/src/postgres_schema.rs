@@ -1629,6 +1629,7 @@ mod tests {
             ("20261212100000_deadline_hearing_setting.sql", include_str!("../postgres/migrations/20261212100000_deadline_hearing_setting.sql")),
             ("20261212101000_deadline_effort_source.sql", include_str!("../postgres/migrations/20261212101000_deadline_effort_source.sql")),
             ("20261212110000_address_point.sql", include_str!("../postgres/migrations/20261212110000_address_point.sql")),
+            ("20261212180000_archive_receipt_slack_delivery.sql", include_str!("../postgres/migrations/20261212180000_archive_receipt_slack_delivery.sql")),
             ("20261213120000_inbox_mailbox.sql", include_str!("../postgres/migrations/20261213120000_inbox_mailbox.sql")),
         ])
         .expect("timestamped migration assembles");
