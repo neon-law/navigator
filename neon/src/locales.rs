@@ -876,7 +876,7 @@ fn estate_content(
         process_link: copy.process_link,
         booking_label: copy.booking_label,
         services: services.bands,
-        responsible_firm: services.hero_lead,
+        operator_name: branding.firm.legal_entity.to_string(),
         plan_label: copy.plan_label,
         plan_description: copy.plan_description,
         features: copy.features,

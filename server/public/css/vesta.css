@@ -9,6 +9,7 @@
 .vesta-eyebrow { color: var(--nav-color-primary); font-size: .75rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; }
 .vesta-hero { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: center; gap: 5rem; padding: clamp(4rem, 9vw, 8rem) 0; }
 .vesta-hero h1 { font-size: clamp(3.5rem, 6.8vw, 6.4rem); line-height: .98; margin: 1.5rem 0; text-wrap: balance; }
+.vesta-byline { color: var(--nav-color-text-muted); font-weight: 700; }
 .vesta-lead { max-width: 34rem; font-size: 1.15rem; color: var(--nav-color-text-muted); }
 .vesta-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; margin-top: 2rem; }
 .nav-theme .vesta-home a.vesta-text-link { color: var(--nav-color-text); text-decoration: underline; text-underline-offset: .3em; }
@@ -213,7 +214,6 @@
 /* The fee schedule and fee reductions sit within the home page measure. */
 .vesta-home .fm-band { border-top: 1px solid var(--vesta-rule); padding-inline: 0; }
 .vesta-home :is(#prices, #ppp, #nevada-trusts, #record) { scroll-margin-top: 6rem; }
-.vesta-responsible-firm { margin: 0 0 2rem; }
 
 html:has(.vesta-home) .home-lead-modal {
   box-sizing: border-box;

@@ -293,7 +293,12 @@ async fn assert_vesta_one_page(app: axum::Router) {
         .await
         .unwrap();
     let html = std::str::from_utf8(&bytes).unwrap();
+    let byline = html
+        .find("Vesta Estate Planning by Guieb &#38; Shook P.C.")
+        .expect("firm byline");
     let hero = html.find(r#"id="vesta-title""#).expect("home hero");
+    assert!(byline < hero);
+    assert!(!html.contains("Attorney responsible for this page"));
     let pricing = html.find(r#"id="prices""#).expect("fee schedule");
     let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
     assert!(hero < pricing && pricing < reduced_fees);
