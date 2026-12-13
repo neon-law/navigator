@@ -5234,6 +5234,17 @@ async fn projects_update_lawyer_only(
             )
                 .into_response()
         }
+        // The admin descriptive-update form never closes a Project, so this
+        // closeout outcome cannot be raised here; the enum is shared with
+        // the lifecycle path, so treat it as the same defensive arm.
+        Err(e @ store::projects::ProjectCommandError::CloseoutPlanRequired(_)) => {
+            tracing::error!(error = %e, %project_id, "projects_update: unexpected closeout refusal");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                webapp::error_pages::server_error(),
+            )
+                .into_response()
+        }
     }
 }
 

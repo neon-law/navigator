@@ -1424,6 +1424,21 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(transition_matter),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/closeout/preview",
+            get(closeout_preview_door),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/closeout/reconcile",
+            get(closeout_reconcile_door),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/closeout/reconcile",
+            post(closeout_reconcile_apply),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/code",
             post(rename_project_code),
@@ -5868,6 +5883,47 @@ struct TransitionProjectRequest {
     transition: store::projects::Transition,
     reason: Option<LifecycleReason>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The closeout plan for a close: the proposed Deadline decisions and
+    /// the open Tasks a preview proposed to retire. The acting lawyer is
+    /// always the plan's actor and attester — the client never names them.
+    closeout: Option<CloseoutPlanBody>,
+}
+
+/// The wire form of [`store::projects::CloseoutPlan`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseoutPlanBody {
+    /// Idempotency key: replaying the same id applies nothing twice.
+    closeout_id: Uuid,
+    closeout_reason: Option<String>,
+    deadlines: Vec<CloseoutDeadlineDecisionBody>,
+    expected_open_task_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseoutDeadlineDecisionBody {
+    deadline_id: Uuid,
+    decision: store::projects::DeadlineCloseoutDecision,
+}
+
+impl CloseoutPlanBody {
+    fn into_plan(self, actor_person_id: Uuid) -> store::projects::CloseoutPlan {
+        store::projects::CloseoutPlan {
+            closeout_id: self.closeout_id,
+            closeout_reason: self.closeout_reason,
+            actor_person_id,
+            deadlines: self
+                .deadlines
+                .into_iter()
+                .map(|decision| store::projects::CloseoutDeadlineDecision {
+                    deadline_id: decision.deadline_id,
+                    decision: decision.decision,
+                })
+                .collect(),
+            expected_open_task_ids: self.expected_open_task_ids,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -6049,16 +6105,43 @@ async fn transition_matter(
     {
         prepare_pitch_close(&state, id, input.effective_at).await?;
     }
-    let updated = store::projects::transition_project_attested(
-        &state.application_store,
-        id,
-        input.transition,
-        reason,
-        reopen_reason,
-        input.effective_at,
-        lawyer.0.person_id,
-    )
-    .await?;
+    let updated = match (input.transition, input.closeout) {
+        (Transition::Close, Some(closeout)) => {
+            let Some(reason) = reason else {
+                return Err(store::projects::ProjectCommandError::Invalid(
+                    "A closeout plan requires the close reason it belongs to.",
+                )
+                .into());
+            };
+            let attesting = lawyer
+                .0
+                .person_id
+                .ok_or_else(|| ApiError::Unauthenticated)?;
+            let plan = closeout.into_plan(attesting);
+            let (updated, _) = store::projects::close_with_dispositions_attested(
+                &state.application_store,
+                id,
+                reason,
+                plan,
+                attesting,
+                input.effective_at,
+            )
+            .await?;
+            updated
+        }
+        (transition, _) => {
+            store::projects::transition_project_attested(
+                &state.application_store,
+                id,
+                transition,
+                reason,
+                reopen_reason,
+                input.effective_at,
+                lawyer.0.person_id,
+            )
+            .await?
+        }
+    };
     let updated = if updated.status == "open" {
         updated
     } else {
@@ -6087,6 +6170,109 @@ async fn transition_matter(
         .await
         .redact(&mut updated);
     Ok(Json(updated).into_response())
+}
+
+/// `GET /app/api/projects/{id}/closeout/preview` — the read-only closeout
+/// preview: every open Task and open Deadline with its proposed disposition,
+/// plus the items that get no proposal and why. Lawyer-tier like the
+/// lifecycle door it feeds, and mutating nothing: the row versions that
+/// matter (Tasks, Deadlines, the Project itself) are untouched.
+async fn closeout_preview_door(
+    State(state): State<ApiState>,
+    _lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Json<store::projects::CloseoutPreview>, ApiError> {
+    Ok(Json(
+        store::projects::preview_closeout(&state.application_store, id).await?,
+    ))
+}
+
+/// The reconcile report: the matter's status beside its open items and their
+/// proposed dispositions. A Project that closed under the pre-cascade
+/// behavior reads exactly like the preview a close refuses with.
+#[derive(Debug, serde::Serialize)]
+struct CloseoutReconcileReport {
+    project_id: Uuid,
+    project_status: String,
+    #[serde(flatten)]
+    preview: store::projects::CloseoutPreview,
+}
+
+async fn closeout_reconcile_report(
+    state: &ApiState,
+    id: Uuid,
+) -> Result<Json<CloseoutReconcileReport>, ApiError> {
+    let preview = store::projects::preview_closeout(&state.application_store, id).await?;
+    let status = store::projects::find_by_id(&state.application_store, id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .map(|project| project.status)
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(CloseoutReconcileReport {
+        project_id: id,
+        project_status: status,
+        preview,
+    }))
+}
+
+/// `GET /app/api/projects/{id}/closeout/reconcile` — report what applying
+/// reconciliation would do, changing nothing.
+async fn closeout_reconcile_door(
+    State(state): State<ApiState>,
+    _lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CloseoutReconcileReport>, ApiError> {
+    closeout_reconcile_report(&state, id).await
+}
+
+/// Request body for `POST /app/api/projects/{id}/closeout/reconcile`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseoutReconcileRequest {
+    /// Only `true` applies; the body exists so an apply is never a bare POST.
+    apply: bool,
+    closeout_reason: Option<String>,
+}
+
+/// `POST /app/api/projects/{id}/closeout/reconcile` — apply the receipted
+/// dispositions a report proposes to a Project that already closed: retire
+/// its open Tasks, retire its open Deadlines. The acting lawyer is the
+/// disposition actor; receipts carry their person id and the closeout id
+/// this apply is replay-safe under.
+async fn closeout_reconcile_apply(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    JsonOrForm(input): JsonOrForm<CloseoutReconcileRequest>,
+) -> Result<Json<store::projects::CloseoutReport>, ApiError> {
+    if !input.apply {
+        return Err(store::projects::ProjectCommandError::Invalid(
+            "Reconciliation applies only with apply=true; GET the report instead.",
+        )
+        .into());
+    }
+    let actor = lawyer
+        .0
+        .person_id
+        .ok_or_else(|| ApiError::Unauthenticated)?;
+    let preview = store::projects::preview_closeout(&state.application_store, id).await?;
+    let plan = store::projects::CloseoutPlan {
+        closeout_id: Uuid::now_v7(),
+        closeout_reason: input.closeout_reason,
+        actor_person_id: actor,
+        deadlines: preview
+            .deadlines
+            .iter()
+            .map(|deadline| store::projects::CloseoutDeadlineDecision {
+                deadline_id: deadline.id,
+                decision: store::projects::DeadlineCloseoutDecision::Retire,
+            })
+            .collect(),
+        expected_open_task_ids: preview.tasks.iter().map(|task| task.id).collect(),
+    };
+    let (_, report) =
+        store::projects::apply_closeout_reconciliation(&state.application_store, id, plan).await?;
+    Ok(Json(report))
 }
 
 /// Closing a Workspace matter settles its Workspace Credit: the balance pays
@@ -13846,6 +14032,18 @@ impl IntoResponse for ApiError {
                 )
                     .into_response()
             }
+            // A plan-less close of a Project with open items carries the
+            // preview itself: the caller turns it into a plan without a
+            // second round trip.
+            Self::Project(store::projects::ProjectCommandError::CloseoutPlanRequired(preview)) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "closeout_plan_required",
+                    "message": store::projects::render_closeout_refusal(&preview),
+                    "preview": &*preview,
+                })),
+            )
+                .into_response(),
             // Caller-correctable validation, whichever resource raised it:
             // one wire shape means a client parses `invalid_request` the same
             // way across the command surface.
