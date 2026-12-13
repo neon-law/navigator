@@ -9,6 +9,9 @@ on:
         description: Promote the checked-in digest after a successful staging restore in this run
         type: boolean
         default: false
+      digest:
+        description: Approved sha256 digest (required for production)
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -20,11 +23,33 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 480
     environment: staging-deploy
+    outputs:
+      digest: ${{ steps.pin.outputs.digest }}
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify the checked-in digest matches the approved promotion
+        id: pin
+        env:
+          PROMOTE: ${{ inputs.promote }}
+          APPROVED_DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^    digest: //p' k8s/postgres/kustomization.yaml)
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          current_pin=$(git show FETCH_HEAD:k8s/postgres/kustomization.yaml | sed -n 's/^    digest: //p')
+          if [[ "$pin" != "$current_pin" ]]; then
+            echo "::error::The PostgreSQL pin on main has changed since this rollout was queued."
+            exit 1
+          fi
+          [[ "$pin" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ "$PROMOTE" == true && "$APPROVED_DIGEST" != "$pin" ]]; then
+            echo "::error::Production requires the approved digest to match the checked-in PostgreSQL pin."
+            exit 1
+          fi
+          printf 'digest=%s\n' "$pin" >> "$GITHUB_OUTPUT"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
@@ -73,6 +98,23 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify production uses the digest restored in staging
+        env:
+          APPROVED_DIGEST: ${{ inputs.digest }}
+          STAGING_DIGEST: ${{ needs.staging.outputs.digest }}
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^    digest: //p' k8s/postgres/kustomization.yaml)
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          current_pin=$(git show FETCH_HEAD:k8s/postgres/kustomization.yaml | sed -n 's/^    digest: //p')
+          if [[ "$pin" != "$current_pin" ]]; then
+            echo "::error::The PostgreSQL pin on main has changed since this rollout was queued."
+            exit 1
+          fi
+          if [[ ! "$pin" =~ ^sha256:[a-f0-9]{64}$ || "$pin" != "$APPROVED_DIGEST" || "$pin" != "$STAGING_DIGEST" ]]; then
+            echo "::error::Production requires the same PostgreSQL digest approved and restored in staging."
+            exit 1
+          fi
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.PRODUCTION_SHIP_WIF_PROVIDER }}

@@ -326,6 +326,9 @@ jobs:
       - name: check the staging e2e harness api capture pattern
         if: github.event_name == 'pull_request'
         run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
+      - name: check PostgreSQL rollout recovery
+        if: github.event_name == 'pull_request'
+        run: bash scripts/tests/check-postgres-image-rollout.sh
       - name: check the deployment tree
         if: github.event_name == 'pull_request'
         run: >-

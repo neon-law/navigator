@@ -257,7 +257,8 @@ its newest archived WAL object.
 ### PostgreSQL image updates
 
 The [image publication workflow](../images/postgres/README.md#weekly-publication) builds, tests, signs, and publishes
-the image. Its digest-pin PR updates every consumer together. Merging that PR runs [PostgreSQL image
+the image. Its draft digest-pin PR updates every consumer together. Keep it in draft until a PostgreSQL rollout window
+so the application release train keeps using the installed digest. Merging the pin runs [PostgreSQL image
 rollout](../.github/workflows/postgres-image-rollout.yml) in `staging-deploy`. The workflow collects the PVC UID, server
 and extension versions, and SQL and AGE aggregate counts before and after. The privileged roles Job converges AGE,
 pgvector, and PostGIS to the image's defaults, with extension ownership kept away from the application login. The
@@ -271,9 +272,19 @@ uses the existing ship identity and needs `POSTGRES_ROLLOUT_CLUSTER`, `POSTGRES_
 scratch restore Jobs and upload evidence to the configured log sink. A release can reconcile the installed PostgreSQL
 image and initialize a fresh StatefulSet. A digest change on a retained installation goes through the database rollout.
 
-Production promotion requires separate authorization. Dispatch the rollout on `main` with `promote` and approve the
-protected production job only after the job for the same commit succeeds in staging, including its restore. Preserve the
-retained PVC throughout. PostgreSQL major differences fail the weekly rollout before the StatefulSet changes.
+Production promotion requires separate authorization for the exact digest. After merging the pin, dispatch the rollout
+with the digest approved for production. The workflow checks it against the pin on `main` before staging starts.
+Production runs after staging completes its backup, scratch restore, and private evidence upload for that digest.
+
+```bash
+gh workflow run postgres-image-rollout.yml --ref main -f promote=true -f digest="$APPROVED_DIGEST"
+```
+
+The rollout retries transient requests, resumes active Jobs from the same workflow run, and stops if a Job fails.
+
+Rerun a failed production job in the same GitHub run to keep the staging result while `main` carries the approved
+digest. Both jobs check the current pin before applying it. The StatefulSet keeps its retained PVC throughout.
+PostgreSQL major differences fail the weekly rollout before the StatefulSet changes.
 
 ### PostgreSQL 16 to 18 rehearsal
 

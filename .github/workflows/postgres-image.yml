@@ -168,9 +168,9 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           digest="${REFERENCE##*:}"
-          scripts/open-signed-pr.sh "postgres-image/$(date -u +%Y%m%d)-${digest::12}" \
+          scripts/open-signed-pr.sh --draft "postgres-image/$(date -u +%Y%m%d)-${digest::12}" \
             "build(postgres): pin the weekly navigator/postgres image" \
-            "Dogfoods \`$REFERENCE\`, published and signed by [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). PVC persistence and recovery run against this digest on this pull request; merging this pin starts the staging rollout and restore drill."
+            "Dogfoods \`$REFERENCE\`, published and signed by [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Keep this pin in draft until the PostgreSQL rollout window. PVC persistence and recovery run against this digest on this pull request. Merging the pin starts the staging rollout and restore drill."
   bump:
     # Dependabot cannot read the recipe's source pins, so the weekly run opens
     # the equivalent pull request: the newest PostgreSQL minor, base digest,
