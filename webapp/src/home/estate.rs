@@ -18,7 +18,7 @@ pub struct EstateContent {
     pub process_link: String,
     pub booking_label: String,
     pub services: Vec<Band>,
-    pub responsible_firm: String,
+    pub operator_name: String,
     pub plan_label: String,
     pub plan_description: String,
     pub features: Vec<String>,
@@ -70,6 +70,7 @@ pub(super) fn EstateHome(
             "data-lead-modal-links": "true",
             section { class: "vesta-hero", "aria-labelledby": "vesta-title",
                 div {
+                    p { class: "vesta-byline", "{content.tagline} {estate.operator_name}" }
                     h1 { id: "vesta-title", "{content.heading}" }
                     p { class: "vesta-lead", "{content.lead}" }
                     EstateActions { contact_href: content.contact_href.clone(), contact_label: content.contact_label.clone(), booking_label: estate.booking_label.clone() }
@@ -210,9 +211,6 @@ pub(super) fn EstateHome(
                     p { "{estate.closing_body}" }
                 }
                 EstateActions { contact_href: content.contact_href.clone(), contact_label: content.contact_label.clone(), booking_label: estate.booking_label.clone() }
-            }
-            if !estate.responsible_firm.is_empty() {
-                p { class: "vesta-note vesta-responsible-firm", "{estate.responsible_firm}" }
             }
         }
     }
