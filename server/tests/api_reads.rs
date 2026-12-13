@@ -1330,7 +1330,7 @@ async fn check_two_brand_portal() {
             let logged = audit.text();
             assert!(
                 logged.contains("project visited")
-                    && logged.contains(r#"route=/portal"#)
+                    && logged.contains("route=/portal")
                     && logged.contains(&lawyer.person_id.unwrap().to_string())
                     && logged.contains(brand.as_str())
                     && logged.contains(&format!(r#"preview="{mode}""#)),
