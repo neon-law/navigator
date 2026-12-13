@@ -49,6 +49,14 @@ erDiagram
         string verification_scope
         datetime verified_at
     }
+    archive_receipt_slack_delivery {
+        uuid archive_receipt_id
+        datetime delivered_at
+        string environment
+        datetime failed_at
+        uuid generation_id
+        datetime queued_at
+    }
     archived_object_purge {
         uuid expunge_record_id
         uuid project_id
@@ -2832,6 +2840,7 @@ erDiagram
     person }o--|| answer : references
     question }o--|| answer : references
     person }o--|| archive_receipt : references
+    archive_receipt }o--|| archive_receipt_slack_delivery : references
     person }o--|| asset : references
     project }o--|| asset : references
     firm }o--|| assistant_chat : references

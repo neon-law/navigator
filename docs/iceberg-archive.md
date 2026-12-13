@@ -1,7 +1,8 @@
 # PostgreSQL Iceberg archives
 
-Iceberg generations provide logical exports for PostgreSQL and Forgejo. Use the independent physical backup and WAL path
-to recover the PostgreSQL server. The application has no scheduled Iceberg export job.
+Iceberg generations provide logical exports for PostgreSQL and Forgejo. Use physical backups and WAL for server
+recovery. The web-hosted DBOS executor can schedule paired captures and verified Slack notices. See [Schedule and check
+delivery](write-only-iceberg.md#schedule-and-check-delivery).
 
 ## Exporting a generation
 

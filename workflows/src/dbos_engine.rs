@@ -34,6 +34,7 @@ mod forge_parity;
 pub mod gcp_cost_daily;
 pub mod general_nag;
 pub mod heartbeat;
+pub mod iceberg_archive;
 pub mod invoice_reconciliation;
 pub mod linear_backlog;
 pub mod member_contacts;

@@ -465,6 +465,13 @@ async fn run_host(
         let recovery_version = settings.config().app_version.ok_or_else(|| {
             anyhow::anyhow!("summary recovery requires the configured DBOS version")
         })?;
+        let archive = dbos_engine::iceberg_archive::Context::from_lookup(
+            postgres.clone(),
+            slack_bot,
+            slack_bot_enabled,
+            lookup,
+        )
+        .context("configure Iceberg Archives")?;
         let review_postgres = postgres.clone();
         let dbos_ingress_for_registration = Arc::clone(&dbos_ingress);
         dbos_engine::Executor::launch_hosting_with(
@@ -476,6 +483,9 @@ async fn run_host(
             },
             move |dbos| {
                 let mut launchers = register_external(dbos)?;
+                if let Some(archive) = archive {
+                    launchers.push(dbos_engine::iceberg_archive::register(dbos, archive)?);
+                }
                 launchers.push(crate::deadline_slack::register(
                     dbos,
                     deadline_slack_store.clone(),

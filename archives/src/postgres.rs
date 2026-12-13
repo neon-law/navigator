@@ -203,6 +203,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "document_chain_archive_item",
     "retention_purge",
     "archive_receipt",
+    "archive_receipt_slack_delivery",
     "archived_object_purge",
     "project_handoff",
     "project_handoff_acknowledgment",
