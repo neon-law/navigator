@@ -14,6 +14,7 @@ use workflows::{
 use crate::support::{database, APP_VERSION, DEADLINE};
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One scenario spans capture admission, lost Slack acknowledgement, and replay.
 async fn a_verified_generation_is_dispatched_once_across_scheduler_restarts() {
     let db = database().await.expect("owned disposable database");
     let pg = db.store();

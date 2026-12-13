@@ -27,6 +27,7 @@ pub struct Context {
 }
 
 impl Context {
+    #[must_use]
     pub fn new(
         postgres: PostgresDb,
         environment: &'static str,
