@@ -1338,10 +1338,32 @@ fn postgres_image_is_published_weekly_from_this_repository_and_pinned_back() {
     };
     let publish = read(".github/workflows/postgres-image.yml");
     let workflow: Value = serde_yaml::from_str(&publish).expect("postgres-image.yml is YAML");
-    let schedule = workflow["on"]["schedule"][0]["cron"]
-        .as_str()
-        .expect("postgres-image.yml runs on a schedule");
-    assert_eq!(schedule, "55 5 * * 0", "weekly, Sundays at 05:55 UTC");
+    let events = workflow["on"].as_mapping().expect("workflow triggers");
+    assert_eq!(events.len(), 3);
+    assert!(events.contains_key("pull_request"));
+    assert!(events.contains_key("workflow_dispatch"));
+    let schedules = workflow["on"]["schedule"]
+        .as_sequence()
+        .expect("weekly schedule");
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0]["cron"].as_str(), Some("55 5 * * 0"));
+    let scheduled_main = "github.event_name == 'schedule' && github.ref == 'refs/heads/main'";
+    assert_eq!(
+        workflow["env"]["PUBLISH"].as_str(),
+        Some(format!("${{{{ {scheduled_main} }}}}").as_str())
+    );
+    assert_eq!(
+        workflow["jobs"]["publish"]["if"].as_str(),
+        Some(scheduled_main)
+    );
+    assert_eq!(
+        workflow["jobs"]["bump"]["if"].as_str(),
+        Some(scheduled_main)
+    );
+    assert_eq!(
+        workflow["jobs"]["dogfood"]["needs"].as_str(),
+        Some("publish")
+    );
     // The App that opens the weekly pin pull request holds no `workflows`
     // permission, so no workflow may repeat the digest the pin moves.
     for entry in std::fs::read_dir(workspace().join(".github/workflows")).expect("workflows") {

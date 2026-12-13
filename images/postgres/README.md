@@ -48,13 +48,13 @@ authorization, or production recovery.
 
 [`postgres-image.yml`](../../.github/workflows/postgres-image.yml) publishes the image:
 
-1. **When.** Every Monday at 09:17 UTC, on any merge that changes this directory, and on manual dispatch. A pull
-   request builds and tests without publishing.
+1. **When.** The workflow publishes every Sunday at 05:55 UTC. Pull requests and manual dispatches build and test
+   the candidate without publishing.
 2. **Bump.** The weekly run also runs [`scripts/postgres-image-bump.sh`](../../scripts/postgres-image-bump.sh), which
    moves the `ARG` pins to the newest PostgreSQL minor and base digest, Apache AGE and pgvector releases, and the paired
-   PostGIS packages for the pinned major. The automerge App opens a pull request. Merging it publishes the image.
-   Dependabot keeps the DBOS pin in `tests/dbos` in step with the workspace. A PostgreSQL major upgrade migrates data,
-   so `PG_MAJOR` moves only by hand.
+   PostGIS packages for the pinned major. The automerge App opens a pull request. The next weekly publication uses the
+   merged recipe. Dependabot keeps the DBOS pin in `tests/dbos` in step with the workspace. A PostgreSQL major upgrade
+   migrates data, so `PG_MAJOR` moves only by hand.
 3. **Build.** The weekly run rebuilds without cache. The final stage holds the PostgreSQL packages and applies Debian
    updates, so each week's image carries current security fixes while the server stays at the pinned minor.
 4. **Test.** AMD64 and ARM64 candidates are built and tested natively with `tests/run.sh`.
@@ -62,10 +62,10 @@ authorization, or production recovery.
    `16.16-age1.6.0-vector1.0.0` (moving), `16.16-age1.6.0-vector1.0.0-YYYYMMDD`, and
    `16.16-age1.6.0-vector1.0.0-<commit>`. Consumers pin the digest, never a tag.
 6. **Dogfood.** [`scripts/postgres-image-pin.sh`](../../scripts/postgres-image-pin.sh) moves every Navigator pin to the
-   new digest, and the workflow opens a pull request as the automerge App. That pull request runs [PVC persistence and
-   recovery](../../.github/workflows/postgres-persistence.yml) against the published digest. After merge, staging takes
-   it with the next release, following the [staging-first
-   rollout](../../docs/postgres-kubernetes.md#postgresql-image-updates).
+   new digest. The automerge App opens one draft pin pull request per scheduled run, including retries. The pull request
+   runs [PVC persistence and recovery](../../.github/workflows/postgres-persistence.yml) against the published digest.
+   Merging the pin starts the [staging rollout and restore
+   drill](../../docs/postgres-kubernetes.md#postgresql-image-updates).
 
 The persistence workflow and the clusters pull the package anonymously. Set its visibility to public in the GHCR package
 settings after its first publish.

@@ -2,8 +2,9 @@ name: PostgreSQL image
 # Builds `images/postgres`, tests each architecture's candidate, and publishes
 # the tested manifests to ghcr.io/<owner>/navigator/postgres. The Sunday 05:55
 # UTC run rebuilds without cache and bumps upstream PostgreSQL, AGE,
-# pgvector, and PostGIS, so security fixes reach GKE and KIND every week;
-# a change to the recipe publishes on merge. Each publish is then dogfooded:
+# pgvector, and PostGIS, so security fixes reach GKE and KIND every week.
+# Pull requests and manual dispatches build and test without publishing.
+# Each scheduled publication is then dogfooded:
 # `scripts/postgres-image-pin.sh` moves every Navigator pin to the new digest
 # and the pull request it opens runs the persistence workflow
 # against exactly what was published.
@@ -11,11 +12,6 @@ on:
   schedule:
     - cron: '55 5 * * 0'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'images/postgres/**'
-      - '.github/workflows/postgres-image.yml'
   pull_request:
     paths:
       - 'images/postgres/**'
@@ -35,7 +31,7 @@ defaults:
 env:
   REGISTRY: ghcr.io/${{ github.repository_owner }}/navigator/postgres
   VERSION: 16.16-age1.6.0-vector1.0.0
-  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  PUBLISH: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
 jobs:
   test:
     permissions:
@@ -95,7 +91,7 @@ jobs:
           path: images/postgres/*.log
   publish:
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -116,8 +112,8 @@ jobs:
         run: |
           set -euo pipefail
           candidate="$REGISTRY:candidate-${{ github.run_id }}-${{ github.run_attempt }}"
-          # The moving tag follows the newest tested build; the dated and
-          # commit tags never move. Consumers pin the digest, never a tag.
+          # Publish the moving tag alongside tags for the build date and source commit.
+          # Consumers pin the digest.
           docker buildx imagetools create \
             --tag "$REGISTRY:$VERSION" \
             --tag "$REGISTRY:$VERSION-$(date -u +%Y%m%d)" \
@@ -167,16 +163,25 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          digest="${REFERENCE##*:}"
-          scripts/open-signed-pr.sh --draft "postgres-image/$(date -u +%Y%m%d)-${digest::12}" \
+          set -euo pipefail
+          branch="postgres-image/weekly-$GITHUB_RUN_ID"
+          for ((attempt = 1; attempt < GITHUB_RUN_ATTEMPT; attempt++)); do
+            existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch-$attempt" \
+              --state all --limit 1 --json number --jq length)
+            if [[ "$existing" != 0 ]]; then
+              echo "This scheduled run already opened a pin pull request."
+              exit 0
+            fi
+          done
+          scripts/open-signed-pr.sh --draft "$branch-$GITHUB_RUN_ATTEMPT" \
             "build(postgres): pin the weekly navigator/postgres image" \
             "Dogfoods \`$REFERENCE\`, published and signed by [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Keep this pin in draft until the PostgreSQL rollout window. PVC persistence and recovery run against this digest on this pull request. Merging the pin starts the staging rollout and restore drill."
   bump:
     # Dependabot cannot read the recipe's source pins, so the weekly run opens
     # the equivalent pull request: the newest PostgreSQL minor, base digest,
-    # Apache AGE, pgvector, and PostGIS for the pinned major. Merging it changes
-    # images/postgres, which publishes the bumped image and then dogfoods it.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Apache AGE, pgvector, and PostGIS for the pinned major. The next weekly
+    # publication uses the merged recipe.
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     env:
       AUTOMERGE_APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
@@ -208,4 +213,4 @@ jobs:
         run: |
           scripts/open-signed-pr.sh "postgres-image/bump-$(date -u +%Y%m%d)" \
             "build(postgres): bump navigator/postgres upstream versions" \
-            "Moves images/postgres to $SUMMARY. Each changed source checksum was fetched fresh by scripts/postgres-image-bump.sh; the image workflow builds and tests both architectures on this pull request and publishes on merge."
+            "Moves images/postgres to $SUMMARY. Each changed source checksum was fetched fresh by scripts/postgres-image-bump.sh; the image workflow builds and tests both architectures on this pull request. The next scheduled publication uses the merged recipe."
