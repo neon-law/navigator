@@ -187,6 +187,10 @@ reason = "The firm's principal, by name; public in the bar directories."
 values = ["Nick Shook", "Nicholas Shook", "Nicholas Richard Shook"]
 
 [[names]]
+reason = "Nicholas Shook's short name, as he uses it in his own published bio on the Guieb & Shook website (approved by Waleed Amer, 2026-12-13)."
+values = ["Nick"]
+
+[[names]]
 reason = "A Neon Law team member, by name; published on the public /team page."
 values = ["Waleed Amer"]
 
