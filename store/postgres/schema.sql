@@ -8546,7 +8546,6 @@ CREATE TRIGGER address_invalidate_point
 BEFORE UPDATE ON address FOR EACH ROW EXECUTE FUNCTION invalidate_address_point();
 
 -- Migration: 20261212180000_archive_receipt_slack_delivery.sql
-
 -- Scheduled captures use the same paired worker as rollout receipts. Only a
 -- deployment scheduler can create a request without an operator.
 ALTER TABLE archive_receipt DROP CONSTRAINT archive_receipt_phase_check;

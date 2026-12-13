@@ -30,4 +30,5 @@ pending, failed, missing, or mismatched receipt holds that step and appears in t
 - Operations: [Write-only Iceberg archives](../write-only-iceberg.md#archive-receipts-for-fleet-rollouts)
 
 The table is `archive_receipt`. A configured deployment queues verified generations for the operations channel. The
- `archive_receipt_slack_delivery` table records notice delivery independently of the immutable receipt.
+[Archive Receipt Slack Delivery](archive-receipt-slack-delivery.md) records notice delivery independently of the
+immutable receipt.
