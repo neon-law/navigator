@@ -103,6 +103,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_service",
     "project_task",
     "project_task_events",
+    "project_task_dispositions",
     "stage_definition",
     "stage_event",
     "attorney_rate",
@@ -1774,6 +1775,289 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Verified onboarding evidence so the close is admitted (the projects
+    /// test's make_closeable fixture, inlined).
+    async fn seed_verified_onboarding_evidence(
+        pg: &store::postgres::PostgresDb,
+        project_id: uuid::Uuid,
+    ) {
+        let envelope = uuid::Uuid::now_v7().to_string();
+        sqlx::query(
+            "INSERT INTO asset \
+             (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+             VALUES ($1,'blobs/closeout','application/pdf',1,'closeout',$2,'onboarding',$3)",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(project_id)
+        .bind(serde_json::json!({
+            "docusign_envelope_id": envelope,
+            "verified_onboarding_envelope_id": envelope,
+        }))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    }
+
+    /// Seeds a closeable Project with one open Task and one Deadline, then
+    /// closes it through the closeout cascade, retiring both. Returns
+    /// (task_id, closeout_id, actor). Runs inside `with_postgres`.
+    async fn a_closed_project_with_retired_work() -> (uuid::Uuid, uuid::Uuid, uuid::Uuid) {
+        use uuid::Uuid;
+
+        use store::projects::{close_with_dispositions, DeadlineCloseoutDecision};
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store,
+        };
+
+        let db = uninitialized_store();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+        let project = seed_project_on_firm(&db, Some(firm_id), "Closeout archive").await;
+        seed_verified_onboarding_evidence(&pg, project.id).await;
+
+        let task: store::tasks::ProjectTask = store::tasks::create(
+            &pg,
+            project.id,
+            lawyer_id,
+            &store::tasks::NewProjectTask {
+                title: "Draft the file".into(),
+                body: None,
+                assignee_id: None,
+                due_on: None,
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let retiring = store::project_deadlines::create(
+            &db,
+            &store::project_deadlines::NewDeadline {
+                project_id: project.id,
+                title: Some("Retired at closeout".into()),
+                description: None,
+                due_at: "2026-12-12T04:00:00Z".into(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "reviewed authority".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: Some(lawyer_id),
+                calendar_role: "firm".into(),
+                category: Some("court".into()),
+                internal_lead_days: None,
+                client_lead_days: None,
+                replay_key: None,
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let closeout_id = Uuid::now_v7();
+        let (closed, _) = close_with_dispositions(
+            &db,
+            project.id,
+            store::projects::ClosureReason::EngagementCompleted,
+            store::projects::CloseoutPlan {
+                closeout_id,
+                closeout_reason: Some("matter closed".into()),
+                actor_person_id: lawyer_id,
+                deadlines: vec![store::projects::CloseoutDeadlineDecision {
+                    deadline_id: retiring.id,
+                    decision: DeadlineCloseoutDecision::Retire,
+                }],
+                expected_open_task_ids: vec![task.id],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(closed.status, "closed");
+        (task.id, closeout_id, lawyer_id)
+    }
+
+    /// Reads a non-null 16-byte Parquet uuid value back as a Uuid.
+    fn read_uuid(value: Option<&[u8]>) -> uuid::Uuid {
+        let bytes = value.expect("non-null uuid");
+        assert_eq!(bytes.len(), 16, "uuid logical type, not raw binary");
+        uuid::Uuid::from_slice(bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_closeout_receipt_names_the_retirement_and_its_actor() {
+        use store::test_support::with_postgres;
+
+        with_postgres(async {
+            let (task_id, closeout_id, lawyer_id) = a_closed_project_with_retired_work().await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+
+            // Closeout era: retired Tasks stay rows with their IDs; the
+            // receipt and the retired event name the closeout.
+            let disposition: (
+                uuid::Uuid,
+                uuid::Uuid,
+                String,
+                Option<String>,
+                uuid::Uuid,
+                uuid::Uuid,
+            ) = sqlx::query_as(
+                "SELECT id, project_id, decision, closeout_reason, task_id, closeout_id \
+                 FROM project_task_dispositions",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(disposition.2, "retired");
+            assert_eq!(disposition.3.as_deref(), Some("matter closed"));
+            assert_eq!(disposition.4, task_id);
+            assert_eq!(disposition.5, closeout_id);
+            let event_actor: String = sqlx::query_scalar(
+                "SELECT actor_person_id::text FROM project_task_events \
+                 WHERE event_kind='retired' AND project_task_id=$1",
+            )
+            .bind(task_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(event_actor, lawyer_id.to_string());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_generated_snapshot_round_trips_closeout_dispositions_with_uuids_intact() {
+        use store::test_support::with_postgres;
+
+        with_postgres(async {
+            let (_task_id, closeout_id, _lawyer_id) = a_closed_project_with_retired_work().await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let receipt_id: uuid::Uuid =
+                sqlx::query_scalar("SELECT id FROM project_task_dispositions")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+
+            let dir = tempfile::tempdir().unwrap();
+            let storage = FsStorage::new(dir.path()).await.unwrap();
+            let generation = export_generation(
+                pg.pool(),
+                &storage,
+                &[
+                    "project_task",
+                    "project_task_events",
+                    "project_task_dispositions",
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+            let entry = generation
+                .tables
+                .iter()
+                .find(|entry| entry.table == "project_task_dispositions")
+                .expect("the disposition table is exported");
+            assert_eq!(entry.rows, 1);
+
+            let batch = parquet(object(&storage, &entry.key).await);
+            assert_eq!(batch.num_rows(), 1);
+            // The receipt round-trips with every UUID intact: the row's own
+            // id, the Project, the Task it retires, and the closeout key.
+            let ids: Vec<_> = batch
+                .column_by_name("id")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                .expect("uuid columns read as 16-byte values")
+                .iter()
+                .collect();
+            let receipts: Vec<_> = batch
+                .column_by_name("closeout_id")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                .expect("uuid columns read as 16-byte values")
+                .iter()
+                .collect();
+            assert_eq!(
+                ids.len(),
+                receipts.len(),
+                "one receipt row with both identities"
+            );
+            assert_eq!(read_uuid(ids[0]), receipt_id);
+            assert_eq!(read_uuid(receipts[0]), closeout_id);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_generated_snapshot_carries_the_retired_task_identity_and_event_kind() {
+        use store::test_support::with_postgres;
+
+        with_postgres(async {
+            let (task_id, _closeout_id, _lawyer_id) = a_closed_project_with_retired_work().await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+
+            let dir = tempfile::tempdir().unwrap();
+            let storage = FsStorage::new(dir.path()).await.unwrap();
+            let generation = export_generation(
+                pg.pool(),
+                &storage,
+                &[
+                    "project_task",
+                    "project_task_events",
+                    "project_task_dispositions",
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+
+            let tasks_entry = generation
+                .tables
+                .iter()
+                .find(|entry| entry.table == "project_task")
+                .unwrap();
+            let task_batch = parquet(object(&storage, &tasks_entry.key).await);
+            let task_ids: Vec<_> = task_batch
+                .column_by_name("id")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                .expect("uuid columns read as 16-byte values")
+                .iter()
+                .collect();
+            assert_eq!(
+                read_uuid(task_ids[0]),
+                task_id,
+                "the retired Task's identity survives the export"
+            );
+
+            let events_entry = generation
+                .tables
+                .iter()
+                .find(|entry| entry.table == "project_task_events")
+                .unwrap();
+            let events_batch = parquet(object(&storage, &events_entry.key).await);
+            let kinds: Vec<_> = events_batch
+                .column_by_name("event_kind")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::StringArray>()
+                .unwrap()
+                .iter()
+                .collect();
+            assert!(
+                kinds
+                    .iter()
+                    .any(|kind| kind.expect("event_kind is not null") == "retired"),
+                "the retired event kind rides in the events export: {kinds:?}"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
