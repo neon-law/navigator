@@ -739,7 +739,7 @@ mod tests {
             matter_folder_of(Path::new(
                 "Work Product/Motions (Work Product)/motions/dismiss.pdf"
             )),
-            Some(MatterFolder::MotionsWorkProduct.into())
+            Some(MatterFolder::MotionsWorkProduct)
         );
         assert_eq!(
             slug_of_bytes(Path::new(
@@ -754,7 +754,7 @@ mod tests {
         // a lookalike first component is not a subfolder.
         assert_eq!(
             matter_folder_of(Path::new("Work Product/notes.md")),
-            Some(MatterFolder::WorkProduct.into())
+            Some(MatterFolder::WorkProduct)
         );
         assert_eq!(
             matter_folder_of(Path::new("Work Product (old)/notes.md")),
@@ -770,11 +770,11 @@ mod tests {
         )));
         assert_eq!(
             matter_folder_of(Path::new("Client Production/Agreements/nda.pdf")),
-            Some(MatterFolder::ClientProductionAgreements.into())
+            Some(MatterFolder::ClientProductionAgreements)
         );
         assert_eq!(
             matter_folder_of(Path::new("Client Production/exhibit.pdf")),
-            Some(MatterFolder::ClientProduction.into())
+            Some(MatterFolder::ClientProduction)
         );
         assert_eq!(
             slug_of_bytes(Path::new("Client Production/Screenshots/img.png")),

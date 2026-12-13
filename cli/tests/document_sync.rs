@@ -2462,7 +2462,10 @@ async fn project_sync_keeps_a_file_in_the_projects_own_folder_where_it_is() {
     assert_eq!(body["folder"], "Licenses and Renewals");
     let pointer = fx.pointer(slug);
     assert_eq!(
-        pointer.folder.as_ref().map(|folder| folder.as_str()),
+        pointer
+            .folder
+            .as_ref()
+            .map(store::document_pointers::Folder::as_str),
         Some("Licenses and Renewals")
     );
     let root = fx.root.path();
