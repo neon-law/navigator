@@ -33,30 +33,35 @@ jobs:
         with:
           install_components: gke-gcloud-auth-plugin, kubectl
       - name: Roll the digest and restore a fresh staging backup
+        id: rollout
         env:
           PROJECT: ${{ secrets.STAGING_GCP_PROJECT_ID }}
           CLUSTER: ${{ secrets.POSTGRES_ROLLOUT_CLUSTER }}
           LOCATION: ${{ secrets.POSTGRES_ROLLOUT_LOCATION }}
           NAMESPACE: ${{ secrets.POSTGRES_ROLLOUT_NAMESPACE }}
-          LOG_SINK: ${{ secrets.STAGING_SHIP_LOG_SINK }}
         run: |
           set -euo pipefail
-          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}" "${LOG_SINK:?}"
+          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}"
           log=$(mktemp)
-          report() {
-            status=$?
-            trap - EXIT
-            if ! gcloud storage cp --quiet "$log" "${LOG_SINK%/}/postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-staging.log" >/dev/null 2>&1; then
-              echo "::error::Could not store private PostgreSQL rollout evidence"
-              exit 1
-            fi
-            exit "$status"
-          }
-          trap report EXIT
+          printf 'log=%s\n' "$log" >> "$GITHUB_OUTPUT"
           {
             gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT"
             bash scripts/postgres-image-rollout.sh "$NAMESPACE" staging "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } > "$log" 2>&1
+      - name: Refresh Google Cloud credentials for evidence upload
+        id: evidence-auth
+        if: ${{ !cancelled() && steps.rollout.outputs.log != '' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
+          service_account: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
+      - name: Store private PostgreSQL rollout evidence
+        if: ${{ !cancelled() && steps.evidence-auth.outcome == 'success' }}
+        env:
+          LOG_SINK: ${{ secrets.STAGING_SHIP_LOG_SINK }}
+          LOG_FILE: ${{ steps.rollout.outputs.log }}
+        run: bash scripts/postgres-image-rollout-evidence.sh staging
+
   production:
     needs: staging
     if: github.event_name == 'workflow_dispatch' && inputs.promote
@@ -76,27 +81,31 @@ jobs:
         with:
           install_components: gke-gcloud-auth-plugin, kubectl
       - name: Promote the exact digest verified in staging
+        id: rollout
         env:
           PROJECT: ${{ secrets.PRODUCTION_GCP_PROJECT_ID }}
           CLUSTER: ${{ secrets.POSTGRES_ROLLOUT_CLUSTER }}
           LOCATION: ${{ secrets.POSTGRES_ROLLOUT_LOCATION }}
           NAMESPACE: ${{ secrets.POSTGRES_ROLLOUT_NAMESPACE }}
-          LOG_SINK: ${{ secrets.PRODUCTION_SHIP_LOG_SINK }}
         run: |
           set -euo pipefail
-          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}" "${LOG_SINK:?}"
+          : "${PROJECT:?}" "${CLUSTER:?}" "${LOCATION:?}" "${NAMESPACE:?}"
           log=$(mktemp)
-          report() {
-            status=$?
-            trap - EXIT
-            if ! gcloud storage cp --quiet "$log" "${LOG_SINK%/}/postgres-rollout/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-production.log" >/dev/null 2>&1; then
-              echo "::error::Could not store private PostgreSQL rollout evidence"
-              exit 1
-            fi
-            exit "$status"
-          }
-          trap report EXIT
+          printf 'log=%s\n' "$log" >> "$GITHUB_OUTPUT"
           {
             gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT"
             bash scripts/postgres-image-rollout.sh "$NAMESPACE" production "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } > "$log" 2>&1
+      - name: Refresh Google Cloud credentials for evidence upload
+        id: evidence-auth
+        if: ${{ !cancelled() && steps.rollout.outputs.log != '' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.PRODUCTION_SHIP_WIF_PROVIDER }}
+          service_account: ${{ secrets.PRODUCTION_SHIP_SERVICE_ACCOUNT }}
+      - name: Store private PostgreSQL rollout evidence
+        if: ${{ !cancelled() && steps.evidence-auth.outcome == 'success' }}
+        env:
+          LOG_SINK: ${{ secrets.PRODUCTION_SHIP_LOG_SINK }}
+          LOG_FILE: ${{ steps.rollout.outputs.log }}
+        run: bash scripts/postgres-image-rollout-evidence.sh production
