@@ -3629,10 +3629,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
 
     // Out of any field, parked on a recoverable element.
-    assert!(
-        focus_nav_link(&c, "a[href^='/app']").await,
-        "no focusable app link to park on"
-    );
+    assert!(focus_nav_link(&c, "a[href^='/app']").await);
     press_char(&c, '/').await;
 
     let state = palette_state(&c).await;
