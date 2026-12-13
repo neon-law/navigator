@@ -699,9 +699,9 @@ policy input.
 
 ## Client preview
 
-View as Client and View as Client DRI open the Project’s client portal in a new tab on its assigned Brand’s registered
-host in the current deployment. Invitations use the same destination. When prompted to sign in, the visitor returns to
-the Brand, path, and query they opened.
+View as Client and View as Client DRI open the Project’s client matter page in a new tab on its assigned Brand’s
+registered host in the current deployment. Invitations use the same destination. When prompted to sign in, the visitor
+returns to the Brand, path, and query they opened.
 
 The preview is read-only and logs the visit under the signed-in lawyer’s identity. The server honors `?as=client` and
 `?as=client-dri` for firm-side Project participants. A client or Clerk sees the page their participation allows.
