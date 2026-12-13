@@ -6,9 +6,9 @@
 #   scripts/postgres-image-bump.sh
 #
 # The version tag `<pg>-age<age>-vector<pgvector>` is rewritten wherever it
-# appears (the publish workflow, manifests, docs), so a merged bump publishes
-# under its new tag. `.github/workflows/postgres-image.yml` runs this weekly
-# and opens a pull request, the way Dependabot does for crates. PG_MAJOR never
+# appears (the publish workflow, manifests, docs). The next weekly publication
+# uses the merged recipe and its new tag. `.github/workflows/postgres-image.yml`
+# runs this weekly and opens a pull request. PG_MAJOR never
 # moves here: a major upgrade needs a data migration.
 set -euo pipefail
 
