@@ -224,7 +224,7 @@ async fn schedule(
                 context.environment,
                 current.timestamp()
             );
-            match capture
+            if capture
                 .start_with(
                     current,
                     StartOptions {
@@ -233,39 +233,40 @@ async fn schedule(
                     },
                 )
                 .await
+                .is_ok()
             {
-                Ok(_) => started_slot = Some(current),
-                Err(_) => tracing::error!(
+                started_slot = Some(current);
+            } else {
+                tracing::error!(
                     workflow_id = id,
                     "Iceberg capture workflow admission failed"
-                ),
+                );
             }
         }
-        match archive_receipts::pending_slack_deliveries(&context.postgres, context.environment)
-            .await
+        if let Ok(generations) =
+            archive_receipts::pending_slack_deliveries(&context.postgres, context.environment).await
         {
-            Ok(generations) => {
-                for generation in generations {
-                    let id = format!("{NOTICE_WORKFLOW}:{}:{generation}", context.environment);
-                    if notice
-                        .start_with(
-                            generation,
-                            StartOptions {
-                                workflow_id: Some(&id),
-                                ..StartOptions::default()
-                            },
-                        )
-                        .await
-                        .is_err()
-                    {
-                        tracing::error!(%generation, "Iceberg Slack workflow admission failed");
-                    }
+            for generation in generations {
+                let id = format!("{NOTICE_WORKFLOW}:{}:{generation}", context.environment);
+                if notice
+                    .start_with(
+                        generation,
+                        StartOptions {
+                            workflow_id: Some(&id),
+                            ..StartOptions::default()
+                        },
+                    )
+                    .await
+                    .is_err()
+                {
+                    tracing::error!(%generation, "Iceberg Slack workflow admission failed");
                 }
             }
-            Err(_) => tracing::error!(
+        } else {
+            tracing::error!(
                 environment = context.environment,
                 "Iceberg Slack delivery queue is unavailable"
-            ),
+            );
         }
         tokio::select! {
             () = stop.cancelled() => return,
