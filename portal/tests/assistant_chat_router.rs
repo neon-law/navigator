@@ -186,7 +186,7 @@ async fn an_empty_personal_balance_keeps_the_prompt_without_invoking_the_router(
         assert_eq!(entries[0].content, "Synthetic question");
         assert!(entries[1].content.contains("Workspace Credit"));
         let page = html(send(&router, &sessions, &owner, &href, None).await).await;
-        assert!(page.contains("/app/profile#workspace-credit"));
+        assert!(page.contains("/portal/profile#workspace-credit"));
     })
     .await;
 }
@@ -531,7 +531,8 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
         let owner = session(person(&pg, Role::Client).await, Role::Client);
-        let outsider = session(person(&pg, Role::Owner).await, Role::Owner);
+        let other_client = session(person(&pg, Role::Client).await, Role::Client);
+        let firm_owner = session(person(&pg, Role::Owner).await, Role::Owner);
         let (router, sessions) = router(Arc::new(Scripted)).await;
         fund_client(&pg, owner.person_id.unwrap()).await;
         let href = new_chat(&router, &sessions, &owner).await;
@@ -559,17 +560,22 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         assert!(html.contains(r#"aria-label="Client view""#), "{html}");
         assert_retention(&pg, &owner, &href, &html).await;
 
-        let response = send(&router, &sessions, &outsider, &href, None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        let foreign = send(
-            &router,
-            &sessions,
-            &outsider,
-            &action,
-            Some(prompt_form(&outsider, "Writer")),
-        )
-        .await;
-        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        for (viewer, refusal) in [
+            (&other_client, StatusCode::NOT_FOUND),
+            (&firm_owner, StatusCode::FORBIDDEN),
+        ] {
+            let response = send(&router, &sessions, viewer, &href, None).await;
+            assert_eq!(response.status(), refusal);
+            let foreign = send(
+                &router,
+                &sessions,
+                viewer,
+                &action,
+                Some(prompt_form(viewer, "Writer")),
+            )
+            .await;
+            assert_eq!(foreign.status(), refusal);
+        }
         assert_transcript(&pg, &owner, &href).await;
     })
     .await;
