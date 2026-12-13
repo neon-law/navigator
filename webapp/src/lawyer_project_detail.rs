@@ -244,6 +244,8 @@ pub struct LawyerDetailView {
     /// (`store::projects::Project::brand`) — `"neon"` or
     /// `"delete-your-data"` today.
     pub brand: String,
+    #[serde(default)]
+    pub client_portal_href: Option<String>,
     pub entity_name: Option<String>,
     /// `store::projects::Project::inserted_at` (RFC 3339): when the matter
     /// was opened.
@@ -1231,7 +1233,19 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             .await;
     let integrations = crate::project_resources::firm_integrations(project.firm_id).await;
 
+    let headers = dioxus_fullstack_core::FullstackContext::extract::<axum::http::HeaderMap, _>()
+        .await
+        .unwrap_or_default();
+    let authority = headers
+        .get(axum::http::header::HOST)
+        .and_then(|host| host.to_str().ok());
+
     Ok(LawyerDetailView {
+        client_portal_href: views::brand::project_portal_href(
+            &project.brand,
+            &project.code,
+            authority,
+        ),
         matter_answers: if active_tab == MatterTab::Fields {
             store::answers::current_for_project(&application_store, id)
                 .await

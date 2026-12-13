@@ -92,6 +92,7 @@ Association (AAA) arbitration. `dispute_resolution@1` serves agreements under th
 | --- | --- |
 | `engagement_technology@1` | `law` binds a jurisdiction or a single choice. |
 | `engagement_client_duties@1` | None. Information, decisions, and payment the Client provides. |
+| `engagement_conflicts@1` | None. Notice and informed consent for conflicts. |
 | `engagement_confidentiality@1` | None. Confidentiality, legal-process notice, and the email channel. |
 | `legal_plan_arag@1` | `benefit` selects flat-fee or consultation coverage. `plan_fee` is the authorized amount. |
 | `legal_plan_legalease@1` | `cap_shape` and `member_billing` independently select coverage and billing terms. |

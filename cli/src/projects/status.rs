@@ -13,9 +13,15 @@ use crate::{
 
 mod readiness;
 
-pub async fn run(host: Option<&str>, project: Option<&str>, json: bool, all: bool) -> ExitCode {
+pub async fn run(
+    host: Option<&str>,
+    project: Option<&str>,
+    json: bool,
+    all: bool,
+    group: bool,
+) -> ExitCode {
     if all {
-        return readiness::run(host, json).await;
+        return readiness::run(host, json, group).await;
     }
     match read(host, project).await {
         Ok(mut value) => {
@@ -250,6 +256,61 @@ fn envelope_heading(entry: &serde_json::Value) -> String {
     )
 }
 
+/// The Closeout Checks as lines: billing settled, then a testimonial on file. An older server sends none.
+pub(crate) fn closeout_lines(value: &serde_json::Value) -> Vec<String> {
+    let checks = &value["closeout"];
+    if let Some(error) = checks["error"].as_str() {
+        return vec![format!("closeout: {error}")];
+    }
+    let (Some(billing), Some(testimonial)) = (
+        checks["billing_complete"].as_bool(),
+        checks["testimonial_complete"].as_bool(),
+    ) else {
+        return Vec::new();
+    };
+    let open = checks["billing_open"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>();
+    let mark = |done: bool| if done { "complete" } else { "not complete" };
+    let held = if open.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", open.join("; "))
+    };
+    vec![
+        format!("billing: {}{held}", mark(billing)),
+        format!("testimonial: {}", mark(testimonial)),
+    ]
+}
+
+fn drive_folder_lines(value: &serde_json::Value) -> Vec<String> {
+    let label = |name: &str, folder: &serde_json::Value| {
+        folder
+            .as_str()
+            .filter(|id| model::projects::is_valid_drive_folder_id(id))
+            .map_or_else(
+                || format!("{name}: none linked"),
+                |id| format!("{name}: https://drive.google.com/drive/folders/{id}"),
+            )
+    };
+    let folders = &value["drive_folders"];
+    if folders["enabled"] == true {
+        vec![
+            label("Firm Drive working root", &folders["working_root"]),
+            label("Client Submissions", &folders["client_submissions"]),
+        ]
+    } else if folders["enabled"] == false {
+        vec!["Drive folders: disabled".into()]
+    } else if let Some(error) = folders["error"].as_str() {
+        vec![format!("Drive folders: {error}")]
+    } else {
+        vec![label("drive folder", &value["drive_folder_id"])]
+    }
+}
+
 fn print_status(value: &serde_json::Value) {
     if let Some(archive) = value.get("repository_archive") {
         if let Some(error) = archive["error"].as_str() {
@@ -272,10 +333,12 @@ fn print_status(value: &serde_json::Value) {
     if let Some(description) = value["description"].as_str() {
         println!("Description: {description}");
     }
+    for line in closeout_lines(value) {
+        println!("{line}");
+    }
     println!("{}\n{}", ownership_line(value), integrations_line(value));
-    match value["drive_folder_id"].as_str() {
-        Some(id) => println!("drive folder: https://drive.google.com/drive/folders/{id}"),
-        None => println!("drive folder: none linked"),
+    for line in drive_folder_lines(value) {
+        println!("{line}");
     }
     if let Some(history) = value["history"].as_array() {
         println!("status history:");
@@ -345,7 +408,26 @@ fn print_status(value: &serde_json::Value) {
 
 #[cfg(test)]
 mod reissue_tests {
-    use super::{envelope_heading, onboarding_evidence_lines};
+    use super::{drive_folder_lines, envelope_heading, onboarding_evidence_lines};
+
+    #[test]
+    fn status_keeps_verified_firm_and_client_drive_folders_distinct() {
+        let value = serde_json::json!({
+            "drive_folder_id": "legacy-root",
+            "drive_folders": {"enabled": true, "working_root": null, "client_submissions": "sample-client"}
+        });
+        assert_eq!(
+            drive_folder_lines(&value),
+            [
+                "Firm Drive working root: none linked",
+                "Client Submissions: https://drive.google.com/drive/folders/sample-client"
+            ]
+        );
+        assert_eq!(
+            drive_folder_lines(&serde_json::json!({"drive_folder_id": "legacy-root"})),
+            ["drive folder: https://drive.google.com/drive/folders/legacy-root"]
+        );
+    }
 
     #[test]
     fn status_names_the_live_onboarding_envelope_and_marks_a_superseded_one() {
@@ -507,6 +589,23 @@ mod ownership_tests {
             integrations_line(&json!({})),
             "Firm Integrations: Google Calendar unknown; Google Drive unknown"
         );
+    }
+
+    #[test]
+    fn closeout_checks_name_what_holds_billing_open_and_an_older_server_prints_nothing() {
+        let value = serde_json::json!({"closeout": {
+            "billing_complete": false,
+            "testimonial_complete": true,
+            "billing_open": ["$240.00 approved on claims but not received"],
+        }});
+        assert_eq!(
+            closeout_lines(&value),
+            [
+                "billing: not complete ($240.00 approved on claims but not received)",
+                "testimonial: complete",
+            ]
+        );
+        assert!(closeout_lines(&serde_json::json!({})).is_empty());
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub(crate) struct Target {
     tag: String,
     #[arg(long)]
     rollout_id: Option<String>,
-    #[arg(long, value_parser = ["pre", "post"])]
+    #[arg(long, value_parser = ["pre", "post", "scheduled"])]
     phase: String,
 }
 
@@ -50,6 +50,10 @@ pub(crate) async fn run(action: ArchiveReceiptCmd) -> ExitCode {
         ArchiveReceiptCmd::Status { target } => (target, false),
     };
     let phase = Phase::parse(&target.phase).expect("clap restricts the phase");
+    if phase == Phase::Scheduled && (requested || target.rollout_id.is_none()) {
+        eprintln!("navigator release archive-receipt: scheduled receipts can only be read with an explicit rollout ID");
+        return ExitCode::FAILURE;
+    }
     let rollout_id = target
         .rollout_id
         .unwrap_or_else(|| default_rollout_id(&target.tag));
@@ -216,6 +220,61 @@ mod tests {
             });
         }
         receipt
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scheduled_receipts_are_read_only_and_must_name_the_capture() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let host = server.uri();
+        let _creds = logged_in(&host);
+        let rollout = "scheduled-archive-staging-1796771700";
+        let target = |rollout_id: Option<&str>| Target {
+            host: host.clone(),
+            tag: "26.12.9".into(),
+            rollout_id: rollout_id.map(str::to_owned),
+            phase: "scheduled".into(),
+        };
+        assert_eq!(
+            run(ArchiveReceiptCmd::Request {
+                target: target(Some(rollout))
+            })
+            .await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run(ArchiveReceiptCmd::Status {
+                target: target(None)
+            })
+            .await,
+            ExitCode::FAILURE
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        for (state, exit) in [
+            ("pending", ExitCode::FAILURE),
+            ("verified", ExitCode::SUCCESS),
+        ] {
+            server.reset().await;
+            let mut scheduled = receipt("staging", state);
+            scheduled["phase"] = "scheduled".into();
+            scheduled["rollout_id"] = rollout.into();
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/archive-receipts/{rollout}/scheduled"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(scheduled))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                run(ArchiveReceiptCmd::Status {
+                    target: target(Some(rollout))
+                })
+                .await,
+                exit
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

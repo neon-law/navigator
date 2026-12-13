@@ -24,6 +24,18 @@ appearances on visible matters in the current Firm. The board defaults to 14 day
 conflicts against the hearing buffer, pending Court date review, and court events on a Project Calendar without a linked
 Deadline. A calendar read failure leaves the recorded dates visible and identifies the missing coverage.
 
+The responsible lawyer can offer coverage to a participating lawyer from the Hearing page. Coverage stays proposed until
+that lawyer accepts. Home, Calendar and the coverage board show the current assignment. A rescheduled Hearing requires
+acceptance for its new schedule.
+
 Open a recorded Hearing from the board, the Project's Deadline list, or the Navigator calendar. The page shows the
 recorded attendance details, their sources, and prior appearances from the docket. Client access follows the Project's
 Brand and the Deadline's client visibility.
+
+The responsible lawyer records one to three objectives before the hearing. After the appearance, the lawyer who appeared
+files the outcome from the Hearing page. The report records who appeared, the result of each objective, and the court's
+decision. A next date stated in court enters Court date review as unverified. The report appears in the Hearing history,
+and the Activity Log records its filing date.
+
+`navigator project deadline objectives` and `navigator project deadline report` accept `--dry-run` and return JSON. Use
+each command's `--help` for its inputs.

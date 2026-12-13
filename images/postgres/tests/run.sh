@@ -19,7 +19,7 @@ ready() {
   done
   docker logs "$name"; return 1
 }
-docker run -d --name "$name" -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image"
+docker run -d --name "$name" -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke -e PGDATA=/var/lib/postgresql/data/pgdata -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image"
 ready
 [[ $(docker exec "$name" stat -c %U /proc/1) == postgres ]]
 # The image declares what it ships; the test proves the extensions match.

@@ -1,16 +1,15 @@
 ---
 title: "Archive Receipt"
 description: >-
-  An Archive Receipt is the verified, immutable record of one paired Navigator and Forgejo Iceberg capture taken before
-  or after a fleet rollout.
+  An immutable record of a verified paired Iceberg capture for a fleet rollout or scheduled archive.
 ---
 
-The evidence that an [Iceberg Archive](iceberg-archive.md) generation exists for one fleet rollout. A [Deployment
-Operator](deployment-operator.md) signed in with an admin-tier [Role](role.md) requests it through `navigator release
-archive-receipt request` or `navigator sync --bump`. Each request names the release, a rollout ID, and a phase: `pre`
-before any production Project changes, `post` after every Project is delivered. The deployment records its own
-environment. The archive worker in that deployment takes the paired capture, verifies the sealed generation, and records
-the outcome. Nobody needs local cloud credentials.
+An Archive Receipt records a paired [Iceberg Archive](iceberg-archive.md) generation. A [Deployment
+Operator](deployment-operator.md) with an admin-tier [Role](role.md) requests a rollout receipt through `navigator
+release archive-receipt request` or `navigator sync --bump`. Each request names the release, rollout ID, and phase. The
+`pre` phase precedes production Project changes. The `post` phase follows delivery of every Project. DBOS can also
+request one capture per deployment and scheduled slot. The deployment records its environment. The archive worker takes
+the paired capture, verifies the sealed generation, and records the outcome.
 
 A verified receipt names the environment, release, rollout ID, phase, and generation ID. It also records the sealed
 inventory SHA-256, both database cutoffs, and the verification time. It gives aggregate object, table, and row counts.
@@ -30,4 +29,6 @@ pending, failed, missing, or mismatched receipt holds that step and appears in t
   ([`k8s/postgres/admission/archive-receipts-worker.yaml`](../../k8s/postgres/admission/archive-receipts-worker.yaml))
 - Operations: [Write-only Iceberg archives](../write-only-iceberg.md#archive-receipts-for-fleet-rollouts)
 
-The table is `archive_receipt`.
+The table is `archive_receipt`. A configured deployment queues verified generations for the operations channel. The
+[Archive Receipt Slack Delivery](archive-receipt-slack-delivery.md) records notice delivery independently of the
+immutable receipt.

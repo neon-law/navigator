@@ -166,6 +166,14 @@ engagement_client_duties@1:
     > **C. Prompt payment.** The Client pays each invoice on receipt and raises any question about an invoice promptly,
     > while both sides still remember the work.
 
+engagement_conflicts@1:
+  kind: onboarding
+  body: |-
+    The Firm checks for conflicts of interest. Please tell the Firm promptly if a new party becomes involved or you
+    learn of a possible conflict. If a conflict arises, the Firm will promptly notify the Client as the applicable
+    rules permit. Where those rules allow the Firm to proceed with informed consent, the Firm will obtain that consent,
+    confirmed in writing, before proceeding.
+
 engagement_confidentiality@1:
   kind: onboarding
   body: |-

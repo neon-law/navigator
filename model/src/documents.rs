@@ -18,7 +18,7 @@ pub enum ExpenseCategory {
     ExpertFees,
     /// Medical, billing or other records obtained from a custodian, often by subpoena.
     RecordsRetrieval,
-    /// AI model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
+    /// Model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
     AiModelUsage,
     Other,
 }
@@ -55,7 +55,7 @@ impl ExpenseCategory {
             Self::Mileage => "Mileage",
             Self::ExpertFees => "Expert fees",
             Self::RecordsRetrieval => "Records retrieval",
-            Self::AiModelUsage => "AI model usage",
+            Self::AiModelUsage => "Model usage",
             Self::Other => "Other expense",
         }
     }

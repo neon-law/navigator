@@ -1,7 +1,7 @@
 ---
 title: "Agentic Lawyering"
 description: >-
-  Using AI agents to prepare legal work for lawyer review, for anyone including people representing themselves.
+  Using software agents to prepare legal work for lawyer review, for anyone including people representing themselves.
 ---
 
 [Neon Law Navigator](neon-law-navigator.md) is agentic lawyering software for anyone, including people representing

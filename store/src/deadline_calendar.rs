@@ -3300,6 +3300,7 @@ mod tests {
             due_on: deadline.due_on.clone(),
             hearing: deadline.hearing.clone(),
             effort_minutes: deadline.effort_minutes.unwrap_or_default(),
+            effort_source: None,
             authority_kind: deadline.authority_kind.clone(),
             authority: deadline.authority.clone(),
             source: deadline.source.clone(),

@@ -90,16 +90,6 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         }
     }
     let booking = get(host, "/consultation").await.unwrap();
-    for domain in ["www.daybridgedivorce.com", "www.vestaestateplanning.com"] {
-        let response = get(domain, "/ppp").await.unwrap();
-        assert_eq!(response.status(), 200, "{domain}");
-        let body = axum::body::to_bytes(response.into_body(), 300_000)
-            .await
-            .unwrap();
-        let body = std::str::from_utf8(&body).unwrap();
-        assert!(body.contains(" | PPP</title>"), "{domain}");
-        assert!(body.contains("Purchasing power parity (PPP)"), "{domain}");
-    }
     assert_eq!(get(host, "/ppp").await.unwrap().status(), 404);
     assert_eq!(booking.status(), 307);
     assert_eq!(
@@ -121,6 +111,43 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         .await
         .unwrap();
     assert_eq!(neon.status(), 404);
+}
+
+#[tokio::test]
+async fn design_gallery_lists_all_four_brand_cards_on_the_firm_host() {
+    use views::brand::{BrandKey, DEFAULT_BRANDING};
+
+    let app = public_app().await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/design")
+                .header("host", BrandKey::GuiebShook.canonical_host())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    let cards = html
+        .split_once(r#"class="design-brands__grid""#)
+        .and_then(|(_, rest)| rest.split_once("</section>"))
+        .map(|(cards, _)| cards)
+        .expect("brand gallery");
+    for key in [
+        BrandKey::Vesta,
+        BrandKey::Daybridge,
+        BrandKey::Neon,
+        BrandKey::GuiebShook,
+    ] {
+        let brand = key.resolve_branding(&DEFAULT_BRANDING);
+        assert!(cards.contains(brand.firm.logo_href), "{key:?}");
+        assert!(cards.contains(&key.public_home_href()), "{key:?}");
+    }
 }
 
 /// Probate is Guieb & Shook's own work: its page does not hand off to Vesta,
@@ -163,88 +190,136 @@ async fn probate_stays_with_guieb_shook_and_vesta_hands_off() {
 }
 
 #[tokio::test]
-async fn practice_homepages_link_to_their_published_fee_schedules() {
+async fn practice_homepages_offer_their_published_fee_schedules() {
     store::test_support::with_postgres(async {
         let db = store::postgres::PostgresDb::application().await.unwrap();
         let app = public_app_with_store(ApplicationStore::from(db.clone()))
             .await
             .layer(axum::Extension(db));
-        assert_published_fee_schedules(app).await;
+        assert_daybridge_home_and_testimonials(app.clone()).await;
+        assert_vesta_one_page(app).await;
     })
     .await;
 }
 
-async fn assert_published_fee_schedules(app: axum::Router) {
-    for (brand, hero, label, headline_prices, schedule_prices) in [
-        (
-            views::brand::BrandKey::Daybridge,
-            "daybridge-title",
-            "See full divorce pricing",
-            &["$500", "$10,000"][..],
-            ["$500", "$10,000"],
-        ),
-        (
-            views::brand::BrandKey::Vesta,
-            "vesta-title",
-            "See full estate planning pricing",
-            &["From $1,111"][..],
-            ["$1,111", "$300"],
-        ),
+async fn assert_daybridge_home_and_testimonials(app: axum::Router) {
+    let brand = &views::brand::DAYBRIDGE_BRANDING;
+    let get = |path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", brand.brand_key.canonical_host())
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    for (path, destination) in [
+        ("/services", "/#prices"),
+        ("/pricing", "/#prices"),
+        ("/ppp", "/#ppp"),
     ] {
-        let get = |path| {
-            app.clone().oneshot(
-                Request::builder()
-                    .uri(path)
-                    .header("host", brand.canonical_host())
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-        };
-
-        let response = get("/").await.unwrap();
-        assert_eq!(response.status(), 200, "{brand:?}");
-        let bytes = axum::body::to_bytes(response.into_body(), 500_000)
-            .await
-            .unwrap();
-        let html = std::str::from_utf8(&bytes).unwrap();
-        let (nav, _) = html
-            .split_once("site-header__links")
-            .and_then(|(_, rest)| rest.split_once("</ul>"))
-            .unwrap_or_else(|| panic!("{brand:?}: missing site navigation"));
-        let hero = html
-            .split_once(&format!(r#"aria-labelledby="{hero}""#))
-            .and_then(|(_, rest)| rest.split_once("</section>"))
-            .map(|(hero, _)| hero)
-            .expect("home hero");
-        assert!(hero.contains("2027 prices"), "{brand:?}: {hero}");
-        for price in headline_prices {
-            assert!(
-                hero.contains(price),
-                "{brand:?}: missing headline price {price}"
-            );
-        }
-        for (section, label) in [(nav, "Pricing"), (hero, label)] {
-            let link = section
-                .split_once(r#"href="/services#prices""#)
-                .and_then(|(_, rest)| rest.split_once("</a>"))
-                .map(|(link, _)| link)
-                .expect("fee schedule link");
-            assert!(link.contains(label), "{brand:?}: {link}");
-        }
-
-        let response = get("/services").await.unwrap();
-        assert_eq!(response.status(), 200, "{brand:?}");
-        let bytes = axum::body::to_bytes(response.into_body(), 500_000)
-            .await
-            .unwrap();
-        let html = std::str::from_utf8(&bytes).unwrap();
-        let fees = html
-            .split_once(r#"id="prices""#)
-            .and_then(|(_, rest)| rest.split_once("</section>"))
-            .map(|(fees, _)| fees)
-            .expect("fee schedule anchor");
-        for price in schedule_prices {
-            assert!(fees.contains(price), "{brand:?}: missing {price}");
-        }
+        let response = get(path).await.unwrap();
+        assert_eq!(response.status(), 301, "{path}");
+        assert_eq!(response.headers()["location"], destination);
     }
+
+    let response = get("/").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 500_000)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    let hero = html
+        .find("A brighter way through divorce.")
+        .expect("home lead");
+    let pricing = html.find(r#"id="prices""#).expect("fee schedule");
+    let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
+    let dialog = html.find("<dialog").expect("contact dialog");
+    assert!(hero < pricing && pricing < reduced_fees && reduced_fees < dialog);
+    for marker in [
+        "/public/brand/daybridge/crossing.svg",
+        r#"href="/#prices""#,
+        r#"href="/#ppp""#,
+        r#"href="/testimonials""#,
+        r#"href="/auth/signup?return_to=/app/projects""#,
+        "Purchasing power parity (PPP)",
+        "The best case is the one that never gets filed.",
+    ] {
+        assert!(html.contains(marker), "missing {marker}");
+    }
+    let operator = brand.firm.legal_entity.replace('&', "&#38;");
+    assert!(html.contains(&format!("{} by {operator}", brand.firm.site_name)));
+    assert!(html[pricing..reduced_fees].contains("$500"));
+    assert!(html[pricing..reduced_fees].contains("$10,000"));
+    assert!(html[dialog..].contains(r#"action="/leads""#));
+    assert_eq!(html.matches(r#"action="/leads""#).count(), 1);
+    assert_eq!(html.matches(r#"data-lead-modal-trigger="true""#).count(), 2);
+    assert_eq!(html.matches(brand.consultation_url).count(), 2);
+    assert!(!html.contains(r#"class="testimonial-grid""#));
+
+    let response = get("/testimonials").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 500_000)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    let invitation = html
+        .split_once(r#"href="/app/projects""#)
+        .and_then(|(_, rest)| rest.split_once("</a>"))
+        .map(|(link, _)| link)
+        .expect("link to the client's matters");
+    assert!(invitation.contains("Open your matter to share a testimonial."));
+}
+
+async fn assert_vesta_one_page(app: axum::Router) {
+    let get = |path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", views::brand::BrandKey::Vesta.canonical_host())
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    for (path, destination) in [("/services", "/#prices"), ("/ppp", "/#ppp")] {
+        let response = get(path).await.unwrap();
+        assert_eq!(response.status(), 301, "{path}");
+        assert_eq!(response.headers()["location"], destination);
+    }
+    let response = get("/").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 700_000)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    let byline = html
+        .find("Vesta Estate Planning by Guieb &#38; Shook P.C.")
+        .expect("firm byline");
+    let hero = html.find(r#"id="vesta-title""#).expect("home hero");
+    assert!(byline < hero);
+    assert!(!html.contains("Attorney responsible for this page"));
+    let pricing = html.find(r#"id="prices""#).expect("fee schedule");
+    let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
+    assert!(hero < pricing && pricing < reduced_fees);
+    for price in ["$1,111", "$300"] {
+        assert!(
+            html[pricing..reduced_fees].contains(price),
+            "missing {price}"
+        );
+    }
+    assert!(html[reduced_fees..].contains("Purchasing power parity (PPP)"));
+    for href in ["/#prices", "/#ppp", "/testimonials", "/consultation"] {
+        assert!(
+            html.contains(&format!(r#"href="{href}""#)),
+            "missing {href}"
+        );
+    }
+    assert_eq!(html.matches(r#"data-lead-modal-trigger="true""#).count(), 2);
+    assert_eq!(html.matches(r#"id="home-lead-modal""#).count(), 1);
+    assert!(html.contains(r#"action="/leads""#));
+    assert_eq!(get("/contact").await.unwrap().status(), 200);
+    let sitemap = neon::sitemap_for(&[], views::brand::BrandKey::Vesta);
+    assert!(sitemap.contains("/testimonials"));
+    assert!(!sitemap.contains("/services") && !sitemap.contains("/ppp"));
 }

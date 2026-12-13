@@ -22,7 +22,7 @@ and run.
 screen in entry order, ending at the signature screen, where the signatory signs and the lawyer pays and submits.
 `--json` prints the same fields as an ordered list. The sheet refuses an application `check` fails. The verb `navigator
 project trademark parse-tsdr <file.xml>` reads a saved TSDR WIPO ST.96 record into the same shape, and `navigator
-project trademark id-search <words>` searches the extract. The rules and parsers live in
+project trademark id-search <words>` searches the dated ID Manual copy. The rules and parsers live in
 [`model::trademark`](../../model/src/trademark/mod.rs).
 
 `navigator project trademark file <path>` files the application as a [Trademark Filing Run](trademark-filing-run.md).
@@ -32,9 +32,11 @@ Navigator-managed storage behind Pointers.
 
 The quote prices the application as it would be filed now: the base fee per class, the free-form surcharge for each
 `free_form` class, the long-wording surcharge, and the insufficient-information surcharge on every class while a
-required element is missing. Free-form wording is a warning, not an error. The ID Manual copy is the compiled-in extract
-until `navigator project trademark id-refresh --from <export.csv> --version-date <date>` loads the CSV export downloaded
-from the USPTO ID Manual into the user cache; reports then name that version date.
+required element is missing. Free-form wording is a warning. Before checking a Trademark Application, download the
+entire [USPTO ID Manual](https://idm-tmng.uspto.gov/) as CSV with the Term ID, Class, Description, and Status columns.
+`navigator project trademark id-refresh --from <export.csv> --version-date <date>` loads the dated copy. The check
+prints its date and verifies any `id_manual` Term ID against the class and wording. Statuses M and X remain acceptable,
+and the check reports them for review. Status D identifies deleted wording.
 
 `navigator project trademark import <path> --serial <n>` reads the filed application's TSDR record with the Firm's TSDR
 API key from `USPTO_TSDR_API_KEY`; `--xml <file>` reads a record saved earlier. It stages the record as an internal

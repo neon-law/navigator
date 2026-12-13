@@ -110,6 +110,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/legal-plan-acceptance/SKILL.md"),
     ),
     (
+        "legal-plan-workflows",
+        include_str!("../../.agents/skills/legal-plan-workflows/SKILL.md"),
+    ),
+    (
         "legal-writing",
         include_str!("../../.agents/skills/legal-writing/SKILL.md"),
     ),
@@ -122,12 +126,20 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/los-angeles-superior-efiling/SKILL.md"),
     ),
     (
+        "media-transcription",
+        include_str!("../../.agents/skills/media-transcription/SKILL.md"),
+    ),
+    (
         "mercury-receipt-matching",
         include_str!("../../.agents/skills/mercury-receipt-matching/SKILL.md"),
     ),
     (
         "message-processing",
         include_str!("../../.agents/skills/message-processing/SKILL.md"),
+    ),
+    (
+        "navigator-fleet-bump",
+        include_str!("../../.agents/skills/navigator-fleet-bump/SKILL.md"),
     ),
     (
         "navigator-version-bump",
@@ -179,6 +191,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/texas-entity-lookup/SKILL.md"),
     ),
     ("today", include_str!("../../.agents/skills/today/SKILL.md")),
+    (
+        "triage",
+        include_str!("../../.agents/skills/triage/SKILL.md"),
+    ),
     (
         "triage-email",
         include_str!("../../.agents/skills/triage-email/SKILL.md"),
@@ -471,6 +487,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
         "jefferson-county-wa-efiling",
         include_str!("../../.agents/skills/jefferson-county-wa-efiling/SKILL.md"),
+    ),
+    (
+        "kern-county-california",
+        include_str!("../../.agents/skills/kern-county-california/SKILL.md"),
     ),
     (
         "kern-county-ca-efiling",

@@ -196,6 +196,53 @@ fn font_sizes(doc: &Document, page: lopdf::ObjectId) -> BTreeSet<u32> {
     sizes
 }
 
+#[test]
+fn a_washoe_family_pleading_uses_the_courts_caption_rail() {
+    let court = [
+        "IN THE FAMILY DIVISION",
+        "OF THE SECOND JUDICIAL DISTRICT COURT OF THE STATE OF NEVADA",
+        "IN AND FOR THE COUNTY OF WASHOE",
+    ];
+    let source = pleading(&SEVEN_COUNSEL, 8)
+        .replace("```caption\n", "```caption\ncounsel: 2350\n")
+        .replace(
+            "court: SUPERIOR COURT OF THE STATE OF CALIFORNIA\ncourt: COUNTY OF SAMPLE",
+            &court.map(|line| format!("court: {line}")).join("\n"),
+        );
+    let court = court.map(str::to_string);
+    let variant = pdf::pleading::variant_for("NV", &court);
+    assert_eq!(variant, Variant::WashoeDistrict);
+    let bytes = pdf::render_document(
+        &source,
+        OutputFormat::Pleading(variant),
+        &Letterhead::default(),
+    )
+    .expect("the Washoe pleading renders");
+    for (text, line) in [
+        ("IN THE FAMILY DIVISION", 6.0),
+        ("SAMPLE PLAINTIFF", 9.0),
+        ("Case No. 00CV000000", 11.0),
+        ("Dept. 12", 12.0),
+    ] {
+        let y = top(&bytes, text, 1);
+        let line_top = 72.0 + (line - 1.0) * 24.0;
+        assert!(
+            (line_top - 1.0..line_top + 24.0).contains(&y),
+            "{text}: {y}"
+        );
+    }
+    assert!(left(&bytes, "Case No. 00CV000000", 1) > PAGE_W / 2.0);
+    let document = Document::load_mem(&bytes).unwrap();
+    let sizes = font_sizes(&document, document.get_pages()[&1]);
+    assert!(sizes.contains(&1200));
+    assert!(!sizes.contains(&1450));
+    let body_pitch =
+        top(&bytes, "Admit that synthetic fact 1 is true.", 1) - top(&bytes, "REQUEST NO. 1:", 1);
+    assert!((body_pitch - 24.0).abs() < 0.75);
+    let page = |quote| pdf::locate(&bytes, quote, 1).unwrap().rects[0].page_index;
+    assert_eq!(page("Executed on 1 July 2026."), page("Declarant."));
+}
+
 /// CRC 2.111(1)–(3): the attorney block starts on line 1, 1in down; the
 /// clerk's space to its right stays clear through line 7; the court's title
 /// sits on line 8, at or below 3⅓in from the top of the page.

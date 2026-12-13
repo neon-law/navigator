@@ -292,7 +292,7 @@ async fn open_preview_run(
     .await
     {
         Ok(outcome) => Ok(outcome),
-        Err(error @ workflows::NotationSessionError::EntityRoleSigner { .. }) => {
+        Err(error) if error.lawyer_fault().is_some() => {
             Err((StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response())
         }
         Err(e) => {

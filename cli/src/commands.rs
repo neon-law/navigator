@@ -114,6 +114,15 @@ enum Command {
         #[command(subcommand)]
         action: crate::assumptions::AssumptionsCmd,
     },
+    /// Format Navigator project manifests, Firm Clause and Retainer libraries, and Draft YAML.
+    Format {
+        /// Project or Firm repository directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Report changes that would be needed without writing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Validate Markdown and YAML files in `<dir>` (default `.`). In a Project
     /// checkout with pointers, a current login for its manifest host also
     /// checks live document revisions using read-only, bounded requests.
@@ -811,6 +820,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
         Command::Notation { action } => run_notation(action),
+        Command::Format { dir, check } => crate::source_format::run(&dir, check),
         Command::Validate {
             dir,
             fix,
@@ -1355,6 +1365,9 @@ pub enum ProjectsCmd {
         /// Report readiness across participating open and pitch Projects on this host.
         #[arg(long, conflicts_with = "project_code")]
         all: bool,
+        /// Group the fleet report by practice area.
+        #[arg(long, requires = "all")]
+        group: bool,
         /// Emit the complete live status as JSON.
         #[arg(long)]
         json: bool,
@@ -1582,6 +1595,17 @@ pub enum ProjectsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Change the Project code. The code stays unique within the Firm, and unique
+    /// across Firms because it is the matter URL. The site records a DevOps
+    /// follow-up for Forgejo, the Project Folder, and the storage prefixes.
+    Rename {
+        /// Project code to rename. Defaults to `project.name` in the checkout.
+        project_code: Option<String>,
+        /// The new code: lowercase letters, digits, and single hyphens.
+        new_code: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Open a matter through the live site's `POST /app/api/projects`, the
     /// caller's own bearer token attached so the conflict attestation stays
     /// a personal act.
@@ -1591,8 +1615,8 @@ pub enum ProjectsCmd {
         name: String,
         /// The matter's code, e.g. `shook-estate`, stored exactly as given.
         /// Required — lowercase letters, digits, and single hyphens. A code
-        /// is chosen once at matter-open and never changes; a code already
-        /// in use by another matter is refused, not disambiguated.
+        /// is unique within the Firm. A code already in use is refused, not
+        /// disambiguated. Change it later with `project rename`.
         #[arg(long)]
         code: String,
         /// Email of the pre-existing **client** Person this matter is
@@ -2826,6 +2850,30 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Write up to three ordered Hearing objectives and print the result as JSON.
+    Objectives {
+        deadline: uuid::Uuid,
+        #[arg(long = "objective", required = true)]
+        lines: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// File the Hearing outcome from a private JSON file and print the result as JSON.
+    Report {
+        deadline: uuid::Uuid,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List upcoming hearings and coverage gaps across visible matters.
     Coverage {
         #[command(flatten)]
@@ -2917,7 +2965,7 @@ pub enum DeadlineCmd {
         effort: Option<i32>,
         #[command(flatten)]
         filing: projects::deadline::FilingOpts,
-        /// `statute`, `court_rule`, `court_order`, `contract`, or `internal`.
+        /// The basis for the date. Queue court dates for Lawyer Review before publication.
         #[arg(long)]
         authority_kind: model::project_deadlines::AuthorityKind,
         /// Citation. Required for `statute` and `court_rule`.
@@ -3031,6 +3079,25 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Defer overdue civil Deadlines while preserving their history.
+    Defer {
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// ISO date or a number of days from today, such as +3d.
+        #[arg(long)]
+        to: projects::deadline::DeferTarget,
+        /// Preview target dates without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm the deferral of a contract Deadline.
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Set status to complete and print the stored row.
     Complete {
         /// Deadline IDs or unambiguous short IDs from deadline list.
@@ -3113,6 +3180,13 @@ pub enum EfilingCmd {
         project: Option<String>,
         #[command(flatten)]
         host: HostOpt,
+    },
+    /// Print each staged PDF's name, page count, SHA-256, and byte size, for
+    /// the read-back after a lawyer uploads them to a portal's file list.
+    Files {
+        /// The staged PDFs, in the order they were uploaded.
+        #[arg(required = true)]
+        pdfs: Vec<std::path::PathBuf>,
     },
     /// List the e-filing transactions recorded on a Project.
     List {
@@ -3438,6 +3512,11 @@ pub struct HostOpt {
 
 #[derive(Subcommand)]
 pub enum PacketCmd {
+    /// Follow the Clerk's new-case intake, returns, and hearing evidence.
+    Clark {
+        #[command(subcommand)]
+        action: ClarkPacketCmd,
+    },
     /// Run the e-filing preflight over every PDF in `Pre-Filing/` and
     /// `File-Ready/` under the packet's court profile. An open finding fails;
     /// an expected blank (a case number not yet assigned, a date waiting in
@@ -3481,7 +3560,7 @@ pub enum PacketCmd {
         /// `YYYY-MM-DD`: the date service was made. Required to record.
         #[arg(long)]
         served_on: Option<chrono::NaiveDate>,
-        /// Write the declaration of service to this file.
+        /// Write the declaration to a file, or assemble new-case PDFs in a private folder.
         #[arg(long)]
         out: Option<PathBuf>,
         #[command(flatten)]
@@ -3496,6 +3575,45 @@ pub enum PacketCmd {
         /// Open the page in the default browser.
         #[arg(long)]
         open: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ClarkPacketCmd {
+    /// Print the intake email and attachment checklist for review.
+    Intake {
+        folder: PathBuf,
+        /// Current new-case mailbox on the Clerk's instructions.
+        #[arg(long)]
+        to: String,
+    },
+    /// Record one clerk reply against one uploaded revision.
+    Record {
+        folder: PathBuf,
+        #[command(flatten)]
+        args: projects::packet::clark::RecordArgs,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Compare the submitted and returned PDFs or record counsel's review.
+    Review {
+        folder: PathBuf,
+        #[command(flatten)]
+        args: projects::packet::clark::ReviewArgs,
+    },
+    /// Queue cited dates from the confirmed setting for counsel review.
+    QueueDates {
+        folder: PathBuf,
+        #[arg(long)]
+        file: PathBuf,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Show intake, receipts, hearing settings, and dependent deadlines.
+    Status {
+        folder: PathBuf,
+        #[command(flatten)]
+        host: HostOpt,
     },
 }
 
@@ -3967,6 +4085,23 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Packet { action } => match action {
+            PacketCmd::Clark { action } => match action {
+                ClarkPacketCmd::Intake { folder, to } => {
+                    projects::packet::clark::intake(&folder, &to)
+                }
+                ClarkPacketCmd::Record { folder, args, host } => {
+                    projects::packet::clark::record(&folder, &args, host.host.as_deref()).await
+                }
+                ClarkPacketCmd::Review { folder, args } => {
+                    projects::packet::clark::run_review(&folder, &args)
+                }
+                ClarkPacketCmd::QueueDates { folder, file, host } => {
+                    projects::packet::clark::queue_dates(&folder, &file, host.host.as_deref()).await
+                }
+                ClarkPacketCmd::Status { folder, host } => {
+                    projects::packet::clark::status(&folder, host.host.as_deref()).await
+                }
+            },
             PacketCmd::Check { folder, json } => projects::packet::check::run(&folder, json),
             PacketCmd::Promote {
                 folder,
@@ -4100,6 +4235,38 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     host.host.as_deref(),
                     project.as_deref(),
                     deadline,
+                )
+                .await
+            }
+            DeadlineCmd::Objectives {
+                deadline,
+                lines,
+                project,
+                dry_run,
+                host,
+            } => {
+                projects::deadline::hearing_work::objectives(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    lines,
+                    dry_run,
+                )
+                .await
+            }
+            DeadlineCmd::Report {
+                deadline,
+                file,
+                project,
+                dry_run,
+                host,
+            } => {
+                projects::deadline::hearing_work::report(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    deadline,
+                    file,
+                    dry_run,
                 )
                 .await
             }
@@ -4271,6 +4438,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            DeadlineCmd::Defer {
+                host,
+                project,
+                ids,
+                to,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Defer(to),
+                )
+                .await
+            }
             DeadlineCmd::Complete {
                 host,
                 project,
@@ -4332,6 +4517,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            EfilingCmd::Files { pdfs } => projects::efiling::files(&pdfs),
             EfilingCmd::List { host, project } => {
                 projects::efiling::list(host.host.as_deref(), project.as_deref()).await
             }
@@ -4547,7 +4733,17 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             project_code,
             json,
             all,
-        } => projects::status::run(host.host.as_deref(), project_code.as_deref(), json, all).await,
+            group,
+        } => {
+            projects::status::run(
+                host.host.as_deref(),
+                project_code.as_deref(),
+                json,
+                all,
+                group,
+            )
+            .await
+        }
         ProjectsCmd::Lifecycle {
             host,
             project_code,
@@ -4642,6 +4838,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 }
             }
         }
+        ProjectsCmd::Rename {
+            project_code,
+            new_code,
+            host,
+        } => projects::rename::run(host.host.as_deref(), project_code.as_deref(), &new_code).await,
         ProjectsCmd::Set {
             project_code,
             from_live,
@@ -4930,6 +5131,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             ProjectRepositoryCmd::SyncSkills { dir } => {
                 match projects::repository::repair_skills(&dir) {
                     Ok(repaired) => {
+                        if let Err(error) =
+                            crate::mail::provider_settings::sync_project_route_from_manifest(&dir)
+                                .await
+                        {
+                            eprintln!("navigator: mail route: {error:#}");
+                        }
                         if repaired.is_empty() {
                             println!(
                                 "Canonical Agent Skills and AGENTS.md already match in {}",
@@ -6274,6 +6481,12 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
         }
     }
 
+    if project {
+        gate_errors.extend(crate::source_format::gate(dir, |path| {
+            !is_ignored_path(dir, &markdown_filter.ignored, path)
+        }));
+    }
+
     // Under `--ci` on a pull request, the body's own closing trailer: a
     // body that closes an issue while saying its rollout, apply, or caller
     // pin is still pending must use `Refs` instead (`closing_trailer`).
@@ -6327,8 +6540,8 @@ pub fn fix_gate_markdown(
 ) -> std::io::Result<FixReport> {
     let question_codes = rules::canonical_question_codes();
     let onboarding_stub = project.then(|| {
-        let (relative, stub) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
-        (dir.join(relative), stub)
+        let (relative, _) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
+        dir.join(relative)
     });
 
     // The markdown pass and the autofix are one walk: every safe-by-construction
@@ -6339,10 +6552,9 @@ pub fn fix_gate_markdown(
         |file| {
             let mut checks = rules::navigator_classified_rules_with_codes(file, &question_codes);
             // The generated placeholder has no engagement terms to assign to a jurisdiction.
-            if onboarding_stub
-                .as_ref()
-                .is_some_and(|(path, stub)| &file.path == path && &file.contents == stub)
-            {
+            if onboarding_stub.as_ref().is_some_and(|path| {
+                &file.path == path && project_scaffold::is_generated_onboarding_stub(&file.contents)
+            }) {
                 checks.retain(|rule| rule.code() != rules::F110JurisdictionPath::CODE);
             }
             checks

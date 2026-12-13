@@ -3,6 +3,7 @@
 //! Firm participants triage conversations after intake, then communicate
 //! through the shared message transcript with project-scoped authorization.
 
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -30,8 +31,74 @@ pub const PROJECT_INBOX_PANE_ENDPOINT: &str = "/app/projects/inbox-pane";
 /// One assigned conversation.
 pub const PROJECT_INBOX_THREAD_PATH: &str = "/app/projects/{project_code}/inbox/{conversation_id}";
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxWorkView {
+    pub owner_name: Option<String>,
+    pub receipt_tags: Vec<String>,
+    pub needs_review: bool,
+    pub review_revision: i64,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailboxOption {
+    pub id: String,
+    pub label: String,
+    pub personal: bool,
+    pub manage: bool,
+    grants: Vec<MailboxGrantView>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MailboxGrantView {
+    person_id: String,
+    person_name: String,
+    conversation: Option<String>,
+}
+
+#[cfg(feature = "server")]
+async fn mailbox_option(
+    actor: uuid::Uuid,
+    mailbox: store::inbox::mailboxes::Mailbox,
+) -> MailboxOption {
+    let label = match mailbox.owner_person_id {
+        Some(owner) if owner == actor => format!("My Inbox · {}", mailbox.address),
+        Some(_) => format!("Shared with me · {}", mailbox.address),
+        None => format!("Shared Inbox · {}", mailbox.address),
+    };
+    let access = store::inbox::mailboxes::mailbox_grants(actor, mailbox.id).await;
+    MailboxOption {
+        id: mailbox.id.to_string(),
+        label,
+        personal: mailbox.owner_person_id.is_some(),
+        manage: access.is_ok(),
+        grants: access
+            .unwrap_or_default()
+            .into_iter()
+            .map(|grant| MailboxGrantView {
+                person_id: grant.person_id.to_string(),
+                person_name: grant.person_name,
+                conversation: grant.conversation_id.map(|id| id.to_string()),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(feature = "server")]
+fn work_view(work: &store::inbox::work::InboxWork) -> InboxWorkView {
+    InboxWorkView {
+        owner_name: work.owner_name.clone(),
+        receipt_tags: work.receipt_tags.clone(),
+        needs_review: work.needs_review,
+        review_revision: work.review_revision,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxRowView {
+    #[serde(default)]
+    pub work: InboxWorkView,
+    #[serde(default)]
+    pub mailbox_address: Option<String>,
     pub id: String,
     pub href: String,
     pub channel: String,
@@ -86,6 +153,8 @@ pub struct InboxPersonView {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxMessageView {
+    #[serde(default)]
+    pub filing_status: Option<String>,
     pub id: String,
     pub direction: String,
     pub body: String,
@@ -159,6 +228,14 @@ const PAGE_SIZE: u16 = 50;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent URL filters, one per rail group.
 pub struct InboxPage {
+    #[serde(default)]
+    pub mailbox_filter: Option<String>,
+    #[serde(default)]
+    pub work_queue: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub mailboxes: Vec<MailboxOption>,
     pub role: ViewerRole,
     pub title: String,
     pub rows: Vec<InboxRowView>,
@@ -267,8 +344,24 @@ pub(crate) async fn inbox_shell(role: ViewerRole) -> InboxShell {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GmailArchiveView {
+    action: String,
+    ready: bool,
+    configured: bool,
+    all_archived: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent conversation facts the thread renders.
 pub struct InboxThreadPage {
+    #[serde(default)]
+    pub gmail_archive: Option<GmailArchiveView>,
+    #[serde(default)]
+    pub workspace_conversation: Option<String>,
+    #[serde(default)]
+    pub work: InboxWorkView,
+    #[serde(default)]
+    pub mailbox: Option<MailboxOption>,
     /// The redesigned shell around the full conversation page; empty for the reading pane, which sits in the list's.
     #[serde(default)]
     pub(crate) shell: InboxShell,
@@ -528,6 +621,9 @@ fn trash_action(role: ViewerRole, conversation_id: uuid::Uuid) -> Option<String>
 #[derive(Clone, Copy, Default)]
 #[allow(clippy::struct_excessive_bools)] // Mirrors InboxPage's independent URL filters.
 struct Filters<'a> {
+    mailbox: Option<&'a str>,
+    work_queue: Option<&'a str>,
+    search: Option<&'a str>,
     channel: Option<&'a str>,
     brand: Option<&'a str>,
     unread: bool,
@@ -540,6 +636,9 @@ struct Filters<'a> {
 impl<'a> Filters<'a> {
     fn of(page: &'a InboxPage) -> Self {
         Self {
+            mailbox: page.mailbox_filter.as_deref(),
+            work_queue: page.work_queue.as_deref(),
+            search: page.search.as_deref(),
             channel: page.channel_filter.as_deref(),
             brand: page.brand_filter.as_deref(),
             unread: page.unread_only,
@@ -560,11 +659,27 @@ impl<'a> Filters<'a> {
             self.attachments,
             self.sent,
         );
-        if !self.trash {
-            return href;
+        let mut href = href;
+        for (key, value) in [
+            ("mailbox", self.mailbox),
+            ("work", self.work_queue),
+            ("q", self.search),
+            ("trash", self.trash.then_some("true")),
+        ] {
+            if let Some(value) = value {
+                let join = if href.contains('?') { '&' } else { '?' };
+                let encoded = percent_encoding::utf8_percent_encode(
+                    value,
+                    percent_encoding::NON_ALPHANUMERIC,
+                );
+                let _ = write!(href, "{join}{key}={encoded}");
+            }
         }
-        let join = if href.contains('?') { '&' } else { '?' };
-        format!("{href}{join}trash=true")
+        href
+    }
+
+    fn mailbox_href(self, base: &str, mailbox: Option<&'a str>) -> String {
+        Self { mailbox, ..self }.href(base)
     }
 }
 
@@ -832,6 +947,8 @@ pub fn mail_date(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono
 fn row_view(row: &store::inbox::IntakeRow, href: String) -> InboxRowView {
     let date = row.email_sent_at.unwrap_or(row.updated_at);
     InboxRowView {
+        work: work_view(&row.work),
+        mailbox_address: row.mailbox_address.clone(),
         id: row.id.to_string(),
         href,
         channel: row.channel.clone(),
@@ -880,6 +997,7 @@ fn contact_label(contact: &store::inbox::ContactLink) -> String {
 #[cfg(feature = "server")]
 fn message_view(message: &store::inbox::Message) -> InboxMessageView {
     InboxMessageView {
+        filing_status: None,
         id: message.id.to_string(),
         direction: message.direction.clone(),
         body: message.body.clone(),
@@ -1103,6 +1221,50 @@ async fn page_offset() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(feature = "server")]
+#[derive(serde::Deserialize, Default)]
+struct WorkQuery {
+    mailbox: Option<String>,
+    work: Option<String>,
+    q: Option<String>,
+}
+
+#[cfg(feature = "server")]
+async fn selected_inbox_work() -> WorkQuery {
+    let query =
+        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<WorkQuery>, _>()
+            .await
+            .map(|axum::extract::Query(query)| query)
+            .unwrap_or_default();
+    let search = query
+        .q
+        .map(|value| value.trim().chars().take(120).collect::<String>())
+        .filter(|value| !value.is_empty());
+    let mailbox_filter = query
+        .mailbox
+        .filter(|value| value == "firm" || value.parse::<uuid::Uuid>().is_ok());
+    let work_queue = query
+        .work
+        .filter(|value| matches!(value.as_str(), "mine" | "unassigned" | "review"));
+    WorkQuery {
+        mailbox: mailbox_filter,
+        work: work_queue,
+        q: search,
+    }
+}
+
+#[cfg(feature = "server")]
+async fn inbox_mailbox_options(actor: uuid::Uuid) -> Result<Vec<MailboxOption>, ServerFnError> {
+    let mut mailboxes = Vec::new();
+    for mailbox in store::inbox::mailboxes::visible_mailboxes(actor)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+    {
+        mailboxes.push(mailbox_option(actor, mailbox).await);
+    }
+    Ok(mailboxes)
+}
+
 /// Owner list.
 #[server]
 pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
@@ -1123,7 +1285,17 @@ pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     let brand_filter = brand_filter.filter(|brand| brands.contains(brand));
     let brands = brand_options(&application_store, brands).await;
+    let WorkQuery {
+        mailbox: mailbox_filter,
+        work: work_queue,
+        q: search,
+    } = selected_inbox_work().await;
+    let mailboxes = inbox_mailbox_options(actor).await?;
     let filters = store::inbox::IntakeFilters {
+        mailbox: mailbox_filter.as_ref().and_then(|value| value.parse().ok()),
+        firm_inbox_only: mailbox_filter.as_deref() == Some("firm"),
+        work_queue: work_queue.as_deref(),
+        search: search.as_deref(),
         brand: brand_filter.as_deref(),
         channel: channel_filter.as_deref(),
         direction: direction_filter.as_deref(),
@@ -1148,6 +1320,10 @@ pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
     };
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
+        mailbox_filter,
+        work_queue,
+        search,
+        mailboxes,
         role,
         title: "Inbox".into(),
         base_href: INBOX_PATH.into(),
@@ -1239,6 +1415,124 @@ fn assigned_confirmation(projects: &[store::inbox::ProjectChoice], code: String)
         .map_or_else(|| code, |project| project.name.clone())
 }
 
+/// The picker is open-only. The current assignment can name a closed or archived Project.
+#[cfg(feature = "server")]
+async fn firm_assigned_project(
+    application_store: &store::application_store::ApplicationStore,
+    actor: uuid::Uuid,
+    role: store::persons::Role,
+    conversation: &store::inbox::Conversation,
+) -> Option<store::projects::Project> {
+    match conversation.project_id {
+        Some(project_id)
+            if conversation.mailbox_id.is_none()
+                || store::access::can_see_project(
+                    application_store,
+                    Some(actor),
+                    role,
+                    project_id,
+                )
+                .await
+                .unwrap_or(false) =>
+        {
+            store::projects::find_by_id(application_store, project_id)
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "server")]
+async fn thread_mailbox(actor: uuid::Uuid, id: Option<uuid::Uuid>) -> Option<MailboxOption> {
+    let id = id?;
+    let mailbox = store::inbox::mailboxes::visible_mailboxes(actor)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|candidate| candidate.id == id)?;
+    Some(mailbox_option(actor, mailbox).await)
+}
+
+#[cfg(feature = "server")]
+async fn mailbox_filing_progress(
+    application_store: &store::application_store::ApplicationStore,
+    actor: uuid::Uuid,
+    role: store::persons::Role,
+    detail: &store::inbox::IntakeDetail,
+    mailbox: Option<&MailboxOption>,
+    messages: &mut [InboxMessageView],
+) -> Result<Option<GmailArchiveView>, ServerFnError> {
+    if detail.conversation.mailbox_id.is_none() {
+        return Ok(None);
+    }
+    let mut ready = !messages.is_empty();
+    let mut all_archived = ready;
+    for view in messages {
+        if let Some(message) = detail
+            .messages
+            .iter()
+            .find(|message| message.id.to_string() == view.id)
+        {
+            let filing = store::inbox::filing::message_filing(
+                application_store,
+                actor,
+                role,
+                &detail.conversation,
+                message,
+            )
+            .await
+            .map_err(|error| ServerFnError::new(error.to_string()))?;
+            ready &= filing.evidence.is_some();
+            all_archived &= filing.status == store::inbox::filing::FilingStatus::Archived;
+            view.filing_status = Some(filing.status.label().into());
+        }
+    }
+    let owns_gmail = mailbox.is_some_and(|mailbox| mailbox.personal && mailbox.manage)
+        && detail
+            .conversation
+            .provider_thread_ref
+            .as_deref()
+            .is_some_and(|id| id.starts_with("gmail:"));
+
+    Ok(owns_gmail.then(|| GmailArchiveView {
+        action: format!("{INBOX_PATH}/{}/gmail/archive", detail.conversation.id),
+        ready,
+        configured: [
+            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID",
+            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET",
+            "NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI",
+        ]
+        .into_iter()
+        .all(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty())),
+        all_archived,
+    }))
+}
+
+#[cfg(feature = "server")]
+fn firm_thread_delivery(messages: &[store::inbox::Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message.direction == store::inbox::direction::OUTBOUND)
+        .map_or_else(
+            || store::inbox::delivery::RECEIVED.into(),
+            |message| message.delivery_state.clone(),
+        )
+}
+
+#[cfg(feature = "server")]
+fn firm_thread_project_options(projects: &[store::inbox::ProjectChoice]) -> Vec<ProjectOption> {
+    projects
+        .iter()
+        .map(|project| ProjectOption {
+            id: project.id.to_string(),
+            label: format!("{} ({})", project.name, project.code),
+        })
+        .collect()
+}
+
 #[cfg(feature = "server")]
 async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage, ServerFnError> {
     let role = crate::admin_listing::require_firm_person().await?;
@@ -1250,23 +1544,39 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     let (logo, tokens_href, firm_name) = chrome().await;
-    let messages = firm_messages_with_attachments(
+    let mut messages = firm_messages_with_attachments(
         &application_store,
         detail.conversation.firm_id,
         conversation_id,
         &detail.messages,
     )
     .await;
-    // The picker is open-only, but the conversation's current Project still
-    // names itself in the assignee chip even when it is closed or archived.
-    let assigned_project = match detail.conversation.project_id {
-        Some(project_id) => store::projects::find_by_id(&application_store, project_id)
-            .await
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    let role_row = store::persons::find_by_id(&application_store, actor)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .ok_or_else(|| ServerFnError::new("Inbox access required"))?;
+    let assigned_project = firm_assigned_project(
+        &application_store,
+        actor,
+        role_row.role,
+        &detail.conversation,
+    )
+    .await;
+    let mailbox = thread_mailbox(actor, detail.conversation.mailbox_id).await;
+    let gmail_archive = mailbox_filing_progress(
+        &application_store,
+        actor,
+        role_row.role,
+        &detail,
+        mailbox.as_ref(),
+        &mut messages,
+    )
+    .await?;
     Ok(InboxThreadPage {
+        gmail_archive,
+        workspace_conversation: Some(conversation_id.to_string()),
+        work: work_view(&detail.conversation.work),
+        mailbox,
         shell: InboxShell::default(),
         role,
         project_code: None,
@@ -1294,15 +1604,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
             .as_ref()
             .map(|project| format!("/app/projects/{}", project.code)),
         unread: detail.conversation.unread,
-        delivery: detail
-            .messages
-            .iter()
-            .rev()
-            .find(|message| message.direction == store::inbox::direction::OUTBOUND)
-            .map_or_else(
-                || store::inbox::delivery::RECEIVED.into(),
-                |message| message.delivery_state.clone(),
-            ),
+        delivery: firm_thread_delivery(&detail.messages),
         next_action: detail.next_action,
         bodies_visible: detail.bodies_visible,
         facts: if detail.bodies_visible {
@@ -1311,14 +1613,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
             Vec::new()
         },
         messages,
-        projects: detail
-            .projects
-            .iter()
-            .map(|project| ProjectOption {
-                id: project.id.to_string(),
-                label: format!("{} ({})", project.name, project.code),
-            })
-            .collect(),
+        projects: firm_thread_project_options(&detail.projects),
         assign_action: Some(format!("/app/inbox/{conversation_id}/assign")),
         can_attribute: matches!(role, ViewerRole::Lawyer | ViewerRole::Clerk),
         note_action: None,
@@ -1455,6 +1750,10 @@ pub async fn project_inbox_page() -> Result<InboxPage, ServerFnError> {
         .collect::<Vec<_>>();
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
+        mailbox_filter: None,
+        work_queue: None,
+        search: None,
+        mailboxes: Vec::new(),
         role,
         title: format!("{} inbox", project.name),
         base_href: format!("/app/projects/{project_code}/inbox"),
@@ -1567,6 +1866,10 @@ async fn project_thread_page(
         view.filing = Some(filing::state(linked.len()).label().into());
     }
     Ok(InboxThreadPage {
+        gmail_archive: None,
+        workspace_conversation: None,
+        work: InboxWorkView::default(),
+        mailbox: None,
         shell: InboxShell::default(),
         role,
         project_code: Some(project_code.clone()),
@@ -1697,6 +2000,7 @@ fn InboxWorkspace(page: InboxPage) -> Element {
             alerts: page.shell.counts.overdue(),
             div { id: "inbox", class: "inbox-redesign",
                 { inbox_head(&page) }
+                { mailbox_navigation(&page) }
                 { inbox_rail(&page) }
                 { inbox_list(&page, selected, rows, opener) }
                 InboxPane {
@@ -1900,6 +2204,15 @@ fn inbox_list(
                     b { "{row.sender}" }
                 }
                 td { class: "inbox-table__subject",
+                    if let Some(source) = row.mailbox_address.as_ref() {
+                        span { class: "tag grey inbox-table__tag", "{source}" }
+                    }
+                    if let Some(owner) = row.work.owner_name.as_ref() {
+                        span { class: "tag grey inbox-table__tag", "Work: {owner}" }
+                    }
+                    for tag in &row.work.receipt_tags {
+                        span { class: "tag grey inbox-table__tag", "{tag}" }
+                    }
                     if show_matter {
                         if let Some(matter) = matter {
                             span { class: "tag grey inbox-table__tag", "{matter}" }
@@ -1991,9 +2304,18 @@ fn triage_tone(next_action: &str) -> &'static str {
     }
 }
 
-/// Page X of Y and the row offset, in `page[offset]`, keeping the active filters.
+/// Page X of Y with `page[offset]` links that keep the active filters.
 fn inbox_pagination(page: &InboxPage) -> Element {
     let mut extra = Vec::new();
+    if let Some(mailbox) = &page.mailbox_filter {
+        extra.push(("mailbox".into(), mailbox.clone()));
+    }
+    if let Some(query) = &page.search {
+        extra.push(("q".into(), query.clone()));
+    }
+    if let Some(work) = &page.work_queue {
+        extra.push(("work".into(), work.clone()));
+    }
     if let Some(channel) = page.channel_filter.clone() {
         extra.push(("channel".to_string(), channel));
     }
@@ -2371,6 +2693,8 @@ pub fn inbox_pane_body(page: &InboxThreadPage, href: &str) -> Element {
                 }
             }
             { facts_list(page) }
+            { work_controls(page) }
+            { gmail_archive_control(page) }
             { assign_control(page, true) }
             { trash_control(page) }
             { link_phone_control(page) }
@@ -2381,6 +2705,196 @@ pub fn inbox_pane_body(page: &InboxThreadPage, href: &str) -> Element {
                     "Message bodies stay on the project. Assign or reassign from here."
                 }
             }
+        }
+    }
+}
+
+fn mailbox_navigation(page: &InboxPage) -> Element {
+    if page.project_code.is_some() {
+        return rsx! {};
+    }
+    let filters = Filters::of(page);
+    let active_mailbox = page
+        .mailboxes
+        .iter()
+        .find(|mailbox| page.mailbox_filter.as_deref() == Some(mailbox.id.as_str()));
+    rsx! {
+        nav { class: "actions", aria_label: "Inbox mailboxes",
+            a { class: "btn", href: filters.mailbox_href(&page.base_href, None), "All inboxes" }
+            a { class: "btn", href: filters.mailbox_href(&page.base_href, Some("firm")), "Firm Inbox" }
+            for mailbox in &page.mailboxes {
+                a { class: "btn",
+                    aria_current: (page.mailbox_filter.as_deref() == Some(mailbox.id.as_str())).then_some("page"),
+                    href: filters.mailbox_href(&page.base_href, Some(&mailbox.id)),
+                    "{mailbox.label}"
+                }
+            }
+        }
+        form { action: "{page.base_href}", method: "get", class: "inbox-search", role: "search", aria_label: "Inbox",
+            if let Some(mailbox) = &page.mailbox_filter {
+                input { r#type: "hidden", name: "mailbox", value: "{mailbox}" }
+            }
+            if let Some(work) = &page.work_queue {
+                input { r#type: "hidden", name: "work", value: "{work}" }
+            }
+            input { class: "nav-input", r#type: "search", name: "q",
+                placeholder: "Search messages", aria_label: "Search Inbox",
+                value: page.search.as_deref().unwrap_or_default(),
+            }
+            button { class: "nav-btn", r#type: "submit", "Search" }
+        }
+        nav { class: "actions", aria_label: "Inbox work queues",
+            for (key, label) in [(None, "All work"), (Some("mine"), "Assigned to me"),
+                (Some("unassigned"), "Unassigned"), (Some("review"), "Needs review")] {
+                a { class: "btn",
+                    aria_current: (page.work_queue.as_deref() == key).then_some("page"),
+                    href: Filters { work_queue: key, ..filters }.href(&page.base_href),
+                    "{label}"
+                }
+            }
+        }
+        if let Some(mailbox) = active_mailbox.filter(|mailbox| mailbox.manage) {
+            { grant_controls(mailbox, None, &page.csrf_token) }
+        }
+        if matches!(page.role, ViewerRole::Owner | ViewerRole::Admin) && !page.shell.firms.is_empty() {
+            details { class: "card",
+                summary { "Set up a Shared Inbox" }
+                FormCard {
+                    title: "Google Group routing".to_string(),
+                    action: "/app/inbox/mailboxes".to_string(),
+                    submit_label: "Create Shared Inbox".to_string(),
+                    heading: Heading::H2,
+                    csrf_token: Some(page.csrf_token.clone()),
+                    fields: vec![
+                        Field::select("Firm", "firm_id",
+                            page.shell.firms.iter().map(|(id, label)| Choice::new(id.to_string(), label)).collect(),
+                            None).required(),
+                        Field::email("Google Group address", "address", "").required(),
+                        Field::email("Dedicated inbound routing address", "receiving_route", "").required(),
+                    ],
+                }
+            }
+        }
+    }
+}
+
+fn grant_controls(mailbox: &MailboxOption, conversation: Option<&str>, csrf: &str) -> Element {
+    let action = format!("{INBOX_PATH}/mailboxes/{}/access", mailbox.id);
+    let submit = if conversation.is_some() {
+        "Share conversation"
+    } else if mailbox.personal {
+        "Delegate mailbox"
+    } else {
+        "Add roster member"
+    };
+    let email_id = format!("inbox-grant-{}", conversation.unwrap_or(&mailbox.id));
+    let access_label = if conversation.is_some() {
+        "Conversation access"
+    } else {
+        "Mailbox access"
+    };
+    rsx! {
+        details { class: "card",
+            summary { "{access_label}" }
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                if let Some(conversation) = conversation {
+                    input { r#type: "hidden", name: "conversation_id", value: "{conversation}" }
+                }
+                {Field::email("Teammate email", "email", "").id(&email_id).required().render()}
+                button { class: "nav-btn", r#type: "submit", "{submit}" }
+            }
+            for grant in mailbox.grants.iter().filter(|grant| grant.conversation.as_deref() == conversation) {
+                form { action: "{action}", method: "post", class: "inbox-mailbox-form",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "revoke", value: "true" }
+                    input { r#type: "hidden", name: "person_id", value: "{grant.person_id}" }
+                    if let Some(conversation) = conversation {
+                        input { r#type: "hidden", name: "conversation_id", value: "{conversation}" }
+                    }
+                    span { "{grant.person_name}" }
+                    button { class: "nav-btn", r#type: "submit", "Revoke access" }
+                }
+            }
+        }
+    }
+}
+
+fn gmail_archive_control(page: &InboxThreadPage) -> Element {
+    let Some(archive) = &page.gmail_archive else {
+        return rsx! {};
+    };
+    rsx! {
+        if archive.all_archived {
+            p { role: "status", "Archived in Gmail" }
+        } else if !archive.ready {
+            p { "File the remaining messages and attachments before archiving." }
+        } else if !archive.configured {
+            p { "Gmail archive authorization is unavailable." }
+        } else {
+            form { action: "{archive.action}", method: "post",
+                input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+                button { class: "nav-btn", r#type: "submit", "Archive in Gmail" }
+            }
+        }
+    }
+}
+
+fn work_controls(page: &InboxThreadPage) -> Element {
+    let Some(id) = page.workspace_conversation.as_ref() else {
+        return rsx! {};
+    };
+    let action = format!("{INBOX_PATH}/{id}/work");
+    let owner = page.work.owner_name.as_deref().unwrap_or("Unassigned");
+    let review_action = if page.work.needs_review {
+        "Mark reviewed"
+    } else {
+        "Reopen review"
+    };
+    let needs_review = if page.work.needs_review {
+        "false"
+    } else {
+        "true"
+    };
+    rsx! {
+        section { class: "card", aria_label: "Inbox work",
+            p { "Work owner: {owner}" }
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
+                input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "claim", "Claim" }
+                if page.work.owner_name.is_some() {
+                    button { class: "nav-btn", r#type: "submit", name: "action", value: "unassign", "Unassign" }
+                }
+                {Field::email("Teammate email", "email", "").id("inbox-work-email").render()}
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "assign", "Assign work" }
+            }
+            form { action: "{action}", method: "post", class: "inbox-mailbox-form",
+                input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+                input { r#type: "hidden", name: "needs_review", value: needs_review }
+                input { r#type: "hidden", name: "review_revision", value: "{page.work.review_revision}" }
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "review", "{review_action}" }
+            }
+            div { class: "inbox-mailbox-form", aria_label: "Receipt tags",
+                for tag in ["Receipt", "Invoice", "Payment confirmation", "Court notice"] {
+                    {
+                        let tagged = page.work.receipt_tags.iter().any(|selected| selected.as_str() == tag);
+                        let enabled = (!tagged).to_string();
+                        rsx! {
+                            form { action: "{action}", method: "post",
+                                input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+                                input { r#type: "hidden", name: "receipt_tag", value: tag }
+                                input { r#type: "hidden", name: "enabled", value: "{enabled}" }
+                                button { class: "nav-btn", r#type: "submit", name: "action", value: "tags",
+                                    aria_pressed: tagged.to_string(), "{tag}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(mailbox) = page.mailbox.as_ref().filter(|mailbox| mailbox.manage && mailbox.personal) {
+            { grant_controls(mailbox, Some(id), &page.csrf_token) }
         }
     }
 }
@@ -2568,6 +3082,9 @@ fn inbox_message_article(message: &InboxMessageView, page: &InboxThreadPage) -> 
             key: "{message.id}",
             id: "inbox-message-{message.id}",
             class: "{card}",
+            if let Some(filing) = &message.filing_status {
+                p { class: "small muted", "{filing}" }
+            }
             header { class: "inbox-message__header",
                 div { class: "inbox-message__parties",
                     p { class: "inbox-message__from", "{from}" }
@@ -2794,6 +3311,8 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                             }
                         }
                         { facts_list(page) }
+                { work_controls(page) }
+                { gmail_archive_control(page) }
                         {note}
                         { link_phone_control(page) }
                         div { class: "callout", "Filed by Navigator’s inbound triage. The original message is kept on the matter as a Communication." }
@@ -2826,6 +3345,8 @@ mod tests {
             ViewerRole::Lawyer,
             vec![
                 InboxRowView {
+                    work: InboxWorkView::default(),
+                    mailbox_address: None,
                     id: "c1".into(),
                     href: "/app/inbox/c1".into(),
                     channel: "email".into(),
@@ -2846,6 +3367,8 @@ mod tests {
                     person: None,
                 },
                 InboxRowView {
+                    work: InboxWorkView::default(),
+                    mailbox_address: None,
                     id: "c2".into(),
                     href: "/app/inbox/c2".into(),
                     channel: "email".into(),
@@ -2897,6 +3420,8 @@ mod tests {
     #[cfg(feature = "server")]
     fn row_matches_requires_every_selected_filter() {
         let row = store::inbox::IntakeRow {
+            mailbox_address: None,
+            work: store::inbox::work::InboxWork::default(),
             contact: None,
             id: uuid::Uuid::nil(),
             firm_id: uuid::Uuid::nil(),
@@ -3073,6 +3598,10 @@ mod tests {
             .collect();
         let total_rows = u64::try_from(rows.len()).unwrap_or(0);
         InboxPage {
+            mailbox_filter: None,
+            work_queue: None,
+            search: None,
+            mailboxes: Vec::new(),
             role,
             title: "Inbox".into(),
             rows,
@@ -3124,8 +3653,32 @@ mod tests {
         dioxus_ssr::render_element(inbox_thread_body(page))
     }
 
+    #[test]
+    fn gmail_archive_control_explains_readiness_and_replay() {
+        let mut page = base_thread();
+        page.gmail_archive = Some(GmailArchiveView {
+            action: "/app/inbox/example/gmail/archive".into(),
+            ready: false,
+            configured: true,
+            all_archived: false,
+        });
+        let render =
+            |page: &InboxThreadPage| dioxus_ssr::render_element(gmail_archive_control(page));
+        assert!(render(&page).contains("File the remaining messages"));
+        assert!(!render(&page).contains("Archive in Gmail"));
+        page.gmail_archive.as_mut().unwrap().ready = true;
+        assert!(render(&page).contains("Archive in Gmail"));
+        page.gmail_archive.as_mut().unwrap().all_archived = true;
+        assert!(render(&page).contains("Archived in Gmail"));
+        assert!(!render(&page).contains("Archive in Gmail"));
+    }
+
     fn base_thread() -> InboxThreadPage {
         InboxThreadPage {
+            gmail_archive: None,
+            workspace_conversation: None,
+            work: InboxWorkView::default(),
+            mailbox: None,
             shell: InboxShell::default(),
             role: ViewerRole::Owner,
             title: "Question".into(),
@@ -3146,6 +3699,7 @@ mod tests {
             bodies_visible: true,
             facts: Vec::new(),
             messages: vec![InboxMessageView {
+                filing_status: None,
                 id: "m1".into(),
                 direction: "inbound".into(),
                 body: "Hello from outside.".into(),
@@ -3404,6 +3958,7 @@ mod tests {
             },
         ];
         page.messages.push(InboxMessageView {
+            filing_status: None,
             id: "m2".into(),
             direction: "outbound".into(),
             body: "Thanks, received.".into(),
@@ -3609,6 +4164,8 @@ mod tests {
     #[test]
     fn a_linked_sender_shows_the_person_without_inferred_client_status() {
         let row = store::inbox::IntakeRow {
+            mailbox_address: None,
+            work: store::inbox::work::InboxWork::default(),
             contact: Some(store::inbox::ContactLink {
                 person_id: uuid::Uuid::nil(),
                 name: "Pat Client".into(),
@@ -3653,6 +4210,8 @@ mod tests {
         let html = list_html(&page(
             ViewerRole::Owner,
             vec![InboxRowView {
+                work: InboxWorkView::default(),
+                mailbox_address: None,
                 id: "c1".into(),
                 href: "/app/owner/inbox/c1".into(),
                 channel: "sms".into(),
@@ -3727,6 +4286,7 @@ mod tests {
         page.reply_action = None;
         page.next_action = "Leave an internal note".into();
         page.messages.push(InboxMessageView {
+            filing_status: None,
             id: "m2".into(),
             direction: "internal".into(),
             body: "Private strategy.".into(),
@@ -3761,6 +4321,7 @@ mod tests {
         page.delivery = "unknown".into();
         page.next_action = "Reconcile delivery".into();
         page.messages.push(InboxMessageView {
+            filing_status: None,
             id: "m2".into(),
             direction: "outbound".into(),
             body: "We received your message.".into(),
@@ -3968,6 +4529,8 @@ mod tests {
         #[test]
         fn intake_brands_are_sorted_and_deduplicated() {
             let row = |brand: Option<&str>| store::inbox::IntakeRow {
+                mailbox_address: None,
+                work: store::inbox::work::InboxWork::default(),
                 contact: None,
                 id: uuid::Uuid::now_v7(),
                 firm_id: uuid::Uuid::nil(),

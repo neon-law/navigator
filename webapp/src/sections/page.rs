@@ -48,6 +48,8 @@ pub struct MatterPageView {
     /// Set when a firm-side reader previews this page through a client lens.
     #[serde(default)]
     pub preview: Option<crate::client_preview::ClientPreview>,
+    #[serde(default)]
+    pub workbench_href: Option<String>,
     /// The signed-in person, for the redesign's sidebar on the firm's view.
     #[serde(default)]
     pub shell_person: Option<crate::redesign::ShellPerson>,
@@ -83,6 +85,7 @@ impl MatterPageView {
             logo: None,
             tokens_href: String::new(),
             preview: None,
+            workbench_href: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }
@@ -565,6 +568,7 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
     )
     .await?;
     Ok(MatterPageView {
+        workbench_href: crate::client_preview::workbench_href(preview, &project.code).await,
         preview,
         tabs: previewed(matter_tabs(&project.code, &entries, viewer), preview),
         code: project.code,
@@ -650,6 +654,28 @@ async fn build_page_context(
         return Ok(context);
     }
     let mut context = load_context(application_store, project, lens, address).await?;
+    if lens == PageLens::Lawyer
+        && page
+            .sections_for(rules::dashboard::Lens::Lawyer)
+            .is_some_and(|sections| sections.contains(&rules::dashboard::Section::ActivityLog))
+    {
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?;
+        let zone = store::projects::calendar_timezone(application_store, project)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?;
+        context.hearing_activity = store::hearing_work::activity(&pg, project.id)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?
+            .into_iter()
+            .map(|at| super::SectionRow {
+                label: at.with_timezone(&zone).format("%B %-d, %Y").to_string(),
+                detail: "Hearing outcome report filed".into(),
+                status: String::new(),
+            })
+            .collect();
+    }
     context.private_chart = private_chart_context(project.id, lens, preview).await;
     Ok(context)
 }
@@ -1243,7 +1269,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() && view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(), client: view.lens == PageLens::Client, code: view.code.clone(), logo: view.logo.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: current.clone(), client: view.lens == PageLens::Client, code: view.code.clone(), logo: view.logo.clone(), workbench_href: view.workbench_href.clone(),
         div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
@@ -1318,6 +1344,7 @@ mod tests {
             logo: None,
             tokens_href: String::new(),
             preview: None,
+            workbench_href: None,
             shell_person: None,
             pinned_tabs: Vec::new(),
         }

@@ -188,7 +188,7 @@ pub async fn serve(
         return next.run(req).await;
     };
     let path = req.uri().path().to_owned();
-    if path == "/testimonials" {
+    if matches!(path.as_str(), "/design" | "/testimonials") {
         return next.run(req).await;
     }
     if let Some(address) = site.page_address(&path) {
@@ -348,6 +348,7 @@ mod tests {
             // As in production, Navigator's own asset route matches a video's site address before this layer runs.
             .route("/assets/{*key}", get(|| async { "navigator asset" }))
             .route("/testimonials", get(|| async { "published endorsements" }))
+            .route("/design", get(|| async { "design gallery" }))
             .layer(axum::middleware::from_fn_with_state(site, serve))
             .layer(tower_cookies::CookieManagerLayer::new())
             .layer(axum::middleware::from_fn(
@@ -459,11 +460,17 @@ mod tests {
     #[tokio::test]
     async fn navigator_routes_videos_and_former_addresses_pass_or_redirect() {
         let dir = site_dir();
-        std::fs::write(dir.path().join("testimonials.html"), HOME).unwrap();
+        for name in ["testimonials.html", "design.html"] {
+            std::fs::write(dir.path().join(name), HOME).unwrap();
+        }
         let app = app(dir.path(), BrandKey::GuiebShook);
         assert_eq!(
             get_text(&app, "/testimonials", None).await.2,
             "published endorsements"
+        );
+        assert_eq!(
+            get_text(&app, "/design?sort=name", None).await.2,
+            "design gallery"
         );
         assert_eq!(
             get_text(&app, "/auth/login", None).await.2,

@@ -110,6 +110,16 @@ Invite the bot only to the channels its jobs use. The [Linear backlog digest](db
 scope for private channels the bot belongs to. Verify the deployed token with `auth.test` and `conversations.history`
 against the destination. Record only the result, without storing the token or messages.
 
+### Deadline completion from Slack
+
+A Deadline reminder's **Mark complete** button posts to `POST /app/api/slack/interactivity`. To turn the button on for a
+Firm, its Slack app needs **Interactivity & Shortcuts** enabled with the deployment's Request URL
+(`https://<host>/app/api/slack/interactivity`), and the app's **Signing Secret** stored as the Firm's
+`slack_signing_secret` [integration secret](glossary/firm-integration-secret.md). The door verifies every callback's
+signature against that secret, resolves the clicking Slack member to a currently admitted lawyer holding a firm-side
+participation on the Project, and refuses everything else. Without the secret the button is inert: the door answers the
+click with `409 interactivity_not_configured` and the Deadline is untouched.
+
 See [Slack's private channel history scope](https://docs.slack.dev/reference/scopes/groups.history/) and [deployment
 secret management](deployment-secrets.md#the-published-record).
 

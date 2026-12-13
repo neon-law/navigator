@@ -1,4 +1,4 @@
-// Progressive enhancement for the Neon home-page lead form.
+// Progressive enhancement for the home-page lead form.
 //
 // The trigger remains a normal /contact link when this script is unavailable.
 // Native <dialog> supplies the modal's inert background and Escape behaviour;
@@ -8,10 +8,9 @@
 
   function init() {
     var dialog = document.querySelector("[data-lead-modal]");
-    var trigger = document.querySelector("[data-lead-modal-trigger]");
     var closeButton = dialog && dialog.querySelector("[data-lead-modal-close]");
 
-    if (!dialog || !trigger || !closeButton || typeof dialog.showModal !== "function") {
+    if (!dialog || !closeButton || typeof dialog.showModal !== "function") {
       return;
     }
 
@@ -32,7 +31,14 @@
       restoreFocus();
     }
 
-    trigger.addEventListener("click", function (event) {
+    document.addEventListener("click", function (event) {
+      var trigger = event.target.closest('[data-lead-modal-trigger], [data-lead-modal-links] a[href="/contact"]');
+
+      if (!trigger || dialog.open || event.defaultPrevented ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+        return;
+      }
+
       event.preventDefault();
       lastFocused = trigger;
       dialog.showModal();
@@ -48,7 +54,11 @@
 
     dialog.addEventListener("click", function (event) {
       if (event.target === dialog) {
-        close();
+        var bounds = dialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom) {
+          close();
+        }
       }
     });
   }

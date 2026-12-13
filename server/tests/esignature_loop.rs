@@ -572,6 +572,96 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .await
                 .unwrap();
         }
+        if action == "approve-send" && !declaration {
+            let requests_before = docusign.received_requests().await.unwrap().len();
+            let pdf = storage
+                .get(&store::notations::document_pdf_storage_key(nid))
+                .await
+                .unwrap()
+                .bytes;
+            let digest = store::documents::sha256_hex(&pdf);
+            let document_href = format!("/app/lawyer/notations/{nid}/documents/document");
+            let pinned_href = format!("{document_href}?sha256={digest}");
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let browser_get = |uri: &str| {
+                Request::builder()
+                    .uri(uri)
+                    .header("host", brand.canonical_host())
+                    .header("authorization", &lawyer_bearer)
+                    .extension(pg.clone())
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let review = app
+                .clone()
+                .oneshot(browser_get(&format!("/app/lawyer/notations/{nid}/review")))
+                .await
+                .unwrap();
+            assert!(!matches!(
+                review.status(),
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ));
+            let html = scraper::Html::parse_document(&body_string(review).await);
+            let section =
+                scraper::Selector::parse("section[aria-labelledby=signature-placements]").unwrap();
+            let section = html.select(&section).next().expect("placement table");
+            let links = scraper::Selector::parse("a[href]").unwrap();
+            assert!(section
+                .select(&links)
+                .any(|link| link.value().attr("href") == Some(pinned_href.as_str())));
+            assert!(section
+                .select(&links)
+                .any(|link| link.value().attr("href") == Some("#signature-send")));
+            let rows = scraper::Selector::parse("tbody tr").unwrap();
+            let field_columns = scraper::Selector::parse("td").unwrap();
+            let rendered: Vec<Vec<String>> = section
+                .select(&rows)
+                .map(|row| {
+                    row.select(&field_columns)
+                        .map(|cell| cell.text().collect())
+                        .collect()
+                })
+                .collect();
+            let fields = pdf::signing::measure(&pdf).unwrap().fields;
+            assert_eq!(fields.len(), 4);
+            let expected: Vec<_> = fields
+                .into_iter()
+                .map(|field| {
+                    vec![
+                        field.role,
+                        field.field,
+                        field.page.to_string(),
+                        format!("{:.2}", field.x),
+                        format!("{:.2}", field.y),
+                    ]
+                })
+                .collect();
+            assert_eq!(rendered, expected);
+            let download = app
+                .clone()
+                .oneshot(browser_get(&pinned_href))
+                .await
+                .unwrap();
+            assert_eq!(download.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(download.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes, pdf);
+            let mismatched = app
+                .clone()
+                .oneshot(browser_get(&format!(
+                    "{document_href}?sha256={}",
+                    "0".repeat(64)
+                )))
+                .await
+                .unwrap();
+            assert_eq!(mismatched.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                docusign.received_requests().await.unwrap().len(),
+                requests_before
+            );
+        }
+
         if action == "approve-send" {
             let mut request_id = String::new();
             // The CLI prepares and reopens one provider draft before the lawyer sends it.

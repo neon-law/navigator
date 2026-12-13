@@ -44,6 +44,17 @@ pub(crate) async fn page(
 ) -> Result<Response, ApiError> {
     let (source, asset, _) =
         recorded_source(&state, &session, project, proposal, index, query.revision).await?;
+    if source.role == Role::ClerkConfirmation {
+        let message = clerk_message(state.storage.as_ref(), &asset, &source).await?;
+        return Ok((
+            [
+                (header::CACHE_CONTROL, "private, no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            axum::Json(message),
+        )
+            .into_response());
+    }
     let png = original_page(state.storage.as_ref(), &asset, &source).await?;
     Ok((
         [
@@ -114,7 +125,7 @@ async fn recorded_source(
         .into_iter()
         .nth(index)
         .ok_or(ApiError::NotFound)?;
-    if source.role == Role::Authority && !session.role.is_lawyer_tier() {
+    if source.role.requires_lawyer() && !session.role.is_lawyer_tier() {
         return Err(ApiError::Forbidden);
     }
     let receipt =
@@ -158,7 +169,9 @@ async fn verify_originals(
             can_read_authorities,
         )
         .await?;
-        if rendered.insert((asset.id, evidence.page)) {
+        if evidence.role == Role::ClerkConfirmation {
+            clerk_message(state.storage.as_ref(), &asset, evidence).await?;
+        } else if rendered.insert((asset.id, evidence.page)) {
             original_page(state.storage.as_ref(), &asset, evidence).await?;
         }
     }
@@ -260,10 +273,17 @@ async fn source_asset(
     can_read_authorities: bool,
 ) -> Result<Asset, ApiError> {
     evidence.validate().map_err(invalid)?;
-    let id = if evidence.role == Role::Authority {
-        if !can_read_authorities {
-            return Err(ApiError::Forbidden);
-        }
+    if evidence.role.requires_lawyer() && !can_read_authorities {
+        return Err(ApiError::Forbidden);
+    }
+    let id = if evidence.role == Role::ClerkConfirmation {
+        scoped_clerk_message(
+            &crate::court_dates_api::database().await?,
+            project,
+            evidence,
+        )
+        .await?
+    } else if evidence.role == Role::Authority {
         let authority =
             store::authorities::find(db, store::authorities::AuthorityLookup::Id(evidence.id))
                 .await
@@ -315,14 +335,21 @@ async fn source_asset(
 }
 
 fn validate_asset(project: Uuid, asset: &Asset, evidence: &Evidence) -> Result<(), ApiError> {
-    let expected_project = (evidence.role != Role::Authority).then_some(project);
-    if asset.project_id != expected_project
-        || asset.deleted_at.is_some()
-        || asset.purged_at.is_some()
-    {
+    let in_scope = match evidence.role {
+        Role::Authority => asset.project_id.is_none(),
+        Role::ClerkConfirmation => asset.project_id.is_none_or(|id| id == project),
+        _ => asset.project_id == Some(project),
+    };
+    if !in_scope || asset.deleted_at.is_some() || asset.purged_at.is_some() {
         return Err(ApiError::NotFound);
     }
-    if !matches!(
+    if evidence.role == Role::ClerkConfirmation {
+        if asset.content_type != "message/rfc822" {
+            return Err(invalid(
+                "clerk confirmation requires a filed original email",
+            ));
+        }
+    } else if !matches!(
         asset.content_type.as_str(),
         "application/pdf" | "image/png" | "image/jpeg" | "application/octet-stream"
     ) {
@@ -339,6 +366,13 @@ fn validate_asset(project: Uuid, asset: &Asset, evidence: &Evidence) -> Result<(
     if evidence.role == Role::SignedOrder && asset.kind.as_deref() != Some("order") {
         return Err(invalid("the filed source must be classified as an order"));
     }
+    if evidence.role == Role::HearingNotice
+        && !matches!(asset.kind.as_deref(), Some("notice" | "filing"))
+    {
+        return Err(invalid(
+            "a hearing notice requires a filed notice or filing",
+        ));
+    }
     if evidence.sha256_hex != asset.sha256_hex {
         return Err(invalid("the source digest differs from the filed revision"));
     }
@@ -352,7 +386,22 @@ fn storage_error(error: &cloud::StorageError) -> ApiError {
     }
 }
 
-async fn original_page(
+async fn scoped_clerk_message(
+    pg: &store::postgres::PostgresDb,
+    project: Uuid,
+    source: &Evidence,
+) -> Result<Uuid, ApiError> {
+    let mut conn = pg
+        .pool()
+        .acquire()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    store::deadline_proposals::clerk_message_asset(&mut conn, project, source)
+        .await
+        .map_err(crate::court_dates_api::map_error)
+}
+
+async fn read_original(
     storage: &dyn cloud::StorageService,
     asset: &Asset,
     source: &Evidence,
@@ -361,10 +410,6 @@ async fn original_page(
         .ok()
         .filter(|n| (1..=MAX_SOURCE_BYTES).contains(n))
         .ok_or_else(|| invalid("the source is empty or exceeds the 32 MiB review limit"))?;
-    let permit = PAGE_WORKERS
-        .acquire()
-        .await
-        .map_err(|_| ApiError::Db("page renderer unavailable".into()))?;
     let head = storage
         .head(&asset.storage_key)
         .await
@@ -378,19 +423,54 @@ async fn original_page(
         .await
         .map_err(|error| storage_error(&error))?
         .bytes;
-    let digest = source.sha256_hex.clone();
+    if bytes.len() as u64 != size || store::assets::sha256_hex(&bytes) != source.sha256_hex {
+        return Err(invalid("the source bytes differ from the filed revision"));
+    }
+    Ok(bytes)
+}
+
+async fn original_page(
+    storage: &dyn cloud::StorageService,
+    asset: &Asset,
+    source: &Evidence,
+) -> Result<Vec<u8>, ApiError> {
+    let permit = PAGE_WORKERS
+        .acquire()
+        .await
+        .map_err(|_| ApiError::Db("page renderer unavailable".into()))?;
+    let bytes = read_original(storage, asset, source).await?;
     let page = source.page;
     tokio::task::spawn_blocking(move || {
         // Keep the permit while the renderer runs even if the HTTP request is cancelled.
         let _permit = permit;
-        if bytes.len() as u64 != size || store::assets::sha256_hex(&bytes) != digest {
-            return Err("the source bytes differ from the filed revision");
-        }
         render(bytes, page)
     })
     .await
     .map_err(|_| invalid("the original page could not be rendered"))?
     .map_err(invalid)
+}
+
+async fn clerk_message(
+    storage: &dyn cloud::StorageService,
+    asset: &Asset,
+    source: &Evidence,
+) -> Result<serde_json::Value, ApiError> {
+    let bytes = read_original(storage, asset, source).await?;
+    let excerpt = source
+        .excerpt
+        .clone()
+        .ok_or_else(|| invalid("a clerk email needs an excerpt"))?;
+    let message = tokio::task::spawn_blocking(move || {
+        let parsed = crate::eml_filing::parse_eml(&bytes, None)
+            .map_err(|_| "could not read the filed email")?;
+        let (before, after) = parsed.body.split_once(&excerpt)
+            .filter(|(_, after)| !after.contains(&excerpt))
+            .ok_or("the excerpt must identify one exact passage in the filed email")?;
+        Ok::<_, &'static str>(serde_json::json!({
+            "from":parsed.from, "subject":parsed.subject, "before":before, "excerpt":excerpt, "after":after
+        }))
+    }).await.map_err(|_| invalid("could not read the filed email"))?;
+    message.map_err(invalid)
 }
 
 /// Hayro draws authored normal appearance streams. A viewer-generated field
@@ -514,6 +594,7 @@ mod tests {
                 sha256_hex: digest,
                 page: 1,
                 rects: vec![],
+                excerpt: None,
             },
         )
     }

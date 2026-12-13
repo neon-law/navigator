@@ -594,7 +594,7 @@ route_allow if {
 
 # Time tracking: the Billing tab's time surface. GET/POST at
 # /app/api/projects/{id}/time-entries, POST .../time-entries/{entry_id}/
-# {invoice,write-off,delete} on one entry, the durable Timer at
+# {invoice,write-off,delete} and PATCH .../time-entries/{entry_id} on one entry, the durable Timer at
 # .../timer[/stop|/discard], and the matter's agreed flat fee. Lawyer tier,
 # the same gate the `LawyerSession` extractor applies; the handler resolves
 # `store::access::matter_viewer` and answers 404 for a caller with no
@@ -690,6 +690,19 @@ route_allow if {
     input.path[6] in {"invoice", "write-off", "delete"}
     count(input.path) == 7
     input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# PATCH one saved Time Entry: `navigator project time edit` changes its date,
+# minutes, or narrative until it is invoiced. Lawyer tier; the handler answers
+# 404 without firm-side participation and 403 for another attorney's entry.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "time-entries"
+    count(input.path) == 6
+    input.method == "PATCH"
     is_lawyer(input.session)
 }
 
@@ -2180,6 +2193,25 @@ ci_matter_content_denied if {
     input.session.source == "ci"
 }
 
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "hearings"
+    input.path[6] == "work"
+    count(input.path) == 7
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "hearings"
+    input.session.source == "ci"
+}
+
 # The hearing page resolves the viewer's Project participation before preparing a lens.
 route_allow if {
     input.path[0] == "app"
@@ -2187,6 +2219,15 @@ route_allow if {
     count(input.path) == 3
     input.method == "GET"
     is_authenticated(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "hearings"
+    input.path[3] == "work"
+    count(input.path) == 4
+    input.method == "POST"
+    is_lawyer(input.session)
 }
 
 ci_matter_content_denied if {

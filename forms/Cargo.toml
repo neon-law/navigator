@@ -23,6 +23,10 @@ word.workspace = true
 cloud = { path = "../cloud" }
 pdf = { path = "../pdf" }
 rules = { path = "../rules" }
+# The `.fields.toml` contract guard joins court forms to their
+# `COURT_SEEDS` registry rows; `store` already depends on `forms`, so this
+# stays a dev-only edge.
+store = { path = "../store" }
 tokio.workspace = true
 
 [lints]

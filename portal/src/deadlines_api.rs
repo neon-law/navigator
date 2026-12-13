@@ -580,6 +580,7 @@ pub(crate) async fn reopen_deadline(
 enum TriageAction {
     Complete,
     Cancel,
+    Defer,
 }
 
 #[derive(Debug, Deserialize)]
@@ -588,9 +589,20 @@ pub(crate) struct TriageDeadlineRequest {
     action: TriageAction,
     #[serde(default)]
     confirmed: bool,
+    expected_due_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    target_due_on: Option<chrono::NaiveDate>,
+    relative_days: Option<u64>,
+    #[serde(default)]
+    preview: bool,
 }
 
-/// Change the status of an overdue row through the bulk triage guard.
+fn triage_conflict() -> Response {
+    (StatusCode::CONFLICT, Json(serde_json::json!({
+        "error": "deadline_changed", "message": "The Deadline changed; review the current plan before retrying."
+    }))).into_response()
+}
+
+/// Apply a reviewed bulk-triage action to one overdue Deadline.
 pub(crate) async fn triage_deadline(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
@@ -599,21 +611,65 @@ pub(crate) async fn triage_deadline(
 ) -> Result<Response, ApiError> {
     require_participant(&state, session.person_id, session.role, id).await?;
     let policy = policy(&state, id).await?;
-    let row = match store::project_deadlines::triage_overdue(
-        &state.application_store,
-        id,
-        deadline_id,
-        matches!(input.action, TriageAction::Cancel),
-        input.confirmed,
-    )
-    .await
-    {
-        Ok(row) => row,
-        Err(store::project_deadlines::DeadlineError::Conflict) => {
-            return Ok((StatusCode::CONFLICT, Json(serde_json::json!({
-                "error": "deadline_changed", "message": "The Deadline changed; review the current plan before retrying."
-            }))).into_response());
+    let result = match input.action {
+        TriageAction::Defer => {
+            use store::project_deadlines::DeferralTarget;
+            let expected = input
+                .expected_due_at
+                .ok_or_else(|| ApiError::DeadlineInvalid("supply the expected due time".into()))?;
+            if input.preview {
+                let target = match (input.target_due_on, input.relative_days) {
+                    (Some(date), None) => DeferralTarget::Date(date),
+                    (None, Some(days)) => DeferralTarget::AfterDays(days),
+                    _ => {
+                        return Err(ApiError::DeadlineInvalid(
+                            "supply one target date or relative day count".into(),
+                        ))
+                    }
+                };
+                return match store::project_deadlines::preview_deferral(
+                    &state.application_store,
+                    id,
+                    deadline_id,
+                    expected,
+                    target,
+                )
+                .await
+                {
+                    Ok(plan) => Ok(Json(plan).into_response()),
+                    Err(store::project_deadlines::DeadlineError::Conflict) => Ok(triage_conflict()),
+                    Err(error) => Err(map_deadline(error)),
+                };
+            }
+            let (Some(date), None) = (input.target_due_on, input.relative_days) else {
+                return Err(ApiError::DeadlineInvalid(
+                    "apply an absolute date from the deferral preview".into(),
+                ));
+            };
+            store::project_deadlines::defer_overdue(
+                &state.application_store,
+                id,
+                deadline_id,
+                expected,
+                date,
+                input.confirmed,
+            )
+            .await
         }
+        action => {
+            store::project_deadlines::triage_overdue(
+                &state.application_store,
+                id,
+                deadline_id,
+                matches!(action, TriageAction::Cancel),
+                input.confirmed,
+            )
+            .await
+        }
+    };
+    let row = match result {
+        Ok(row) => row,
+        Err(store::project_deadlines::DeadlineError::Conflict) => return Ok(triage_conflict()),
         Err(error) => return Err(map_deadline(error)),
     };
     let result = saved_deadline(&state, &row, policy, session.person_id).await;

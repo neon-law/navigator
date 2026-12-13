@@ -5333,7 +5333,9 @@ fn saved_person_selection(
         return Ok(None);
     };
     let [person] = matches.as_slice() else {
-        anyhow::bail!("expected one matching Person on this Project; provide an unambiguous Person id or email");
+        anyhow::bail!(
+            "expected one matching Person on this Project; provide an unambiguous Person id or email"
+        );
     };
     Ok(Some(person.id))
 }
@@ -5741,7 +5743,9 @@ fn envelope_target(root: &Path, host: Option<&str>) -> Option<(String, Option<St
         return Some((host.to_owned(), None));
     }
     let Some(manifest) = crate::projects::manifest::read(root) else {
-        eprintln!("navigator notation envelope: no navigator.yaml in the current directory; select a site with --host");
+        eprintln!(
+            "navigator notation envelope: no navigator.yaml in the current directory; select a site with --host"
+        );
         return None;
     };
     let (Some(host), Some(project)) = (manifest.host, manifest.project) else {
@@ -5795,7 +5799,9 @@ async fn stamp_envelope_on_pointer(
             })
             .map(|row| row.template_code),
         Err(error) => {
-            eprintln!("note: could not list the notation board ({error:#}); the document pointer was not stamped");
+            eprintln!(
+                "note: could not list the notation board ({error:#}); the document pointer was not stamped"
+            );
             return;
         }
     };
@@ -5882,16 +5888,16 @@ pub async fn notation_envelope_placements(
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
             println!("PDF SHA-256 {}", report.pdf_sha256);
-            for row in &report.fields {
+            for row in &report.measured.fields {
                 println!(
                     "  {} {} on page {} at ({:.2}, {:.2}) pt from top left [{}]",
                     row.role, row.field, row.page, row.x, row.y, row.anchor,
                 );
             }
-            for anchor in &report.duplicate_anchors {
+            for anchor in &report.measured.duplicate_anchors {
                 println!("  duplicate anchor: {anchor}");
             }
-            for anchor in &report.missing_anchors {
+            for anchor in &report.measured.missing_anchors {
                 println!("  missing anchor: {anchor}");
             }
             if let Some(provider) = &report.provider {
@@ -5934,9 +5940,8 @@ struct SignaturePlacementReport {
     pdf_sha256: String,
     units: &'static str,
     origin: &'static str,
-    fields: Vec<SignaturePlacement>,
-    duplicate_anchors: Vec<String>,
-    missing_anchors: Vec<String>,
+    #[serde(flatten)]
+    measured: pdf::signing::MeasuredPlacements,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<ProviderPlacementComparison>,
 }
@@ -5962,11 +5967,12 @@ impl SignaturePlacementReport {
         }
         let (mut missing, mut duplicates, mut mismatched) = (Vec::new(), Vec::new(), Vec::new());
         let local_anchors: BTreeSet<_> = self
+            .measured
             .fields
             .iter()
             .map(|field| field.anchor.as_str())
             .collect();
-        for field in &self.fields {
+        for field in &self.measured.fields {
             let anchor = field.anchor.as_str();
             match provider_by_anchor.get(anchor).map(Vec::as_slice) {
                 None => missing.push(anchor.to_owned()),
@@ -5999,90 +6005,12 @@ impl SignaturePlacementReport {
     }
 }
 
-#[derive(Serialize)]
-struct SignaturePlacement {
-    role: String,
-    field: String,
-    anchor: String,
-    page: usize,
-    page_width: f64,
-    page_height: f64,
-    x: f64,
-    y: f64,
-}
-
 fn signature_placements(bytes: &[u8]) -> Result<SignaturePlacementReport> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut fields = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut duplicates = BTreeSet::new();
-    let mut ordinals = BTreeMap::<(String, String), BTreeSet<usize>>::new();
-    for token in pdf::tokens(bytes, "nlsig-")? {
-        let Some(anchor) = token.text.strip_prefix("nlsig-") else {
-            continue;
-        };
-        let mut parts = anchor.rsplitn(3, '-');
-        let (Some(ordinal), Some(field), Some(role)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let Ok(ordinal) = ordinal.parse::<usize>() else {
-            continue;
-        };
-        if !word::paper::SIGNING_FIELDS.contains(&field) || role.is_empty() || ordinal == 0 {
-            continue;
-        }
-        let rect = token
-            .rect
-            .with_context(|| format!("measure signing anchor {}", token.text))?;
-        if !seen.insert(token.text.clone()) {
-            duplicates.insert(token.text.clone());
-        }
-        ordinals
-            .entry((role.to_owned(), field.to_owned()))
-            .or_default()
-            .insert(ordinal);
-        fields.push(SignaturePlacement {
-            role: role.to_owned(),
-            field: field.to_owned(),
-            anchor: token.text,
-            page: token.page_index + 1,
-            page_width: token.page_width,
-            page_height: token.page_height,
-            x: rect.x,
-            y: rect.y,
-        });
-    }
-    anyhow::ensure!(
-        !fields.is_empty(),
-        "the rendered PDF has no signing anchors"
-    );
-    let mut missing_anchors = Vec::new();
-    for ((role, field), ordinals) in ordinals {
-        let (mut previous, mut current) = (0, 0);
-        for ordinal in ordinals {
-            current += 1;
-            if ordinal > previous + 1 {
-                // A malformed PDF must not expand a large suffix into an unbounded report.
-                anyhow::ensure!(
-                    ordinal - current <= fields.len(),
-                    "signing anchor ordinals exceed the rendered field count"
-                );
-                for missing in previous + 1..ordinal {
-                    missing_anchors.push(word::paper::signature_anchor(&role, &field, missing));
-                }
-            }
-            previous = ordinal;
-        }
-    }
     Ok(SignaturePlacementReport {
         pdf_sha256: model::documents::sha256_hex(bytes),
         units: "points",
         origin: "top_left",
-        fields,
-        duplicate_anchors: duplicates.into_iter().collect(),
-        missing_anchors,
+        measured: pdf::signing::measure(bytes)?,
         provider: None,
     })
 }
@@ -6098,6 +6026,7 @@ fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions()
     let report = signature_placements(&rendered).unwrap();
     assert_eq!(report.pdf_sha256, model::documents::sha256_hex(&rendered));
     let fields: Vec<_> = report
+        .measured
         .fields
         .iter()
         .map(|row| (row.page, row.role.as_str(), row.field.as_str()))
@@ -6111,12 +6040,13 @@ fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions()
             (2, "firm", "date"),
         ]
     );
-    assert!(report.fields.iter().all(|row| {
+    assert!(report.measured.fields.iter().all(|row| {
         row.x >= 0.0 && row.x < row.page_width && row.y >= 0.0 && row.y < row.page_height
     }));
     let provider = model::documents::ProviderSignaturePlacements {
         envelope_id: "synthetic-envelope".into(),
         fields: report
+            .measured
             .fields
             .iter()
             .map(|field| model::documents::ProviderSignaturePlacement {
@@ -6156,8 +6086,14 @@ fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions()
     assert_eq!(compared.missing, ["nlsig-firm-date-1"]);
     let repeated = pdf::render("nlsig-client-signature-2 nlsig-client-signature-2").unwrap();
     let report = signature_placements(&repeated).unwrap();
-    assert_eq!(report.duplicate_anchors, ["nlsig-client-signature-2"]);
-    assert_eq!(report.missing_anchors, ["nlsig-client-signature-1"]);
+    assert_eq!(
+        report.measured.duplicate_anchors,
+        ["nlsig-client-signature-2"]
+    );
+    assert_eq!(
+        report.measured.missing_anchors,
+        ["nlsig-client-signature-1"]
+    );
 }
 
 /// Report one notation's envelope status (LAW-326). The Project — host and
@@ -6264,44 +6200,42 @@ async fn notation_envelope_status_in(
     .await
 }
 
-pub(crate) struct PdfProjectAnswers {
-    pub(crate) values: Vec<(String, String)>,
-    pub(crate) sources: Option<std::collections::BTreeMap<String, &'static str>>,
-}
-
 /// Resolve store defaults and optional saved Notation Answers for a PDF.
 pub(crate) async fn pdf_project_answers(
     file: &Path,
     from: Option<&str>,
     overrides: Vec<(String, String)>,
-) -> Result<PdfProjectAnswers> {
+) -> Result<crate::answers_file::PdfAnswers> {
     use std::collections::BTreeMap;
 
     let Some(manifest) = crate::projects::matter::find_manifest(file)
         .and_then(|path| crate::projects::manifest::read(path.parent()?))
     else {
         anyhow::ensure!(from.is_none(), "--answers-from requires a Project checkout");
-        return Ok(PdfProjectAnswers {
-            values: overrides,
-            sources: None,
-        });
+        return Ok(crate::answers_file::PdfAnswers::with_overrides(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            overrides,
+        ));
     };
     let Some(code) = manifest.project.as_deref() else {
         anyhow::ensure!(from.is_none(), "--answers-from requires a Project code");
-        return Ok(PdfProjectAnswers {
-            values: overrides,
-            sources: None,
-        });
+        return Ok(crate::answers_file::PdfAnswers::with_overrides(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            overrides,
+        ));
     };
     let host = manifest.host.as_deref();
     let remote = match DocumentClient::connect(host, code).await {
         Ok(remote) => remote,
         Err(_) if from.is_none() => {
             eprintln!("navigator: Project defaults are unavailable; using explicit Answers");
-            return Ok(PdfProjectAnswers {
-                values: overrides,
-                sources: None,
-            });
+            return Ok(crate::answers_file::PdfAnswers::with_overrides(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                overrides,
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -6335,18 +6269,9 @@ pub(crate) async fn pdf_project_answers(
         );
         fields.extend(previous);
     }
-    for (field, value) in overrides {
-        let source = if fields.insert(field.clone(), value).is_some() {
-            "--answer override"
-        } else {
-            "--answer"
-        };
-        sources.insert(field, source);
-    }
-    Ok(PdfProjectAnswers {
-        values: fields.into_iter().collect(),
-        sources: Some(sources),
-    })
+    Ok(crate::answers_file::PdfAnswers::with_overrides(
+        fields, sources, overrides,
+    ))
 }
 
 impl DocumentClient {
@@ -6360,32 +6285,24 @@ impl DocumentClient {
         let project = self
             .pdf_answer_json::<serde_json::Value>(project_path)
             .await?;
-        let mut fields = BTreeMap::new();
-        for prefix in placeholders
+        let typed_prefixes: std::collections::BTreeSet<_> = placeholders
             .iter()
             .map(|field| field.split('.').next().unwrap_or(field))
+            .collect();
+        let mut fields = BTreeMap::new();
+        for &prefix in typed_prefixes
+            .iter()
             .filter(|field| field.starts_with("project__"))
         {
-            for key in ["id", "name", "code"] {
-                if let Some(value) = project[key].as_str() {
-                    fields.insert(format!("{prefix}.{key}"), value.to_owned());
-                }
-            }
-            if let Some(name) = project["name"].as_str() {
-                fields.insert(prefix.to_owned(), name.to_owned());
-            }
+            write_pdf_record_defaults(&mut fields, prefix, &project, &["id", "name", "code"]);
         }
         if let Some(entity) = project["entity_id"].as_str() {
             let entity: serde_json::Value = self
                 .pdf_answer_json(&format!("/app/api/entities/{entity}"))
                 .await?;
-            for key in ["id", "name"] {
-                if let Some(value) = entity[key].as_str() {
-                    fields.insert(format!("entity__client.{key}"), value.to_owned());
-                }
-            }
-            if let Some(name) = entity["name"].as_str() {
-                fields.insert("entity__client".into(), name.to_owned());
+            write_pdf_record_defaults(&mut fields, "entity__client", &entity, &["id", "name"]);
+            if let Some(prefix) = sole_pdf_prefix(&typed_prefixes, "entity__") {
+                write_pdf_record_defaults(&mut fields, prefix, &entity, &["id", "name"]);
             }
         }
         let participants: Vec<serde_json::Value> = self
@@ -6403,29 +6320,55 @@ impl DocumentClient {
                 manifest.lawyer_dri.as_deref(),
             ),
         ] {
-            if let Some(id) = participants
+            let participants: std::collections::BTreeSet<_> = participants
                 .iter()
-                .find(|row| row[marker] == true)
-                .and_then(|row| row["person_id"].as_str())
-            {
+                .filter(|row| row[marker] == true)
+                .filter_map(|row| row["person_id"].as_str())
+                .collect();
+            let pinned = (marker == "is_client_dri")
+                .then(|| project["client_dri_person_id"].as_str())
+                .flatten();
+            let candidates: Vec<_> = participants
+                .into_iter()
+                .filter(|id| pinned.is_none_or(|pinned| *id == pinned))
+                .collect();
+            if expected.is_none() && candidates.len() != 1 {
+                continue;
+            }
+            let mut matched = None;
+            for id in candidates {
                 let person: serde_json::Value = self
                     .pdf_answer_json(&format!("/app/api/people/{id}"))
                     .await?;
-                if expected.is_some_and(|email| {
-                    !person["email"]
+                if expected.is_none_or(|expected| {
+                    person["email"]
                         .as_str()
-                        .is_some_and(|actual| actual.eq_ignore_ascii_case(email))
+                        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                 }) {
-                    continue;
-                }
-                for key in ["id", "name", "email"] {
-                    if let Some(value) = person[key].as_str() {
-                        fields.insert(format!("{prefix}.{key}"), value.to_owned());
+                    if matched.is_some() {
+                        matched = None;
+                        break;
                     }
+                    matched = Some(person);
                 }
-                if let Some(name) = person["name"].as_str() {
-                    fields.insert(prefix.into(), name.to_owned());
-                }
+            }
+            if let Some(person) = matched {
+                write_pdf_record_defaults(&mut fields, prefix, &person, PDF_PERSON_FIELDS);
+            }
+        }
+        let generic_person = sole_pdf_prefix(&typed_prefixes, "person__")
+            .filter(|prefix| !matches!(*prefix, "person__client_dri" | "person__firm_attorney"));
+        if let Some(prefix) = generic_person {
+            let client_ids: std::collections::BTreeSet<_> = participants
+                .iter()
+                .filter(|row| row["participation"] == "client")
+                .filter_map(|row| row["person_id"].as_str())
+                .collect();
+            if let Some(id) = client_ids.first().filter(|_| client_ids.len() == 1) {
+                let person: serde_json::Value = self
+                    .pdf_answer_json(&format!("/app/api/people/{id}"))
+                    .await?;
+                write_pdf_record_defaults(&mut fields, prefix, &person, PDF_PERSON_FIELDS);
             }
         }
         Ok(fields)
@@ -6460,7 +6403,8 @@ impl DocumentClient {
                     chrono::DateTime::parse_from_rfc3339(run["inserted_at"].as_str()?).ok()?;
                 (requested.is_none_or(|requested| Uuid::parse_str(id).ok() == Some(requested))
                     && board.iter().any(|row| {
-                        row.template_code == template && row.notation_id.as_deref() == Some(id)
+                        (requested.is_some() || row.template_code == template)
+                            && row.notation_id.as_deref() == Some(id)
                     }))
                 .then_some((inserted_at, id))
             })
@@ -6488,6 +6432,36 @@ impl DocumentClient {
             .json()
             .await
             .context("read PDF Answer source")
+    }
+}
+
+const PDF_PERSON_FIELDS: &[&str] = &["id", "name", "email", "given_name", "family_name", "phone"];
+
+fn sole_pdf_prefix<'a>(
+    prefixes: &std::collections::BTreeSet<&'a str>,
+    kind: &str,
+) -> Option<&'a str> {
+    let mut typed = prefixes
+        .iter()
+        .copied()
+        .filter(|prefix| prefix.starts_with(kind));
+    let first = typed.next()?;
+    typed.next().is_none().then_some(first)
+}
+
+fn write_pdf_record_defaults(
+    fields: &mut std::collections::BTreeMap<String, String>,
+    prefix: &str,
+    record: &serde_json::Value,
+    properties: &[&str],
+) {
+    for key in properties {
+        if let Some(value) = record[*key].as_str() {
+            fields.insert(format!("{prefix}.{key}"), value.to_owned());
+        }
+    }
+    if let Some(name) = record["name"].as_str() {
+        fields.insert(prefix.to_owned(), name.to_owned());
     }
 }
 
@@ -6833,8 +6807,13 @@ pub async fn notation_update(
 pub async fn notation_document(host: Option<&str>, notation_id: Uuid, out: &Path) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        let bytes =
-            fetch_notation_document(&reqwest::Client::new(), &base, &token, notation_id).await?;
+        let bytes = fetch_notation_document(
+            &authenticated_client_builder(&base)?.build()?,
+            &base,
+            &token,
+            notation_id,
+        )
+        .await?;
         std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
         println!(
             "{} {} ({} bytes)",
@@ -6862,6 +6841,32 @@ async fn fetch_notation_document(
         .send()
         .await
         .context("GET document")?;
+    let response = if response.status() == reqwest::StatusCode::TEMPORARY_REDIRECT {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .context("document redirect has no Location")?
+            .to_str()
+            .context("read document redirect Location")?;
+        let storage_url = response
+            .url()
+            .join(location)
+            .context("parse document redirect URL")?;
+        anyhow::ensure!(
+            storage_url.username().is_empty() && storage_url.password().is_none(),
+            "document redirect URL contains credentials"
+        );
+        // Only a local HTTP deployment may redirect to local HTTP storage.
+        authenticated_client_builder(storage_url.as_str())?
+            .https_only(response.url().scheme() == "https" || storage_url.scheme() == "https")
+            .build()?
+            .get(storage_url)
+            .send()
+            .await
+            .context("GET document from storage")?
+    } else {
+        response
+    };
     let status = response.status();
     if status.as_u16() == 404 {
         return Err(anyhow!(
@@ -10039,7 +10044,9 @@ mod tests {
         let source_id = Uuid::now_v7();
         let transcript_id = Uuid::now_v7();
         let source_hash = "a".repeat(64);
-        let reviewed = format!("Reviewed against the recording.\nSource SHA-256: `{source_hash}`\nSynthetic transcript.\n");
+        let reviewed = format!(
+            "Reviewed against the recording.\nSource SHA-256: `{source_hash}`\nSynthetic transcript.\n"
+        );
         let transcript_hash = model::documents::sha256_hex(reviewed.as_bytes());
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -11082,15 +11089,80 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            format!("project:\n  host: {uri}\n  name: synthetic\n"),
+            format!(
+                "project:\n  host: {uri}\n  name: synthetic\n  client_dri: selected@example.test\n"
+            ),
         )
         .unwrap();
         let draft = dir.path().join("retainer.md");
-        std::fs::write(&draft, "{{project__engagement.name}} {{governing_law}}").unwrap();
+        std::fs::write(
+            &draft,
+            "{{project__engagement.name}} {{governing_law}} {{person__client_dri.name}}",
+        )
+        .unwrap();
 
+        let (older, cross_draft, other) = mount_pdf_answer_routes(&server).await;
+        let answers = super::pdf_project_answers(
+            &draft,
+            Some("latest"),
+            vec![("governing_law".into(), "Oregon".into())],
+        )
+        .await
+        .unwrap();
+        let fields: std::collections::BTreeMap<_, _> = answers.values.into_iter().collect();
+        assert_eq!(fields["project__engagement.name"], "Synthetic Project");
+        assert_eq!(fields["person__client_dri.name"], "Selected Contact");
+        assert_eq!(fields["governing_law"], "Oregon");
+        assert_eq!(
+            answers.sources["person__client_dri.name"],
+            "manifest and Person store"
+        );
+        assert_eq!(answers.sources["governing_law"], "--answer override");
+
+        let previous = super::pdf_project_answers(&draft, Some(&older.to_string()), Vec::new())
+            .await
+            .unwrap();
+        assert!(previous
+            .values
+            .contains(&("governing_law".into(), "Utah".into())));
+        assert_eq!(previous.sources["governing_law"], "previous Notation");
+        let prior_draft =
+            super::pdf_project_answers(&draft, Some(&cross_draft.to_string()), Vec::new())
+                .await
+                .unwrap();
+        assert!(prior_draft
+            .values
+            .contains(&("governing_law".into(), "Maine".into())));
+        let new_draft = dir.path().join("new.md");
+        std::fs::write(
+            &new_draft,
+            "{{entity__company.name}} {{person__signer.name}}",
+        )
+        .unwrap();
+        let defaults = super::pdf_project_answers(&new_draft, None, Vec::new())
+            .await
+            .unwrap();
+        let fields: std::collections::BTreeMap<_, _> = defaults.values.into_iter().collect();
+        assert_eq!(fields["entity__company.name"], "Example Holdings LLC");
+        assert_eq!(fields["person__signer.name"], "Selected Contact");
+        assert_eq!(defaults.sources["entity__company.name"], "Project store");
+        assert_eq!(defaults.sources["person__signer.name"], "Project store");
+        assert!(
+            super::pdf_project_answers(&draft, Some(&other.to_string()), Vec::new())
+                .await
+                .is_err()
+        );
+    }
+
+    async fn mount_pdf_answer_routes(server: &MockServer) -> (Uuid, Uuid, Uuid) {
         let project = Uuid::new_v4();
+        let entity = Uuid::new_v4();
+        let cross_draft = Uuid::new_v4();
         let latest = Uuid::new_v4();
+        let older = Uuid::new_v4();
         let other = Uuid::new_v4();
+        let different_dri = Uuid::from_u128(1);
+        let selected_dri = Uuid::from_u128(2);
         let prefix = format!("/app/api/projects/{project}");
         let endpoints = [
             (
@@ -11099,30 +11171,49 @@ mod tests {
             ),
             (
                 prefix.clone(),
-                serde_json::json!({"id": project, "name": "Synthetic Project"}),
+                serde_json::json!({"id": project, "name": "Synthetic Project", "entity_id": entity}),
             ),
-            (format!("{prefix}/participants"), serde_json::json!([])),
+            (
+                format!("/app/api/entities/{entity}"),
+                serde_json::json!({"id": entity, "name": "Example Holdings LLC"}),
+            ),
+            (
+                format!("{prefix}/participants"),
+                serde_json::json!([
+                    {"person_id": different_dri, "is_client_dri": true},
+                    {"person_id": selected_dri, "is_client_dri": true, "participation": "client"}
+                ]),
+            ),
+            (
+                format!("/app/api/people/{different_dri}"),
+                serde_json::json!({"name": "Different Contact", "email": "different@example.test"}),
+            ),
+            (
+                format!("/app/api/people/{selected_dri}"),
+                serde_json::json!({"name": "Selected Contact", "email": "selected@example.test"}),
+            ),
             (
                 format!("{prefix}/notation-inventory"),
-                serde_json::json!([crate::remote::ProjectNotationRow {
-                    template_code: "retainer".into(),
-                    notation_id: Some(latest.to_string()),
-                    ..Default::default()
-                }]),
+                serde_json::json!([
+                    (latest, "retainer"),
+                    (older, "retainer"),
+                    (cross_draft, "letter")
+                ]
+                .map(|(notation, code)| {
+                    crate::remote::ProjectNotationRow {
+                        template_code: code.into(),
+                        notation_id: Some(notation.to_string()),
+                        ..Default::default()
+                    }
+                })),
             ),
             (
                 format!("{prefix}/notations"),
                 serde_json::json!([
                     {"id": other, "inserted_at": "2026-11-02T00:00:00Z"},
-                    {"id": latest, "inserted_at": "2026-11-01T00:00:00Z"}
-                ]),
-            ),
-            (
-                format!("/app/api/notations/{latest}/answers"),
-                serde_json::json!([
-                    {"id": Uuid::new_v4(), "question_id": Uuid::new_v4(),
-                     "state_name": "governing_law", "value": {"value": "Nevada"},
-                     "source": "lawyer", "authored_by_person_id": null}
+                    {"id": cross_draft, "inserted_at": "2026-11-03T00:00:00Z"},
+                    {"id": latest, "inserted_at": "2026-11-01T00:00:00Z"},
+                    {"id": older, "inserted_at": "2026-10-31T00:00:00Z"}
                 ]),
             ),
         ];
@@ -11130,26 +11221,21 @@ mod tests {
             Mock::given(method("GET"))
                 .and(path(route))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response))
-                .mount(&server)
+                .mount(server)
                 .await;
         }
-        let fields: std::collections::BTreeMap<_, _> = super::pdf_project_answers(
-            &draft,
-            Some("latest"),
-            vec![("governing_law".into(), "Oregon".into())],
-        )
-        .await
-        .unwrap()
-        .values
-        .into_iter()
-        .collect();
-        assert_eq!(fields["project__engagement.name"], "Synthetic Project");
-        assert_eq!(fields["governing_law"], "Oregon");
-        assert!(
-            super::pdf_project_answers(&draft, Some(&other.to_string()), Vec::new())
-                .await
-                .is_err()
-        );
+        for (notation_id, law) in [(latest, "Nevada"), (older, "Utah"), (cross_draft, "Maine")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/app/api/notations/{notation_id}/answers")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": Uuid::new_v4(), "question_id": Uuid::new_v4(),
+                     "state_name": "governing_law", "value": {"value": law},
+                     "source": "lawyer", "authored_by_person_id": null}
+                ])))
+                .mount(server)
+                .await;
+        }
+        (older, cross_draft, other)
     }
 
     async fn mount_project_routes(server: &MockServer, ids: LawyerRouteIds) {
@@ -14996,6 +15082,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unstamped.docusign_envelope_id, None);
+    }
+
+    #[tokio::test]
+    async fn signing_placements_follow_the_pdf_redirect_without_forwarding_the_site_token() {
+        let site = MockServer::start().await;
+        let notation_id = Uuid::new_v4();
+        let pdf = pdf::render(concat!(
+            "nlsig-client-signature-1 nlsig-client-date-1",
+            "#pagebreak()",
+            "nlsig-firm-signature-1 nlsig-firm-date-1",
+        ))
+        .unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/lawyer/notations/{notation_id}/documents/document"
+            )))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(307).insert_header("location", "/signed-pdf"))
+            .expect(1)
+            .mount(&site)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/signed-pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(pdf.clone()))
+            .expect(1)
+            .mount(&site)
+            .await;
+
+        let base = site.uri();
+        let client = super::authenticated_client_builder(&base)
+            .unwrap()
+            .build()
+            .unwrap();
+        let downloaded = super::fetch_notation_document(&client, &base, "test-token", notation_id)
+            .await
+            .unwrap();
+        let report = super::signature_placements(&downloaded).unwrap();
+        assert_eq!(report.pdf_sha256, model::documents::sha256_hex(&pdf));
+        assert_eq!(report.measured.fields.len(), 4);
+        let requests = site.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].headers.get("authorization").is_none());
     }
 
     /// LAW-326: `notation envelope status` reads the REST status door —

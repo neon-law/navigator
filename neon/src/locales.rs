@@ -97,9 +97,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
         (BrandKey::Vesta, "free-resources") => Some(VESTA_FREE_RESOURCES_YAML),
-        (BrandKey::Daybridge | BrandKey::Vesta, "explainer-ppp") => {
-            Some(include_str!("../locales/en/daybridge/explainer-ppp.yaml"))
-        }
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
@@ -612,7 +609,8 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             description,
             items,
             on_ramp,
-        } => steps_band(anchor, overline, heading, description, items, on_ramp),
+            tabs,
+        } => steps_band(anchor, overline, heading, description, items, on_ramp, tabs),
         copy @ BandCopy::Stats { .. } => stats_band(copy),
         copy @ BandCopy::Testimonials { .. } => testimonials_band(copy),
         copy @ BandCopy::ProjectNetwork { .. } => project_network_band(copy),
@@ -659,6 +657,7 @@ fn steps_band(
     description: Option<String>,
     items: Vec<StepCopy>,
     on_ramp: Option<views::locales::OnRampCopy>,
+    tabs: Vec<views::locales::StepsTabCopy>,
 ) -> Band {
     Band::Steps {
         anchor,
@@ -666,6 +665,13 @@ fn steps_band(
         heading,
         description,
         items: items.into_iter().map(step).collect(),
+        tabs: tabs
+            .into_iter()
+            .map(|tab| webapp::marketing_page::StepsTab {
+                label: tab.label,
+                items: tab.items.into_iter().map(step).collect(),
+            })
+            .collect(),
         on_ramp: on_ramp.map(|ramp| webapp::marketing_page::OnRamp {
             title: ramp.title,
             lead: paragraphs_to_marketing(ramp.lead),
@@ -862,20 +868,20 @@ pub(crate) fn world(branding: &views::brand::Branding) -> webapp::world_page::Wo
 /// too, so this is the seam that carries one onto the other.
 fn estate_content(
     copy: views::locales::EstateCopy,
+    branding: &views::brand::Branding,
     deployment_host: Option<&str>,
 ) -> webapp::home::EstateContent {
+    let services = legal_services(branding);
     webapp::home::EstateContent {
         process_link: copy.process_link,
+        booking_label: copy.booking_label,
+        services: services.bands,
+        operator_name: branding.firm.legal_entity.to_string(),
         plan_label: copy.plan_label,
         plan_description: copy.plan_description,
         features: copy.features,
         fee_note: copy.fee_note,
         nevada_label: copy.nevada_label,
-        nevada_heading: copy.nevada_heading,
-        nevada_body: copy.nevada_body,
-        nevada_points: copy.nevada_points,
-        nevada_note: copy.nevada_note,
-        nevada_details_label: copy.nevada_details_label,
         video_updates_label: copy.video_updates_label,
         video_updates_body: copy.video_updates_body,
         video_updates_blog_label: copy.video_updates_blog_label,
@@ -975,12 +981,29 @@ fn privacy_content(
     }
 }
 
+pub(crate) fn daybridge_testimonial_invitation(
+    branding: &views::brand::Branding,
+) -> Option<String> {
+    if branding.brand_key != BrandKey::Daybridge {
+        return None;
+    }
+    let copy: HomeCopy = load_page(branding, "home");
+    copy.daybridge
+        .map(|daybridge| daybridge.testimonial_invitation)
+}
+
 fn daybridge_content(
     copy: views::locales::DaybridgeCopy,
+    branding: &views::brand::Branding,
     deployment_host: Option<&str>,
 ) -> webapp::home::DaybridgeContent {
     webapp::home::DaybridgeContent {
-        testimonials_heading: copy.testimonials_heading,
+        bands: legal_services(branding).bands,
+        operator_name: branding.firm.legal_entity.to_string(),
+        booking_href: branding.consultation_url.to_string(),
+        booking_label: copy.booking_label,
+        next_step_heading: copy.next_step_heading,
+        next_step_body: copy.next_step_body,
         signup_label: copy.signup_label,
         signin_label: copy.signin_label,
         sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
@@ -1035,55 +1058,6 @@ fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromp
     }
 }
 
-fn home_pricing(
-    branding: &views::brand::Branding,
-    copy: views::locales::HomePricingCopy,
-) -> webapp::home::HomePricing {
-    let services: MarketingPageCopy = load_page(branding, "services");
-    let (period, items) = services
-        .bands
-        .into_iter()
-        .find_map(|band| match band {
-            BandCopy::Steps {
-                anchor,
-                overline,
-                items,
-                ..
-            } if anchor == "prices" => Some((overline, items)),
-            _ => None,
-        })
-        .expect("homepage prices require a published fee schedule");
-    let offers = copy
-        .service_ids
-        .iter()
-        .map(|id| {
-            let step = items
-                .iter()
-                .find(|step| step.id.as_ref() == Some(id))
-                .unwrap_or_else(|| panic!("homepage pricing refers to unknown service {id}"));
-            let price = step
-                .price
-                .as_deref()
-                .expect("highlighted service has a price");
-            let (price, cadence) = match copy.starting_at_label.as_deref() {
-                Some(label) => (format!("{label} {price}"), None),
-                None => (price.to_owned(), step.cadence.clone()),
-            };
-            webapp::home::HomePrice {
-                title: step.title.clone(),
-                price,
-                cadence,
-            }
-        })
-        .collect();
-    webapp::home::HomePricing {
-        period,
-        offers,
-        link_label: copy.link_label,
-        note: copy.note,
-    }
-}
-
 /// The firm home page, with cross-brand links matched to this deployment.
 pub fn home_for_host(
     branding: &views::brand::Branding,
@@ -1104,7 +1078,6 @@ pub fn home_for_host(
             _ => branding.consultation_url.to_string(),
         },
         contact_label: copy.contact_label,
-        pricing: copy.pricing.map(|pricing| home_pricing(branding, pricing)),
         // Filled from the request's chrome at render.
         phone: String::new(),
         signup: (!matches!(branding.brand_key, BrandKey::Daybridge | BrandKey::Vesta))
@@ -1173,13 +1146,13 @@ pub fn home_for_host(
         bare: None,
         estate: copy
             .estate
-            .map(|estate| estate_content(estate, deployment_host)),
+            .map(|estate| estate_content(estate, branding, deployment_host)),
         privacy: copy
             .privacy
             .map(|privacy| privacy_content(privacy, deployment_host)),
         daybridge: copy
             .daybridge
-            .map(|daybridge| daybridge_content(daybridge, deployment_host)),
+            .map(|daybridge| daybridge_content(daybridge, branding, deployment_host)),
     }
 }
 
@@ -1299,15 +1272,6 @@ pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
         copy.hero_lead
     );
     marketing_page(copy, None, branding)
-}
-
-/// A catalogued explainer; callers choose stems from `BrandKey::explainer_pages`.
-pub fn explainer(branding: &views::brand::Branding, stem: &str) -> PageContent {
-    let mut content = marketing_page(load_page(branding, stem), None, branding);
-    if let Some(cta) = content.hero_cta.as_mut() {
-        cta.href = branding.consultation_url.to_string();
-    }
-    content
 }
 
 /// `/delete-your-debt` — Neon's own gateway page naming DeleteYourDebt.com as
@@ -1668,7 +1632,9 @@ mod tests {
 
     #[test]
     fn daybridge_pricing_has_two_entry_points_that_can_reach_final_judgment() {
-        let page = legal_services(&views::brand::DAYBRIDGE_BRANDING);
+        let page = home(&views::brand::DAYBRIDGE_BRANDING)
+            .daybridge
+            .expect("Daybridge home content");
         let stages = page
             .bands
             .iter()
@@ -1683,16 +1649,6 @@ mod tests {
             .map(|stage| stage.title.as_str())
             .collect();
         assert_eq!(entry_points, ["Uncontested", "Contested"]);
-
-        let summary = home(&views::brand::DAYBRIDGE_BRANDING)
-            .pricing
-            .expect("Daybridge previews its pricing on the homepage");
-        let homepage_paths: Vec<_> = summary
-            .offers
-            .iter()
-            .map(|offer| offer.title.as_str())
-            .collect();
-        assert_eq!(homepage_paths, entry_points);
 
         let follows = |id: &str, predecessor: &str| {
             stages.iter().any(|stage| {
@@ -1790,20 +1746,20 @@ mod tests {
         assert_eq!(closing.href, branding.consultation_url);
         assert_eq!(closing.label, "Book Consultation");
 
-        for key in [BrandKey::Vesta, BrandKey::Abhaya, BrandKey::Daybridge] {
+        let cta = services.hero_cta.expect("services hero CTA");
+        assert_eq!(cta.href, branding.consultation_url);
+        assert_eq!(cta.label, "Book Consultation");
+
+        for key in [BrandKey::Vesta, BrandKey::Daybridge] {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            let services = legal_services(branding);
-            let cta = services.hero_cta.expect("services hero CTA");
-            if key == BrandKey::Abhaya {
-                assert_eq!(cta.href, branding.consultation_url);
-                assert_eq!(cta.label, "Book Consultation");
-            } else {
-                let content = home(branding);
-                assert_eq!(cta.href, "/contact", "{key:?}");
-                assert_eq!(content.contact_href, cta.href, "{key:?}");
-                assert_eq!(cta.label, "Contact us to learn more", "{key:?}");
-                assert_eq!(content.contact_label, cta.label, "{key:?}");
+            let content = home(branding);
+            assert_eq!(content.contact_href, "/contact", "{key:?}");
+            assert_eq!(content.contact_label, "Contact us to learn more", "{key:?}");
+            if let Some(daybridge) = content.daybridge {
+                assert_eq!(daybridge.booking_href, branding.consultation_url);
             }
+        }
+        for key in [BrandKey::Vesta, BrandKey::Abhaya, BrandKey::Daybridge] {
             assert!(
                 !catalog_yaml(key, "services")
                     .expect("services catalog")
@@ -1813,11 +1769,10 @@ mod tests {
         }
     }
 
-    /// A brand's copy dials only that brand's own number. Each brand's number
-    /// routes to its own call script, so a `tel:` written into the copy must
-    /// move with `Branding::firm_phone` when a brand gets its own line.
+    /// A brand's copy dials its own line. The firm's accessibility copy also
+    /// accepts the office line published on the matching static page.
     #[test]
-    fn every_tel_link_in_a_brands_copy_dials_that_brands_number() {
+    fn every_tel_link_in_a_brands_copy_dials_a_published_number() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en");
         for key in BrandKey::ALL {
             let Ok(entries) = std::fs::read_dir(root.join(key.as_str())) else {
@@ -1834,7 +1789,15 @@ mod tests {
                         .chars()
                         .take_while(|c| *c == ':' || c.is_ascii_alphanumeric() || *c == '+')
                         .collect();
-                    assert_eq!(found, dial, "{}", path.display());
+                    let published_accessibility_line = *key == BrandKey::GuiebShook
+                        && path.file_name().is_some_and(|name| name == "home.yaml")
+                        && include_str!("../../server/sites/guieb-shook/legal/accessibility.html")
+                            .contains(&format!(r#"href="{found}""#));
+                    assert!(
+                        found == dial || published_accessibility_line,
+                        "Unexpected phone link in {}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -1996,10 +1959,12 @@ mod tests {
                     heading,
                     description,
                     items,
+                    tabs,
                     ..
                 } => {
                     let steps = items
                         .iter()
+                        .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
                         .map(|s| format!("{} {}", s.title, paragraphs(&s.body)))
                         .collect::<Vec<_>>()
                         .join(" ");
@@ -2192,8 +2157,12 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
+        assert_eq!(
+            content.hero_lead,
+            "Neon Law Navigator is open-source agentic legal software used by lawyers and \
+             pro se litigants interested in exercising legal rights."
+        );
         let text = serde_yaml::to_string(&content).expect("home serializes");
-        assert!(text.contains("from Neon Law IP LLC, which is not a law firm"));
         assert!(!text.contains("Represent yourself"));
         let Band::Cards { items, .. } = &content.bands[0] else {
             panic!("the home opens on its cards");
@@ -2512,9 +2481,6 @@ mod tests {
             text.push(practice.body.clone());
         }
         text.push(dyd_page_text(&legal_services(branding)));
-        for (_, stem) in key.explainer_pages() {
-            text.push(dyd_page_text(&explainer(branding, stem)));
-        }
         text.push(branding.mission_description.to_string());
         text.push(branding.service_description.to_string());
         text.join(" ")
@@ -2547,14 +2513,6 @@ mod tests {
                 "{} services renders",
                 key.as_str()
             );
-            for (_, stem) in key.explainer_pages() {
-                let content = explainer(branding, stem);
-                assert!(!dyd_page_text(&content).is_empty());
-                assert_eq!(
-                    content.hero_cta.expect("booking CTA").href,
-                    branding.consultation_url
-                );
-            }
         }
     }
 
@@ -2790,11 +2748,8 @@ mod tests {
         );
     }
 
-    /// The on-ramp panel is Daybridge's alone: the real services page HTML
-    /// carries the panel, Vesta's carries none of it. Both brands' YAML must
-    /// stay parseable, because a parse failure panics at page build.
     #[test]
-    fn daybridges_live_services_page_renders_the_onramp_and_vestas_does_not() {
+    fn vesta_fee_schedule_has_no_daybridge_onramp() {
         fn render_services(branding: &'static views::brand::Branding) -> String {
             let content = legal_services(branding);
             let mut dom = dioxus::prelude::VirtualDom::new_with_props(
@@ -2814,12 +2769,6 @@ mod tests {
             dom.rebuild_in_place();
             dioxus_ssr::render(&dom)
         }
-        let daybridge = render_services(&views::brand::DAYBRIDGE_BRANDING);
-        assert!(
-            daybridge.contains("The best case is the one that never gets filed."),
-            "daybridge renders the on-ramp: {}",
-            &daybridge[..daybridge.len().min(2000)]
-        );
         let vesta = render_services(&views::brand::VESTA_BRANDING);
         assert!(
             !vesta.contains("fm-onramp"),

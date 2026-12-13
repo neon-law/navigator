@@ -64,6 +64,7 @@ pub(super) struct Deadline {
     pub(super) replay_key: Option<String>,
     #[serde(default)]
     pub(super) effort_minutes: i32,
+    pub(super) effort_source: Option<model::project_deadlines::EffortSource>,
     #[serde(default)]
     pub(super) scheduling_policy: SchedulingPolicy,
     #[serde(default)]
@@ -325,6 +326,7 @@ fn deadline_value(base: &str, project: &Project, row: &Deadline, zone: Tz) -> Va
         "owner_person_id": row.owner_person_id,
         "description": row.description,
         "effort_minutes": row.effort_minutes,
+        "effort_source": row.effort_source,
         "submit_by": submit_by,
         "busy_window": busy_window,
         "trial_day": trial_day,
@@ -1333,6 +1335,7 @@ mod tests {
             hearing: None,
             replay_key: None,
             effort_minutes: 360,
+            effort_source: None,
             scheduling_policy: SchedulingPolicy::default(),
             hearing_policy: None,
         }

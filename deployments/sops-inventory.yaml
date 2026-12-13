@@ -34,6 +34,7 @@ common:
 # the Slack bot token every Slack call uses, and Brand social account tokens,
 # and stands alone from the Notion lane.
 independent:
+  NAVIGATOR_OPENAI_APP_CHALLENGE: the row’s OpenAI plugin domain verification token
   NAVIGATOR_VESTA_PLAN_PASSWORD: Basic-auth password for the private Vesta estate-plan invitation; unset refuses every login
   NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD: Basic-auth password for the Vesta Apple invitation; unset refuses every login
   NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS: whole-dollar Apple invitation fee; unset, the page promises the fee in writing

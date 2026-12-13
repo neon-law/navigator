@@ -1,7 +1,7 @@
 // project-code-live-validate — live shape feedback for the matter-open
 // "Project code" field (`/app/projects/new`).
 //
-// A Project code is chosen once and never changes (`docs/glossary/project.md`),
+// A Project code is unique within its Firm (`docs/glossary/project.md`),
 // so a shape mistake caught only after a full-page POST/redirect/GET round
 // trip is a worse experience here than on an ordinary field. This mirrors
 // `cloud::workspace::is_valid_slug` and `RESERVED_PROJECT_CODES` exactly —
@@ -74,7 +74,7 @@
       } else {
         input.removeAttribute("aria-invalid");
         status.classList.remove("nav-field__help--live-invalid");
-        status.textContent = value === "" ? "" : "Your matter's code will be `" + value + "` (chosen once and never changed).";
+        status.textContent = value === "" ? "" : "Your matter's code will be `" + value + "` (unique within the firm).";
       }
     }
 

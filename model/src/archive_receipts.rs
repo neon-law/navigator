@@ -15,6 +15,8 @@ use uuid::Uuid;
 pub enum Phase {
     Pre,
     Post,
+    /// An automated capture outside a fleet rollout.
+    Scheduled,
 }
 
 impl Phase {
@@ -23,6 +25,7 @@ impl Phase {
         match self {
             Self::Pre => "pre",
             Self::Post => "post",
+            Self::Scheduled => "scheduled",
         }
     }
 
@@ -31,6 +34,7 @@ impl Phase {
         match raw {
             "pre" => Some(Self::Pre),
             "post" => Some(Self::Post),
+            "scheduled" => Some(Self::Scheduled),
             _ => None,
         }
     }

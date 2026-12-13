@@ -1176,6 +1176,7 @@ The web application hosts DBOS and its authenticated ingress. These switches ena
 | Switch | What the operator controls |
 | --- | --- |
 | `NAVIGATOR_DBOS_DEADLINE_MIRROR_ENABLED` | Registers the DBOS deadline mirror in web. |
+| `NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED` | Registers Iceberg captures and Slack notices. |
 | `NAVIGATOR_DBOS_PROJECT_RECOVERY_ENABLED` | Registers project recovery in web. |
 | `NAVIGATOR_DBOS_PURCHASE_ACTIVATION_ENABLED` | Registers purchase activation in web. |
 | `NAVIGATOR_DBOS_RELATIONSHIP_GRAPH_ENABLED` | On by default. `false` stops deriving the lawyer and Firm graphs. |
@@ -1531,7 +1532,7 @@ Dash0 is staging-only and optional: omit `DASH0_ENDPOINT` to omit the dataset an
 declared, all three Dash0 values are required; the deployment, Secret Manager, and ship checks refuse a missing value
 instead of allowing the renderer to drop Dash0 silently.
 
-### Deployed runtime: repositories, content, AI, and scheduled work
+### Deployed runtime: repositories, content, inference, and scheduled work
 
 | Capability | Environment variables |
 | --- | --- |
@@ -1855,7 +1856,7 @@ stack runs on) and **feature vendors** (each lights up one capability and stubs 
 | Google Cloud | Storage, OIDC, archive | platform | required — provisioned by `hudson ops gcp setup` |
 | PostgreSQL with AGE | Application records and graph | platform | required |
 | DBOS | Durable workflow execution and checkpoints | platform | required |
-| Vertex AI | Inbound contract review | feature | optional — the stub reviewer until configured |
+| Google Cloud Vertex | Inbound contract review | feature | optional — the stub reviewer until configured |
 | GitHub | Private per-Project repositories | platform | required in the requested cloud topology |
 | DocuSign | E-signature | feature | CI-harness stub; required in a normal dev deployment and production |
 | Stripe | Unsent invoice drafts | feature | Firm credential and route gate required |

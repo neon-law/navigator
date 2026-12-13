@@ -575,7 +575,37 @@ fn signature_marker_typst(html: &str, block: bool) -> Option<String> {
     if let Some(line) = word::paper::signing_line(html) {
         return Some(signing_line_typst(&line, block));
     }
+    if let Some(input) = signer_input_typst(html) {
+        return Some(input);
+    }
     word::paper::counsel_signature(html).map(|signature| counsel_signature_typst(&signature))
+}
+
+/// The packet writer inserts this marker for a signer-completed field. Its
+/// text anchor is measured after rendering, with the same coordinates as a
+/// signature anchor.
+fn signer_input_typst(html: &str) -> Option<String> {
+    let marker = html
+        .trim()
+        .strip_prefix("<!-- signer-input: ")?
+        .strip_suffix(" -->")?;
+    let (kind, anchor) = marker.split_once(' ')?;
+    if !anchor.starts_with("nlsig-")
+        || !anchor.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+    {
+        return None;
+    }
+    let (width, stroke) = match kind {
+        "text" | "number" => ("3in", "(bottom: navigator-signature-stroke)"),
+        "checkbox" => ("0.25in", "navigator-signature-stroke"),
+        _ => return None,
+    };
+    Some(format!(
+        "#box(width: {width}, height: 1.4em, stroke: {stroke})[#place(top + left)[#box(width: 3in)[#text(fill: white, size: 4pt)[{}]]]]",
+        escape_text(anchor)
+    ))
 }
 
 /// A signing line: a rule holding the e-signature provider's anchor as

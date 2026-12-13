@@ -9,8 +9,10 @@
 //! themselves survive an edit. [`publish_scheduled`] records worker completion through the same PostgreSQL authority.
 
 use chrono::{DateTime, SubsecRound, Utc};
-use model::social::validate_provider_link;
 pub use model::social::{validate_provider_caption, validate_publication_link};
+use model::social::{
+    validate_provider_link, PostReceiptKind, PostReceiptLink, PostReceiptMetadata,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -640,6 +642,142 @@ async fn validate_links(
         }
     }
     Ok(())
+}
+
+/// Export only confirmed receipts whose public account binding can be checked.
+pub async fn export_receipts(
+    db: &ApplicationStore,
+    brand: &str,
+    slug: &str,
+) -> Result<PostReceiptMetadata, PostError> {
+    let post = find_by_brand_slug(db, brand, slug)
+        .await?
+        .ok_or(PostError::NotFound)?;
+    let receipts = crate::social_publications::for_posts(db, &[post.id])
+        .await
+        .map_err(|error| PostError::Db(error.to_string()))?;
+    let mut links = std::collections::BTreeMap::new();
+    for receipt in receipts.into_iter().filter(|receipt| {
+        receipt.post_id == post.id && receipt.state == crate::social_publications::CONFIRMED
+    }) {
+        let (Some(post_id), Some(permalink)) = (receipt.provider_post_id, receipt.permalink) else {
+            continue;
+        };
+        let Some(handle) = crate::social_handles::find(db, brand, &receipt.provider)
+            .await
+            .map_err(|error| PostError::Db(error.to_string()))?
+        else {
+            continue;
+        };
+        let link = PostReceiptLink {
+            provider: receipt.provider,
+            account: handle.handle,
+            post_id,
+            permalink,
+        };
+        if link.validate().is_ok()
+            && (link.identifies_account()
+                || post.social_links.iter().any(|saved| {
+                    saved.provider == link.provider
+                        && saved.account.eq_ignore_ascii_case(&link.account)
+                        && saved.post_id.as_deref() == Some(&link.post_id)
+                        && saved.permalink.as_deref() == Some(&link.permalink)
+                }))
+        {
+            links.insert(link.provider.clone(), link);
+        }
+    }
+    Ok(PostReceiptMetadata {
+        kind: PostReceiptKind::Post,
+        brand: brand.to_string(),
+        slug: slug.to_string(),
+        social_links: links.into_values().collect(),
+    })
+}
+
+/// Import display-only metadata without advancing a Post's schedule or delivery.
+pub async fn import_receipts(
+    db: &ApplicationStore,
+    metadata: PostReceiptMetadata,
+) -> Result<bool, PostError> {
+    let post = find_by_brand_slug(db, &metadata.brand, &metadata.slug)
+        .await?
+        .ok_or(PostError::NotFound)?;
+    let mut incoming = Vec::new();
+    let mut providers = std::collections::BTreeSet::new();
+    for link in metadata.social_links {
+        link.validate().map_err(PostError::InvalidSocialLink)?;
+        if !providers.insert(link.provider.clone()) {
+            return Err(PostError::InvalidSocialLink(
+                "each provider may appear only once".into(),
+            ));
+        }
+        let conflicts_with_saved = post.social_links.iter().any(|saved| {
+            saved.provider == link.provider
+                && (saved.post_id.as_ref().is_some_and(|id| id != &link.post_id)
+                    || !saved.account.eq_ignore_ascii_case(&link.account))
+        });
+        if conflicts_with_saved {
+            return Err(PostError::InvalidSocialLink(format!(
+                "the {} receipt conflicts with the recorded link",
+                link.provider
+            )));
+        }
+        incoming.push(SocialLink {
+            provider: link.provider,
+            account: link.account,
+            post_id: Some(link.post_id),
+            permalink: Some(link.permalink),
+        });
+    }
+    validate_links(db, &post.brand_key, &incoming).await?;
+    check_receipts(db, post.id, &incoming).await?;
+    // A known receipt must also agree with the provider's public URL.
+    let receipts = crate::social_publications::for_posts(db, &[post.id])
+        .await
+        .map_err(|error| PostError::Db(error.to_string()))?;
+    for link in &incoming {
+        if receipts.iter().any(|receipt| {
+            receipt.provider == link.provider
+                && receipt.state == crate::social_publications::CONFIRMED
+                && receipt
+                    .permalink
+                    .as_ref()
+                    .is_some_and(|url| Some(url) != link.permalink.as_ref())
+        }) {
+            return Err(PostError::InvalidSocialLink(format!(
+                "the {} URL conflicts with the confirmed receipt",
+                link.provider
+            )));
+        }
+    }
+    let mut links = post.social_links.clone();
+    for link in incoming {
+        if let Some(saved) = links
+            .iter_mut()
+            .find(|saved| saved.provider == link.provider)
+        {
+            *saved = link;
+        } else {
+            links.push(link);
+        }
+    }
+    if links == post.social_links {
+        return Ok(false);
+    }
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE post SET social_links = $2, updated_at = now() WHERE id = $1 AND social_links = $3",
+    )
+    .bind(post.id)
+    .bind(sqlx::types::Json(links))
+    .bind(sqlx::types::Json(post.social_links));
+    if authority::execute(&pg, query).await? == 0 {
+        return Err(PostError::InvalidSocialLink(
+            "the Post's links changed during import; read the current links before retrying".into(),
+        ));
+    }
+    Ok(true)
 }
 
 /// Encode a Post's link to one provider after the fact. The provider and the
@@ -1710,6 +1848,111 @@ mod tests {
                 "https://www.facebook.com/synthetic/posts/{post_id}"
             )),
         }
+    }
+
+    #[tokio::test]
+    async fn exported_receipts_apply_only_link_metadata_to_the_matching_brand() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            test_support::seed_compiled_brands_postgres(&db).await;
+
+            let now = Utc::now();
+            let from = import_source(&db, &source("neon", "receipts", "Receipts"), now)
+                .await
+                .unwrap()
+                .post_id;
+            let to = import_source(&db, &source("neon", "staging", "Staged copy"), now)
+                .await
+                .unwrap()
+                .post_id;
+            let other = import_source(&db, &source("vesta", "staging", "Another Brand"), now)
+                .await
+                .unwrap()
+                .post_id;
+
+            for (brand, provider, handle) in [
+                ("neon", "facebook", "synthetic"),
+                ("neon", "instagram", "synthetic"),
+                ("neon", "threads", "synthetic"),
+                ("neon", "tiktok", "synthetic"),
+                ("vesta", "facebook", "other"),
+            ] {
+                crate::social_handles::set(&db, brand, provider, handle)
+                    .await
+                    .unwrap();
+            }
+            for provider in ["tiktok", "threads", "instagram", "facebook"] {
+                crate::social_publications::admit(&db, from, provider)
+                    .await
+                    .unwrap();
+            }
+            for (provider, url) in [
+                (
+                    "facebook",
+                    "https://www.facebook.com/synthetic/posts/remote-7",
+                ),
+                ("instagram", "https://www.instagram.com/p/remote-7/"),
+                (
+                    "tiktok",
+                    "https://www.tiktok.com/@old-account/video/remote-7",
+                ),
+            ] {
+                crate::social_publications::mark_confirmed(
+                    &db,
+                    from,
+                    provider,
+                    "remote-7",
+                    Some(url),
+                )
+                .await
+                .unwrap();
+            }
+            let mut metadata = export_receipts(&db, "neon", "receipts").await.unwrap();
+            assert_eq!(
+                metadata,
+                export_receipts(&db, "neon", "receipts").await.unwrap()
+            );
+            assert_eq!(metadata.social_links.len(), 1);
+            assert_eq!(metadata.social_links[0].provider, "facebook");
+            metadata.slug = "staging".into();
+            metadata.brand = "vesta".into();
+            let serialize =
+                |metadata: &PostReceiptMetadata| serde_json::to_value(metadata).unwrap();
+            let read = |payload| serde_json::from_value::<PostReceiptMetadata>(payload).unwrap();
+            assert!(matches!(
+                import_receipts(&db, read(serialize(&metadata))).await,
+                Err(PostError::HandleMismatch { .. })
+            ));
+            assert!(find_by_id(&db, other)
+                .await
+                .unwrap()
+                .unwrap()
+                .social_links
+                .is_empty());
+
+            metadata.brand = "neon".into();
+            let mut unsafe_metadata = read(serialize(&metadata));
+            unsafe_metadata.social_links[0]
+                .permalink
+                .push_str("?access_token=unexpected");
+            assert!(import_receipts(&db, unsafe_metadata).await.is_err());
+            let before = find_by_id(&db, to).await.unwrap().unwrap();
+            assert!(import_receipts(&db, read(serialize(&metadata)))
+                .await
+                .unwrap());
+            assert!(!import_receipts(&db, metadata).await.unwrap());
+            let after = find_by_id(&db, to).await.unwrap().unwrap();
+            assert_eq!(after.status, before.status);
+            assert_eq!(after.publish_at, before.publish_at);
+            assert_eq!(after.source_digest, before.source_digest);
+            assert_eq!(after.body_markdown, before.body_markdown);
+            assert_eq!(public_social_links(&after, &[]).len(), 1);
+            assert!(crate::social_publications::for_posts(&db, &[to])
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
     }
 
     #[tokio::test]

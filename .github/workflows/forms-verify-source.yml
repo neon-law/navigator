@@ -1,0 +1,37 @@
+# ENG-1513: verify each form's `.fields.toml` against the official blank
+# at its recorded source. Manual runs only — the repo's contract is that
+# nothing runs on a clock (the only scheduled workflow prunes the GHCR
+# registry). Dispatch from the Actions tab:
+#
+#   gh workflow run forms-verify-source.yml
+#
+# CodeQL note: the URLs come from the compiled forms registry, never
+# from command input or workflow inputs, and the command does not echo
+# parsed values in failures — no cleartext-logging surface.
+name: forms verify-source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Verify each pinned form against its official blank
+        run: cargo run --locked --quiet -p hudson -- forms verify-source

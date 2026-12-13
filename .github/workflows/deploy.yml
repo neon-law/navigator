@@ -594,25 +594,8 @@ jobs:
     # sizing are selected for the Rust and image-build workload; the small
     # `ubuntu-latest` disk ran out before rustup finished.
     runs-on: ${{ matrix.runner }}
-    # Cold workspace compile; cap so a stuck build can't hang the run.
-    #
-    # 90 and not 45: `neon-server` is the long pole, measured at 24m
-    # (warm, main) and 32m (warm, tag) on a hosted runner, and a cold
-    # `kind-ci/**` branch build ran straight through the old 45-minute cap
-    # (run 30393950030, killed at 45m32s). That kill cost the entire run:
-    # `fail-fast` skipped `integration`, so the job the branch existed to
-    # exercise never started, and dying mid-step also lost both cache
-    # exports — `Post cache cargo` skipped and buildx never reached its
-    # `cache-to` — so a retry would have begun just as cold and hit the
-    # same wall.
-    #
-    # The cap is a wedge detector, not a duration budget. A genuinely
-    # stuck build hangs forever and is caught just as surely at 90 as at
-    # 45, only later; a merely slow cold build now finishes instead of
-    # being thrown away. Over-provisioning costs wall-clock solely on runs
-    # that were already failing, so the asymmetry favors the larger number.
-    # 150 since deploy run 44385191458: the neon-server image finished at
-    # 1h29m and died saving it, one minute short of a 90-minute cap.
+    # Leave time outside the Docker compile for setup, image loading,
+    # and artifact uploads while bounding the total runner time.
     timeout-minutes: 150
     strategy:
       # One red build means the e2e can't run — stop the sibling too.
@@ -732,8 +715,10 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "build and load (ephemeral CI tag)"
+      # The serialized native release compile can take about 85 minutes
+      # before the web bundle starts. Budget for both in the Docker step.
       - name: build and load (ephemeral CI tag)
-        timeout-minutes: 90
+        timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -1361,7 +1346,7 @@ jobs:
       # This builder keeps every layer, so `build and push` below replays
       # them from its local cache and only pushes.
       - name: build
-        timeout-minutes: 90
+        timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -1387,7 +1372,7 @@ jobs:
         timeout-minutes: 90
         id: gcp-refresh
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
+        with: &publish_service_refresh_inputs
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
           token_format: access_token
@@ -1415,8 +1400,9 @@ jobs:
       - name: build and push
         timeout-minutes: 90
         id: build-push
+        continue-on-error: true
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
+        with: &publish_service_push_inputs
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
@@ -1470,6 +1456,50 @@ jobs:
           # the leg that failed run 29929842056 (navigator-web amd64) purely at
           # cache export, image already pushed.
           cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+      # Retry on the same builder with a fresh token, including after a
+      # slow registry operation or an ambiguous upload result.
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "refresh the registry token for retry"
+      - name: refresh the registry token for retry
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        id: gcp-retry
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with: *publish_service_refresh_inputs
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "log in to the image registry for retry"
+      - name: log in to the image registry for retry
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-retry.outputs.access_token }}
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "retry image push"
+      - name: retry image push
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        timeout-minutes: 90
+        id: retry-push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with: *publish_service_push_inputs
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -1490,7 +1520,7 @@ jobs:
         id: digest
         env:
           IMAGE_REF: ${{ steps.img.outputs.name }}
-          IMAGE_DIGEST: ${{ steps.build-push.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}
           RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
@@ -1622,10 +1652,8 @@ jobs:
       contents: read
       id-token: write
       packages: write
-    # 90, up from 45: the six downgraded legs trade wall-clock for cost on
-    # half the cores, and this cap is a wedge detector rather than a duration
-    # budget (see the `build` job's timeout for the same reasoning).
-    timeout-minutes: 90
+    # Allow the cold compile and leave time to upload and sign its result.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -1639,6 +1667,7 @@ jobs:
             build-args: |
               CRATE=hudson
               BIN=hudson
+              CARGO_BUILD_JOBS=1
           - image: navigator-nightly-project-update-trigger
             dockerfile: images/Containerfile.trigger
             runner: blacksmith-4vcpu-ubuntu-2404
@@ -1744,36 +1773,17 @@ jobs:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "publish-triggers ${{ matrix.image }}"
-          step: "build and push"
-      - name: build and push
-        timeout-minutes: 90
-        id: build-push
+          step: "build"
+      - name: build
+        timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           build-args: ${{ steps.ba.outputs.args }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # The image registry rather than the Actions cache quota — same
-          # reasoning as the service publishes above, and these six images are
-          # half of what was filling it.
+          push: false
           cache-from: type=registry,ref=${{ steps.img.outputs.name }}:buildcache
-          # ignore-error: same contract as the service publishes — the image
-          # is pushed before the export, so a registry flake on the `mode=max`
-          # export must not fail an already-published image.
-          cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-triggers ${{ matrix.image }}"
-          step: "install cosign"
-      - name: install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -1781,15 +1791,13 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "publish-triggers ${{ matrix.image }}"
           step: "refresh the registry token"
-      # The access token minted before the build lives one hour, and a cold
-      # build can outlast it (26.10.21-rc.1's neon-server build ran 62 minutes
-      # and `cosign sign` got UNAUTHORIZED). Mint a fresh one and log in again
-      # so signing, mirroring, and the alias tag never ride an expired token.
+      # Mint the one-hour registry token after the compile so pushing and
+      # signing can finish even when the build starts cold.
       - name: refresh the registry token
         timeout-minutes: 90
         id: gcp-refresh
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
+        with: &publish_triggers_refresh_inputs
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
           token_format: access_token
@@ -1813,12 +1821,90 @@ jobs:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "publish-triggers ${{ matrix.image }}"
+          step: "build and push"
+      - name: build and push
+        timeout-minutes: 90
+        id: build-push
+        continue-on-error: true
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with: &publish_triggers_push_inputs
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          build-args: ${{ steps.ba.outputs.args }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ steps.img.outputs.name }}:buildcache
+          # ignore-error: same contract as the service publishes — the image
+          # is pushed before the export, so a registry flake on the `mode=max`
+          # export must not fail an already-published image.
+          cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+      # Retry on the same builder with a fresh token, including after a
+      # slow registry operation or an ambiguous upload result.
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "refresh the registry token for retry"
+      - name: refresh the registry token for retry
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        id: gcp-retry
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with: *publish_triggers_refresh_inputs
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "log in to the image registry for retry"
+      - name: log in to the image registry for retry
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-retry.outputs.access_token }}
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "retry image push"
+      - name: retry image push
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        timeout-minutes: 90
+        id: retry-push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with: *publish_triggers_push_inputs
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "install cosign"
+      - name: install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
           step: "sign private image digest"
       - name: sign private image digest
         id: digest
         env:
           IMAGE_REF: ${{ steps.img.outputs.name }}
-          IMAGE_DIGEST: ${{ steps.build-push.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}
         run: |
           set -euo pipefail
           test -n "${IMAGE_DIGEST}"
@@ -3803,6 +3889,11 @@ jobs:
           tar -xzf "dist/navigator-${TAG}-linux.tar.gz" -C cli-image navigator
           tar -xzf "dist/hudson-${TAG}-linux.tar.gz" -C cli-image hudson
           printf 'FROM scratch\nCOPY navigator /navigator\nCOPY hudson /hudson\nENTRYPOINT ["/navigator"]\n' > cli-image/Containerfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build CLI image
+        run: |
+          docker buildx build --platform linux/amd64 --file cli-image/Containerfile \
+            --output type=cacheonly cli-image
       - name: authenticate to Artifact Registry
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -3815,8 +3906,7 @@ jobs:
           registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.auth.outputs.access_token }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: publish and sign CLI image
+      - name: publish CLI image
         id: publish
         env:
           IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/navigator-cli

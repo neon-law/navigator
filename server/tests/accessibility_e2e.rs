@@ -982,15 +982,12 @@ async fn prepared_practice_brands_pass_axe_in_light_and_dark_schemes() {
     gate.close().await.unwrap();
     practice_preview::PracticePreview::run(|preview| {
         Box::pin(async move {
-            for (key, origin) in &preview.sites {
+            for (_, origin) in &preview.sites {
                 for scheme in ColorScheme::both() {
                     let Some(c) = session_in_scheme(scheme, origin).await else {
                         return;
                     };
-                    let paths = ["/", "/services", "/contact"]
-                        .into_iter()
-                        .chain(key.explainer_pages().iter().map(|(path, _)| *path));
-                    for path in paths {
+                    for path in ["/", "/services", "/ppp", "/contact"] {
                         assert_route_passes_axe_at(&c, origin, path, DOCUMENT_AXE_SCOPE, scheme)
                             .await;
                     }

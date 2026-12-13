@@ -45,6 +45,7 @@ pub struct LoadContext {
     pub caption: CaptionView,
     /// The case timeline, already scoped to the lens.
     pub timeline: TimelineView,
+    pub hearing_activity: Vec<SectionRow>,
     /// The case in four figures, from the same scoped timeline.
     pub facts: FactStripView,
     /// The Notation sections' data.
@@ -115,6 +116,7 @@ impl LoadContext {
                 ..TimelineView::default()
             },
             facts: FactStripView::default(),
+            hearing_activity: Vec::new(),
             notations: NotationsData::default(),
             discovery: DiscoveryView {
                 lens: Some(lens),
@@ -282,7 +284,7 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
             SectionView::RequirementTracker(cx.closing.requirements.clone())
         }
         Section::RedlineView => SectionView::RedlineView(cx.closing.redlines.clone()),
-        Section::ActivityLog => SectionView::ActivityLog(Vec::new()),
+        Section::ActivityLog => SectionView::ActivityLog(cx.hearing_activity.clone()),
         Section::PitchHeadline => SectionView::PitchHeadline(Vec::new()),
         Section::ClaimCards => SectionView::ClaimCards(Vec::new()),
         Section::FeeSummary => SectionView::FeeSummary(Vec::new()),
@@ -300,8 +302,7 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 16] = [
-        "ActivityLog",
+    const UNLOADED: [&str; 15] = [
         "AssertionPanel",
         "ClaimCards",
         "CommentRail",

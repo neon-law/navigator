@@ -10,9 +10,15 @@ prompts:
   includes_pleadings: Does the agreed scope include signing and filing pleadings?
   governing_law: Which state's law governs this engagement?
   arbitration_seat: Where is the arbitration seated?
+  plan_case_number: What exact Plan Case Number does the Project's verified plan record show?
+  plan_billing_terms: When is the client billed for any authorized fees, or are no fees billed to the client?
+  plan_pass_through_costs: Which costs pass through to the client, and above what amount is approval required?
 audiences:
   engagement_scope: lawyer
   includes_pleadings: lawyer
+  plan_case_number: lawyer
+  plan_billing_terms: lawyer
+  plan_pass_through_costs: lawyer
   cap_shape: lawyer
   member_billing: lawyer
   plan_cap: lawyer
@@ -40,6 +46,12 @@ questionnaire:
   person__client:
     _: project__engagement
   project__engagement:
+    _: custom_text__plan_case_number
+  custom_text__plan_case_number:
+    _: custom_text__plan_billing_terms
+  custom_text__plan_billing_terms:
+    _: custom_text__plan_pass_through_costs
+  custom_text__plan_pass_through_costs:
     _: custom_text__engagement_scope
   custom_text__engagement_scope:
     _: custom_yes_no__includes_pleadings
@@ -73,6 +85,8 @@ questionnaire:
     _: END
   END: {}
 clauses:
+  conflicts:
+    source: engagement_conflicts@1
   arbitration:
     source: engagement_arbitration@1
     inputs:
@@ -111,7 +125,7 @@ workflow:
   END: {}
 ---
 
-Re: Engagement for {{project__engagement.name}}
+Re: LegalEASE case {{custom_text__plan_case_number}} — Engagement for {{project__engagement.name}}
 
 Dear {{person__client.name}}:
 
@@ -131,7 +145,15 @@ work.
 
 ## Plan coverage and fees
 
+This engagement is under LegalEASE case {{custom_text__plan_case_number}}.
+
 {{> plan}}
+
+{{custom_text__plan_billing_terms}}
+
+## Costs
+
+{{custom_text__plan_pass_through_costs}}
 
 ## Matter page
 
@@ -145,6 +167,10 @@ Firm provides access to your matter page for updates and documents.
 We protect your confidential information as the law and professional rules require.
 
 {{> technology}}
+
+## Conflicts
+
+{{> conflicts}}
 
 ## Governing law and arbitration
 

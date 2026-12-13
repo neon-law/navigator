@@ -1,44 +1,54 @@
 ---
 name: triage-email
 description: >-
-  Triage the lawyer's Gmail inbox one email at a time from the Navigator workspace. Gmail only.
+  Match Gmail inbox messages to Navigator Projects with Jev, verify each approved filing, and archive it.
 ---
 
 # Triage email
 
-Run `/triage-email` from the top-level workspace that holds the Project checkouts. Use the configured root throughout.
-Discover Projects from immediate child checkouts with a `navigator.yaml`.
+Run `/triage-email` from the configured Navigator workspace root. Discover eligible Projects from immediate child
+checkouts with a `navigator.yaml`. Verify each candidate's code, host, and the lawyer's access against Navigator. Use
+only Projects with a verified checkout in this workspace. For general Firm mail, use the Firm's private administrative
+Project when the lawyer confirms that fit. Keep messages without a confirmed destination in Gmail.
 
-Triage the lawyer's Gmail inbox only. Use the Gmail MCP connector for all mailbox operations. Do not open, read, or sign
-in to a Microsoft 365 or Outlook mailbox, and do not search for other accounts. If the Gmail connector needs sign-in,
-say so and stop. Page through the inbox, including read mail. Expand conversations into individual messages and track
-each by provider message ID so pagination and retries keep the place.
+Use the Gmail MCP connector for all mailbox operations and verify the connected account before reading. If it needs
+sign-in, stop and report it. Enumerate every page of the `INBOX` label, including read mail, before archiving any
+messages. Queue individual messages oldest first by provider timestamp and track them by mailbox and provider message
+ID. Keep at most three original reads in flight and serialize writes to each Project checkout.
 
-Keep at most three independent message reads or original downloads in flight. Use one subagent per message when the
-runtime supports delegation and the lawyer approved the route. Run fewer when configured. The main session makes both
-lawyer choices serially and queues writes to the same Project checkout in order.
+## Match and file
 
-1. **Ask for the Project.** Show the account, sender, date and subject of one message and ask which Project should
-   receive it. Wait for the lawyer's choice, even when the thread already has filed messages. Offer to skip or stop. A
-   skip leaves the message in its inbox and moves to the next one.
-2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`. For
-   every mailbox action, read `navigator mail route --project <code> --host <host>` and confirm the provider and
-   enrolled mailbox. Pause a mismatch for review, keeping the provider and account of the original in the ledger. When
-   the route names a Microsoft 365 mailbox, leave the message alone and tell the lawyer this skill reads Gmail only.
-   Read the selected message in the connector's raw format and decode the base64url bytes directly to an original `.eml`
-   under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
-   transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. Verify the saved
-   headers against the selected message, including its Internet Message-ID.
-3. **Verify the filing.** Run `navigator mail parse mail/<file>.eml --project <code> --host <host>`. Check the
-   Communication result and the internal document pointer under `blobs/mail/`. Follow the Project's review procedure to
-   land the pointer. Keep the raw mail and attachments out of Git. Reuse a verified filing for the same message and
-   Project. If filing is refused or incomplete, report where it stopped and resume there.
-4. **Ask what to do next.** Once filing is verified, ask which action the lawyer wants for this
-   message. Offer choices that fit, such as an unsent reply draft, recording a deadline, archiving, or simply leaving
-   the saved message in the inbox. Carry out only the chosen action. Every composed email stays an unsent draft for the
-   lawyer to send personally. Archive only on the lawyer's request after filing reads back and the precise pointers are
-   on the Project's main branch. If an action affects a whole conversation, confirm that scope and verify filing for
-   every affected message first.
+1. **Stage the original for matching.** Fetch the exact Gmail message in raw format. Decode it directly to a private,
+   Git-ignored file in the Firm's administrative Project checkout and verify the headers and Internet Message-ID. Keep
+   raw bytes and tool output containing them out of the transcript. If the runtime cannot transfer the original directly
+   to a private file, leave the message in Gmail and record the blocker.
+2. **Get a proposal.** Import the verified file with
+   `navigator inbox import --source gmail --mailbox <mailbox> --file <file> --host <host>`. Record the returned
+   Navigator Message ID. Run `navigator inbox assign-matches --host <host>` after importing the queued messages.
+   Navigator checks participant addresses, then uses its gated Jev matcher with the live Project names and descriptions.
+   Join proposals to imports by Navigator Message ID. Resolve a proposed Project ID to a verified workspace checkout
+   through `navigator project list --json --host <host>`.
+3. **Escalate unresolved matches.** Hand weak, missing, refused, or out-of-workspace proposals to the supervising agent
+   running the frontier model in the main session. Give it the message metadata, matching reason, and eligible Project
+   descriptions. Read only the message detail needed to resolve it. The supervisor can propose a Project or mark the
+   message unresolved. Use the same path when Navigator's Jev gate is closed or Jev is unavailable.
+4. **Confirm and file.** Present the account, sender, date, subject, proposed Project, and matching evidence. Get and
+   record the lawyer's explicit destination approval for each message. The lawyer can correct the Project, skip, or
+   stop. Verify the Project's code and host in `navigator.yaml` and its enrolled account and provider through `navigator
+   mail route --project <code> --host <host>`. Leave mismatches and Microsoft 365 routes in Gmail. Place the original
+   under the selected checkout's ignored `mail/` directory. Run `navigator mail parse mail/<file>.eml --project <code>
+   --host <host>`. Read back the Communication and exact internal pointers under `blobs/mail/`, including filed
+   attachment results. Follow the Project's review procedure and verify the pointers are on its main branch. Keep raw
+   mail and attachments out of Git.
+5. **Archive the filed message.** Once filing is verified, use the Gmail message-ID batch modify action to remove only
+   `INBOX` from the verified message IDs. Recheck the enrolled account and route before the archive. Read back each
+   message's labels before recording it as archived. Never use thread archive for this sweep. A failed or deferred
+   filing remains in Gmail, including when another message in its conversation is filed. Leave any reply as an unsent
+   draft for the lawyer.
+
+Search Gmail again after the sweep. Process newly arrived message IDs while the run continues and report any previously
+encountered messages still in the inbox with the reason and next action. Say the inbox is clear only after Gmail
+confirms it is empty.
 
 ## Check the Projects' release pins
 
@@ -48,10 +58,10 @@ neon-law/navigator --json tagName,url` and read its notes. Check each touched Pr
 to the fleet bump. Reuse any open release review and record its result, including failed checks and pending deployment.
 Share that result across the Project's message records. Filing can proceed while the release review is pending.
 
-Keep the private session ledger keyed by provider, mailbox, and message ID. Record the Project choice, original SHA-256,
-filing receipt, and chosen action. On a retry, match the original bytes and read back the existing Communication and
-pointer before repeating a write. Reopen the recorded draft ID to verify or resume an unsent draft. Reuse the recorded
-Project release review.
+Keep the private session ledger keyed by provider, mailbox, and message ID. Record the Navigator Message ID, matching
+evidence, Project approval, original SHA-256, filing receipt, and Gmail label readback. On retry, match the original
+bytes and read back the existing Communication and pointers before repeating a write. Verify the current Gmail label
+before retrying an archive. Reuse the recorded Project release review.
 
 ## Save the disposition report
 

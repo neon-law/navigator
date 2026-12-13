@@ -1564,6 +1564,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     let testimonials_copy = branded_map(branding, "/testimonials", |resolved| {
         webapp::testimonials_page::InjectedTestimonials {
             brand_key: resolved.brand_key.as_str().to_string(),
+            invitation: locales::daybridge_testimonial_invitation(resolved),
         }
     });
     routers.push(with_guieb_shook(with_branded(
@@ -1653,11 +1654,16 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    let services_copy = branded_map(branding, dioxus_app::FIRM_SERVICES_PATH, |resolved| {
-        webapp::marketing_page::InjectedMarketingPage {
-            path: dioxus_app::FIRM_SERVICES_PATH.to_string(),
+    routers.push(moved_permanently("/pricing", "/#prices"));
+    routers.push(moved_permanently("/ppp", "/#ppp"));
+    let services_copy = branded_optional_map(branding, |resolved| {
+        let path = dioxus_app::FIRM_SERVICES_PATH;
+        (resolved.brand_key.publishes_firm_path(path)
+            && !matches!(resolved.brand_key, BrandKey::Daybridge | BrandKey::Vesta))
+        .then(|| webapp::marketing_page::InjectedMarketingPage {
+            path: path.to_string(),
             content: firm_copy::legal_services(resolved),
-        }
+        })
     });
     // Vesta's retired probate explainer: probate is Guieb & Shook P.C.'s own
     // work, so its published `/probate` link lands on that page. Only Vesta
@@ -1666,37 +1672,6 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         VESTA_RETIRED_PROBATE_PATH,
         views::brand::GUIEB_SHOOK_PROBATE_URL,
     ));
-    let mut explainer_paths = std::collections::HashSet::new();
-    for &source_key in BrandKey::ALL {
-        for (path, stem) in source_key.explainer_pages() {
-            if !explainer_paths.insert(*path) {
-                continue;
-            }
-            let copies = BrandKey::ALL
-                .iter()
-                .copied()
-                .filter(|key| key.explainer_pages().contains(&(*path, *stem)))
-                .map(|key| {
-                    (
-                        key,
-                        webapp::marketing_page::InjectedMarketingPage {
-                            path: path.to_string(),
-                            content: firm_copy::explainer(key.resolve_branding(branding), stem),
-                        },
-                    )
-                })
-                .collect();
-            routers.push(with_branded(
-                dioxus_app::marketing_page_router(
-                    path,
-                    firm_copy::explainer(source_key.resolve_branding(branding), stem),
-                    state.sessions.clone(),
-                    portal::secure_cookies(state),
-                ),
-                copies,
-            ));
-        }
-    }
     routers.push(with_branded(
         dioxus_app::marketing_page_router(
             dioxus_app::FIRM_SERVICES_PATH,
@@ -1891,7 +1866,15 @@ async fn reject_unpublished_firm_path(req: Request, next: Next) -> Response {
         .get::<BrandKey>()
         .copied()
         .unwrap_or_default();
-    if key.publishes_firm_path(req.uri().path()) {
+    let path = req.uri().path();
+    if matches!(key, BrandKey::Daybridge | BrandKey::Vesta) && path == "/services" {
+        return (
+            StatusCode::MOVED_PERMANENTLY,
+            [(axum::http::header::LOCATION, "/#prices")],
+        )
+            .into_response();
+    }
+    if key.publishes_firm_path(path) {
         next.run(req).await
     } else if key == BrandKey::Neon && req.uri().path().trim_end_matches('/') == "/services" {
         // Neon's fee schedule is retired; its published links land on the

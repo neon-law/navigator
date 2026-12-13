@@ -102,9 +102,9 @@ Everything the onboarding chain needs is in the offered set, so this is one conv
    `bulk_import` with one document; find-or-create means a re-run changes nothing. The payload contract is
    [`bulk-contact-import.md`](bulk-contact-import.md).
 2. **The matter.** `create_project` against the entity that import created. It needs a `code`, stored exactly as
-   given — later the base of its repository name. A code is chosen once at matter-open and never changes; give Claude
-   the exact code rather than a stem for it to slug, since a code already in use by another matter is refused, not
-   disambiguated. It also requires the opening attorney's conflict `attestation`, and refuses without it.
+   given — later the base of its repository name. A code is unique within the Firm; give Claude the exact code rather
+   than a stem for it to slug, since a code already in use by another matter is refused, not disambiguated. It also
+   requires the opening attorney's conflict `attestation`, and refuses without it.
 3. **Who is on it.** `link_person_project` per participant.
 
 `create_project` provisions the matter's repository itself, best-effort: `store::project_surfaces::reconcile_after_open`

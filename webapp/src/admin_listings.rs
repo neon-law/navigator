@@ -251,10 +251,11 @@ pub fn LawyerAnswers() -> Element {
     render_resource(&resource)
 }
 
-/// Lawyer addresses directory. The table lives in `SurrealDB` (ENG-20).
-/// Gate first, then read, then project.
+/// Firm-wide Addresses directory.
 #[server]
 pub async fn list_addresses() -> Result<AdminListingView, ServerFnError> {
+    use futures::{stream, StreamExt as _};
+
     // Gate before touching the query. Every address in the deployment is
     // Owner/Admin only (security review S5); a lawyer reads a client's
     // address on the matter itself.
@@ -265,22 +266,36 @@ pub async fn list_addresses() -> Result<AdminListingView, ServerFnError> {
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
 
-    Ok(crate::admin_listing::view(
+    let (rows, addresses): (Vec<_>, Vec<_>) =
+        stream::iter(rows.into_iter().map(|address| async move {
+            let owner = address.person_id.map_or_else(
+                || {
+                    address
+                        .entity_id
+                        .map_or("—".into(), |id| format!("entity/{id}"))
+                },
+                |id| format!("person/{id}"),
+            );
+            (
+                vec![owner, String::new()],
+                crate::address_map::from_address(address).await,
+            )
+        }))
+        .buffered(8)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .unzip();
+    let mut view = crate::admin_listing::view(
         role,
         "Lawyer | Addresses",
         "Addresses",
-        &["Owner", "Line 1", "City", "Region", "Country"],
-        rows.into_iter()
-            .map(|a| {
-                let owner = a.person_id.map_or_else(
-                    || a.entity_id.map_or("—".into(), |id| format!("entity/{id}")),
-                    |id| format!("person/{id}"),
-                );
-                vec![owner, a.line1, a.city, a.region, a.country]
-            })
-            .collect(),
+        &["Owner", "Address"],
+        rows,
     )
-    .await)
+    .await;
+    view.address_column = Some((1, addresses));
+    Ok(view)
 }
 
 /// Lawyer addresses directory component.
@@ -497,35 +512,48 @@ pub fn LawyerRelationshipLogs() -> Element {
 /// to `admin_listing::view` rather than the single-entity `load`.
 #[server]
 pub async fn list_mailrooms() -> Result<AdminListingView, ServerFnError> {
+    use futures::{stream, StreamExt as _};
+
     // Owner/Admin only (security review S5).
     let role = crate::admin_listing::require_admin().await?;
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let mailrooms = store::mailrooms::list_all(&application_store)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
-    // Both tables are single-engine now, so the in-memory join is one
-    // engine's data rather than two.
-    let addresses = store::addresses::list_all(&application_store)
+    let addresses: std::collections::HashMap<_, _> = store::addresses::list_all(&application_store)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    let by_address = |id| {
-        addresses.iter().find(|a| a.id == id).map_or_else(
-            || format!("(unknown address #{id})"),
-            |a| format!("{}, {}, {}", a.line1, a.city, a.region),
-        )
-    };
-    let rows = mailrooms
+        .map_err(|e| ServerFnError::new(e.to_string()))?
         .into_iter()
-        .map(|m| vec![m.name, by_address(m.address_id)])
+        .map(|address| (address.id, address))
         .collect();
-    Ok(crate::admin_listing::view(
+    let (rows, addresses): (Vec<_>, Vec<_>) = stream::iter(mailrooms.into_iter().map(|mailroom| {
+        let address = addresses.get(&mailroom.address_id).cloned();
+        async move {
+            let address = match address {
+                Some(address) => crate::address_map::from_address(address).await,
+                None => crate::address_map::PostalAddress {
+                    lines: vec![format!("(unknown address #{})", mailroom.address_id)],
+                    map: None,
+                },
+            };
+            (vec![mailroom.name, String::new()], address)
+        }
+    }))
+    .buffered(8)
+    .collect::<Vec<_>>()
+    .await
+    .into_iter()
+    .unzip();
+    let mut view = crate::admin_listing::view(
         role,
         "Lawyer | Mailrooms",
         "Mailrooms",
         &["Name", "Address"],
         rows,
     )
-    .await)
+    .await;
+    view.address_column = Some((1, addresses));
+    Ok(view)
 }
 
 /// Lawyer mailrooms directory component.

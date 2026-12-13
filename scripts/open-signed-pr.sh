@@ -2,7 +2,7 @@
 # Commit the working tree's changes to a new branch as a GitHub-signed commit
 # and open a pull request against main.
 #
-#   GH_TOKEN=<app token> scripts/open-signed-pr.sh <branch> <title> <body>
+#   GH_TOKEN=<app token> scripts/open-signed-pr.sh [--draft] <branch> <title> <body>
 #
 # createCommitOnBranch makes a commit GitHub signs, which the `production`
 # ruleset's required signatures accept; a runner's own `git commit` would be
@@ -10,6 +10,11 @@
 # starts no workflow runs for a pull request the workflow token opens.
 set -euo pipefail
 
+draft_flag=
+if [[ "${1:-}" == --draft ]]; then
+  draft_flag=--draft
+  shift
+fi
 branch=${1:?branch required}
 title=${2:?title required}
 body=${3:?body required}
@@ -40,4 +45,4 @@ jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" --arg base "$base" 
     } }
   }' > "$scratch/request.json"
 gh api graphql --input "$scratch/request.json" >/dev/null
-gh pr create --base main --head "$branch" --title "$title" --body "$body"
+gh pr create ${draft_flag:+"$draft_flag"} --base main --head "$branch" --title "$title" --body "$body"

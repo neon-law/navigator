@@ -89,6 +89,7 @@ pub const PLEADING_PAPERS: &[&str] = &[
     "appellate",
     "washington_superior",
     "washington_limited",
+    "washoe_district",
 ];
 
 /// The keys a `court-filing` skill must carry.

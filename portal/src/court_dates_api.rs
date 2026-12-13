@@ -4,11 +4,13 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use model::deadline_proposals::{Decision, Proposal};
+use model::deadline_proposals::{Decision, Draft, Proposal};
+use model::ics::IcsEvent;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use store::deadline_proposals as proposals;
 use store::postgres::PostgresDb;
+use store::project_deadlines::Deadline;
 use uuid::Uuid;
 
 use crate::api::{ApiError, ApiState, AuthedSession};
@@ -75,6 +77,8 @@ pub(crate) struct Correction {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Revision {
     revision: i64,
+    #[serde(default)]
+    operative_setting: bool,
 }
 
 #[derive(Deserialize)]
@@ -87,13 +91,130 @@ pub(crate) struct Return {
 fn reviewed_proposal(proposal: &Proposal, can_read_authorities: bool) -> Value {
     let mut row = json!(proposal);
     if !can_read_authorities {
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("invitation_uid");
+            fields.remove("internal_target_id");
+        }
         for (index, evidence) in proposal.draft.evidence.iter().enumerate() {
-            if evidence.role == model::deadline_proposals::Role::Authority {
-                row["evidence"][index] = json!({"role":"authority"});
+            if evidence.role.requires_lawyer() {
+                row["evidence"][index] = json!({"role":evidence.role});
             }
         }
     }
     row
+}
+
+/// Context is drawn from scoped read models and never enters the evidence or publication path.
+#[derive(Default)]
+struct SchedulingContext {
+    invitations: Vec<IcsEvent>,
+    deadlines: Vec<Deadline>,
+}
+
+impl SchedulingContext {
+    async fn load<'a>(
+        state: &ApiState,
+        pg: &PostgresDb,
+        project: Uuid,
+        drafts: impl Iterator<Item = &'a Draft> + Clone,
+    ) -> Result<Self, ApiError> {
+        let invitations = if drafts.clone().any(|draft| draft.invitation_uid.is_some()) {
+            store::project_calendar::recorded_events(pg, project)
+                .await
+                .map_err(|err| ApiError::Db(err.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let deadlines = if drafts
+            .clone()
+            .any(|draft| draft.internal_target_id.is_some())
+        {
+            store::project_deadlines::list(&state.application_store, project)
+                .await
+                .map_err(|err| ApiError::Db(err.to_string()))?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            invitations,
+            deadlines,
+        })
+    }
+
+    fn invitation(&self, uid: &str) -> Option<&IcsEvent> {
+        let mut events = self.invitations.iter().filter(|event| event.uid == uid);
+        let event = events.next()?;
+        events.next().is_none().then_some(event)
+    }
+
+    fn target(&self, id: Uuid) -> Option<&Deadline> {
+        self.deadlines
+            .iter()
+            .find(|row| row.id == id && row.authority_kind == "internal")
+    }
+
+    fn display(&self, draft: &Draft, row: &mut Value) {
+        if let Some(uid) = draft.invitation_uid.as_deref() {
+            row["scheduling_context"]["invitation"] =
+                self.invitation(uid).map_or(Value::Null, |event| {
+                    json!({
+                        "summary": event.summary,
+                        "start": event.start,
+                        "starts_at": event.start.as_ref().and_then(model::ics::IcsTime::instant)
+                    })
+                });
+        }
+        if let Some(id) = draft.internal_target_id {
+            row["scheduling_context"]["internal_target"] =
+                self.target(id).map_or(Value::Null, |target| {
+                    json!({
+                        "title": target.title,
+                        "due_on": target.due_on.as_ref().map(|due| due.date),
+                        "due_at": target.due_at,
+                        "timezone": target.due_on.as_ref().map(|due| due.timezone),
+                    })
+                });
+        }
+    }
+}
+
+async fn validate_scheduling_context(
+    state: &ApiState,
+    pg: &PostgresDb,
+    project: Uuid,
+    session: &SessionData,
+    draft: &Draft,
+    request_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if draft.invitation_uid.is_none() && draft.internal_target_id.is_none() {
+        return Ok(());
+    }
+    if !session.role.is_lawyer_tier() {
+        return Err(ApiError::Forbidden);
+    }
+    if let Some(request_id) = request_id {
+        if proposals::get(pg, project, request_id)
+            .await
+            .map_err(map_error)?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    let context = SchedulingContext::load(state, pg, project, std::iter::once(draft)).await?;
+    if draft
+        .invitation_uid
+        .as_deref()
+        .is_some_and(|uid| context.invitation(uid).is_none())
+        || draft
+            .internal_target_id
+            .is_some_and(|id| context.target(id).is_none())
+    {
+        return Err(ApiError::DeadlineInvalid(
+            "The linked invitation or internal target is unavailable on this Project.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn list(
@@ -110,15 +231,19 @@ pub(crate) async fn list(
     let available = proposals::available_evidence(&pg, project, session.role.is_lawyer_tier())
         .await
         .map_err(map_error)?;
+    let can_read_context = session.role.is_lawyer_tier();
+    let scheduling_context = if can_read_context {
+        SchedulingContext::load(&state, &pg, project, rows.iter().map(|row| &row.draft)).await?
+    } else {
+        SchedulingContext::default()
+    };
     let rows: Vec<_> = rows
         .into_iter()
         .map(|proposal| {
             let mut row = reviewed_proposal(&proposal, session.role.is_lawyer_tier());
             for (index, evidence) in proposal.draft.evidence.iter().enumerate() {
                 let item = &mut row["evidence"][index];
-                if evidence.role == model::deadline_proposals::Role::Authority
-                    && !session.role.is_lawyer_tier()
-                {
+                if evidence.role.requires_lawyer() && !session.role.is_lawyer_tier() {
                     continue;
                 }
                 let availability = available.get(&(proposal.id, proposal.revision, index));
@@ -145,6 +270,9 @@ pub(crate) async fn list(
                 )) {
                     item["label"] = json!(label);
                 }
+            }
+            if can_read_context {
+                scheduling_context.display(&proposal.draft, &mut row);
             }
             row["review_error"] = json!(proposal.draft.reviewed_due().err());
             row
@@ -182,6 +310,15 @@ pub(crate) async fn stage(
             }
         }
     }
+    validate_scheduling_context(
+        &state,
+        &pg,
+        project,
+        &session,
+        &draft,
+        Some(input.request_id),
+    )
+    .await?;
     let verified =
         crate::deadline_evidence::verify(&state, project, &draft, session.role.is_lawyer_tier())
             .await?;
@@ -228,6 +365,7 @@ pub(crate) async fn correct(
     )
     .await
     .map_err(map_error)?;
+    validate_scheduling_context(&state, &pg, project, &session, &draft, None).await?;
     let verified =
         crate::deadline_evidence::verify(&state, project, &draft, session.role.is_lawyer_tier())
             .await?;
@@ -257,6 +395,13 @@ pub(crate) async fn confirm(
     }
     // The tribunal sets a court date, so a busy calendar hold never refuses its record.
     if proposal.status == model::deadline_proposals::Status::Pending {
+        if proposal.draft.kind == model::deadline_proposals::Kind::CourtSetting
+            && !input.operative_setting
+        {
+            return Err(ApiError::DeadlineInvalid(
+                "Verify service and origin as applicable, and confirm the hearing setting is operative.".into(),
+            ));
+        }
         crate::deadline_evidence::verify_confirmation(&state, project, &proposal).await?;
     }
     proposals::decide(&pg, project, id, actor, input.revision, Decision::Confirm)

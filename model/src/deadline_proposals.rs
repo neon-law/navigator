@@ -10,6 +10,9 @@ use uuid::Uuid;
 pub enum Kind {
     SignedOrder,
     Calculated,
+    CourtSetting,
+    /// A date stated at a hearing, awaiting operative evidence.
+    Reported,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -18,6 +21,27 @@ pub enum Role {
     SignedOrder,
     Trigger,
     Authority,
+    HearingNotice,
+    ProofOfService,
+    CourtCalendar,
+    ClerkConfirmation,
+}
+
+impl Role {
+    #[must_use]
+    pub const fn hearing_setting_label(self) -> Option<&'static str> {
+        match self {
+            Self::HearingNotice => Some("Set by notice"),
+            Self::CourtCalendar => Some("Set by court calendar"),
+            Self::ClerkConfirmation => Some("Confirmed by clerk"),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn requires_lawyer(self) -> bool {
+        matches!(self, Self::Authority | Self::ClerkConfirmation)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +62,8 @@ pub struct Evidence {
     pub page: u32,
     #[serde(default)]
     pub rects: Vec<Rect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forgejo: Option<ForgejoPin>,
 }
@@ -116,6 +142,10 @@ pub struct Draft<Zone = Tz> {
     pub calendar_role: Option<CalendarRole>,
     pub hearing: Option<Hearing>,
     pub calculation: Option<Calculation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_target_id: Option<Uuid>,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
 }
@@ -137,6 +167,8 @@ impl DraftInput {
             calendar_role: self.calendar_role,
             hearing: self.hearing,
             calculation: self.calculation,
+            invitation_uid: self.invitation_uid,
+            internal_target_id: self.internal_target_id,
             evidence: self.evidence,
         }
     }
@@ -148,19 +180,64 @@ impl Draft {
         if self.title.chars().count() > 200 || self.evidence.len() > 32 {
             return Err("proposal title or evidence is too long");
         }
+        if self.kind == Kind::Reported
+            && (self.due_at.is_none()
+                || self.due_on.is_some()
+                || self.cutoff.is_some()
+                || self.category != Some(Category::Hearing)
+                || self.calendar_role != Some(CalendarRole::Hearing)
+                || self.calculation.is_some()
+                || !self.evidence.is_empty())
+        {
+            return Err("a reported date must be an unverified timed hearing");
+        }
+        if self.kind == Kind::CourtSetting
+            && (self.category != Some(Category::Hearing)
+                || self.calendar_role != Some(CalendarRole::Hearing)
+                || self.due_at.is_none()
+                || self.due_on.is_some()
+                || self.cutoff.is_some()
+                || self.calculation.is_some())
+        {
+            return Err("a court setting requires a timed hearing");
+        }
         for source in &self.evidence {
+            let court_setting = source.role.hearing_setting_label().is_some()
+                || source.role == Role::ProofOfService;
+            if court_setting != (self.kind == Kind::CourtSetting) {
+                return Err("these evidence roles cannot be used for this proposal kind");
+            }
             source.validate()?;
         }
         Ok(())
     }
 
+    #[must_use]
+    pub fn hearing_setting_role(&self) -> Option<Role> {
+        let mut roles = self
+            .evidence
+            .iter()
+            .map(|source| source.role)
+            .filter(|role| role.hearing_setting_label().is_some());
+        let primary = roles.next()?;
+        roles.all(|role| role == primary).then_some(primary)
+    }
+
     /// Required only at confirmation. A human supplies dates counted with court days or holidays.
     pub fn reviewed_due(&self) -> Result<Due, &'static str> {
         self.validate()?;
+        if self.kind == Kind::Reported {
+            return Err("cite the operative source before confirming a reported hearing date");
+        }
         if self.title.trim().is_empty() {
             return Err("a reviewed title is required");
         }
-        if self.evidence.is_empty() || self.evidence.iter().any(|e| e.rects.is_empty()) {
+        if self.evidence.is_empty()
+            || self
+                .evidence
+                .iter()
+                .any(|e| e.role != Role::ClerkConfirmation && e.rects.is_empty())
+        {
             return Err("highlight every cited page before confirmation");
         }
         let has = |role| self.evidence.iter().any(|e| e.role == role);
@@ -170,6 +247,14 @@ impl Draft {
         });
         match (&self.kind, &self.calculation) {
             (Kind::SignedOrder, None) if has(Role::SignedOrder) => (),
+            (Kind::CourtSetting, None) => {
+                let setting = self.hearing_setting_role();
+                if setting.is_none()
+                    || (setting == Some(Role::HearingNotice)) != has(Role::ProofOfService)
+                {
+                    return Err("cite one verified hearing setting and include proof of service for a notice");
+                }
+            }
             (Kind::Calculated, Some(rule))
                 if has(Role::Trigger)
                     && has(Role::Authority)
@@ -250,6 +335,8 @@ pub struct Proposal {
     #[serde(flatten)]
     pub draft: Draft,
     pub deadline_id: Option<Uuid>,
+    pub reviewer_id: Option<Uuid>,
+    pub reviewed_at: Option<DateTime<chrono::Utc>>,
     pub reason: Option<String>,
 }
 
@@ -263,6 +350,19 @@ impl Evidence {
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(pin) = &self.forgejo {
             pin.validate()?;
+        }
+        if self.role == Role::ClerkConfirmation {
+            if self.page != 1
+                || !self.rects.is_empty()
+                || self.forgejo.is_some()
+                || self.excerpt.as_ref().is_none_or(|text| {
+                    text.trim().is_empty() || text.len() > 4096 || text.trim() != text
+                })
+            {
+                return Err("a clerk confirmation requires an exact excerpt from the filed email");
+            }
+        } else if self.excerpt.is_some() {
+            return Err("only a filed clerk email accepts an excerpt");
         }
         if self.id.is_nil()
             || self.page == 0
@@ -307,6 +407,49 @@ impl Calculation {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hearing_setting_requires_operative_evidence_and_excludes_filing_dates() {
+        let file = |role| {
+            json!({
+                "role":role, "id":Uuid::new_v4(), "sha256_hex":"ab".repeat(32),
+                "page":1, "rects":[{"x":0.1,"y":0.1,"width":0.7,"height":0.2}]
+            })
+        };
+        let mut input = json!({
+            "kind":"court_setting", "title":"Synthetic hearing", "timezone":"America/New_York",
+            "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing", "calendar_role":"hearing",
+            "evidence":[file("hearing_notice"),file("proof_of_service")]
+        });
+        let due = |value: &serde_json::Value| {
+            serde_json::from_value::<Draft>(value.clone())
+                .unwrap()
+                .reviewed_due()
+        };
+        assert!(due(&input).is_ok());
+        let original = input.clone();
+        input["evidence"] = json!([file("hearing_notice")]);
+        assert!(due(&input).is_err());
+        input["evidence"] = json!([file("proof_of_service")]);
+        assert!(due(&input).is_err());
+        input["evidence"] = json!([file("court_calendar")]);
+        assert!(due(&input).is_ok());
+        input["evidence"] = json!([{
+            "role":"clerk_confirmation","id":Uuid::new_v4(),"sha256_hex":"ab".repeat(32),
+            "page":1,"excerpt":"The hearing is confirmed for July 16 at 10:00 a.m."
+        }]);
+        assert!(due(&input).is_ok());
+        input["evidence"][0]["excerpt"] = json!(null);
+        assert!(due(&input).is_err());
+
+        input = original;
+        input["calendar_role"] = json!("firm");
+        input["category"] = json!("court");
+        assert!(due(&input).is_err());
+        input["calendar_role"] = json!("hearing");
+        input["category"] = json!("trial_day");
+        assert!(due(&input).is_err());
+    }
 
     #[test]
     fn submitted_timezone_can_inherit_but_malformed_draft_fields_are_rejected() {
@@ -376,6 +519,24 @@ mod tests {
             assert!(pin.validate().is_err());
         }
     }
+    #[test]
+    fn a_reported_hearing_date_can_wait_for_review_but_cannot_publish() {
+        let draft: Draft = serde_json::from_value(json!({
+            "kind": "reported",
+            "title": "Synthetic reported date",
+            "timezone": "America/Chicago",
+            "due_at": "2030-01-10T11:00:00-06:00",
+            "calendar_role": "hearing",
+            "category": "hearing"
+        }))
+        .unwrap();
+        assert!(draft.validate().is_ok());
+        assert_eq!(
+            draft.reviewed_due(),
+            Err("cite the operative source before confirming a reported hearing date")
+        );
+    }
+
     #[test]
     fn calculated_dates_require_a_trigger_a_governing_source_and_consistent_local_date() {
         let evidence = |role| json!({"role":role,"id":Uuid::from_u128(1),"sha256_hex":"a".repeat(64),"page":2,"rects":[{"x":0.1,"y":0.2,"width":0.3,"height":0.2}]});

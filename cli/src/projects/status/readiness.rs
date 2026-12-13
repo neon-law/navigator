@@ -21,6 +21,7 @@ struct Project {
     name: String,
     status: String,
     practice_area: Option<String>,
+    firm_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -28,13 +29,24 @@ struct Inventory {
     projects: Vec<Project>,
 }
 
-pub(super) async fn run(host: Option<&str>, json: bool) -> ExitCode {
+pub(super) async fn run(host: Option<&str>, json: bool, group: bool) -> ExitCode {
     match report(host).await {
-        Ok(report) => {
+        Ok(mut report) => {
             if json {
+                if group {
+                    let by_practice: BTreeMap<_, Vec<_>> = practice_groups(&report)
+                        .into_iter()
+                        .map(|(practice, projects)| {
+                            let codes =
+                                projects.iter().filter_map(|p| p["code"].as_str()).collect();
+                            (practice, codes)
+                        })
+                        .collect();
+                    report["practice_groups"] = json!(by_practice);
+                }
                 println!("{report}");
             } else {
-                print(&report);
+                print(&report, group);
             }
             if report["complete"] == true {
                 ExitCode::SUCCESS
@@ -91,6 +103,7 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
         })
     });
+    let calendar_gaps = calendar_access_gaps(base, token, &rows).await;
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
     let mut week = Vec::new();
@@ -113,13 +126,10 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 week.push((day, deadline));
             }
         }
-        for field in ["status", "billing", "calendar", "deadlines", "draft_index"] {
-            if row[field].get("error").is_some() {
-                complete = false;
-                let reason = row[field]["reason"].as_str().unwrap_or("read_failed");
-                let label = reason.replace('_', " ");
-                *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
-            }
+        for (field, reason) in source_gaps(row) {
+            complete = false;
+            let label = reason.replace('_', " ");
+            *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
         }
         if let Some(missing) = row["calendar"]["project_calendar"]["missing"].as_str() {
             complete = false;
@@ -146,8 +156,31 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
         "projects_expected": expected,
         "agreement_error": agreements.err().map(|error| error.to_string()),
         "blockers": blockers,
+        "calendar_gaps": calendar_gaps,
         "projects": rows,
     }))
+}
+
+async fn calendar_access_gaps(base: &str, token: &str, rows: &[Value]) -> Vec<Value> {
+    let personal = if rows.iter().any(personal_calendar_is_fallback) {
+        read_result(
+            calendar::post(
+                base,
+                token,
+                "/app/api/calendars/access/report",
+                json!({"personal": true}),
+            )
+            .await,
+        )
+    } else {
+        Value::Null
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let gap = calendar_gap(row, &personal)?;
+            Some(json!({"firm_id": row["firm_id"], "project_code": row["code"], "reason": gap}))
+        })
+        .collect()
 }
 
 async fn read_project(
@@ -162,6 +195,7 @@ async fn read_project(
     let mut row = json!({
         "code": project.code, "name": project.name, "project_status": project.status,
         "practice_area": project.practice_area,
+        "firm_id": project.firm_id,
     });
     let status: Value = match deadlines::list(client, format!("{route}/status"), token).await {
         Ok(status) => status,
@@ -171,14 +205,24 @@ async fn read_project(
         }
     };
     row["client_update"] = status["client_update"].clone();
+    row["lawyer_dris"] = status["lawyer_dris"].clone();
+    row["shared_calendar_owner"] = status["firm_integrations"]["calendar"].clone();
+    let calendar_access = async {
+        if personal_calendar_is_fallback(&row) {
+            Ok(json!({"project_calendar": {"readable": false, "missing": "firm_owner"}}))
+        } else {
+            calendar::post(
+                base,
+                token,
+                "/app/api/calendars/access/report",
+                json!({"project_code": project.code}),
+            )
+            .await
+        }
+    };
     let (billing, calendar, open, inventory) = tokio::join!(
         deadlines::list::<Value>(client, format!("{route}/billing"), token),
-        calendar::post(
-            base,
-            token,
-            "/app/api/calendars/access",
-            json!({"project_code": project.code})
-        ),
+        calendar_access,
         deadlines::open_for_project(
             client,
             base,
@@ -206,6 +250,8 @@ async fn read_project(
         Some(json!({
             "notation_id": id, "template": draft.template_code, "current_state": draft.current_state,
             "state_entered_at": draft.state_entered_at, "last_transition_at": draft.last_transition_at,
+            "signature_state": draft.signature_state, "superseded": draft.superseded,
+            "template_stale": draft.template_stale, "template_source_commit_sha": draft.template_source_commit_sha,
             "href": format!("{base}/app/lawyer/notations/{id}/review")
         }))
     }).collect())));
@@ -213,6 +259,68 @@ async fn read_project(
     row["calendar"] = read_result(calendar);
     row["deadlines"] = read_result(open.map(Value::Array));
     row
+}
+
+fn source_gaps(row: &Value) -> impl Iterator<Item = (&'static str, &str)> {
+    [
+        "status",
+        "billing",
+        "calendar",
+        "deadlines",
+        "draft_index",
+        "client_update",
+        "lawyer_dris",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        row[field].get("error")?;
+        Some((
+            field,
+            row[field]["reason"].as_str().unwrap_or("read_failed"),
+        ))
+    })
+}
+
+fn personal_calendar_is_fallback(row: &Value) -> bool {
+    row["firm_id"].is_string() && row["shared_calendar_owner"] == false
+}
+
+fn calendar_gap<'a>(row: &'a Value, personal: &'a Value) -> Option<&'a str> {
+    let shared = &row["calendar"]["project_calendar"];
+    if shared["readable"] == true {
+        return None;
+    }
+    if personal_calendar_is_fallback(row) {
+        let calendars = personal["attorneys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|attorney| attorney["calendars"].as_array().into_iter().flatten());
+        for calendar in calendars {
+            if calendar["kind"] == "primary" || calendar["calendar_id"] == "primary" {
+                return if calendar["readable"] == true {
+                    None
+                } else {
+                    Some(
+                        calendar["missing"]
+                            .as_str()
+                            .unwrap_or("personal_access_unverified"),
+                    )
+                };
+            }
+        }
+        return Some(
+            personal["reason"]
+                .as_str()
+                .unwrap_or("personal_access_unverified"),
+        );
+    }
+    Some(
+        shared["missing"]
+            .as_str()
+            .or_else(|| row["calendar"]["reason"].as_str())
+            .unwrap_or("calendar_access_unverified"),
+    )
 }
 
 fn read_result(result: Result<Value>) -> Value {
@@ -371,12 +479,19 @@ fn billing_exceptions(code: &str, billing: &Value, lines: &mut Vec<String>) {
 }
 
 fn client_update_summary(update: &Value) -> String {
-    match update["days_since"].as_i64() {
+    let age = match update["days_since"].as_i64() {
         Some(days) if update["stale"] == true => format!("Overdue · {days} days"),
         Some(days) => format!("{days} days ago"),
         None if update["stale"] == true => "Overdue · no update on file".into(),
         None if update.is_object() && update.get("error").is_none() => "No update on file".into(),
         None => "Unavailable".into(),
+    };
+    match update["last_client_update_at"]
+        .as_str()
+        .and_then(|value| value.parse::<DateTime<Utc>>().ok())
+    {
+        Some(last) => format!("{} · {age}", last.date_naive()),
+        None => age,
     }
 }
 
@@ -394,12 +509,38 @@ fn billing_summary(billing: &Value) -> String {
     )
 }
 
-fn print(report: &Value) {
+fn owner_summary(owners: &Value) -> String {
+    match owners.as_array() {
+        Some(owners) if owners.is_empty() => "Unassigned".into(),
+        Some(owners) => owners
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => "Unavailable".into(),
+    }
+}
+
+fn practice_groups(report: &Value) -> BTreeMap<&str, Vec<&Value>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for project in report["projects"].as_array().into_iter().flatten() {
+        groups
+            .entry(project["practice_area"].as_str().unwrap_or("Unassigned"))
+            .or_default()
+            .push(project);
+    }
+    groups
+}
+
+fn project_table<'a>(
+    projects: impl IntoIterator<Item = &'a Value>,
+    exceptions: &mut Vec<String>,
+) -> Table {
     let mut table = Table::new();
-    let mut exceptions = Vec::new();
     table.set_header([
         "Practice",
         "Project",
+        "Lawyer DRI",
         "Next deadline",
         "Onboarding",
         "Envelope",
@@ -407,7 +548,7 @@ fn print(report: &Value) {
         "Billing",
         "Client update",
     ]);
-    for project in report["projects"].as_array().into_iter().flatten() {
+    for project in projects {
         let next = next_deadline(project);
         let envelopes = project["status"]["engagement_envelopes"].as_array();
         let states = envelopes
@@ -419,12 +560,14 @@ fn print(report: &Value) {
         let calendar = &project["calendar"]["project_calendar"];
         let billing = &project["billing"];
         let code = project["code"].as_str().unwrap_or_default();
-        billing_exceptions(code, billing, &mut exceptions);
+        billing_exceptions(code, billing, exceptions);
         let fees = billing_summary(billing);
         let update = client_update_summary(&project["client_update"]);
+        let lawyer_dris = owner_summary(&project["lawyer_dris"]);
         table.add_row([
             project["practice_area"].as_str().unwrap_or("Unassigned"),
             code,
+            &lawyer_dris,
             &next,
             project["status"]["onboarding"]["status"]
                 .as_str()
@@ -443,7 +586,22 @@ fn print(report: &Value) {
             &update,
         ]);
     }
-    println!("{table}");
+    table
+}
+
+fn print(report: &Value, group: bool) {
+    if let Some(as_of) = report["as_of"].as_str() {
+        println!("Readiness as of {as_of}");
+    }
+    let mut exceptions = Vec::new();
+    let projects = report["projects"].as_array().into_iter().flatten();
+    if group && projects.clone().next().is_some() {
+        for (practice, projects) in practice_groups(report) {
+            println!("{practice}\n{}", project_table(projects, &mut exceptions));
+        }
+    } else {
+        println!("{}", project_table(projects, &mut exceptions));
+    }
     println!("\nDeadlines in the next seven days");
     for due in report["week_deadlines"].as_array().into_iter().flatten() {
         println!(
@@ -453,16 +611,33 @@ fn print(report: &Value) {
             due["title"].as_str().unwrap_or("Deadline")
         );
     }
+    if let Some(gaps) = report["calendar_gaps"]
+        .as_array()
+        .filter(|gaps| !gaps.is_empty())
+    {
+        println!("\nCalendar access gaps");
+        for gap in gaps {
+            println!(
+                "  {} · {} · {}",
+                gap["firm_id"].as_str().unwrap_or("Firm unavailable"),
+                gap["project_code"].as_str().unwrap_or_default(),
+                gap["reason"].as_str().unwrap_or_default()
+            );
+        }
+    }
     println!("\nDraft index");
     for project in report["projects"].as_array().into_iter().flatten() {
         let code = project["code"].as_str().unwrap_or_default();
         for draft in project["draft_index"].as_array().into_iter().flatten() {
             println!(
-                "  {code} · {} · {} · {}",
+                "  {code} · {} · {} · {} · {}",
                 draft["template"].as_str().unwrap_or_default(),
                 draft["current_state"]
                     .as_str()
                     .unwrap_or("State unavailable"),
+                draft["last_transition_at"]
+                    .as_str()
+                    .unwrap_or("Transition time unavailable"),
                 draft["href"].as_str().unwrap_or_default()
             );
         }
@@ -473,6 +648,25 @@ fn print(report: &Value) {
     }
     for line in exceptions {
         println!("  {line}");
+    }
+    let gaps: Vec<_> = report["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|project| {
+            let code = project["code"].as_str().unwrap_or_default();
+            source_gaps(project).map(move |(source, reason)| (code, source, reason))
+        })
+        .collect();
+    if !gaps.is_empty() {
+        println!("\nProject source gaps");
+        for (code, source, reason) in gaps {
+            println!(
+                "  {code} · {} · {}",
+                source.replace('_', " "),
+                reason.replace('_', " ")
+            );
+        }
     }
     if let Some(error) = report["agreement_error"].as_str() {
         println!("Agreement evidence unavailable: {error}");
@@ -491,6 +685,57 @@ fn print(report: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_update_labels_show_the_recorded_date_and_unavailable_reads() {
+        let stale = json!({
+            "last_client_update_at": "2028-07-01T16:30:00Z",
+            "days_since": 8,
+            "stale": true
+        });
+        assert_eq!(
+            client_update_summary(&stale),
+            "2028-07-01 · Overdue · 8 days"
+        );
+        assert_eq!(
+            client_update_summary(&json!({"error": "unavailable"})),
+            "Unavailable"
+        );
+    }
+
+    #[test]
+    fn calendar_gaps_distinguish_readable_fallback_from_unverified_access() {
+        let shared = json!({"calendar":{"project_calendar":{"readable":true}}});
+        let fallback = json!({"firm_id":Uuid::nil(), "shared_calendar_owner":false});
+        let readable = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":true}]}]});
+        let denied = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":false,"missing":"scope"}]}]});
+        assert_eq!(calendar_gap(&shared, &Value::Null), None);
+        assert_eq!(calendar_gap(&fallback, &readable), None);
+        assert_eq!(calendar_gap(&fallback, &denied), Some("scope"));
+        assert_eq!(
+            calendar_gap(&fallback, &Value::Null),
+            Some("personal_access_unverified")
+        );
+        assert_eq!(
+            calendar_gap(&json!({}), &Value::Null),
+            Some("calendar_access_unverified")
+        );
+    }
+
+    #[test]
+    fn practice_groups_keep_report_order_within_each_group() {
+        let report = json!({"projects": [
+            {"code": "sample-stale", "practice_area": "estates"},
+            {"code": "sample-unassigned"},
+            {"code": "sample-current", "practice_area": "estates"}
+        ]});
+        let groups = practice_groups(&report);
+        assert_eq!(
+            groups["estates"],
+            vec![&report["projects"][0], &report["projects"][2]]
+        );
+        assert_eq!(groups["Unassigned"], vec![&report["projects"][1]]);
+    }
 
     #[test]
     fn next_deadline_labels_report_the_civil_date_with_its_recorded_cutoff() {
@@ -537,7 +782,9 @@ mod tests {
             "due_at": due, "status": "open", "title": "Review supporting order"});
         let notation_rows = json!([
             {"template_code":"second-scope","notation_id":proposed,"current_state":"lawyer_review",
-             "workflow_states":["lawyer_review"],"state_entered_at":{}}
+             "workflow_states":["lawyer_review"],"state_entered_at":{},
+             "last_transition_at":"2028-07-12T16:00:00Z","signature_state":"sent",
+             "template_source_commit_sha":"0000000000000000000000000000000000000001"}
         ]);
         for (route, body) in [
             (
@@ -553,7 +800,7 @@ mod tests {
             ),
             (
                 format!("/app/api/projects/{open}/status"),
-                json!({"onboarding": {"status": "pitch"}}),
+                json!({"onboarding": {"status": "pitch"}, "lawyer_dris": ["Synthetic Lawyer"]}),
             ),
             (format!("/app/api/projects/{open}/billing"), json!({})),
             (
@@ -568,7 +815,7 @@ mod tests {
                 .await;
         }
         Mock::given(method("POST"))
-            .and(path("/app/api/calendars/access"))
+            .and(path("/app/api/calendars/access/report"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "project_calendar": {"readable": false, "missing": "unrecorded"}
             })))
@@ -592,6 +839,14 @@ mod tests {
                 .contains("404"));
             assert_eq!(report["projects"][0]["status"]["reason"], "not_found");
             assert_eq!(report["projects"][1]["billing"]["reason"], "unavailable");
+            assert_eq!(
+                source_gaps(&report["projects"][0]).collect::<Vec<_>>(),
+                [("status", "not_found")]
+            );
+            assert_eq!(
+                source_gaps(&report["projects"][1]).collect::<Vec<_>>(),
+                [("billing", "unavailable")]
+            );
             assert_eq!(report["blockers"]["billing unavailable"], 1);
             assert_eq!(
                 report["week_deadlines"][0]["title"],
@@ -602,15 +857,87 @@ mod tests {
                 report["projects"][1]["status"]["onboarding"]["status"],
                 "pitch"
             );
-            let scopes = &report["projects"][1]["status"]["agreements"];
-            assert_eq!(scopes[0]["document_id"], agreement.to_string());
-            assert_eq!(scopes[0]["state"], "executed");
-            assert_eq!(scopes[1]["state"], "lawyer_review");
-            let draft = &report["projects"][1]["draft_index"][0];
-            assert_eq!(draft["notation_id"], proposed.to_string());
-            assert_eq!(draft["current_state"], "lawyer_review");
+            assert_project_readiness_evidence(&report["projects"][1], agreement, proposed);
         }
         assert_eq!(server.received_requests().await.unwrap().len(), 16);
+    }
+
+    fn assert_project_readiness_evidence(project: &Value, agreement: Uuid, proposed: Uuid) {
+        let owners = &project["lawyer_dris"];
+        assert_eq!(owners, &json!(["Synthetic Lawyer"]));
+        assert_eq!(owner_summary(owners), "Synthetic Lawyer");
+        assert_eq!(owner_summary(&json!([])), "Unassigned");
+        assert_eq!(owner_summary(&Value::Null), "Unavailable");
+        let scopes = &project["status"]["agreements"];
+        assert_eq!(scopes[0]["document_id"], agreement.to_string());
+        assert_eq!(scopes[0]["state"], "executed");
+        assert_eq!(scopes[1]["state"], "lawyer_review");
+        let draft = &project["draft_index"][0];
+        assert_eq!(draft["notation_id"], proposed.to_string());
+        assert_eq!(draft["current_state"], "lawyer_review");
+        assert_eq!(draft["last_transition_at"], "2028-07-12T16:00:00Z");
+        assert_eq!(draft["signature_state"], "sent");
+        assert_eq!(
+            draft["template_source_commit_sha"],
+            "0000000000000000000000000000000000000001"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_firm_without_an_owner_uses_one_read_of_the_personal_calendar() {
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let firm = Uuid::new_v4();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let projects: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                json!({"id": id, "code": format!("sample-{i}"), "name": "Synthetic Project",
+                       "status": "open", "firm_id": firm})
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(deadlines::INVENTORY_PATH))
+            .and(query_param("include_pitch", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects": projects})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/onboarding-agreements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        for id in ids {
+            for (suffix, value) in [
+                ("status", json!({"firm_integrations": {"calendar": false}})),
+                ("billing", json!({})),
+                ("deadlines", json!([])),
+                ("notation-inventory", json!([])),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/app/api/projects/{id}/{suffix}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(value))
+                    .mount(&server)
+                    .await;
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/access/report"))
+            .and(body_json(json!({"personal": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "attorneys": [{"calendars": [{"kind": "primary", "readable": true}]}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let report = read_report(&server.uri(), "fixture-token").await.unwrap();
+        assert_eq!(report["blockers"]["Project calendar firm_owner"], 2);
+        assert_eq!(report["calendar_gaps"], json!([]));
+        assert_eq!(server.received_requests().await.unwrap().len(), 11);
     }
 
     #[test]

@@ -98,9 +98,9 @@ PHI in other services.
 
 Business Associate may use and disclose PHI only to perform the covered services as instructed by Customer, as required
 by law, or as this addendum expressly permits. Uses, disclosures, and requests must meet applicable minimum-necessary
-requirements. Business Associate may not sell PHI, use it for unrelated advertising, or train general-purpose AI models
-on it. No de-identification or data aggregation is authorized without a separate written agreement consistent with
-HIPAA.
+requirements. Business Associate may not sell PHI, use it for unrelated advertising, or train general-purpose machine
+learning models on it. No de-identification or data aggregation is authorized without a separate written agreement
+consistent with HIPAA.
 
 Business Associate may use PHI for proper management and administration or legal responsibilities. Disclosure for those
 purposes requires either a legal obligation or reasonable written assurances of confidentiality, limited purpose, and

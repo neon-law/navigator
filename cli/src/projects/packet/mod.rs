@@ -8,6 +8,7 @@
 //! because recipients' addresses are matter facts that never enter Git.
 
 pub mod check;
+pub mod clark;
 mod inspect;
 pub mod profile;
 pub mod promote;
@@ -43,6 +44,9 @@ pub struct Manifest {
     /// Who signs the declaration of service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declarant: Option<Declarant>,
+    /// Evidence for opening and serving a new Clark County Superior Court case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_case: Option<clark::NewCase>,
 }
 
 /// One recipient of service. A recipient served at two addresses is listed
@@ -103,7 +107,16 @@ impl Manifest {
             }
         }
         profile::Profile::named(self.court.as_deref())?;
+        if let Some(case) = &self.new_case {
+            case.validate(self)?;
+        }
         Ok(())
+    }
+
+    pub(super) fn new_case(&self) -> Result<&clark::NewCase> {
+        self.new_case
+            .as_ref()
+            .context("add new_case to packet.yaml")
     }
 
     /// The case number, when one is recorded.

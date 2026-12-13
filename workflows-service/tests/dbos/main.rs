@@ -11,6 +11,7 @@ mod executors;
 mod finance_aggregate;
 mod general_nag;
 mod heartbeat;
+mod iceberg_archive;
 mod inbound_message_alert;
 mod inbound_triage;
 mod manual_schedules;

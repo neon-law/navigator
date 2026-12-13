@@ -196,13 +196,13 @@ participation. The Clerk's access is therefore the same matter-surface participa
 coordination-surface grant.
 
 On an assigned matter, a firm-side participant (Lawyer or Lawyer DRI) can read the matter as its client or its client
-DRI. Each preview has its own address, the matter's address with `?as=client` or `?as=client-dri`, and opens in a new
-tab. There is no impersonation: the reader's session, host, and identity stay their own, and every write still answers
-to them. The preview renders the client's page through that lens's ordinary read permissions, in its own frame: the
-client's sidebar in Navigator's colors and GORP Serif, and a banner saying the page is read-only and logged. The
-portal's `project visited` audit event records `preview=client`, `preview=client-dri`, or `preview=none` on every
-render, and counts a preview only when the reader's participation let it render. A Clerk or client asking for a preview
-keeps their own page.
+DRI. Each preview opens a new tab on the matter's Brand host in the same environment, with `?as=client` or
+`?as=client-dri`. The lawyer signs in as themself and can return to the shared workbench with **Back to lawyer view**.
+The preview renders the client's page through that lens's ordinary read permissions, in its own frame: the client's
+sidebar in Navigator's colors and GORP Serif, and a banner saying the page is read-only and logged. The portal's
+`project visited` audit event records `preview=client`, `preview=client-dri`, or `preview=none` on every render, and
+counts a preview only when the reader's participation let it render. A Clerk or client asking for a preview keeps their
+own page.
 
 The preview's sidebar is the client's own: Home, Calendar, Deadlines, Tasks, Matters, Chat, Inbox, Contacts, and
 Documents at `/app/client/…`, each carrying `?as=…&of=<matter code>`. Those pages read as the previewed matter's client

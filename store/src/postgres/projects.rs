@@ -607,6 +607,14 @@ pub(crate) async fn open_on(
             return Err(ProjectError::FirmScopeChanged);
         }
     }
+    let available: bool = sqlx::query_scalar("SELECT project_code_available($1, $2, NULL::uuid)")
+        .bind(input.firm_id)
+        .bind(&input.code)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !available {
+        return Err(ProjectError::CodeTaken);
+    }
     let project = sqlx::query(
         "INSERT INTO project (id,code,name,status,brand,entity_id,firm_id,jurisdiction_id,description,closed_at) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",

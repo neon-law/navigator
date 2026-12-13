@@ -1,8 +1,8 @@
 name: PostgreSQL image
 # Builds `images/postgres`, tests each architecture's candidate, and publishes
 # the tested manifests to ghcr.io/<owner>/navigator/postgres. The Sunday 05:55
-# UTC run rebuilds without cache and bumps upstream PostgreSQL, AGE, and
-# pgvector, so security fixes reach GKE and KIND every week;
+# UTC run rebuilds without cache and bumps upstream PostgreSQL, AGE,
+# pgvector, and PostGIS, so security fixes reach GKE and KIND every week;
 # a change to the recipe publishes on merge. Each publish is then dogfooded:
 # `scripts/postgres-image-pin.sh` moves every Navigator pin to the new digest
 # and the pull request it opens runs the persistence workflow
@@ -19,6 +19,7 @@ on:
   pull_request:
     paths:
       - 'images/postgres/**'
+      - 'k8s/postgres/access/roles.sql'
       - 'scripts/postgres-image-pin.sh'
       - 'scripts/postgres-image-bump.sh'
       - 'scripts/open-signed-pr.sh'
@@ -80,6 +81,11 @@ jobs:
           IMAGE: ${{ env.PUBLISH == 'true' && format('{0}@{1}', env.REGISTRY, steps.build.outputs.digest) || 'navigator-postgres:smoke' }}
         run: |
           bash tests/run.sh "$IMAGE" | tee smoke.log
+          pg16_older=$(cat tests/pg16-upgrade-image)
+          case "$(sed -n 's/^ARG PG_MAJOR=//p' Containerfile)" in
+            16) bash tests/retained-upgrade.sh "$pg16_older" "$IMAGE" | tee retained-upgrade.log ;;
+            18) bash tests/major-upgrade.sh "$pg16_older" "$IMAGE" | tee major-upgrade.log ;;
+          esac
           echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload evidence
         if: always()
@@ -162,13 +168,13 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           digest="${REFERENCE##*:}"
-          scripts/open-signed-pr.sh "postgres-image/$(date -u +%Y%m%d)-${digest::12}" \
+          scripts/open-signed-pr.sh --draft "postgres-image/$(date -u +%Y%m%d)-${digest::12}" \
             "build(postgres): pin the weekly navigator/postgres image" \
-            "Dogfoods \`$REFERENCE\`, published and signed by [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). PVC persistence and recovery run against this digest on this pull request; staging takes it with the next release."
+            "Dogfoods \`$REFERENCE\`, published and signed by [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Keep this pin in draft until the PostgreSQL rollout window. PVC persistence and recovery run against this digest on this pull request. Merging the pin starts the staging rollout and restore drill."
   bump:
     # Dependabot cannot read the recipe's source pins, so the weekly run opens
     # the equivalent pull request: the newest PostgreSQL minor, base digest,
-    # Apache AGE, and pgvector for the pinned major. Merging it changes
+    # Apache AGE, pgvector, and PostGIS for the pinned major. Merging it changes
     # images/postgres, which publishes the bumped image and then dogfoods it.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

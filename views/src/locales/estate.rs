@@ -5,16 +5,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EstateCopy {
     pub process_link: String,
+    pub booking_label: String,
     pub plan_label: String,
     pub plan_description: String,
     pub features: Vec<String>,
     pub fee_note: String,
     pub nevada_label: String,
-    pub nevada_heading: String,
-    pub nevada_body: String,
-    pub nevada_points: Vec<[String; 2]>,
-    pub nevada_note: String,
-    pub nevada_details_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,

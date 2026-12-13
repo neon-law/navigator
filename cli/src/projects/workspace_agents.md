@@ -38,10 +38,11 @@ shared workspace keeps the generic unqualified entry, with the Firm skill availa
 
 ## Firm mailbox
 
-Run `navigator site whoami --host <host>` for each host in scope to identify the signed-in lawyer and Firm. When the
-hosts identify one Google-connected Firm, use its Gmail MCP connector mailbox. If several Firms are in scope, select the
-Project's owning Firm and verify the connector account. For a Project owned by a Microsoft 365 Firm, use that Firm's
-authorized mailbox connector.
+For each Project, run `navigator mail route --project <code> --host <host>` before reading or drafting. Use the provider
+and enrolled mailbox it returns for the Project's owning Firm. A forwarded copy keeps the original thread's provider.
+For Gmail, verify that the Gmail MCP connector uses the returned mailbox. For Outlook, use Navigator's Outlook mail
+commands. Project sync records the provider and reply domain in the ignored `mail/.navigator-route.json`. The file is a
+local snapshot. Resolve the live route again before reading or drafting.
 
 Use the Gmail MCP connector for Gmail reads, filing research, and drafting, including read-only questions and work
 delegated to workflows or subagents. For a pasted Gmail web link, search with `search_threads` using the known sender,
@@ -86,6 +87,13 @@ unattributed meetings in the Firm's private intake until the Project is verified
 Use authorized transcripts as dated source material. Attribute statements to their speakers, label inferences, and
 confirm deadlines, commitments, and client instructions against the Project record before acting. Keep transcript text
 and private Notion addresses within their authorized Project audience and out of Git.
+
+## Author work-product PDFs
+
+Write the Project Draft and render it with `navigator notation pdf` or the Navigator Notation workflow. Use the Draft
+and Project configuration for captions, parties, counsel, and court layout. Fill official forms through a form Notation
+pinned to the blank. Preserve received evidence as supplied. Flag a rendering gap for correction before the lawyer
+reviews the final PDF.
 
 ## Project Tasks and daily review
 

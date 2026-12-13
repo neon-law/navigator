@@ -184,6 +184,7 @@ struct LiveDeadline {
     hearing: Option<store::project_deadlines::Hearing>,
     #[serde(default)]
     effort_minutes: i32,
+    effort_source: Option<store::project_deadlines::EffortSource>,
     #[serde(default)]
     filing: Option<store::project_deadlines::FilingRecord>,
     due_at: String,
@@ -227,6 +228,7 @@ impl From<LiveDeadline> for store::project_deadlines::Deadline {
             due_on: row.due_on,
             hearing: row.hearing,
             effort_minutes: row.effort_minutes,
+            effort_source: row.effort_source,
             filing: row.filing,
             due_at: row.due_at,
             authority_kind: row.authority_kind,
@@ -791,6 +793,7 @@ async fn page(
         logo: None,
         tokens_href: String::new(),
         preview: None,
+        workbench_href: None,
         shell_person: None,
         pinned_tabs: Vec::new(),
     };
@@ -1521,6 +1524,7 @@ mod tests {
                 logo: None,
                 tokens_href: String::new(),
                 preview: None,
+                workbench_href: None,
                 shell_person: None,
                 pinned_tabs: Vec::new(),
             },

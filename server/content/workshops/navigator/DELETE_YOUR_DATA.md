@@ -12,12 +12,12 @@ A 20-minute Portland BSides follow-up centered on autonomy. 60 content slides av
 a CTF key slide. Keep the three-slide opening to about 90 seconds, use the factory section to explain the working
 approach, and move quickly through transition slides. Existing illustrations recur where adjacent slides develop one
 idea. The opening slide also carries the original recording link. Presenter notes and sources stay below the divider.
-Factory claims checked against the repository October 23, 2026; AI links reviewed October 22, 2026. Legal sections
-retain their October 21, 2026 review and need a current delivery check.
+Factory claims checked against the repository October 23, 2026; model-provider links reviewed October 22, 2026. Legal
+sections retain their October 21, 2026 review and need a current delivery check.
 
 - I. The original talk
 - II. Our autonomous software factory
-- III. Local and cloud AI
+- III. Local and hosted LLMs
 - IV. Business separation and estate planning
 - V. Death and digital control
 - VI. State removal rights
@@ -208,9 +208,9 @@ failure and measure costs without putting prompts, document bodies, or personal 
 
 Our system is multi-tenant: it serves multiple law firms and legal aid organizations.
 
-## III. Local and cloud AI
+## III. Local and hosted LLMs
 
-### Choose the AI service agreement
+### Choose the model service agreement
 
 ![An organization selects the boundary around a model request](img/delete-your-data/07-fabric.png)
 
@@ -232,7 +232,7 @@ Sources:
 [fabric-history]:
   <https://learn.microsoft.com/en-us/fabric/fundamentals/copilot-data-science-privacy-security>
 
-### Local and cloud models
+### Local and hosted LLMs
 
 ![A home computer connects to a distant cloud observatory](img/delete-your-data/art-04.png)
 
@@ -281,11 +281,12 @@ Sources:
 ---
 
 Use a frontier model when its capabilities justify sending the task to a cloud provider. Limit the information in the
-request to what the task needs, and check the provider's terms. Vertex AI is one route to hosted models.
+request to what the task needs, and check the provider's terms. Google Cloud's Vertex service is one route to hosted
+models.
 
 Sources:
 
-- [Claude on Vertex AI](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude)
+- [Claude on Google Cloud](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude)
 
 ### Give every token a budget
 
@@ -867,7 +868,7 @@ supervision before launch. This feature is coming soon, not available through th
 
 Sources:
 
-- [California State Bar guidance for generative AI][portal-ai-guidance]
+- [California State Bar guidance on generative models][portal-ai-guidance]
 
 [portal-ai-guidance]:
   <https://www.calbar.ca.gov/Portals/0/documents/ethics/Generative-AI-Practical-Guidance.pdf>

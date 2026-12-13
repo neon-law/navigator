@@ -3920,6 +3920,41 @@ fn roll(
     Ok(())
 }
 
+fn postgres_image(document: &serde_json::Value) -> Option<&str> {
+    document
+        .pointer("/spec/template/spec/containers")?
+        .as_array()?
+        .iter()
+        .find(|container| container["name"] == "postgres")?
+        .get("image")?
+        .as_str()
+}
+
+/// A release may initialize PostgreSQL or reconcile its current image. The
+/// digest rollout owns image changes because it proves the staging restore.
+fn require_postgres_rollout(cfg: &ShipConfig, overlay: &Path) -> Result<()> {
+    let Some(live) = kubectl_json_if_present(cfg, "statefulset", "navigator-postgres")? else {
+        return Ok(());
+    };
+    let desired = kustomize_build(overlay)?
+        .split("---")
+        .filter_map(|document| serde_yaml::from_str::<serde_json::Value>(document).ok())
+        .find(|document| {
+            document["kind"] == "StatefulSet"
+                && document["metadata"]["name"] == "navigator-postgres"
+        })
+        .ok_or_else(|| anyhow!("rendered PostgreSQL StatefulSet is missing"))?;
+    let current =
+        postgres_image(&live).ok_or_else(|| anyhow!("live PostgreSQL image is missing"))?;
+    let target =
+        postgres_image(&desired).ok_or_else(|| anyhow!("rendered PostgreSQL image is missing"))?;
+    ensure!(
+        current == target,
+        "PostgreSQL image drift: run the PostgreSQL image rollout for the release digest before shipping"
+    );
+    Ok(())
+}
+
 fn reconcile_ordered_services(
     cfg: &ShipConfig,
     dry_run: bool,
@@ -3928,6 +3963,8 @@ fn reconcile_ordered_services(
     tag: &str,
     target: &Path,
 ) -> Result<()> {
+    let postgres = render_service_overlay(&rendered.application, cfg, "postgres")?;
+    require_postgres_rollout(cfg, &postgres)?;
     // Reconcile the collector first, followed by PostgreSQL, its roles and
     // migrations, Forgejo's database and service, then the application.
     let collector_changed = reconcile_collector_manifest(
@@ -3941,9 +3978,8 @@ fn reconcile_ordered_services(
     }
     run_ordered_release(|step| match step {
         ReleaseStep::Postgres => {
-            let service = render_service_overlay(&rendered.application, cfg, "postgres")?;
-            ensure_required_manifest(&service, "StatefulSet", "navigator-postgres")?;
-            let recreating = grow_postgres_volume(cfg, dry_run, &service)?;
+            ensure_required_manifest(&postgres, "StatefulSet", "navigator-postgres")?;
+            let recreating = grow_postgres_volume(cfg, dry_run, &postgres)?;
             if dry_run && recreating {
                 // The live StatefulSet still carries the old, immutable claim
                 // template, so its server-side diff would refuse the change
@@ -3954,7 +3990,7 @@ fn reconcile_ordered_services(
                 );
                 return Ok(());
             }
-            reconcile_manifests(cfg, dry_run, &service)?;
+            reconcile_manifests(cfg, dry_run, &postgres)?;
             wait_statefulset(cfg, dry_run, "navigator-postgres", ROLLOUT_TIMEOUT)
         }
         ReleaseStep::PostgresRoles => {
@@ -10353,6 +10389,7 @@ spec:
         "NAVIGATOR_META_WEBHOOK_APP_SECRET",
         "NAVIGATOR_META_WEBHOOK_VERIFY_TOKEN",
         "NAVIGATOR_NOTION_DATABASE_ID",
+        "NAVIGATOR_OPENAI_APP_CHALLENGE",
         "NAVIGATOR_RUNTIME_KMS_KEY",
         "NAVIGATOR_SMS_TEST_RECIPIENTS",
         "NAVIGATOR_THREADS_APP_ID",

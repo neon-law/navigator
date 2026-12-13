@@ -240,7 +240,9 @@ pub fn docket(inputs: &DocketInputs<'_>) -> Docket {
 #[must_use]
 pub fn binding(authority_kind: &str) -> &'static str {
     match authority_kind {
-        "statute" | "court_rule" | "court_order" | "case_law" | "contract" => "Hard",
+        "statute" | "court_rule" | "court_order" | "court_setting" | "case_law" | "contract" => {
+            "Hard"
+        }
         _ => "Soft",
     }
 }
@@ -375,26 +377,42 @@ pub fn roster(inputs: &RosterInputs<'_>) -> RosterView {
         RosterGroup {
             heading: "Parties".to_string(),
             rows: parties,
+            addresses: std::collections::BTreeMap::new(),
         },
         RosterGroup {
             heading: "Counsel and team".to_string(),
             rows: team,
+            addresses: std::collections::BTreeMap::new(),
         },
     ];
     if !inputs.client_lens {
         let mut served = std::collections::HashSet::new();
+        let mut addresses = std::collections::BTreeMap::new();
         let service: Vec<SectionRow> = inputs
             .services
             .iter()
             .filter(|row| served.insert((row.recipient.clone(), row.counsel_for.clone())))
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
                 let mut detail = Vec::new();
                 if let Some(party) = row.counsel_for.as_deref().filter(|p| !p.is_empty()) {
                     detail.push(format!("for {party}"));
                 }
                 detail.push(label(&row.method));
                 if !row.address.trim().is_empty() {
-                    detail.push(row.address.clone());
+                    if matches!(
+                        row.method.as_str(),
+                        "mail" | "certified_mail" | "overnight" | "personal"
+                    ) {
+                        addresses.insert(
+                            index,
+                            crate::address_map::from_lines(
+                                row.address.lines().map(str::to_string).collect(),
+                            ),
+                        );
+                    } else {
+                        detail.push(row.address.clone());
+                    }
                 }
                 SectionRow {
                     label: row.recipient.clone(),
@@ -406,9 +424,11 @@ pub fn roster(inputs: &RosterInputs<'_>) -> RosterView {
         groups.push(RosterGroup {
             heading: "Service list".to_string(),
             rows: service,
+            addresses,
         });
         groups.push(RosterGroup {
             heading: "Referenced, no standing on the matter".to_string(),
+            addresses: std::collections::BTreeMap::new(),
             rows: inputs
                 .references
                 .iter()
@@ -683,6 +703,7 @@ mod tests {
             description: None,
             hearing: None,
             effort_minutes: 0,
+            effort_source: None,
             due_on: None,
             due_at: due_at.to_string(),
             authority_kind: "court_order".to_string(),

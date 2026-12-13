@@ -2,7 +2,7 @@
 //!
 //! `/app/sandbox` is the subscriber's private workspace promised by the
 //! [Legal Sandbox](https://www.neonlaw.com/glossary/legal-sandbox) glossary
-//! entry: a session with the AI assistant backed by the subscription's $5 a
+//! entry: a session with the Navigator assistant backed by the subscription's $5 a
 //! month of model usage. The page rides the same session boundary every other
 //! `/app` page takes — [`crate::gated`] — plus one more layer of its own: an
 //! active-subscription check that decides between the composer and the

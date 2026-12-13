@@ -5,10 +5,41 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldSpec {
+    pub reviewed_form: Option<ReviewedForm>,
     pub fields: Vec<SignerField>,
+}
+
+/// Identifies the exact PDF against which a court's placements were reviewed.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedForm {
+    pub court_profile: String,
+    pub form_id: String,
+    pub revision: String,
+    pub sha256: String,
+}
+
+impl ReviewedForm {
+    pub fn validate(&self, bytes: &[u8]) -> Result<(), String> {
+        if [&self.court_profile, &self.form_id, &self.revision]
+            .into_iter()
+            .any(|value| {
+                value.trim().is_empty() || value.len() > 100 || value.chars().any(char::is_control)
+            })
+        {
+            return Err("Name the court profile, form ID, and reviewed revision".into());
+        }
+        if crate::documents::sha256_hex(bytes) != self.sha256 {
+            return Err(format!(
+                "Form {} revision {} for {} has different PDF bytes; review its placements again",
+                self.form_id, self.revision, self.court_profile
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +172,12 @@ impl SignerField {
         let mut tab = self.position.map_or_else(|| json!({}), Position::docusign);
         tab["tabLabel"] = json!(self.label);
         tab["required"] = json!(self.required.to_string());
+        if matches!(
+            self.kind,
+            Kind::Text | Kind::Number | Kind::Date | Kind::Phone
+        ) {
+            tab["locked"] = json!("false");
+        }
         if let Some(width) = self.width {
             tab["width"] = json!(width.to_string());
         }
@@ -248,5 +285,22 @@ mod tests {
         assert!(phone.docusign()["validationPattern"].as_str().is_some());
         spec.fields[1].role = "other".into();
         assert!(validate(&spec.fields, 2, |_| true).is_err());
+    }
+
+    #[test]
+    fn a_reviewed_form_binds_the_exact_bytes_and_identifies_its_revision() {
+        let mut form = ReviewedForm {
+            court_profile: "sample-court".into(),
+            form_id: "SAMPLE-01".into(),
+            revision: "1".into(),
+            sha256: crate::documents::sha256_hex(b"synthetic-form"),
+        };
+        assert!(form.validate(b"synthetic-form").is_ok());
+        assert!(form
+            .validate(b"synthetic-revision")
+            .unwrap_err()
+            .contains("SAMPLE-01"));
+        form.revision.clear();
+        assert!(form.validate(b"synthetic-form").is_err());
     }
 }

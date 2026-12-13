@@ -35,6 +35,16 @@ Settle the venue county on the caption. Benton and Franklin share a bench and us
 Preflight the PDF: final text, a signature, and one document type per file. Read the clerk's current list of papers that
 stay on paper. Wills, sealed cases, and exhibits are common exclusions, and the clerk's list controls.
 
+A client's or witness's declaration may be signed electronically, including through DocuSign: GR 30(d)(2)(A) (amended
+effective 2026-09-01) lets attorneys and nonattorneys "use an electronic signature to sign electronic documents, signed
+under penalty of perjury", and GR 30(a)(4) counts an "electronic sound, symbol, or process" adopted with intent to sign;
+GR 13(a) allows a declaration signed "in accordance with GR 30". The signature block carries the declarant's printed
+name and, if available, a mailing address, email, and phone (GR 30(d)(2)(A)). The declaration carries the GR 13
+statement — penalty of perjury under the laws of the State of Washington, with the date and place of signing — so the
+envelope gives the signer a date field as well as a signature field. A local rule can add to this; the county card
+records what that county's rule says. File the completed PDF; the Certificate of Completion stays in the matter and is
+filed only if the signature is challenged.
+
 Where the card says the portal does not serve the parties, serve under CR 5. Where it says the portal can e-serve,
 confirm each required party on the service list and serve anyone the list omits.
 

@@ -81,7 +81,7 @@ workflow:
 ---
 
 <!--
-Drafting note: Complete every order and risk allocation. Confirm data processing, AI use, warranties,
+Drafting note: Complete every order and risk allocation. Confirm data processing, model use, warranties,
 indemnity, liability caps, service levels, tax, and exit terms. This version uses AAA arbitration.
 This is a review draft, not an executed instrument.
 -->

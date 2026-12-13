@@ -33,18 +33,41 @@ signed-app/Keychain ACL threat model and a managed-host test.
 
 ## Outlook mail
 
-A Firm Owner or Admin selects Outlook with the Firm's Microsoft tenant and public desktop application IDs.
+### Register the Firm's Outlook app
+
+1. In the Microsoft Entra admin center, open **App registrations** and create one app for accounts in the Firm's
+   directory only. Under **Authentication**, add **Mobile and desktop applications** and register `http://localhost` as
+   the loopback redirect for this public client. Use the directory (tenant) ID and application (client) ID from the
+   app's overview. [Microsoft app registration guide][entra-app-registration]
+2. Under **API permissions**, configure the Microsoft Graph delegated scopes `Mail.ReadWrite`, `User.Read`, and
+   `offline_access`. Leave `Mail.Send` and application permissions ungranted. Have the Firm's Microsoft 365
+   administrator review these scopes and select **Grant admin consent** for the tenant. [Admin consent][entra-consent]
+3. A Navigator Firm Owner or Admin selects Outlook using the two IDs.
+
+   ```bash
+   navigator site firm mail-provider <firm> outlook --tenant-id <tenant> --client-id <application> --host <host>
+   ```
+
+`Mail.ReadWrite` lets an app read, create, update, move, and delete messages in the signed-in user's mailbox, including
+messages outside Drafts. Sending requires a separate Graph permission. The lawyer reviews and sends drafts in Outlook.
+[Microsoft Graph permission reference](https://learn.microsoft.com/en-us/graph/permissions-reference#mailreadwrite)
+
+[entra-app-registration]: <https://learn.microsoft.com/en-us/graph/auth-register-app-v2>
+[entra-consent]: <https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent>
+
+### Sign in on the lawyer's Mac
+
+Run these commands from an interactive terminal on the lawyer's Mac after signing in to Navigator. Choose the enrolled
+mailbox in the browser.
 
 ```bash
-navigator site firm mail-provider <firm> outlook --tenant-id <tenant> --client-id <application>
 navigator mail login --host <host>
 navigator mail setup --host <host>
 ```
 
-Register `http://localhost` as the desktop application's loopback redirect. Outlook login asks for `Mail.ReadWrite`,
-`User.Read`, and `offline_access`. Navigator verifies the Graph mailbox against the signed-in Person's enrolled address
-before storing a refresh credential or opening mail. Credentials are separate by Firm, tenant, application, and mailbox.
-The selected mail provider is independent of the Firm's calendar provider.
+Navigator verifies the Graph mailbox against the signed-in Person's enrolled address before storing a refresh credential
+or opening mail. Credentials are separate by Firm, tenant, application, and mailbox. The selected mail provider is
+independent of the Firm's calendar provider.
 
 The Project manifest or sole Navigator login selects the deployment. Set `NAVIGATOR_MAIL_HOST` to select a different
 logged-in deployment for mailbox commands.

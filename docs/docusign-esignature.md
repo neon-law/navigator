@@ -183,6 +183,11 @@ parts:
   - file: minutes.md
   - file: operating-agreement.pdf
     tab: Exhibit A
+fields:
+  - role: manager
+    kind: date
+    label: effective_date
+    position: {page: 2, x: 72, y: 180}
 ```
 
 ```bash
@@ -194,6 +199,11 @@ invisible `nlsig-…` anchor. A `tab` prints a tab sheet before its part. The co
 `packet.placements.json`, and a `packet.placements.md` table of role, field, page, and x/y in points from the page's
 top-left. It refuses an anchor that is missing, appears twice, lands outside its own document, or names a role the spec
 does not declare.
+
+A Markdown part can use `{{manager.text:legal_name}}`, `{{manager.number:amount}}`, or `{{manager.checkbox:confirmed}}`
+for required inputs. The PDF supplies the positions, including the pages added by preceding parts and tabs. Use the
+spec's `fields` list for fixed positions, radio groups, and conditional inputs on absolute pages of the complete packet.
+Both reports include these fields. Creating the draft checks the saved recipient tabs against the reported placements.
 
 Check the table against the PDF. Then create the unsent draft in the Firm's DocuSign account at those positions:
 
@@ -545,6 +555,15 @@ To recover missed completions, run `navigator site docusign reconcile --host <ho
 newly queued. The worker uses the same Project matching and review queue as the scheduled scan. An identical rerun
 queues zero existing receipts and does not affect the scheduled scan's checkpoint.
 
+## Review Notation signature placements
+
+After rendering, open **Signature placements** in the Notation review. The table lists each signer role, field, page,
+and position in points from the top left. **Open the reviewed PDF** opens the exact copy identified by the SHA-256
+digest. Reload review if the PDF changes. This review requires a Navigator session and does not contact DocuSign or
+notify recipients.
+
+The same measurements are available through `navigator notation envelope placements <notation-id>`.
+
 ## Prepare a reviewed Project PDF
 
 Run the command with the signer's primary Person email and a page and position for the signature field.
@@ -579,8 +598,15 @@ field gives its radio group label and choice value under `when: {group: <label>,
 
 [recipient-tabs]: <https://developers.docusign.com/docs/esign-rest-api/reference/envelopes/enveloperecipienttabs>
 
+For a reviewed court form layout, put `reviewed_form` beside `fields` in the YAML. Record the `court_profile`,
+`form_id`, `revision`, and lowercase `sha256` of the exact PDF reviewed with those placements. The preview and draft
+both refuse a changed PDF. Fixed tabs use one-based pages and points from the top-left of an unrotated page. A nonzero
+origin, different CropBox, nonstandard page scale, or out-of-page position requires a fresh review. Use a required
+`date` for the declarant's mailing date and a separate `date_signed` for the signature date.
+
 Omit `--dry-run` to create the unsent draft. Navigator reads the tab positions back from the same DocuSign account and
-reports whether they match. A readback discrepancy leaves the draft available for review in DocuSign.
+checks the signer, field positions, required flags, and blank editable inputs. A discrepancy leaves the draft available
+for review in DocuSign.
 
 Review the document, signers, and fields before sending from DocuSign. Read the envelope recorded on the Project with
 `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and

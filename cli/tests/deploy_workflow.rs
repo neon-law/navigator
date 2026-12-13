@@ -822,6 +822,26 @@ fn the_public_host_image_publishes_on_the_same_runner_and_clock_as_it_builds() {
     let publish_timeout = publish["timeout-minutes"]
         .as_u64()
         .expect("the publish-service job must declare timeout-minutes");
+    let compile_timeout = |job: &serde_yaml::Value, name: &str| {
+        job["steps"]
+            .as_sequence()
+            .expect("the image job must declare steps")
+            .iter()
+            .find(|step| step["name"].as_str() == Some(name))
+            .and_then(|step| step["timeout-minutes"].as_u64())
+            .expect("the Docker compile step must declare timeout-minutes")
+    };
+    let build_compile = compile_timeout(build, "build and load (ephemeral CI tag)");
+    let publish_compile = compile_timeout(publish, "build");
+    assert!(
+        build_compile > 90 && build_compile < build_timeout,
+        "the Docker compile must outlast the observed 90-minute cold-build timeout \
+         and leave time for setup and artifact uploads"
+    );
+    assert!(
+        publish_compile >= build_compile && publish_compile < publish_timeout,
+        "the publishing compile needs the same build headroom and time for the push"
+    );
     assert!(
         publish_timeout >= build_timeout,
         "publish-service compiles what build compiles and then pushes it, so its \
@@ -1718,38 +1738,59 @@ fn the_cli_image_uses_the_published_archive_and_joins_the_digest_manifest() {
     assert!(attached.contains("navigator-image-digests.json"));
 }
 
-/// `publish-service` compiles cold, and a cold `neon-server` compile outlives
-/// the hour the registry token lasts: 26.10.27's ran 68 minutes and its push
-/// got 401 Unauthorized. So the job compiles in `build` without pushing,
-/// refreshes the token, and only then runs `build and push`, which replays the
-/// builder's cached layers and pushes on the fresh token.
 #[test]
-fn publish_service_pushes_on_a_token_minted_after_the_compile() {
+fn image_publishers_push_on_a_fresh_token_and_retry_the_cached_push() {
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
-    let steps = workflow["jobs"]["publish-service"]["steps"]
-        .as_sequence()
-        .expect("publish-service declares steps");
-    let position = |name: &str| {
-        steps
-            .iter()
-            .position(|step| step["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("publish-service must have a `{name}` step"))
-    };
-    let build = position("build");
-    let refresh = position("refresh the registry token");
-    let login = position("log in to the image registry again");
-    let push = position("build and push");
-    assert!(
-        build < refresh && refresh < login && login < push,
-        "publish-service must compile, refresh the token, log in again, then push"
-    );
-    assert_eq!(steps[build]["with"]["push"].as_bool(), Some(false));
-    assert_eq!(steps[push]["with"]["push"].as_bool(), Some(true));
-    for key in ["file", "platforms", "build-args", "cache-from"] {
+    for job in ["publish-service", "publish-triggers"] {
+        let steps = workflow["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("{job} declares steps"));
+        let position = |name: &str| {
+            steps
+                .iter()
+                .position(|step| step["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{job} must have a `{name}` step"))
+        };
+        let build = position("build");
+        let refresh = position("refresh the registry token");
+        let login = position("log in to the image registry again");
+        let push = position("build and push");
+        let retry_refresh = position("refresh the registry token for retry");
+        let retry_login = position("log in to the image registry for retry");
+        let retry = position("retry image push");
+        assert!(build < refresh && refresh < login && login < push);
+        assert!(push < retry_refresh && retry_refresh < retry_login && retry_login < retry);
+        assert_eq!(steps[build]["with"]["push"].as_bool(), Some(false));
+        assert_eq!(steps[push]["with"]["push"].as_bool(), Some(true));
+        for key in ["context", "file", "platforms", "build-args", "cache-from"] {
+            assert_eq!(
+                steps[build]["with"][key], steps[push]["with"][key],
+                "{job} must share `{key}` so the push reuses the compile"
+            );
+        }
+        assert_eq!(steps[push]["continue-on-error"].as_bool(), Some(true));
+        for step in [retry_refresh, retry_login, retry] {
+            assert_eq!(
+                steps[step]["if"].as_str(),
+                Some("${{ steps.build-push.outcome == 'failure' }}")
+            );
+        }
+        assert_eq!(steps[retry_refresh]["with"], steps[refresh]["with"]);
         assert_eq!(
-            steps[build]["with"][key], steps[push]["with"][key],
-            "`build` and `build and push` must share `{key}` so the push replays the compile"
+            steps[retry_login]["with"]["password"].as_str(),
+            Some("${{ steps.gcp-retry.outputs.access_token }}")
+        );
+        assert_eq!(steps[retry]["uses"], steps[push]["uses"]);
+        assert_eq!(steps[retry]["with"], steps[push]["with"]);
+        assert_ne!(steps[retry]["continue-on-error"].as_bool(), Some(true));
+        let digest = steps
+            .iter()
+            .find(|step| step["id"].as_str() == Some("digest"))
+            .expect("publish records the digest before signing and mirroring");
+        assert_eq!(
+            digest["env"]["IMAGE_DIGEST"].as_str(),
+            Some("${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}")
         );
     }
 }
@@ -1807,6 +1848,45 @@ fn the_release_browser_gate_reports_every_failure_in_one_run() {
 }
 
 #[test]
+fn the_default_branch_seeds_the_rust_pr_cache_only_on_a_miss() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
+        .expect("ci.yml parses as YAML");
+    let triggers = &workflow["on"];
+    assert_eq!(triggers["push"]["branches"][0].as_str(), Some("main"));
+    assert!(triggers["push"]["paths"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|path| path.as_str() == Some("**/Cargo.lock")));
+    assert!(triggers
+        .as_mapping()
+        .unwrap()
+        .contains_key(serde_yaml::Value::from("workflow_dispatch")));
+    let rust = &workflow["jobs"]["rust"];
+    assert_eq!(
+        rust["if"].as_str(),
+        Some("github.event_name == 'pull_request' || github.ref == 'refs/heads/main'")
+    );
+    let steps = rust["steps"].as_sequence().unwrap();
+    let cache = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("rust-cache"))
+        .expect("seed and PRs restore through the same cache action");
+    let seed = steps
+        .iter()
+        .position(|step| step["name"].as_str() == Some("seed the default branch cache on a miss"))
+        .expect("the seed compiles the cached dependencies");
+    assert!(cache < seed);
+    assert_eq!(
+        steps[seed]["if"].as_str(),
+        Some("github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'")
+    );
+    let seed_script = steps[seed]["run"].as_str().unwrap();
+    assert!(seed_script.contains("cargo llvm-cov show-env"));
+    assert!(seed_script.contains("cargo nextest run --locked --workspace --no-run"));
+}
+
+#[test]
 fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
         .expect("ci.yml parses as YAML");
@@ -1822,7 +1902,10 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     assert_eq!(needs, ["browser-gate", "rust"]);
     assert!(jobs["rust"]["needs"].is_null());
     assert!(jobs["browser-gate"]["needs"].is_null());
-    assert_eq!(jobs["ci"]["if"].as_str(), Some("${{ !cancelled() }}"));
+    assert_eq!(
+        jobs["ci"]["if"].as_str(),
+        Some("${{ !cancelled() && github.event_name == 'pull_request' }}")
+    );
     let required_step = &jobs["ci"]["steps"][0];
     assert_eq!(
         required_step["env"]["BROWSER_GATE_RESULT"].as_str(),

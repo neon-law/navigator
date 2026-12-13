@@ -10,13 +10,16 @@
 //!   downloaded by hand and links it to the same transaction, instead of
 //!   leaving it an unrelated upload.
 //! - `list` prints the transactions recorded on the Project.
+//! - `files <pdf>…` prints each staged PDF's name, page count, SHA-256, and
+//!   byte size, for the read-back after a lawyer uploads to a portal's file
+//!   list.
 //!
 //! A notification-only email — one that names the transaction but not its
 //! status — records `unknown`, never `accepted`. Every write goes through the
 //! portal API and prints the row the store read back.
 
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -665,6 +668,49 @@ pub async fn list(host: Option<&str>, project: Option<&str>) -> ExitCode {
     )
 }
 
+/// `navigator project efiling files` — print each staged PDF's name, page
+/// count, SHA-256, and byte size, for the read-back after the lawyer uploads
+/// to a portal whose file list shows them. Local only; touches nothing.
+#[must_use]
+pub fn files(files: &[PathBuf]) -> ExitCode {
+    let mut failed = false;
+    for file in files {
+        match file_row(file) {
+            Ok(row) => println!("{row}"),
+            Err(error) => {
+                failed = true;
+                eprintln!("navigator project efiling files: {error:#}");
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// One read-back row for a local PDF, or the error that keeps it from being
+/// compared with a portal's file list.
+fn file_row(file: &Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .with_context(|| format!("open {}", file.display()))?
+        .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", file.display()))?;
+    pdf::validate_pdf(&bytes)?;
+    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
+        .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+    Ok(format!(
+        "{} · {} page(s) · SHA-256 {} · {} bytes",
+        file.display(),
+        pages.len(),
+        model::documents::sha256_hex(&bytes),
+        bytes.len()
+    ))
+}
+
 #[derive(serde::Serialize)]
 pub struct FeeMatch {
     pub envelope: String,
@@ -838,6 +884,77 @@ fn mark_judge_signed(body: &mut Value) {
 const JUDGE_SIGNED_NOTE: &str =
     "received copy of a judge-signed document; obtain the entered order";
 
+/// Record one Clark County clerk reply, which has no EFSP envelope number.
+pub(super) async fn record_clark_receipt(
+    host: Option<&str>,
+    receipt: &str,
+    case_number: &str,
+    submitted: Uuid,
+    submitted_sha256: &str,
+    returned: Option<(Vec<u8>, NaiveDate)>,
+) -> Result<Value> {
+    use model::efiling_transactions::{STATUS_ACCEPTED, STATUS_REJECTED};
+
+    let at = coordinates(host, None).await?;
+    let documents =
+        remote::DocumentClient::with_credential(at.base.clone(), at.token.clone(), &at.code)
+            .await?;
+    anyhow::ensure!(
+        model::documents::sha256_hex(&documents.download_revision(submitted).await?)
+            == submitted_sha256,
+        "submitted PDF does not match the linked Project Asset"
+    );
+    let transaction = format!("clark-{receipt}");
+    let status = if returned.is_some() {
+        STATUS_ACCEPTED
+    } else {
+        STATUS_REJECTED
+    };
+    let mut body = json!({
+        "transaction_id": transaction,
+        "status": status,
+        "efsp": "Clark County Serv-U",
+        "court": "Clark County Superior Court",
+        "case_number": case_number,
+        "submitted_document_id": submitted,
+    });
+    if let Some(row) = find_row(&at, &transaction).await? {
+        anyhow::ensure!(
+            row["status"] == status
+                && row["case_number"] == case_number
+                && row["submitted_document_id"] == body["submitted_document_id"]
+                && row["filed_on"].as_str().map(str::to_owned)
+                    == returned.as_ref().map(|(_, date)| date.to_string()),
+            "this clerk receipt is already linked to another filing or disposition"
+        );
+        if let Some((bytes, _)) = &returned {
+            let conformed: Uuid = serde_json::from_value(row["conformed_document_id"].clone())?;
+            anyhow::ensure!(
+                documents.download_revision(conformed).await? == *bytes,
+                "the recorded court return differs from this receipt"
+            );
+        }
+        return Ok(row);
+    }
+    if let Some((bytes, date)) = returned {
+        let filed_on = date.to_string();
+        let conformed = upload_conformed(
+            &at,
+            &ConformedUpload {
+                transaction_id: &transaction,
+                bytes: &bytes,
+                filed_on: &filed_on,
+                submitted: Some(&submitted.to_string()),
+                judge_signed: false,
+            },
+        )
+        .await?;
+        body["filed_on"] = json!(filed_on);
+        body["conformed_document_id"] = json!(conformed);
+    }
+    post_row(&at, &body).await
+}
+
 /// `navigator project efiling pair <pdf> --transaction <id>`
 pub async fn pair(
     host: Option<&str>,
@@ -944,6 +1061,27 @@ mod tests {
         let raw = b"From: Filing Service <filing@example.test>\r\nSubject: Filing Accepted\r\n\r\n\
                     Envelope Number: TEST-4242\r\nTransaction Number: TEST-7423\r\n";
         assert_eq!(super::parse_email(raw).unwrap().transaction_id, "TEST-7423");
+    }
+
+    #[test]
+    fn a_read_back_row_names_the_file_its_pages_hash_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_declaration-of-client.pdf");
+        crate::projects::packet::fixtures::Pdf::new()
+            .page(&[(72.0, 72.0, "DECLARATION OF CLIENT")])
+            .write(&path);
+        let row = file_row(&path).unwrap();
+        assert!(
+            row.contains("2026.12.09_declaration-of-client.pdf"),
+            "{row}"
+        );
+        assert!(row.contains("1 page(s)"), "{row}");
+        assert!(row.contains("SHA-256 "), "{row}");
+        assert!(row.contains(" bytes"), "{row}");
+        assert!(file_row(&dir.path().join("missing.pdf"))
+            .unwrap_err()
+            .to_string()
+            .contains("missing.pdf"));
     }
 
     #[test]

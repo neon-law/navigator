@@ -2324,6 +2324,21 @@ mod tests {
     }
 
     #[test]
+    fn secrets_apply_projects_an_openai_challenge_only_where_configured() {
+        let root = fixture_tree();
+        let key = "NAVIGATOR_OPENAI_APP_CHALLENGE";
+        let configured = Deployment::load(&root, "example-automation-home").unwrap();
+        let (sources, skips) = plan(&configured).unwrap();
+        assert_eq!(sources.get(key), Some(&Source::Encrypted));
+        assert!(!skips.contains_key(key));
+
+        let unconfigured = Deployment::load(&root, "example-deployment").unwrap();
+        let (sources, skips) = plan(&unconfigured).unwrap();
+        assert!(!sources.contains_key(key));
+        assert_eq!(skips.get(key), Some(&Exemption::Untriggered));
+    }
+
+    #[test]
     fn secrets_apply_writes_the_deployment_web_secret_without_exposing_values() {
         let deployment = Deployment::load(&fixture_tree(), "example-deployment")
             .expect("the synthetic deployment loads");

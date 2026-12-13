@@ -52,6 +52,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/personal",
     "/consultation",
     "/services",
+    "/pricing",
     // Vesta-only; answers a 301 to Guieb & Shook's probate page, like
     // `/personal` above.
     "/probate",
@@ -158,22 +159,20 @@ pub fn sitemap_for(
     key: BrandKey,
 ) -> std::collections::BTreeSet<String> {
     match key {
-        // Privacy keeps the monthly product on one page, with office details separate.
-        BrandKey::DeleteYourData => ["/", "/contact", "/testimonials"]
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect(),
+        // These brands publish their offer on the homepage and keep office
+        // details and testimonials on their own pages.
+        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Vesta => {
+            ["/", "/contact", "/testimonials"]
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect()
+        }
         BrandKey::Abhaya | BrandKey::DeleteYourDebt => {
             ["/", "/services", "/contact", "/testimonials"]
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect()
         }
-        BrandKey::Vesta | BrandKey::Daybridge => ["/", "/services", "/contact", "/testimonials"]
-            .into_iter()
-            .chain(key.explainer_pages().iter().map(|(path, _)| *path))
-            .map(str::to_string)
-            .collect(),
         BrandKey::GuiebShook => guieb_shook::public_pages()
             .map(|(path, _)| path.to_string())
             .chain(
@@ -223,7 +222,7 @@ pub fn sitemap_for(
     }
 }
 
-/// The `llms.txt` index for a practice brand: its home, services, and explainers,
+/// The `llms.txt` index for a practice brand: its home and services,
 /// described in its own compiled `Branding`.
 ///
 /// Lifted out of [`llms_txt`] because every practice brand answers this the
@@ -235,6 +234,7 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
     portal::LlmsTxt {
         title: mark.to_string(),
         summary: branding.mission_description.to_string(),
+        introduction: None,
         pages: vec![
             portal::LlmsTxtLink {
                 title: mark.to_string(),
@@ -248,16 +248,11 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
             },
         ]
         .into_iter()
-        .chain(
-            key.explainer_pages()
-                .iter()
-                .map(|(path, _)| portal::LlmsTxtLink {
-                    title: "Explainer".to_string(),
-                    path: (*path).to_string(),
-                    description: "Plain-language preparation and process guide.".to_string(),
-                }),
-        )
-        .filter(|page| key.publishes_firm_path(&page.path))
+        .filter(|page| {
+            key.publishes_firm_path(&page.path)
+                && !(matches!(key, BrandKey::Daybridge | BrandKey::Vesta)
+                    && page.path == "/services")
+        })
         .collect(),
         sections: Vec::new(),
     }
@@ -310,6 +305,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
             portal::LlmsTxt {
                 title: mark.to_string(),
                 summary: branding.mission_description.to_string(),
+                introduction: None,
                 pages: vec![
                     portal::LlmsTxtLink {
                         title: mark.to_string(),
@@ -333,6 +329,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
             portal::LlmsTxt {
                 title: mark.to_string(),
                 summary: locales::neon_home(&views::brand::DEFAULT_BRANDING, None).meta_description,
+                introduction: Some(include_str!("llms-navigator.md")),
                 pages: indexed_pages(mark),
                 sections: [("Workshop Corpus", "workshops")]
                     .into_iter()

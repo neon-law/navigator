@@ -415,6 +415,7 @@ fn chip(e: &Entry, timed: bool) -> Element {
                 if let Some(t) = &e.time { span { class: "t", "{short_time(t)}" } }
             }
             "{e.title}"
+            if let Some(coverage) = &e.slot.coverage { span { "{coverage}" } }
         }
     }
 }

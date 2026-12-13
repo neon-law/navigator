@@ -15,6 +15,7 @@ metadata:
   jurisdiction: WA
   county: Clark
   court: Clark County Superior Court
+  court-key: clark_county_superior_court
   efiling-system: serv-u
   vendor: solarwinds
   efiling-mandatory: optional
@@ -45,6 +46,47 @@ a screen or rule differs, follow the court and update this skill.
 **Before relying on this route, confirm the lawyer holds a Serv-U account.** If not, register now, and file on paper
 (mail or the Clerk's counter) until it is active.
 
+## Common motions
+
+Checked 2026-12-12 against the [local rules][clark-lr], [court forms][sc-forms], and [filing instructions][efile].
+Confirm the division, assigned department, and case-specific orders first.
+
+- **Civil motion.** File the signed motion, supporting papers, and the court's general citation form. Follow LCR 6(d)
+  for timing and LCR 6(f) for working copies. Check the separate rule for motions with a specific filing timetable.
+- **Temporary family-law order.** In a pending case, use FL Divorce 223 with FL All Family 185 and the supporting
+  papers applicable to the relief. Check LCR 4.1(c) for financial or parenting documents and their filing treatment.
+- **Trial continuance.** In an ordinary civil trial setting, include the written acknowledgment required by LCR
+  40(c) and the affidavit supporting the request under CR 40(d) and (e). Keep the current setting until the court grants
+  a continuance and confirms the new date. Refer remote appearance requests to the assigned department for its current
+  procedure and verify the authorization before advising anyone to appear remotely.
+
+## Notices
+
+- **Civil notice of appearance.** The defendant or defense counsel signs the written notice and serves the person
+  named on the summons under [CR 4(a)(3)][cr4]. For a self-represented family party, verify whether statewide form FL
+  All Family 118 applies. Use a counsel-reviewed notice for an attorney appearance.
+- **Withdrawal and substitution.** Where [CR 71(d)][cr71] applies, file and serve a notice with the effective date,
+  contact details, bar numbers, and signatures of both lawyers. Court-appointed counsel needs an order under CR 71(b).
+- **Hearing notice.** Use the general citation form from the [court's forms list][sc-forms] where the applicable
+  rule calls for it. Follow the later hearing-setting instructions for verifying the department and calendar.
+
+## Service and proof of service
+
+Apply [CR 5][cr5] to papers it governs. Serve counsel for represented parties unless a rule or order directs service on
+the party.
+
+Use [FL All Family 112][fl112] (01/2022) for mailing or hand-delivering eligible family papers after the summons and
+petition. Check the form instructions and the governing rule before routing initial or mandatory personal service.
+
+For mailed service, record the actual mailing date separately from the signing date and identify the signer who can
+attest to mailing. Use a reviewed field map for the exact form revision before preparing an unsent DocuSign draft. FL
+All Family 112 has no reviewed placement map in this profile. Keep the signed proof, available mailing receipt, and
+conformed filed copy with the matter.
+
+Eligible papers use Serv-U or the Clerk's paper route. An upload receipt confirms transmission. Verify acceptance
+against the stamped return before completing the filing. Use the Gmail MCP connector for Gmail search, reads,
+attachments, labels, archiving, and unsent drafts. Keep composed mail for the lawyer to send.
+
 ## 2. What cannot be e-filed
 
 These go on paper, by mail or in person, to the Clerk's Office:
@@ -62,8 +104,8 @@ These go on paper, by mail or in person, to the Clerk's Office:
 
 ### An emergency order in a case that opens online
 
-The case can open through Serv-U while the order itself still has to reach a judicial officer. Before drafting the
-presentation plan, have the lawyer confirm with the Clerk's e-file line:
+Obtain the cause number under §4. Separately, the order itself still has to reach a judicial officer. Before drafting
+the presentation plan, have the lawyer confirm with the Clerk's e-file line:
 
 1. Whether the supporting motion and declarations may be e-filed, or must go on paper with the order.
 2. Which department hears the matter.
@@ -194,6 +236,23 @@ Not found in a primary source on 2026-12-10. Do not state these as rules; confir
 - Where and how working copies are physically delivered to each department.
 - The ex parte docket's days, times, and room.
 
+### Note a hearing on the assigned department's calendar
+
+When the Clerk directs counsel to select a date, identify the assigned department and the correct docket for the relief
+requested. Open the hearing year's calendar from the [Clerk's current docket calendars][cal]. Check the date, Pacific
+time, department, and open or closed markings for that specific docket. Allow time for the applicable notice period and
+method of service. Ask the department about a special setting if the matter requires one.
+
+Prepare the Notice of Hearing with the cause number, hearing purpose, selected date and time, department, and verified
+appearance instructions. Counsel signs and dates the notice. File it as directed. Save the receipt and conformed copy,
+then verify the case-specific setting on the docket or with the Clerk. Keep any calendar hold tentative until verified.
+Update the hold with the confirmed details and record the applicable service and proof deadlines in the matter.
+
+For an initial TEDRA petition, check the summons and petition requirements and the Clerk's role in fixing the hearing
+time under [RCW 11.96A.100(2)–(4)][tedra-procedure]. Give all required recipients the hearing notice, ordinarily at
+least 20 days before the hearing, and file proof at or before the hearing under [RCW 11.96A.110][tedra-notice]. Schedule
+any emergency TRO presentation separately under §2.
+
 ## 4. Check the document before uploading
 
 Set `court: wa-clark-superior` in the filing's `packet.yaml` and run `navigator project packet check` on the Court Paper
@@ -201,8 +260,20 @@ Folder. Its court profile applies the page-count corner, black and white, 300 DP
 signature, and the PROPOSED labels below. Read each open finding before uploading; the list stays the reference.
 
 - Final: no brackets, placeholders, or draft marks. Meets every rule in §3.
+- Inspect each required signature on the rendered page, including an image signature. If a returned copy lacks a
+  required signature, retain it, confirm the correction procedure, and verify the corrected copy before releasing it for
+  service.
 - **Total page count written or typed in the upper-left corner** of each pleading.
-- Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned.
+- Signed: `s/ <Name>`, WSBA No., firm, address, phone, and email (GR 30), or wet-signed and scanned. A client's or
+  witness's declaration may be signed electronically, including through DocuSign: GR 30(d)(2)(A) (amended effective
+  2026-09-01) lets attorneys and nonattorneys "use an electronic signature to sign electronic documents, signed under
+  penalty of perjury", and GR 30(a)(4) counts an "electronic sound, symbol, or process" adopted with intent to sign; GR
+  13(a) allows a declaration signed "in accordance with GR 30". The signature block carries the declarant's printed name
+  and, if available, a mailing address, email, and phone (GR 30(d)(2)(A)). The declaration carries the GR 13 statement —
+  penalty of perjury under the laws of the State of Washington, with the date and place of signing — so the envelope
+  gives the signer a date field as well as a signature field. Clark County's 2026 local rules add no
+  electronic-signature rule; LCR 7(b)(3)(B) requires the paper dated and the name typed under the signature. File the
+  completed PDF; the Certificate of Completion stays in the matter and is filed only if the signature is challenged.
 - **PDF or TIFF only**, black and white, **300 DPI**. Color or the wrong resolution is rejected by the e-file clerk.
 - One document per file. The Clerk's instructions set no naming pattern; a working convention is
   `<case-number> <Document Title>.pdf` so the clerk can docket it from the name alone. Rename the Navigator
@@ -212,11 +283,19 @@ signature, and the PROPOSED labels below. Read each open finding before uploadin
 - **A fee-bearing filing** (jury demand, notice of appeal, modification petition, counterclaim, third-party complaint,
   arbitration; see the [fee schedule](https://clark.wa.gov/clerk/fee-schedule)): call the Clerk's e-file line, listed on
   the e-filing page, **before** uploading. Payment is by E-Check online only; a filing without payment may be rejected.
-- **A new case**: before drafting anything, ask the lawyer which route the Clerk gave. The Clerk's office directs some
-  filers to email the Case Information Cover Sheet and the petition (and, for family law, DV, or firearms, the
-  Confidential Information Form) to the new-case address on the e-filing page, and directs registered e-filers to upload
-  the same papers through Serv-U. Draft no email when the route is upload. Either way the Clerk collects the fee by
-  E-Check and returns the case number, and the first papers carry a blank case number.
+
+### Open a new case before using Serv-U
+
+1. Prepare the registered filer’s email to the new-case address on the [Clerk’s e-filing page][efile].
+   Attach the Case Information Cover Sheet and a copy of the petition or complaint. Include the Confidential Information
+   Form for family law, firearms, or domestic violence matters.
+2. The Clerk adds the case and contacts the filer to collect the filing fee and provide the assigned cause number.
+3. Enter that number on the cover sheet and initial pleadings. File them through Serv-U. A case number purchased for
+   e-filing requires electronic filing of all initial pleadings. See the [Clerk's new-case instructions][efile].
+
+For tracked new cases, follow the [Clark County initial filing packet][initial-packet]. Prepare the intake draft from
+the packet, record the sent intake, fee receipt, and cause-number notice, then promote the numbered pleadings. Keep each
+paper open until its own accepted receipt. Record a rejection and the corrected submission as separate replies.
 
 ## 5. Drive the browser, attorney in the loop
 
@@ -233,9 +312,9 @@ lawyer does the drop; the agent never does.
    **More** above a file list. A new account's list holds only `Your Firm is ____.txt`, which names the firm the account
    is registered under; the Clerk may enter that name without punctuation. If it names another firm, stop and tell the
    lawyer (the registration address updates it).
-3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD`, which prints its sha256
-   and page count with the preflight findings, and note its name and size in bytes.
-4. **Stop and show the lawyer** each file's name, page count, and the case number (blank for a new case). The lawyer
+3. Stage each PDF: run `navigator project efiling check <pdf> --submission-date YYYY-MM-DD` for the preflight findings,
+   then `navigator project efiling files <pdf>…` for each file's name, page count, SHA-256, and size in bytes.
+4. **Stop and show the lawyer** each file's name, page count, and the case number printed on each pleading. The lawyer
    drops or uploads the files.
 5. **Read back.** After the lawyer uploads, click **Refresh**. For each file, compare the listed name, upload time, and
    size with the staged file, and report every file with its name, time, and size, naming any mismatch.
@@ -244,25 +323,31 @@ lawyer does the drop; the agent never does.
 
 ## 6. Service is separate
 
-Uploading to Serv-U **dockets only. It serves no one.** Serve every other party under CR 5: by email only where that
-party has consented in writing to electronic service, otherwise by mail (adding three days) or hand delivery. File a
-certificate or declaration of service. A party under a no-contact order is served by a third party or process server
-only, never by the client.
+For initial process, verify the governing summons, notice, recipients and service method before dispatch. Use `navigator
+project packet clark review` to compare the submitted PDF with the signature page on the exact court return. Record
+counsel's review before assembling the recipient packets with `packet serve --dry-run`. Record each Service after the
+server reports that delivery. Apply CR 5 to later papers where it governs.
+
+Uploading to Serv-U **dockets only. It serves no one.** For service under CR 5, serve each required party by email only
+where that party has consented in writing to electronic service, otherwise by mail (adding three days) or hand delivery.
+File a certificate or declaration of service. A party under a no-contact order is served by a third party or process
+server only, never by the client.
 
 ## 7. After the upload
 
 - Each email address on the account receives an automated receipt with the **date-stamped copy attached** once the
   document loads into OnBase. Check junk mail if it does not arrive.
-- From the matter repository, save the receipt with `navigator mail save <gmail-url>` and file the stamped copy:
+- From the Gmail MCP connector, save the receipt and the stamped attachment, then file the stamped copy:
 
 ```bash
 navigator site document upload --host <host> --project <code> --kind filing --folder "Docket Filings" \
   --slug "YYYY.MM.DD_<name>.pdf" --file <stamped.pdf>
 ```
 
-- Complete the Task the upload satisfied with `navigator project task complete`, noting the upload time and the date
-  the paper is treated as filed (the next business day when uploaded after 4:30 p.m.). Complete or move the Deadline the
-  filing satisfied with `navigator project deadline complete`.
+- For a tracked new case, run `navigator project packet clark record` for each clerk reply. For other filings,
+  complete the filing Task and Deadline after the paper's receipt. Note the upload time and the filed date.
+- Record the requested setting, court confirmation, emergency presentation, waiver, and actual service from their
+  own evidence. For a continuance, retain the prior setting and queue the new cited dates for counsel review.
 - Log the upload to the Project's private Slack channel: the papers, the upload time, and the filed date.
 - Archive the receipt thread (remove `INBOX`) only after the stamped copy is filed.
 
@@ -290,10 +375,20 @@ Record each date as a Navigator Deadline as `washington-court-records` §5 shows
 [clark-lr-page]: <https://clark.wa.gov/superior-court/local-rules>
 [gr14]: <https://www.courts.wa.gov/court%5Frules/pdf/GR/GA%5FGR%5F14%5F00%5F00.pdf>
 [gr14-app]: <https://www.courts.wa.gov/court%5Frules/pdf/GR/GA%5FGR%5F14%5FAppendix.pdf>
+[cr4]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F04%5F00%5F00.pdf>
 [cr5]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F05%5F00%5F00.pdf>
 [cr6]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F06%5F00%5F00.pdf>
 [cr10]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F10%5F00%5F00.pdf>
 [cr65]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F65%5F00%5F00.pdf>
+[cr71]: <https://www.courts.wa.gov/court%5Frules/pdf/CR/SUP%5FCR%5F71%5F00%5F00.pdf>
+[sc-forms]: <https://clark.wa.gov/superior-court/forms>
+[fl112]: <https://www.courts.wa.gov/forms/?fa=forms.static>
 [efile]: <https://clark.wa.gov/clerk/electronic-filing-superior-court>
 [clerk]: <https://clark.wa.gov/clerk>
 [fees]: <https://clark.wa.gov/clerk/fee-schedule>
+
+[cal]: <https://clark.wa.gov/clerk/superior-court-commissioners-calendar-and-civil-motion-and-family-law-dockets>
+[tedra-procedure]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.100>
+[tedra-notice]: <https://app.leg.wa.gov/RCW/default.aspx?cite=11.96A.110>
+
+[initial-packet]: <https://github.com/neon-law/navigator/blob/main/docs/glossary/filing-packet.md>

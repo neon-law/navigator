@@ -37,6 +37,8 @@ pub struct PublicUtility(pub Vec<ChromeNavLink>);
 pub struct ChromeOffice {
     pub state: String,
     pub address: String,
+    #[serde(default)]
+    pub map: Option<crate::address_map::AddressMap>,
     /// A qualification published under the address, e.g. an admission that has
     /// not issued yet. Mirrors `views::brand::FirmOffice::note`.
     pub note: Option<String>,
@@ -303,6 +305,7 @@ pub fn PublicFooter(chrome: PublicChrome) -> Element {
                 .map(|office| FooterOffice {
                     state: office.state.clone(),
                     address: office.address.clone(),
+                    map: office.map.clone(),
                     note: office.note.clone(),
                 })
                 .collect(),
@@ -470,6 +473,13 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
             .map(|office| ChromeOffice {
                 state: office.state.to_string(),
                 address: office.address.to_string(),
+                map: crate::address_map::from_lines(
+                    crate::components::site_footer::address_lines(office.address)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                )
+                .map,
                 note: office.note.map(str::to_string),
             })
             .collect(),

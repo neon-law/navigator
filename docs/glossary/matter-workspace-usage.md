@@ -18,9 +18,9 @@ The client prepays it. Each completion's cost is debited from the Project's [Wor
 it settles, so the debit is the charge and no [Project Cost](project-cost.md) is posted for it.
 
 Once a month, the `WorkspaceCreditReconciliation` DBOS job compares the previous month's completion debits with the GCP
-billing export's Vertex AI partner-model (Anthropic) SKUs. It reads the export's own currency and compares exact
-decimals. A variance over one dollar or one percent goes to the operations channel for the lawyer. The remedy is a new
-dated rate row, never a retroactive client charge. The same job checks that the debits' trust cents equal the month's
-earned workspace draws, and that each Project's credit equals its unearned workspace funds in the IOLTA mirror.
+billing export's Anthropic partner-model SKUs on Vertex. It reads the export's own currency and compares exact decimals.
+A variance over one dollar or one percent goes to the operations channel for the lawyer. The remedy is a new dated rate
+row, never a retroactive client charge. The same job checks that the debits' trust cents equal the month's earned
+workspace draws, and that each Project's credit equals its unearned workspace funds in the IOLTA mirror.
 
 The table is `matter_workspace_usage`.

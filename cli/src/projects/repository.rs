@@ -4231,6 +4231,18 @@ jobs:
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
+    #[test]
+    fn a_fresh_scaffold_routes_pdf_work_product_through_notation() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        let contract = fs::read_to_string(root.path().join("AGENTS.md")).unwrap();
+        assert!(contract.contains("Author new work-product PDFs in a Draft"));
+        assert!(contract.contains("`navigator notation pdf`"));
+        assert!(contract.contains("form Notation pinned to the exact blank"));
+        let guide = include_str!("../../../docs/notation-authoring.md");
+        assert!(guide.contains("Author new work-product PDFs through the Notation renderer"));
+    }
+
     /// The drift this catches is the quiet kind: the contract still *reads*
     /// correctly and still names the feedback destination, so every check that
     /// existed before this one passes. Only the byte comparison notices that

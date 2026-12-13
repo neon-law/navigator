@@ -256,26 +256,72 @@ its newest archived WAL object.
 
 ### PostgreSQL image updates
 
-Use the [image publication procedure](../images/postgres/README.md#weekly-publication) to obtain a tested digest and
-propagate every pin before rollout. Apply the candidate in staging first. Record the PVC UID, server and extension
-versions, and SQL and AGE aggregate counts before applying; wait for readiness and compare the same checks afterwards.
-Verify recent WAL objects and a completed base backup, then run the scratch restore drill and compare both databases.
-Only a verified staging result supports a later production rollout. Preserve the StatefulSet's retained claim; never
-delete a PVC or namespace to update the image. PostgreSQL major-version changes need their own upgrade plan.
+The [image publication workflow](../images/postgres/README.md#weekly-publication) builds, tests, signs, and publishes
+the image. Its draft digest-pin PR updates every consumer together. Keep it in draft until a PostgreSQL rollout window
+so the application release train keeps using the installed digest. Merging the pin runs [PostgreSQL image
+rollout](../.github/workflows/postgres-image-rollout.yml) in `staging-deploy`. The workflow collects the PVC UID, server
+and extension versions, and SQL and AGE aggregate counts before and after. The privileged roles Job converges AGE,
+pgvector, and PostGIS to the image's defaults, with extension ownership kept away from the application login. The
+workflow verifies the installed versions, exercises the application role, makes a fresh physical backup, and restores
+that backup into scratch storage.
 
-For PostGIS, roll the server to the pinned image before running the privileged roles Job and the ordinary migration Job.
-The roles Job enables PostGIS in the Navigator database. The migration can also enable it during a fresh superuser
-schema install. The app role can read the spatial reference system table and use spatial functions. Update any
-configured Iceberg coverage manifest for the new extension relation before the next archive generation.
+Review the before-and-after evidence and the restore report in the deployment's private ship log sink under
+`postgres-rollout/`. The workflow shares deployment concurrency with regular releases. Each protected GitHub Environment
+uses the existing ship identity and needs `POSTGRES_ROLLOUT_CLUSTER`, `POSTGRES_ROLLOUT_LOCATION`, and
+`POSTGRES_ROLLOUT_NAMESPACE` set to its own coordinates. The staging identity needs permission to run the backup and
+scratch restore Jobs and upload evidence to the configured log sink. A release can reconcile the installed PostgreSQL
+image and initialize a fresh StatefulSet. A digest change on a retained installation goes through the database rollout.
 
-Physical recovery evidence and archive export evidence are separate. An archive trigger Job completing proves only
-trigger submission. Verify runtime source configuration, completed generation manifests, table outcomes, and independent
-rehydration before calling PostgreSQL or Forgejo Iceberg exports recoverable.
+Production promotion requires separate authorization for the exact digest. After merging the pin, dispatch the rollout
+with the digest approved for production. The workflow checks it against the pin on `main` before staging starts.
+Production runs after staging completes its backup, scratch restore, and private evidence upload for that digest.
 
-Scheduled Iceberg exports default to PostgreSQL and require completed application storage handoff before publication.
-`NAVIGATOR_ARCHIVE_SOURCE=all` includes SurrealDB for migration or recovery; it does not certify that handoff. Physical
-base backups, WAL archiving, the restore drill, and raw PostgreSQL export helpers do not require application admission
-or a reachable SurrealDB server. See [archive source selection](iceberg-archive.md#exporting-a-generation).
+```bash
+gh workflow run postgres-image-rollout.yml --ref main -f promote=true -f digest="$APPROVED_DIGEST"
+```
+
+The rollout retries transient requests, resumes active Jobs from the same workflow run, and stops if a Job fails.
+
+Rerun a failed production job in the same GitHub run to keep the staging result while `main` carries the approved
+digest. Both jobs check the current pin before applying it. The StatefulSet keeps its retained PVC throughout.
+PostgreSQL major differences fail the weekly rollout before the StatefulSet changes.
+
+### PostgreSQL 16 to 18 rehearsal
+
+The candidate is PostgreSQL 18.7 with Apache AGE 1.8.0, pgvector 0.8.7, and PostGIS 3.7.0. Build the candidate from the
+same Bookworm recipe with the reviewed PG18 base digest and AGE source checksum. Verify the exact candidate with [the
+image smoke test](../images/postgres/tests/run.sh) and the [copy-mode
+rehearsal](../images/postgres/tests/major-upgrade.sh). The rehearsal upgrades a disposable PostgreSQL 16 database,
+verifies that the database OID and comment survived, converges the extension versions, reads spatial and graph rows as
+the application login, and starts the untouched source to prove rollback. Run it for both architectures before rollout.
+PostgreSQL 18 enables data checksums by default, so the new cluster's initialization must match the source's checksum
+setting, locale and encoding.
+
+1. Rehearse against a disposable KIND database and then an isolated staging restore. Use the same candidate image,
+   storage settings and database inventory planned for cutover. Take a complete source backup and restore it before
+   relying on it. Record all Database Origins and their OIDs, extension versions, graph and relational counts,
+   PostgreSQL system identifier, PVC identity, and observed outage and restore durations.
+2. Fence application, Forgejo and durable executor writers for staging cutover. Make a final PostgreSQL 16
+   backup, stop the server and take a consistent copy of its data directory and any tablespaces. Retain the original
+   claim and PostgreSQL 16 image. Run the conversion only on the copy, with distinct source and target directories and
+   the same pinned extension libraries available to both binaries. Use copy mode.
+3. PostgreSQL refuses an in-place upgrade of AGE 1.6's `regnamespace` field. For each database with AGE, run
+   [the preparation SQL](../images/postgres/tests/age-prepare-major.sql) on the upgrade copy. Run `pg_upgrade --check`
+   before `pg_upgrade`. On the isolated PostgreSQL 18 target run the roles Job and then `SELECT
+   ag_catalog.age_finish_pg_upgrade();` in each prepared database before any graph query. Compare the stored database
+   OIDs and comments and run admission against the same release contract. Missing origin evidence stops cutover.
+4. Configure the PostgreSQL 18 target to use a separate physical-backup and WAL archive destination before it
+   becomes live. PostgreSQL 16 and 18 archives cannot be mixed. Restore a completed PostgreSQL 18 backup into scratch,
+   run the same application-role and row checks, and compare with the fenced source. Record the staging result before
+   changing the shipped major pin. Match the StatefulSet's explicit `PGDATA` to the verified target directory and keep
+   the original PVC available for recovery.
+5. Reopen writers only after verifying operational readiness and DBOS admission. Before writers resume, rollback
+   is to the untouched PostgreSQL 16 directory and original image and backup configuration. After PostgreSQL 18 admits
+   writes, preserve and recover those writes using the PostgreSQL 18 backup and WAL. Returning to the preserved
+   PostgreSQL 16 source at that point requires a separate data reconciliation and authorization.
+
+See the [PostgreSQL upgrade restrictions](https://www.postgresql.org/docs/18/pgupgrade.html) and the [Apache AGE
+conversion functions](https://github.com/apache/age/blob/master/age--1.7.0--1.8.0.sql).
 
 ## Rollout runbook
 

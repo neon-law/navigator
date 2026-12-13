@@ -811,6 +811,16 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let dbos_schedules = dbos_schedules(&rt, lookup).await?;
     let sent_email_export = sent_email_export_source(lookup).await?;
     let application_store = rt.state.application_store.clone();
+    let invoice_store = application_store.clone();
+    let invoice_kms = rt.state.runtime_kms.clone();
+    let dispatch = Arc::new(std::sync::OnceLock::new());
+    let registered_dispatch = dispatch.clone();
+    let register_application = move |dbos: &dbos::DBOS| {
+        let workflow =
+            crate::matter_invoice_api::dispatch::register(dbos, invoice_store, invoice_kms)?;
+        assert!(registered_dispatch.set(workflow).is_ok());
+        Ok(())
+    };
     let router = crate::bootstrap(
         rt.state,
         &rt.public_dir,
@@ -851,7 +861,12 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let server_stop = stop.clone();
     let serve = move |dbos| async move {
         let snapshot = crate::readiness::monitor(application_store, dbos);
-        let router = router.layer(axum::Extension(snapshot));
+        let workflow = dispatch
+            .get()
+            .context("invoice dispatch was not registered")?;
+        let router = router
+            .layer(axum::Extension(snapshot))
+            .layer(axum::Extension(workflow.clone()));
         let mut servers = tokio::task::JoinSet::new();
         for listener in listeners {
             let router = router.clone();
@@ -869,7 +884,14 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         }
         anyhow::Ok(())
     };
-    let served = Box::pin(cohost::run(dbos_schedules, sent_email_export, stop, serve)).await;
+    let served = Box::pin(cohost::run(
+        dbos_schedules,
+        sent_email_export,
+        register_application,
+        stop,
+        serve,
+    ))
+    .await;
     telemetry_guard.shutdown();
     served
 }

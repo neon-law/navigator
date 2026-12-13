@@ -1,4 +1,4 @@
-form_code = "ny__civ_sc_50_small_claims_complaint"
+form_code = "ny__civ_sc50_statement_of_claim"
 
 # New York City Civil Court, Small Claims Part — Statement of Claim
 # (CIV-SC-50, one page). The parser reports 54 AcroForm fields on the

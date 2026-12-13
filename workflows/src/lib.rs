@@ -23,6 +23,7 @@ pub mod closing;
 pub mod compliance;
 #[cfg(feature = "dbos")]
 pub mod dbos_engine;
+pub mod deadline_action;
 pub mod dispatch;
 pub mod document;
 pub mod dri_digest;

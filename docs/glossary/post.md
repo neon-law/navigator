@@ -56,6 +56,15 @@ requires approved website copy and an actual publication time no later than now.
 and checked against the owning Brand. Provider connections are unnecessary; verified public links can be recorded
 afterward. An existing Post is refused so a retry cannot replace content or change its delivery schedule.
 
+`navigator site blog export-receipts <brand> <slug>` prints deterministic YAML fields for the Post's Markdown
+frontmatter. Each link needs a confirmed receipt and a provider permalink tied to the Brand's recorded handle. A URL
+that does not identify its account needs an exact matching link already recorded on the Post. Review the generated
+`kind`, `brand`, `slug`, and `social_links` fields in the Markdown change before applying it.
+
+`navigator site blog import-receipts <post.md> --host <host>` applies those fields to the existing Post on the selected
+deployment. The destination must recognize the Brand's provider handle. The import updates public links without changing
+the Post's copy, schedule, or delivery. Applying the same Markdown again leaves the stored links unchanged.
+
 The table is `post`.
 
 Schema: [`post`](../../store/postgres/schema.sql).

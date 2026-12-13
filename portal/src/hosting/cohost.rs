@@ -10,6 +10,7 @@ use workflows_service::health::DbosReadiness;
 pub(super) async fn run<F: Future<Output = anyhow::Result<()>>>(
     schedules: dbos_engine::Schedules,
     sent_email_export: Option<Arc<dyn archives::sent_email_export::ExportSource>>,
+    register_application: impl FnOnce(&dbos::DBOS) -> dbos::Result<()> + Send + 'static,
     stop: CancellationToken,
     server: impl FnOnce(DbosReadiness) -> F,
 ) -> anyhow::Result<()> {
@@ -25,7 +26,10 @@ pub(super) async fn run<F: Future<Output = anyhow::Result<()>>>(
                     Ok(())
                 },
                 schedules,
-                move |dbos| super::register_archive_schedules(dbos, sent_email_export),
+                move |dbos| {
+                    register_application(dbos)?;
+                    super::register_archive_schedules(dbos, sent_email_export)
+                },
                 ready,
             )
         },

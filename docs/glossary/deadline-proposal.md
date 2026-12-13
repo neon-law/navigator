@@ -4,8 +4,8 @@ description: "A Deadline Proposal is a cited date for a lawyer to review before 
 ---
 
 A candidate court date in a [Project](project.md). An express date cites a signed order. A calculated date cites the
-triggering record and a filed [Authority](authority.md). Each citation identifies an original file version, its digest,
-a page, and the highlighted passage.
+triggering record and a filed [Authority](authority.md). A Hearing may cite a served notice, a court calendar record or
+a clerk’s written confirmation. Each citation identifies the original file version, digest and highlighted passage.
 
 The table is `deadline_proposal`. Each row preserves the submitted revision and its source receipts. The lawyer's
 decision and the publication status belong to that revision.

@@ -219,7 +219,7 @@ pub(crate) enum OpenIntakeError {
 pub(crate) async fn open_intake_matter(
     application_store: &store::application_store::ApplicationStore,
     template_row: &store::templates::Template,
-    questionnaire_snapshot: serde_json::Value,
+    questionnaire_snapshot: notation_session::PreparedIntakeSnapshot,
     client: IntakeClient<'_>,
     lawyer_dri_id: Uuid,
     brand: views::brand::BrandKey,
@@ -294,7 +294,7 @@ pub(crate) async fn open_intake_matter(
                 project_id,
                 person_id,
                 store::notations::DELIVERY_EMBEDDED,
-                Some(questionnaire_snapshot),
+                questionnaire_snapshot,
             )
             .await
         }
@@ -306,7 +306,7 @@ pub(crate) async fn open_intake_matter(
                 &client_email,
                 client_name,
                 store::notations::DELIVERY_EMBEDDED,
-                Some(questionnaire_snapshot),
+                questionnaire_snapshot,
             )
             .await
         }
@@ -447,7 +447,7 @@ pub async fn start_post(
                 return (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response();
             }
         };
-    let questionnaire_snapshot = match notation_session::questionnaire_snapshot_for_template(
+    let questionnaire_snapshot = match notation_session::prepare_intake_snapshot(
         &state.application_store,
         Some(&state.storage),
         &template_row,
@@ -568,7 +568,7 @@ pub(crate) async fn link_retainer_rows(
     client_email: &str,
     client_name: Option<&str>,
     delivery: &str,
-    questionnaire_snapshot: Option<serde_json::Value>,
+    questionnaire_snapshot: notation_session::PreparedIntakeSnapshot,
 ) -> Result<RetainerRows, Response> {
     // A new client takes the name from the form when given (the
     // matter-open signer field), else the email as a stand-in — the walk
@@ -617,7 +617,7 @@ pub(crate) async fn attach_retainer_rows(
     project_id: Uuid,
     person_id: Uuid,
     delivery: &str,
-    questionnaire_snapshot: Option<serde_json::Value>,
+    questionnaire_snapshot: notation_session::PreparedIntakeSnapshot,
 ) -> Result<RetainerRows, Response> {
     if let Err(error) =
         store::projects::add_participation(application_store, project_id, person_id, "client").await
@@ -625,12 +625,17 @@ pub(crate) async fn attach_retainer_rows(
         tracing::error!(error = %error, "attach_retainer_rows: role insert failed");
         return Err((StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response());
     }
-    let mut new_notation =
+    let snapshot = questionnaire_snapshot
+        .bind_client(application_store, person_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "attach_retainer_rows: client DRI snapshot failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
+        })?;
+    let new_notation =
         store::notations::NewNotation::new(template_id, person_id, project_id, StateName::BEGIN)
-            .with_delivery(delivery);
-    if let Some(snapshot) = questionnaire_snapshot {
-        new_notation = new_notation.with_questionnaire_snapshot(snapshot);
-    }
+            .with_delivery(delivery)
+            .with_questionnaire_snapshot(snapshot);
     let notation_id = match store::notations::create(application_store, &new_notation).await {
         Ok(n) => n.id,
         Err(e) => {
@@ -1699,7 +1704,9 @@ pub enum WorkflowDriveError {
     /// send route maps this to `409` + a "retry" reason, never a 500.
     #[error("document not ready: the retainer PDF for notation {0} has not been rendered yet")]
     DocumentNotReady(Uuid),
-    #[error("notation is at `{state}`. Complete the questionnaire and reach lawyer review before approving.")]
+    #[error(
+        "notation is at `{state}`. Complete the questionnaire and reach lawyer review before approving."
+    )]
     ApprovalNotReady { state: String },
     #[error("notation is at `{state}`. {next_step}")]
     SignatureStepRequired {
@@ -1713,7 +1720,9 @@ pub enum WorkflowDriveError {
     /// template or answers and approves again.
     #[error("the document did not render: {0}")]
     RenderFailed(String),
-    #[error("the workflow advanced without a recorded envelope. Check DocuSign before attempting recovery.")]
+    #[error(
+        "the workflow advanced without a recorded envelope. Check DocuSign before attempting recovery."
+    )]
     DispatchNeedsReconciliation,
 
     /// The template carries the custom-clause slot and the notation has no
@@ -2700,6 +2709,11 @@ pub(crate) async fn resolve_intake_review(
     )
     .await;
     let envelope = envelope_card(&status, &notation_row);
+    let signature_placements = if document_ready {
+        review_signature_placements(state, notation_id).await
+    } else {
+        None
+    };
 
     let assembled = review_document(state, notation_id).await?;
     // Offer the questionnaire's questions as flaggable in the "Request changes"
@@ -2743,12 +2757,57 @@ pub(crate) async fn resolve_intake_review(
         drafting_decisions: assembled.drafting_decisions,
         reask_questions,
         envelope,
+        signature_placements,
         approve_send_label: "Approve and render PDF".to_string(),
         document_title: offboarding_title,
         confirm_delivery,
         render,
         header,
         reviewer,
+    })
+}
+
+async fn review_signature_placements(
+    state: &AdminState,
+    notation_id: Uuid,
+) -> Option<webapp::intake_review::SignaturePlacementReview> {
+    use webapp::intake_review::{SignaturePlacementReview, SignaturePlacementRow};
+
+    let document = state
+        .storage
+        .get(&document_pdf_storage_key(notation_id))
+        .await
+        .map_err(|error| tracing::warn!(%error, %notation_id, "review: could not read signing PDF"))
+        .ok()?;
+    let pdf_sha256 = store::documents::sha256_hex(&document.bytes);
+    let measured =
+        match tokio::task::spawn_blocking(move || pdf::signing::measure(&document.bytes)).await {
+            Ok(Ok(measured)) => measured,
+            Ok(Err(pdf::signing::PlacementError::NoAnchors)) => return None,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, %notation_id, "review: could not measure signing PDF");
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(%error, %notation_id, "review: signing PDF task failed");
+                return None;
+            }
+        };
+    Some(SignaturePlacementReview {
+        pdf_sha256,
+        fields: measured
+            .fields
+            .into_iter()
+            .map(|field| SignaturePlacementRow {
+                signer: field.role,
+                field: field.field,
+                page: field.page,
+                x: format!("{:.2}", field.x),
+                y: format!("{:.2}", field.y),
+            })
+            .collect(),
+        duplicate_anchors: measured.duplicate_anchors,
+        missing_anchors: measured.missing_anchors,
     })
 }
 
@@ -3955,15 +4014,14 @@ pub(crate) async fn build_answer_context(
             &crate::openapi::base_url_for(None),
         )
     });
-    // The Project's bound client-DRI Person, if any. Refusal to infer is the
-    // store setter's contract; a row with no pin renders nothing here.
-    let client_dri = match project
-        .as_ref()
-        .and_then(|project| project.client_dri_person_id)
-    {
-        Some(client_dri_id) => store::persons::find_by_id(application_store, client_dri_id).await?,
-        None => None,
-    };
+    let (frozen_client_dri, client_dri) = client_dri_context(
+        application_store,
+        notation,
+        project
+            .as_ref()
+            .and_then(|project| project.client_dri_person_id),
+    )
+    .await?;
     let declared_template =
         declared_template_body(application_store, storage, notation.template_id).await;
     for (ctx, rendering) in [
@@ -3971,6 +4029,9 @@ pub(crate) async fn build_answer_context(
         (&mut labels, ChoiceRendering::Labels),
     ] {
         set_matter_page_bindings(ctx, matter_page.as_ref());
+        if let Some(frozen) = &frozen_client_dri {
+            fill_frozen_client_dri(ctx, frozen);
+        }
         if let Some(person) = &person {
             ctx.entry("person__client.email".to_string())
                 .or_insert_with(|| person.email.clone());
@@ -3984,22 +4045,8 @@ pub(crate) async fn build_answer_context(
             ctx.entry("project.onboarding_jurisdiction".to_string())
                 .or_insert_with(|| jurisdiction.clone());
         }
-        // The client DRI renders from the Project's bound Person row —
-        // `project.client_dri` (the display name), its `.name`/`.email`
-        // fields behind the Clause input expansion, and the template
-        // body's `client_dri.*` alias. Entries only fill gaps: a stored
-        // answer keeps its value.
         if let Some(client_dri) = &client_dri {
-            ctx.entry("project.client_dri".to_string())
-                .or_insert_with(|| client_dri.name.clone());
-            ctx.entry("project.client_dri.name".to_string())
-                .or_insert_with(|| client_dri.name.clone());
-            ctx.entry("project.client_dri.email".to_string())
-                .or_insert_with(|| client_dri.email.clone());
-            ctx.entry("client_dri.name".to_string())
-                .or_insert_with(|| client_dri.name.clone());
-            ctx.entry("client_dri.email".to_string())
-                .or_insert_with(|| client_dri.email.clone());
+            fill_live_client_dri(ctx, client_dri);
         }
         if let Some(name) = &firm {
             ctx.entry("firm.legal_name".to_string())
@@ -4018,6 +4065,95 @@ pub(crate) async fn build_answer_context(
         }
     }
     Ok((keys, labels))
+}
+
+async fn client_dri_context(
+    application_store: &store::application_store::ApplicationStore,
+    notation: &store::notations::Notation,
+    current_client_dri_id: Option<Uuid>,
+) -> Result<
+    (
+        Option<store::notations::ClientDriSnapshot>,
+        Option<store::persons::Person>,
+    ),
+    ContextError,
+> {
+    let frozen = notation
+        .client_dri()
+        .map_err(|error| ContextError::Db(format!("Client DRI snapshot: {error}")))?;
+    if let Some(frozen) = frozen {
+        if frozen.person_id != notation.person_id {
+            return Err(ContextError::Db(
+                "Client DRI snapshot does not match the Notation respondent".into(),
+            ));
+        }
+        return Ok((Some(frozen), None));
+    }
+    let person = match current_client_dri_id {
+        Some(person_id) => store::persons::find_by_id(application_store, person_id).await?,
+        None => None,
+    };
+    Ok((None, person))
+}
+
+fn fill_live_client_dri(context: &mut BTreeMap<String, String>, person: &store::persons::Person) {
+    for (key, value) in [
+        ("project.client_dri", &person.name),
+        ("project.client_dri.name", &person.name),
+        ("project.client_dri.email", &person.email),
+        ("client_dri.name", &person.name),
+        ("client_dri.email", &person.email),
+    ] {
+        context.entry(key.into()).or_insert_with(|| value.clone());
+    }
+}
+
+fn fill_frozen_client_dri(
+    context: &mut BTreeMap<String, String>,
+    frozen: &store::notations::ClientDriSnapshot,
+) {
+    if let Some(name) = frozen.fields.get("name") {
+        context.insert("client_dri".into(), name.clone());
+        context.insert("project.client_dri".into(), name.clone());
+        context
+            .entry("person__client.name".into())
+            .or_insert_with(|| name.clone());
+    }
+    if let Some(email) = frozen.fields.get("email") {
+        context
+            .entry("person__client.email".into())
+            .or_insert_with(|| email.clone());
+    }
+    for (field, value) in &frozen.fields {
+        context.insert(format!("client_dri.{field}"), value.clone());
+        context.insert(format!("project.client_dri.{field}"), value.clone());
+    }
+}
+
+#[test]
+fn an_opt_in_draft_and_its_recipient_use_the_same_frozen_identity() {
+    let frozen = store::notations::ClientDriSnapshot {
+        person_id: Uuid::new_v4(),
+        fields: BTreeMap::from([
+            ("name".into(), "Example Client".into()),
+            ("given_name".into(), "Example".into()),
+            ("email".into(), "client@example.test".into()),
+        ]),
+    };
+    let mut context = BTreeMap::new();
+    fill_frozen_client_dri(&mut context, &frozen);
+    assert_eq!(context["client_dri"], "Example Client");
+    assert_eq!(context["project.client_dri.given_name"], "Example");
+    let recipient = resolve_client_recipient(Uuid::new_v4(), &context, None, false);
+    assert_eq!(recipient.name, "Example Client");
+    assert_eq!(recipient.email, "client@example.test");
+
+    context.insert("person__client.email".into(), "named@example.test".into());
+    fill_frozen_client_dri(&mut context, &frozen);
+    assert_eq!(
+        resolve_client_recipient(Uuid::new_v4(), &context, None, false).email,
+        "named@example.test"
+    );
 }
 
 /// Surface the identity of every picked person answer as dotted context
@@ -4378,7 +4514,10 @@ mod tests {
             "workflow:\n  BEGIN: { created: intake_persisted__client }\n  intake_persisted__client: { ready: intake_persisted__other }\n  intake_persisted__other: { ready: lawyer_review }\n  lawyer_review: { approved: END }\n",
         ] {
             let spec = workflows::workflow_spec_from_yaml(yaml).unwrap();
-            assert!(super::review_path(&spec).is_err(), "unsupported intake path must be refused before runtime start");
+            assert!(
+                super::review_path(&spec).is_err(),
+                "unsupported intake path must be refused before runtime start"
+            );
         }
     }
 

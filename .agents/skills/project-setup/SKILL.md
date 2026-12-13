@@ -17,7 +17,7 @@ From an empty destination, run:
 navigator project scaffold --dir <directory> [--host <host>]
 ```
 
-The command asks for the Project name and immutable code, client contact, Entity or client jurisdiction, then conflict
+The command asks for the Project name and code, client contact, Entity or client jurisdiction, then conflict
 attestation. It uses the saved Navigator login as the lawyer DRI. Confirm the client and Entity details before
 attesting. A code already in use is refused. For an individual client without an existing Entity, give the client's home
 jurisdiction; Navigator validates it and creates a Human Entity there. Existing contacts and Entities are reused.
@@ -98,9 +98,10 @@ navigator project doctor --project <code>
 navigator project gate
 ```
 
-`doctor` checks the local machine and Project coordinates. `gate` validates repository structure and generated files.
-The Project code is immutable. Correct a mistaken code through the lifecycle and data-governance process. Do not rename
-the repository or manifest independently.
+`doctor` checks the local machine and Project coordinates. `gate` validates repository structure and generated files. A
+Project code is unique within its Firm. Change it with `navigator project rename`, which records the DevOps follow-up
+for Forgejo, the Project Folder, and the storage prefixes. Do not rename the repository or manifest independently of
+that follow-up.
 
 Follow the **People and Entities in matter work** section of the Project's root `AGENTS.md` when matter work identifies
 a new Person or Entity.

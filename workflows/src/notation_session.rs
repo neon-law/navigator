@@ -70,6 +70,10 @@ struct QuestionnaireDefinition {
     entity_signer_sources: Vec<rules::SignerRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     entity_role_signers: Vec<store::notations::EntityRoleSigner>,
+    #[serde(skip)]
+    uses_client_dri: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_dri: Option<store::notations::ClientDriSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -156,6 +160,8 @@ pub enum NotationSessionError {
         entity_state: String,
         reason: &'static str,
     },
+    #[error("Client DRI: {0}")]
+    ClientDri(&'static str),
     #[error(
         "the first notation on a matter must be the engagement that opens it — a retainer or an \
          onboarding — not `{code}` (kind: {kind})"
@@ -277,7 +283,7 @@ impl NotationSessionError {
             Self::SnapshotEncode(message) | Self::SnapshotDecode(message) => {
                 Some(format!("questionnaire snapshot: {message}"))
             }
-            Self::EntityRoleSigner { .. } => Some(self.to_string()),
+            Self::EntityRoleSigner { .. } | Self::ClientDri(_) => Some(self.to_string()),
             _ => None,
         }
     }
@@ -448,6 +454,10 @@ async fn start_resolved_notation(
     } = request;
     let mut definition =
         questionnaire_definition_for(application_store, storage, template_row).await?;
+    if definition.uses_client_dri {
+        definition.client_dri =
+            Some(resolve_client_dri(application_store, project_id, person_id).await?);
+    }
     definition.entity_role_signers = resolve_entity_role_signers(
         application_store,
         project_id,
@@ -487,6 +497,82 @@ async fn start_resolved_notation(
         .await?;
     let next = first_step(application_store, &definition, notation_id).await?;
     Ok(StartOutcome { notation_id, next })
+}
+
+async fn resolve_client_dri(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    notation_person_id: Uuid,
+) -> Result<store::notations::ClientDriSnapshot, NotationSessionError> {
+    let project = store::projects::find_by_id(application_store, project_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?
+        .ok_or(NotationSessionError::ClientDri(
+            "the Project could not be read",
+        ))?;
+    let participants = store::projects::participations_for_project(application_store, project_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?;
+    let person_id =
+        store::projects::project_client_dri(project.client_dri_person_id, &participants).ok_or(
+            NotationSessionError::ClientDri(
+                "designate one client DRI or pin one of the Project's designated client DRIs",
+            ),
+        )?;
+    if person_id != notation_person_id {
+        return Err(NotationSessionError::ClientDri(
+            "open this Draft for the Project's selected client DRI",
+        ));
+    }
+    snapshot_client_dri_fields(application_store, person_id).await
+}
+
+async fn snapshot_client_dri_fields(
+    application_store: &store::application_store::ApplicationStore,
+    person_id: Uuid,
+) -> Result<store::notations::ClientDriSnapshot, NotationSessionError> {
+    let person = store::persons::find_by_id(application_store, person_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?
+        .filter(|person| !person.name.trim().is_empty() && person.email.contains('@'))
+        .ok_or(NotationSessionError::ClientDri(
+            "the selected Person needs a name and an email",
+        ))?;
+    let mut fields = BTreeMap::from([("name".into(), person.name), ("email".into(), person.email)]);
+    for (key, value) in [
+        ("given_name", person.given_name),
+        ("family_name", person.family_name),
+        ("middle_name", person.middle_name),
+        ("title", person.title),
+        ("phone", person.phone),
+    ] {
+        if let Some(value) = value {
+            fields.insert(key.into(), value);
+        }
+    }
+    let addresses = store::addresses::for_person(application_store, person_id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?;
+    if let [address] = addresses.as_slice() {
+        let street = address.line2.as_ref().map_or_else(
+            || address.line1.clone(),
+            |line2| {
+                format!(
+                    "{}
+{line2}",
+                    address.line1
+                )
+            },
+        );
+        fields.extend([
+            ("street".into(), street),
+            ("city".into(), address.city.clone()),
+            ("state".into(), address.region.clone()),
+            ("zip".into(), address.postal_code.clone()),
+            ("country".into(), address.country.clone()),
+        ]);
+    }
+    Ok(store::notations::ClientDriSnapshot { person_id, fields })
 }
 
 async fn resolve_entity_role_signers(
@@ -823,6 +909,47 @@ pub async fn questionnaire_snapshot_for_template(
     storage: Option<&Arc<dyn StorageService>>,
     template_row: &store::templates::Template,
 ) -> Result<serde_json::Value, NotationSessionError> {
+    Ok(
+        prepare_intake_snapshot(application_store, storage, template_row)
+            .await?
+            .snapshot,
+    )
+}
+
+/// An intake definition prepared before a Project and its client DRI exist.
+pub struct PreparedIntakeSnapshot {
+    snapshot: serde_json::Value,
+    uses_client_dri: bool,
+}
+
+impl PreparedIntakeSnapshot {
+    /// Freeze the new Project's selected client before the Notation is stored.
+    ///
+    /// # Errors
+    /// An opted-in Draft requires the new Project's selected client to have a name and email.
+    pub async fn bind_client(
+        mut self,
+        application_store: &store::application_store::ApplicationStore,
+        person_id: Uuid,
+    ) -> Result<serde_json::Value, NotationSessionError> {
+        if self.uses_client_dri {
+            let client = snapshot_client_dri_fields(application_store, person_id).await?;
+            self.snapshot["client_dri"] = serde_json::to_value(client)
+                .map_err(|error| NotationSessionError::SnapshotEncode(error.to_string()))?;
+        }
+        Ok(self.snapshot)
+    }
+}
+
+/// Prepare a Notation snapshot to bind the selected client as a new Project opens.
+///
+/// # Errors
+/// An invalid or unavailable questionnaire, or an Entity Role without a Project, prevents intake.
+pub async fn prepare_intake_snapshot(
+    application_store: &store::application_store::ApplicationStore,
+    storage: Option<&Arc<dyn StorageService>>,
+    template_row: &store::templates::Template,
+) -> Result<PreparedIntakeSnapshot, NotationSessionError> {
     let definition = questionnaire_definition_for(application_store, storage, template_row).await?;
     if let Some(declaration) = definition.entity_signer_sources.first() {
         return Err(entity_role_error(
@@ -830,7 +957,10 @@ pub async fn questionnaire_snapshot_for_template(
             "open this Notation from its Project to bind the signer",
         ));
     }
-    questionnaire_snapshot_from_definition(&definition)
+    Ok(PreparedIntakeSnapshot {
+        snapshot: questionnaire_snapshot_from_definition(&definition)?,
+        uses_client_dri: definition.uses_client_dri,
+    })
 }
 
 /// The active walker's projected question order from its frozen questionnaire
@@ -1845,7 +1975,14 @@ async fn questionnaire_definition_for(
         }
     }
     if let Some(yaml) = catalog_spec_yaml(&template_row.code) {
-        return definition_from_yaml(yaml);
+        let mut definition = definition_from_yaml(yaml)?;
+        if let Some(storage) = storage {
+            if let Ok(body) = store::templates::body(application_store, storage, template_row).await
+            {
+                definition.uses_client_dri = rules::f115::uses_client_dri(&body);
+            }
+        }
+        return Ok(definition);
     }
     let storage = storage.ok_or_else(|| {
         NotationSessionError::TemplateHasNoQuestionnaire(template_row.code.clone())
@@ -1873,6 +2010,8 @@ fn definition_from_yaml(yaml: &str) -> Result<QuestionnaireDefinition, NotationS
         choices,
         entity_signer_sources: Vec::new(),
         entity_role_signers: Vec::new(),
+        uses_client_dri: false,
+        client_dri: None,
     })
 }
 
@@ -1897,6 +2036,8 @@ fn definition_from_body(body: &str) -> Result<QuestionnaireDefinition, NotationS
         choices,
         entity_signer_sources,
         entity_role_signers: Vec::new(),
+        uses_client_dri: rules::f115::uses_client_dri(body),
+        client_dri: None,
     })
 }
 

@@ -810,7 +810,7 @@ directives.
 
 **$500 one-time fee** for a mutual agreement, including unlimited lifetime revisions to the agreement.
 
-Court costs, outside discovery expenses, and AI usage are billed separately.
+Court costs, outside discovery expenses, and model usage are billed separately.
 
 ---
 
@@ -818,9 +818,8 @@ Divorce brings difficult decisions. For a contested divorce, the flat fee is pai
 set out in the retainer through final judgment. We review conflicts and obtain informed written consent when joint
 representation is available.
 
-We encourage you to start AI-assisted requests in your private Navigator matter workspace. The model runs through Google
-Cloud Vertex AI, and the legal team tailors the drafts. Your matter team can see the exchange, and model usage is passed
-through at cost.
+We encourage you to start requests with the assistant in your private Navigator matter workspace. The model runs on
+Google Cloud. We pass through the cost of inference. You can share drafts with your legal team for review.
 
 Today we pass through vendor expenses we pay on the client's behalf. We plan to let clients pay discovery providers
 directly with an authorized card on file.

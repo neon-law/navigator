@@ -5,14 +5,17 @@ description: >
   eFileNV, family or civil division: notices of entry, notices of appearance, answers, motions, oppositions, and
   certificates of service. Covers which court and portal take the filing, the values each field wants, the
   attorney-in-the-loop browser run that fills the envelope up to Summary, filing the accepted, stamped copy back into
-  Navigator, and pulling down a file-stamped copy of something already on the docket. Use whenever a Clark County
+  Navigator, pulling down a file-stamped copy of something already on the docket, and reading a case's public docket
+  (current department, counsel of record, events) on the court's Odyssey Portal. Use whenever a Clark County
   district-court document is ready to file, the lawyer asks "where do I file this", "file it with the court", or "e-file
-  this", or asks "do we have the stamped copy", "pull down the docket", or "get the filed version".
+  this", asks "do we have the stamped copy", "pull down the docket", or "get the filed version", or needs to know who
+  represents a party or which department has the case.
 metadata:
   kind: court-filing
   jurisdiction: NV
   county: Clark
   court: "Eighth Judicial District Court, Clark County"
+  court-key: eighth_judicial_district_court
   efiling-system: efilenv
   vendor: tyler
   efiling-mandatory: attorneys
@@ -210,6 +213,95 @@ Filings/` with the Tyler and court emails.
 5. Gate the change, then commit, push, and open the PR as the matter's `push-changes` skill says. Complete the
    Deadline the filing satisfied, if it is still open.
 
-What this does not yet cover: the full docket, including entries the Firm was never served with. Nothing here has been
-verified against the court's own public case-records portal. When the lawyer reads the docket there, add the steps to
-this section and do not guess the URL.
+For the full docket, including entries the Firm was never served with, read the court's public portal (§8).
+
+## 8. Read the public docket on the court's portal
+
+Use this before a filing or a letter to a party: to confirm the current department and judicial officer, who is counsel
+of record for each side, whether the case is closed, and what was filed after the order you are working from.
+
+1. **Portal**: the Eighth Judicial District Court’s Odyssey Portal,
+   `https://www.clarkcountycourts.us/portal`. It is public and needs no sign-in. Open it in a new tab of the lawyer's
+   Chrome and click **Smart Search**.
+2. **Search**: enter the full case number with its prefix and suffix as displayed (for example `D-YY-NNNNNN-D`), or a
+   name as `Last, First`. Clicking the box and typing may leave it unfocused; set the value with `find` ("search
+   criteria text input") and `form_input`, then zoom to confirm it took.
+3. **reCAPTCHA**: every search shows "I'm not a robot". The agent never completes it. Hand the tab to the lawyer to
+   tick the box and click **Submit**, and wait for their word.
+4. **Results**: click the case number link in the Cases table. Read the **Details** page with `get_page_text`. It holds:
+   - **Case Information**: Court (the current department, for example "Department M"), Judicial Officer, File Date,
+     Case Type, and Case Status.
+   - **Party**: each party, with an **Active Attorneys** list (Lead Attorney, Attorney, Retained) under the parties
+     that have counsel. Minors' and parties' dates of birth are masked.
+   - **Events and Hearings**: every filing with its document index number in brackets, and every hearing with its
+     judicial officer, time, result, and parties present.
+   - **Financial**: each party's assessments and payments.
+5. **Read it against the file**:
+   - **Department**: cases are reassigned by administrative order; the change appears as an "Administrative
+     Reassignment" event and in Case Information. Use the portal's current department in every caption, letter, and
+     filing, not the one printed on the decree or in older matter notes.
+   - **Counsel of record**: the Active Attorneys list can still name a lawyer after a "Withdrawal of Attorney" or
+     "Notice of Withdrawal of Counsel" event. Read the events for withdrawals, substitutions, and unbundled-attorney
+     withdrawals before deciding between a notice of appearance and a substitution, and before writing to an opposing
+     party directly. A party with no Active Attorneys and no later appearance event is treated as self-represented;
+     record the check before contacting them (NRPC 4.2).
+   - **Closed case**: a post-decree motion in a "Closed" case carries the reopen fee; check EDCR 5.221 and the Fees
+     panel.
+   - **Later orders**: list every order, stipulation and order, and notice of entry after the order the motion
+     modifies. Each may change the operative terms.
+6. **Record the search**: apply `record-search` (portal, search term, date and time, what it covers). The public view
+   omits sealed and confidential cases and records. Keep any screenshots and notes in the private Navigator Project,
+   never in Git.
+
+If a screen label differs from these, follow the screen and update this skill.
+
+## Common motions
+
+Motions the office actually receives, per the court's own rules of practice (EDCR, ADKT 545) and its Discovery
+Commissioner's motion-procedure guide. All read 2026-12-11.
+
+- **Notice of motion with points and authorities** — a motion minimally carries a notice of motion
+  ([EDCR 2.20(a)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)), an affidavit of the moving
+  counsel ([EDCR 2.34(d)](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)), and points and
+  authorities; regular-course motions are e-filed. Motion-procedure guide (Commissioner Bulla),
+  <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>.
+- **Oppositions and replies** — oppositions and replies follow the EDCR 2.20 calendaring and briefing rules
+  ([EDCR 2.20](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Order shortening time** — when an order shortening time is granted, the motion must also be **personally
+  served** (motion-procedure guide, <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
+- **Stipulations and proposed orders** — the family-division stipulation-and-order route runs under EDCR 5.704/5.706
+  and AO 22-07 (section 1 of this skill covers the filing codes).
+- **Fee motions** — filed on the DCRR fee-waiver form set the Probate and family divisions publish
+  (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+
+Department procedure varies: Dept XV wants paper courtesy copies of all briefing, affidavits, and exhibits at least 5
+days ahead (EDCR 2.20(g), 7.26(d)); Dept XIX wants hard courtesy copies for motions in limine, to dismiss, and for
+summary judgment; Dept XXXI wants paper courtesy copies and proof of circulation attached to proposed orders
+(<https://www.clarkcountycourts.us/departments/judicial/civil-criminal-divison/>). Follow the department's own page and
+update this skill — do not hard-code a department practice into a renderer.
+
+## Notices
+
+- **Notice of motion and hearing** — carries the "Hearing Requested / Not Requested" designation EDCR 2.20 requires
+  ([EDCR 2.20](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Notice of entry and notice of appearance** — filed under the confirmed family-division codes `NOA (FAM)` and
+  `NEOJ (FAM)` (section 3 of this skill).
+- **Order to shorten time** — granted by the department judge; personal service of the shortened-time motion is
+  required once granted (motion-procedure guide,
+  <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
+- **EDCR 7.20 cover sheets** — the DV protection-order packet and probate filings carry the EDCR 7.20 cover sheet
+  the Clerk publishes (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+
+## Service and proof of service
+
+- **Rules**: service of filed documents runs under NRCP 5, the Nevada e-filing rules, and the EJDC's e-filing and
+  service rules ([EDCR 2.33](http://www.clarkcountycourts.us/res/rules-and-orders/ADKT2020545.pdf)).
+- **Local proof forms**: the Clerk's Civil-Criminal Library publishes the Affidavit of Service, Return of Service,
+  Consent to Service by Electronic Means, and Acceptance of Service forms
+  (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+- **Certificate of service** — compose it, never type it: declare `served_document:` on the pleading and record the
+  recipients on the committed document pointer with the `service:` list; the renderer composes the certificate under the
+  declarant's perjury declaration. The final-document scan (`rules/src/final_document.rs` `SERVICE_SECTIONS`) raises a
+  `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate checks
+  relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of service —
+  never restate those mechanics here.

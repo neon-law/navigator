@@ -1293,33 +1293,57 @@ async fn check_two_brand_portal() {
     assert_eq!(url.host_str(), Some("www.deleteyourdata.com"));
     assert_eq!(url.path(), format!("/app/projects/{}", sibling.code));
     let invited_host = url.host_str().unwrap();
-    // The lawyer previews the client page at its own address, on whatever host
-    // they are on: no session changes hands and no other host is involved.
+    for (project, brand) in [
+        (&project, views::brand::BrandKey::Neon),
+        (&sibling, views::brand::BrandKey::DeleteYourData),
+    ] {
+        let path = format!("/app/projects/{}", project.code);
+        for workbench in ["www.neonlaw.com", "staging.neonlaw.com"] {
+            let response = request(workbench, &path, &lawyer).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let source = response_text(response).await;
+            let origin = brand.public_home_href_for(Some(workbench));
+            for mode in ["client", "client-dri"] {
+                assert!(
+                    source.contains(&format!(
+                        r#"href="{origin}{path}?as={mode}" target="_blank""#
+                    )),
+                    "{source}"
+                );
+            }
+        }
+        for mode in ["client", "client-dri"] {
+            let audit = AuditCapture::default();
+            let preview = {
+                let _guard = tracing::subscriber::set_default(audit.subscriber());
+                request(
+                    brand.canonical_host(),
+                    &format!("{path}?as={mode}"),
+                    &lawyer,
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(preview.status(), StatusCode::OK);
+            assert!(!preview.headers().contains_key("set-cookie"));
+            let logged = audit.text();
+            assert!(
+                logged.contains("project visited")
+                    && logged.contains(&format!(r#"preview="{mode}""#)),
+                "{logged}"
+            );
+            let detail = response_text(preview).await;
+            assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
+        }
+    }
     let preview_path = format!("{}?as=client-dri", url.path());
-    let source = request("www.neonlaw.com", url.path(), &lawyer)
-        .await
-        .unwrap();
-    assert_eq!(source.status(), StatusCode::OK);
-    let source = response_text(source).await;
-    assert!(
-        source.contains(&format!(r#"href="{preview_path}""#)),
-        "{source}"
-    );
-    let audit = AuditCapture::default();
-    let previewed = {
-        let _guard = tracing::subscriber::set_default(audit.subscriber());
-        request("www.neonlaw.com", &preview_path, &lawyer)
+    let source = response_text(
+        request("www.neonlaw.com", url.path(), &lawyer)
             .await
-            .unwrap()
-    };
-    assert_eq!(previewed.status(), StatusCode::OK);
-    assert!(!previewed.headers().contains_key("set-cookie"));
-    let logged = audit.text();
-    assert!(
-        logged.contains("project visited") && logged.contains(r#"preview="client-dri""#),
-        "{logged}"
-    );
-    let detail = response_text(previewed).await;
+            .unwrap(),
+    )
+    .await;
+    let detail = response_text(request(invited_host, &preview_path, &lawyer).await.unwrap()).await;
     assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
     // The preview wears the client's frame, not the matter's Brand or the
     // lawyer's workbench.
@@ -1355,9 +1379,7 @@ async fn check_two_brand_portal() {
     let audit = AuditCapture::default();
     let shared = {
         let _guard = tracing::subscriber::set_default(audit.subscriber());
-        request("www.neonlaw.com", &workspace, &lawyer)
-            .await
-            .unwrap()
+        request(invited_host, &workspace, &lawyer).await.unwrap()
     };
     assert_eq!(shared.status(), StatusCode::OK);
     let logged = audit.text();
@@ -2685,12 +2707,15 @@ async fn clause_usage_reports_pinned_templates_and_notations_only_on_participati
             .unwrap();
         let respondent = store::notations::find_by_id(db, fx.notation_id).await.unwrap().unwrap().person_id;
         let onboarding = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
+        let arbitration_only = onboarding
+            .replace("  conflicts:\n    source: engagement_conflicts@1\n", "")
+            .replace("## XI. Conflicts\n\n{{> conflicts}}\n\n", "");
         let technology = onboarding
             .replace("workflow:", "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: custom_single_choice__governing_law\nworkflow:")
             + "\n{{> technology}}\n";
         for (project_id, source) in [
             (fx.project_id, technology.as_str()),
-            (arbitration_project.id, onboarding),
+            (arbitration_project.id, arbitration_only.as_str()),
             (unrelated.id, technology.as_str()),
         ] {
             let template = store::template_source::persist_contents(

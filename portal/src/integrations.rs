@@ -207,6 +207,16 @@ pub trait IntegrationProviders: Send + Sync {
         project_id: Uuid,
     ) -> Result<Arc<dyn cloud::SlackService>, IntegrationError>;
 
+    /// The Firm's Slack app signing secret, verifying an inbound
+    /// interactivity callback came from that Slack app (LAW-714).
+    async fn slack_signing_secret(
+        &self,
+        _application_store: &ApplicationStore,
+        _project_id: Uuid,
+    ) -> Result<String, IntegrationError> {
+        Err(IntegrationError::CredentialUnusable)
+    }
+
     /// Use the Calendar owner selected by the Project's Firm.
     async fn calendar(
         &self,
@@ -446,6 +456,20 @@ impl IntegrationProviders for FirmIntegrations {
             )
             .await?;
         Ok(Arc::new(cloud::SlackClient::new(token)))
+    }
+
+    async fn slack_signing_secret(
+        &self,
+        application_store: &ApplicationStore,
+        project_id: Uuid,
+    ) -> Result<String, IntegrationError> {
+        self.credential(
+            application_store,
+            project_id,
+            IntegrationProvider::Slack,
+            IntegrationSecretKind::SlackSigningSecret,
+        )
+        .await
     }
 }
 

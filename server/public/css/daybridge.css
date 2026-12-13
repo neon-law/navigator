@@ -1,14 +1,11 @@
-/* Daybridge homepage */
-.daybridge-home {
-  --daybridge-rule: #E7CF9C;
+/* Daybridge Divorce */
+.public-shell__main:has(.daybridge-home) {
+  width: min(100%, 88rem);
 }
 
-.daybridge-home h1,
-.daybridge-home h2,
-.daybridge-home h3,
+.daybridge-home :is(h1, h2, h3),
 .workshop-brand-slide[data-slide-brand="daybridge"] h3 {
   font-family: var(--brand-font-display);
-  font-weight: 500;
   letter-spacing: -.035em;
 }
 
@@ -18,56 +15,94 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
-  gap: clamp(2rem, 5vw, 4rem);
-  padding: clamp(2.5rem, 6vw, 5rem) 0;
+  gap: clamp(2rem, 5vw, 5rem);
+  padding: clamp(2.5rem, 6vw, 5rem) clamp(1rem, 4vw, 3rem);
 }
 
-.daybridge-hero,
 .workshop-brand-slide[data-slide-brand="daybridge"] {
   background-image: radial-gradient(closest-side at 78% 45%, rgb(255 200 97 / 32%), transparent);
 }
 
 .workshop-brand-slide[data-slide-brand="daybridge"] h3 {
   color: var(--nav-color-text);
+  font-weight: 500;
 }
 
 .workshop-brand-slide[data-slide-brand="daybridge"] strong {
   color: var(--nav-color-primary);
 }
 
+.daybridge-byline { color: var(--nav-color-text-muted); font-weight: 700; }
+
 .daybridge-hero h1 {
-  max-width: 15ch;
-  margin: 1rem 0 1.5rem;
-  font-size: clamp(2.8rem, 6vw, 5.5rem);
-  line-height: 1.05;
-  text-wrap: balance;
+  max-width: 18ch;
+  margin: .75rem 0 1.25rem;
+  font-size: clamp(2.75rem, 4.8vw, 5.25rem);
+  line-height: 1.04;
 }
 
 .daybridge-lead {
-  max-width: 34rem;
+  max-width: 36rem;
   color: var(--nav-color-text-muted);
-  font-size: clamp(1.1rem, 2vw, 1.35rem);
+  font-size: clamp(1.05rem, 1.8vw, 1.3rem);
 }
 
-.daybridge-cta { margin: 1.4rem .75rem 0 0; border-radius: 999px; }
-
-.daybridge-crossing { display: block; width: 100%; max-width: 36rem; height: auto; justify-self: center; }
-.daybridge-account { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; font-size: .95rem; }
-.daybridge-account a { color: var(--nav-color-link); }
-
-.daybridge-home .testimonial-section { border-top: 1px solid var(--daybridge-rule); padding: 3rem 0; }
-.daybridge-home .sibling-practices {
-  margin-bottom: clamp(3rem, 6vw, 5rem);
-  padding-top: 2.5rem;
-  border-top: 1px solid var(--daybridge-rule);
+.daybridge-crossing {
+  display: block;
+  justify-self: center;
+  width: 100%;
+  max-width: 36rem;
+  height: auto;
 }
 
-.daybridge-home .sibling-practice { max-width: 44rem; }
-.daybridge-home .sibling-practice__eyebrow { margin: 0; color: var(--nav-color-primary); font-size: .76rem; font-weight: 700; letter-spacing: .15em; text-transform: uppercase; }
-.daybridge-home .sibling-practice h2 { margin: .75rem 0; font-size: clamp(1.7rem, 3vw, 2.35rem); line-height: 1.05; }
-.daybridge-home .sibling-practice p { margin: 0 0 1rem; color: var(--nav-color-text-muted); }
-.daybridge-home .sibling-practice__link { color: var(--nav-color-link); font-weight: 650; }
+.daybridge-actions,
+.daybridge-account {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+  margin-top: 1.25rem;
+}
+
+.daybridge-account a { text-decoration: underline; }
+
+.daybridge-home :is(.fm-band, .daybridge-related, .daybridge-next-step) {
+  border-top: 1px solid var(--nav-color-border);
+}
+
+.daybridge-home :is(#prices, #ppp) { scroll-margin-top: 6rem; }
+
+.daybridge-related,
+.daybridge-next-step {
+  padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem);
+}
+
+.daybridge-next-step {
+  background: var(--nav-color-surface);
+}
+
+.daybridge-related .sibling-practice { max-width: 44rem; }
+.daybridge-related .sibling-practice__eyebrow { color: var(--nav-color-text-muted); }
+.daybridge-related .sibling-practice__link { text-decoration: underline; }
+
+.daybridge-home .home-lead-modal {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 100dvh;
+  border-inline: 0;
+  border-radius: 0;
+  padding: clamp(1.25rem, 4vw, 3rem);
+  box-shadow: none;
+}
+
+.daybridge-home .home-lead-modal .nav-form-card {
+  width: 100%;
+  max-width: none;
+}
+
+html:has(.daybridge-home .home-lead-modal[open]) { overflow: hidden; }
 
 @media (max-width: 760px) {
   .daybridge-hero { grid-template-columns: 1fr; }
+  .daybridge-crossing { max-width: 24rem; }
 }

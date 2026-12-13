@@ -312,6 +312,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "archive_receipt_slack_delivery",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "archived_object_purge",
         "kind": "table",
         "accessible": true
@@ -947,6 +954,20 @@
         "action": "export",
         "schema": "public",
         "name": "inbox_ingress",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "inbox_mailbox",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "inbox_mailbox_grant",
         "kind": "table",
         "accessible": true
       },
@@ -1608,6 +1629,13 @@
         "action": "export",
         "schema": "public",
         "name": "project_calendar_retirement",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_code_rename",
         "kind": "table",
         "accessible": true
       },

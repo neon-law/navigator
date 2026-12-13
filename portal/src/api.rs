@@ -627,6 +627,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/calendars/access/report",
+            post(crate::attorney_calendars_api::access_report_door),
+        ),
+        (
+            "POST",
             "/app/api/calendars/participant-access",
             post(crate::attorney_calendars_api::participant_access_door),
         ),
@@ -710,6 +715,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "GET",
             model::hearing_coverage::API_PATH,
             get(crate::hearing_coverage::get),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/hearings/{deadline}/work",
+            post(crate::hearing_work::write),
         ),
         // Own noun, same reason as `project-repositories`: this reads every
         // matter's lifecycle without granting a matter-content read.
@@ -1078,6 +1088,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::time_tracking_api::write_off),
         ),
         (
+            "PATCH",
+            "/app/api/projects/{id}/time-entries/{entry_id}",
+            patch(crate::time_tracking_api::edit),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/time-entries/{entry_id}/delete",
             post(crate::time_tracking_api::delete),
@@ -1407,6 +1422,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/lifecycle",
             post(transition_matter),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/code",
+            post(rename_project_code),
         ),
         (
             "POST",
@@ -1850,6 +1870,10 @@ pub fn routes() -> Router<ApiState> {
             crate::calendar_invite_preference::PATH,
             axum::routing::post(crate::calendar_invite_preference::save),
         )
+        .route(
+            "/app/hearings/{id}/work",
+            axum::routing::post(crate::hearing_work::submit),
+        )
         .merge(crate::calendar_items::routes())
 }
 
@@ -1906,6 +1930,8 @@ pub fn documented_api_operations() -> Vec<(&'static str, &'static str)> {
     api_operation_table()
         .into_iter()
         .map(|(method, path, _handler)| (method, path))
+        // The signed callback mounts outside the session-authenticated table.
+        .chain(std::iter::once(("POST", crate::slack_interactivity::PATH)))
         .collect()
 }
 
@@ -3825,6 +3851,7 @@ fn deadline_project_row(
         "status": project.status
     });
     if include_pitch {
+        row["firm_id"] = serde_json::json!(project.firm_id);
         row["practice_area"] = serde_json::json!(project
             .kit_version
             .as_deref()
@@ -3944,12 +3971,8 @@ async fn project_status_door(
     missing.extend(evidence.missing.iter().cloned());
     let integrations = firm_integrations(project.firm_id).await?;
     let drive_folder_id = linked_drive_folder(&project);
-    if project.status == "open" && integrations.drive && drive_folder_id.is_none() {
-        missing.push(format!(
-            "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
-            project.code
-        ));
-    }
+    let drive_folders = project_drive_status(&project, integrations.drive, &mut missing).await;
+    let lawyer_dris = project_lawyer_dris(&state, id).await;
     let remotes = repository_remotes(&state, &project, &lawyer.0).await?;
     let (envelopes, adopted_envelopes) = stored_project_envelopes(&state, id).await?;
     // The live onboarding notation's envelope; a superseded one never stands for the matter.
@@ -3977,8 +4000,11 @@ async fn project_status_door(
         "closed_at": project.closed_at,
         "source_state": store::project_surfaces::source_state(&project),
         "drive_folder_id": drive_folder_id,
+        "drive_folders": drive_folders,
         "firm_integrations": integrations,
+        "lawyer_dris": lawyer_dris,
         "client_update": client_update,
+        "closeout": closeout_checks(&state, id).await,
         "onboarding": {
             "filed": opening.contains(&id),
             "status": onboarding_status.label(),
@@ -3999,6 +4025,83 @@ async fn project_status_door(
         "missing": missing
     }))
     .into_response())
+}
+
+/// The matter's Closeout Checks; a failed read reports itself rather than failing the status.
+async fn closeout_checks(state: &ApiState, id: Uuid) -> serde_json::Value {
+    let checks = match store::postgres::PostgresDb::application().await {
+        Ok(pg) => store::closeout_checks::for_projects(&state.application_store, &pg, &[id])
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    match checks.map(|mut all| all.remove(&id)) {
+        Ok(Some(checks)) => serde_json::json!(checks),
+        Ok(None) | Err(_) => serde_json::json!({"error": "Closeout Checks are unavailable"}),
+    }
+}
+
+async fn project_drive_status(
+    project: &store::projects::Project,
+    enabled: bool,
+    missing: &mut Vec<String>,
+) -> serde_json::Value {
+    let drive_folder_id = linked_drive_folder(project);
+    let drive_folders = if enabled {
+        match verified_drive_folders(project.id).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                tracing::warn!(?error, "Project Folder status read failed");
+                serde_json::json!({"error": "Verified Drive folders are unavailable"})
+            }
+        }
+    } else {
+        serde_json::json!({"enabled": false})
+    };
+    if project.status == "open" && drive_folders["enabled"] == true {
+        if drive_folders["working_root"].is_null() {
+            if drive_folder_id.is_some() {
+                missing.push("Verify the recorded Drive working root.".to_owned());
+            } else {
+                missing.push(format!(
+                    "Link the matter's Drive folder: `navigator project set {} --drive-folder <link>`.",
+                    project.code
+                ));
+            }
+        }
+        if drive_folders["client_submissions"].is_null() {
+            missing.push("Verify the separate Client Submissions folder.".to_owned());
+        }
+    }
+    drive_folders
+}
+
+async fn project_lawyer_dris(state: &ApiState, id: Uuid) -> serde_json::Value {
+    match store::projects::lawyer_dri_people(&state.application_store, id).await {
+        Ok(people) => serde_json::json!(people
+            .into_iter()
+            .map(|person| person.name)
+            .collect::<Vec<_>>()),
+        Err(_) => serde_json::json!({"error": "Lawyer DRI is unavailable"}),
+    }
+}
+
+async fn verified_drive_folders(project_id: Uuid) -> Result<serde_json::Value, ApiError> {
+    use store::project_folders::{get_verified, ProjectFolderSlot};
+
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let (working_root, client_submissions) = tokio::try_join!(
+        get_verified(&pg, project_id, ProjectFolderSlot::Root),
+        get_verified(&pg, project_id, ProjectFolderSlot::ClientSubmissions),
+    )
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(serde_json::json!({
+        "enabled": true,
+        "working_root": working_root.map(|folder| folder.drive_folder_id),
+        "client_submissions": client_submissions.map(|folder| folder.drive_folder_id),
+    }))
 }
 
 /// The owning Firm's Firm Integrations switches; a Project without a Firm has both off.
@@ -4108,26 +4211,14 @@ async fn stored_project_envelopes(
     Ok((envelopes, adopted_envelopes))
 }
 
-pub(crate) fn project_client_dri(
-    pinned: Option<Uuid>,
-    participants: &[store::projects::PersonProjectRole],
-) -> Option<Uuid> {
-    let mut eligible = participants
-        .iter()
-        .filter(|row| row.is_client_dri && row.participation == "client")
-        .map(|row| row.person_id);
-    if let Some(pinned) = pinned {
-        return eligible.find(|person| *person == pinned);
-    }
-    let client = eligible.next()?;
-    eligible.next().is_none().then_some(client)
-}
+pub(crate) use store::projects::project_client_dri;
 
 /// Resolve the recipient and destination of a lawyer's unsent invitation.
 async fn project_portal_invitation_door(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     if !participates_as_firm(&state, &lawyer, id).await {
         return Err(ApiError::NotFound);
@@ -4164,15 +4255,19 @@ async fn project_portal_invitation_door(
     if client.role != store::persons::Role::Client {
         return conflict("The member needs a client account for this Project's portal.");
     }
-    let base = crate::openapi::base_url_for(None);
-    let Some(origin) = crate::client_portal::project_origin(&project.brand, &base) else {
+    let authority = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let Some(portal_url) =
+        views::brand::project_portal_href(&project.brand, &project.code, authority)
+    else {
         return conflict("The Project Brand's portal origin could not be verified.");
     };
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(serde_json::json!({
             "recipient": client.email,
-            "portal_url": format!("{origin}/app/projects/{}", project.code),
+            "portal_url": portal_url,
         })),
     )
         .into_response())
@@ -5473,7 +5568,7 @@ struct OpenProjectRequest {
     /// The matter's code, stored exactly as given. Required — no
     /// `serde(default)`, so an omitted `code` is a 422 at deserialize.
     /// `store::projects::open_matter` does not generate or append anything to
-    /// it: a code is chosen once and never changes (`docs/glossary/project.md`),
+    /// it: a code is unique within its Firm (`docs/glossary/project.md`),
     /// so a collision with an existing matter's code is a 409, not silently
     /// resolved.
     code: String,
@@ -5628,6 +5723,73 @@ pub(crate) async fn require_firm_administration(
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameProjectCodeRequest {
+    code: String,
+}
+
+/// `POST /app/api/projects/{id}/code` — rename the matter's code.
+///
+/// Owner, or an Admin who oversees the owning Firm, may rename. The code stays
+/// unique within the Firm and unique across Firms because it is the matter URL.
+/// The response carries the DevOps follow-up for Forgejo, the Project Folder,
+/// and the storage prefixes. A direct patch still cannot change `code`.
+async fn rename_project_code(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    Json(body): Json<RenameProjectCodeRequest>,
+) -> Result<Response, ApiError> {
+    let project = store::projects::find_by_id(&state.application_store, id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(firm_id) = project.firm_id {
+        let decision = store::firm_capability::FirmCapability::OverseeProjects
+            .resolve(
+                &state.application_store,
+                lawyer.0.role,
+                lawyer.0.person_id,
+                firm_id,
+            )
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        if !decision.is_allowed() {
+            return Err(ApiError::NotFound);
+        }
+    } else if lawyer.0.role != store::persons::Role::Owner {
+        return Err(ApiError::NotFound);
+    }
+    match store::project_code_rename::rename_project_code(&state.application_store, id, &body.code)
+        .await
+    {
+        Ok(renamed) => Ok(Json(renamed).into_response()),
+        Err(store::project_code_rename::RenameCodeError::Invalid(message)) => Err(
+            ApiError::Project(store::projects::ProjectCommandError::Invalid(message)),
+        ),
+        Err(store::project_code_rename::RenameCodeError::NotFound) => Err(ApiError::NotFound),
+        Err(store::project_code_rename::RenameCodeError::CodeTaken) => Err(ApiError::OpenMatter(
+            store::projects::OpenMatterError::CodeConflict,
+        )),
+        Err(store::project_code_rename::RenameCodeError::Pending) => Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "rename_pending",
+                "message": "A Project code rename is already waiting on its DevOps follow-up."
+            })),
+        )
+            .into_response()),
+        Err(
+            store::project_code_rename::RenameCodeError::UnknownFollowUp
+            | store::project_code_rename::RenameCodeError::RepositoryUrlChanged,
+        ) => Err(ApiError::Db(
+            "project code rename follow-up was not writable".into(),
+        )),
+        Err(store::project_code_rename::RenameCodeError::Db(message)) => Err(ApiError::Db(message)),
+    }
 }
 
 /// `PATCH /app/api/projects/{id}` — update a matter's descriptive fields (name,
@@ -10211,7 +10373,7 @@ async fn eml_upload_door(
             input.occurred_at.as_deref(),
             input.dry_run,
             input.mailbox,
-            input.gmail_sent.unwrap_or_default(),
+            input.gmail_sent,
             gmail_source.as_deref(),
         ))
         .await;
@@ -10496,7 +10658,7 @@ async fn file_eml_reference(
     occurred_at: Option<&str>,
     dry_run: bool,
     mailbox: Option<String>,
-    gmail_sent: bool,
+    gmail_sent: Option<bool>,
     gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let Some(source_ref) = source_ref.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -10533,10 +10695,11 @@ async fn file_eml_reference(
         Some(mailbox) => Some(mailbox),
         None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
     };
-    let outbound = gmail_sent
-        || mailbox
+    let outbound = gmail_sent.unwrap_or_else(|| {
+        mailbox
             .as_deref()
-            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox));
+            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox))
+    });
     if dry_run {
         return Ok((
             StatusCode::OK,
@@ -14544,17 +14707,14 @@ mod tests {
     }
 
     #[test]
-    fn documented_operations_are_derived_from_the_route_table() {
-        // The inventory the drift guard checks is exactly the table's
-        // (method, path) projection — it cannot silently omit a
-        // registered route, which is what closes the "new undocumented
-        // path stays unprobed" gap: any row added to the table appears
-        // here, and `openapi_drift.rs` then compares it to the document.
-        let table: Vec<(&str, &str)> = api_operation_table()
+    fn documented_operations_include_every_session_route_and_the_signed_callback() {
+        let mut expected: Vec<(&str, &str)> = api_operation_table()
             .into_iter()
             .map(|(method, path, _handler)| (method, path))
             .collect();
-        assert_eq!(documented_api_operations(), table);
+        // The mounted Slack callback tests exercise this operation without a session.
+        expected.push(("POST", crate::slack_interactivity::PATH));
+        assert_eq!(documented_api_operations(), expected);
     }
 
     #[test]

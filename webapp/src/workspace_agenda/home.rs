@@ -239,6 +239,7 @@ pub(super) fn item_row(
             }
             span { class: "when", "{when}" }
             div { class: "what", a { href: "{entry.href}", b { "{entry.title}" } }
+                if let Some(coverage) = &entry.slot.coverage { span { "{coverage}" } }
                 span {
                     span { class: "tag {kind}", "{label}" }
                     if entry.kind == "Deadline" { span { class: "tag grey", if is_hard(entry) { "Hard" } else { "Soft" } } }

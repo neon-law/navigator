@@ -433,7 +433,7 @@ const FIRM_OFFICES: &[FirmOffice] = &[
     },
     FirmOffice {
         state: "New York",
-        address: "12 E 49th St, 18th Floor, New York, NY 10017",
+        address: "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004",
         note: None,
         default: false,
     },
@@ -771,9 +771,10 @@ pub static VESTA_BRANDING: Branding = Branding {
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",
         nav: &[
-            NavLink::leaf("Estates", "/services"),
-            NavLink::leaf("Pricing", "/services#prices"),
-            NavLink::leaf("Reduced fees", "/ppp"),
+            NavLink::leaf("Estates", "/#estate-plan"),
+            NavLink::leaf("Pricing", "/#prices"),
+            NavLink::leaf("Reduced fees", "/#ppp"),
+            NavLink::leaf("Testimonials", "/testimonials"),
         ],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -884,8 +885,8 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         logo_href: "/public/brand/daybridge/logo.svg",
         social_image: "/public/brand/daybridge/logo.png",
         nav: &[
-            NavLink::leaf("Pricing", "/services#prices"),
-            NavLink::leaf("Reduced fees", "/ppp"),
+            NavLink::leaf("Pricing", "/#prices"),
+            NavLink::leaf("Reduced fees", "/#ppp"),
             NavLink::leaf("Testimonials", "/testimonials"),
         ],
         is_law_firm: true,
@@ -1067,13 +1068,14 @@ impl BrandKey {
     pub fn catalog_pages(self) -> &'static [&'static str] {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
-            Self::Vesta => &["home", "services", "explainer-ppp", "free-resources"],
-            Self::Daybridge => &["home", "services", "explainer-ppp"],
+            Self::Vesta => &["home", "services", "free-resources"],
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
             Self::GuiebShook => &["home", "services", "team"],
-            Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => &["home", "services"],
+            Self::Daybridge | Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => {
+                &["home", "services"]
+            }
         }
     }
 
@@ -1099,11 +1101,11 @@ impl BrandKey {
         if path == "/blog" || path.starts_with("/blog/") {
             return true;
         }
+        if path == "/pricing" {
+            return self == Self::Daybridge;
+        }
         if path == "/ppp" {
-            return self
-                .explainer_pages()
-                .iter()
-                .any(|(route, _)| *route == path);
+            return matches!(self, Self::Daybridge | Self::Vesta);
         }
         // Every house-brand home accepts contact requests through `/leads`.
         if path == "/contact/sent" {
@@ -1138,22 +1140,13 @@ impl BrandKey {
         match self {
             Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
             Self::DeleteYourData => matches!(path, "/" | "/contact" | "/testimonials"),
-            // Guieb & Shook publishes its services page: the homepage's
-            // practice cards link there, so the route must resolve on this
-            // host. The team directory is admitted above.
-            Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
-            Self::Vesta | Self::Abhaya | Self::DeleteYourDebt | Self::Daybridge => {
+            Self::GuiebShook
+            | Self::Daybridge
+            | Self::Vesta
+            | Self::Abhaya
+            | Self::DeleteYourDebt => {
                 matches!(path, "/" | "/services" | "/contact" | "/testimonials")
             }
-        }
-    }
-
-    /// The routes and catalog stems for this brand's plain-language explainers.
-    #[must_use]
-    pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Daybridge | Self::Vesta => &[("/ppp", "explainer-ppp")],
-            _ => &[],
         }
     }
 
@@ -1318,6 +1311,10 @@ pub fn request_base_url(authority: Option<&str>) -> Option<String> {
             return Some(explicit);
         }
     }
+    authority_base_url(authority)
+}
+
+fn authority_base_url(authority: Option<&str>) -> Option<String> {
     let authority = authority.filter(|a| !a.is_empty())?;
     // Loopback hosts are dev-only and never TLS-terminated.
     let scheme = if authority.starts_with("localhost")
@@ -1331,15 +1328,19 @@ pub fn request_base_url(authority: Option<&str>) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-/// Where a Project of `brand` opens for a request on `authority`: that
-/// brand's portal origin, or `None` when it cannot be reached from here (a
-/// brand not live on this deployment, or one with no local port in
-/// development). The client preview handler and the matter page's View as
-/// client button both ask this, so the button is never offered for a preview
-/// the handler would refuse.
+/// Resolve the Project's portal in the environment serving the request.
+/// The registered host selects the environment independently of website copy.
 #[must_use]
 pub fn project_origin_for_request(brand: &str, authority: Option<&str>) -> Option<String> {
-    project_origin(brand, &request_base_url(authority)?)
+    let base = authority_base_url(authority).or_else(|| request_base_url(None))?;
+    project_origin(brand, &base)
+}
+
+/// The canonical client-facing Project link shared by invitations and previews.
+#[must_use]
+pub fn project_portal_href(brand: &str, code: &str, authority: Option<&str>) -> Option<String> {
+    let origin = project_origin_for_request(brand, authority)?;
+    Some(format!("{origin}/app/projects/{code}"))
 }
 
 /// The key whose *apex* this host is, if any — **registry order, not launch
@@ -2285,7 +2286,10 @@ mod tests {
             [
                 ("California", "1515 20th Street, Bakersfield, CA 93301"),
                 ("Nevada", "5150 Mae Anne Ave, Ste 405-9002, Reno, NV 89523"),
-                ("New York", "12 E 49th St, 18th Floor, New York, NY 10017"),
+                (
+                    "New York",
+                    "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004"
+                ),
                 ("Washington", "1111 Main St, STE 201E, Vancouver, WA 98660"),
             ],
             "the footer publishes the offices the firm actually keeps, ordered by state",

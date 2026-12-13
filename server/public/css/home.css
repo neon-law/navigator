@@ -1986,26 +1986,3 @@
 .debt-home__conversation .home-service::after {
   display: none;
 }
-
-.home-pricing {
-  max-width: 34rem;
-  margin-top: 1.5rem;
-  padding: 1.15rem 0;
-  border-block: 1px solid var(--nav-color-border);
-}
-.home-pricing .home-pricing__title {
-  margin: 0;
-  font: inherit;
-  font-weight: 700;
-}
-.home-pricing dl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .55rem 2rem;
-  margin: .65rem 0;
-}
-.home-pricing dt { font-weight: 650; }
-.home-pricing dd { margin: 0; }
-.home-pricing dd strong { font-size: 1.65rem; }
-.home-pricing p { margin: .65rem 0 .35rem; }
-.home-pricing a { text-decoration: underline; text-underline-offset: .2em; }

@@ -27,6 +27,24 @@ pub struct Page {
     pub heading: String,
     pub back: String,
     pub sections: Vec<Section>,
+    pub forms: Option<HearingForms>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HearingForms {
+    pub action: String,
+    pub csrf: String,
+    pub objectives: Vec<String>,
+    pub can_edit_objectives: bool,
+    pub can_report: bool,
+    pub coverage: Option<CoverageForms>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageForms {
+    pub offer_id: uuid::Uuid,
+    pub candidates: Vec<(uuid::Uuid, String)>,
+    pub accept_offer_id: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,9 +112,12 @@ async fn load_page() -> Result<Option<Page>, ServerFnError> {
     use dioxus_fullstack_core::FullstackContext;
     let (reader, viewer) = context().await?;
     let Path(id) = FullstackContext::extract::<Path<uuid::Uuid>, _>().await?;
-    let page = (reader.page)(viewer, id)
+    let mut page = (reader.page)(viewer, id)
         .await
         .map_err(ServerFnError::new)?;
+    if let Some(forms) = page.as_mut().and_then(|page| page.forms.as_mut()) {
+        forms.csrf = crate::inbox::csrf_token().await;
+    }
     if page.is_none() {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
     }
@@ -179,6 +200,7 @@ fn board_body(board: &Board) -> Element {
                                     if let Some(href) = row.href() { a { href, "{row.project}" } }
                                     else { "{row.project}" }
                                     div { "{row.title}" }
+                                    if let Some(evidence) = &row.setting_evidence { div { "{evidence}" } }
                                 }
                                 td { {row.court.as_deref().unwrap_or("Unverified")} if let Some(judge) = &row.judicial_officer { div { "{judge}" } } }
                                 td { {row.mode.label()} if let Some(travel) = row.travel_minutes { div { "{travel} min travel" } } }
@@ -229,6 +251,19 @@ fn page_body(page: &Page) -> Element {
             section {
                 h2 { "{section.title}" }
                 if let Some(prompt) = &section.prompt { p { "{prompt}" } }
+                if let Some(forms) = &page.forms {
+                    if section.title == "Objectives" && forms.can_edit_objectives {
+                        {objectives_form(forms)}
+                    }
+                    if section.title == "Coverage" {
+                        if let Some(coverage) = &forms.coverage {
+                            {coverage_forms(forms, coverage)}
+                        }
+                    }
+                    if section.title == "After" && forms.can_report {
+                        {report_form(forms)}
+                    }
+                }
                 dl {
                     for fact in &section.facts {
                         dt { "{fact.label}" }
@@ -242,6 +277,86 @@ fn page_body(page: &Page) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+fn coverage_forms(forms: &HearingForms, coverage: &CoverageForms) -> Element {
+    rsx! {
+        if !coverage.candidates.is_empty() {
+            form { method: "post", action: "{forms.action}",
+                input { r#type: "hidden", name: "action", value: "offer_coverage" }
+                input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+                input { r#type: "hidden", name: "offer_id", value: "{coverage.offer_id}" }
+                label { "Covering lawyer"
+                    select { class: "nav-select", name: "substitute", required: true,
+                        option { value: "", "Choose a lawyer" }
+                        for (id, name) in &coverage.candidates {
+                            option { value: "{id}", "{name}" }
+                        }
+                    }
+                }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Offer coverage" }
+            }
+        }
+        if let Some(offer_id) = coverage.accept_offer_id {
+            form { method: "post", action: "{forms.action}",
+                input { r#type: "hidden", name: "action", value: "accept_coverage" }
+                input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+                input { r#type: "hidden", name: "offer_id", value: "{offer_id}" }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Accept coverage" }
+            }
+        }
+    }
+}
+
+fn objectives_form(forms: &HearingForms) -> Element {
+    rsx! {
+        form { method: "post", action: "{forms.action}",
+            input { r#type: "hidden", name: "action", value: "objectives" }
+            input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+            for index in 1..=3 {
+                label { "Objective {index}"
+                    input { class: "nav-input", name: "objective{index}", maxlength: "240",
+                        value: forms.objectives.get(index - 1).map_or("", String::as_str),
+                        required: index == 1,
+                    }
+                }
+            }
+            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save objectives" }
+        }
+    }
+}
+
+fn report_form(forms: &HearingForms) -> Element {
+    rsx! {
+        form { method: "post", action: "{forms.action}",
+            input { r#type: "hidden", name: "action", value: "report" }
+            input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
+            label { input { class: "nav-checkbox", r#type: "checkbox", name: "appeared", value: "true", required: true } "I appeared at this hearing" }
+            label { "Appearance mode"
+                select { class: "nav-select", name: "mode", required: true,
+                    option { value: "", "Choose a mode" }
+                    option { value: "in_person", "In person" }
+                    option { value: "remote", "Remote" }
+                }
+            }
+            label { "Who appeared and how" textarea { class: "nav-input", name: "appearances", maxlength: "500", required: true } }
+            for (index, objective) in forms.objectives.iter().enumerate() {
+                label { "{objective}"
+                    select { class: "nav-select", name: format!("result{}", index + 1), required: true,
+                        option { value: "", "Choose an outcome" }
+                        option { value: "met", "Met" }
+                        option { value: "partly_met", "Partly met" }
+                        option { value: "not_met", "Not met" }
+                    }
+                }
+            }
+            label { "What the court ordered" textarea { class: "nav-input", name: "order", maxlength: "4000", required: true } }
+            label { "Next date stated in court"
+                input { class: "nav-input", name: "next_at", placeholder: "YYYY-MM-DDTHH:MM:SS±HH:MM" }
+            }
+            button { class: "nav-btn nav-btn--primary", r#type: "submit", "File outcome report" }
         }
     }
 }

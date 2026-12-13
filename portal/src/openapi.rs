@@ -912,7 +912,7 @@ fn add_inbox_import_operation(document: &mut Value) {
     });
     document["paths"]["/app/api/inbox/import"] = json!({"post": {
         "operationId": "importInboxMessages", "tags": ["Inbox"], "summary": "Import historical Messages without sending",
-        "description": "Requires lawyer-tier access; writing imports also requires the PostgreSQL Inbox authority. Imports RFC 5322 email or a LinkedIn messages.csv export. The mailbox identifies the importing account. Gmail imports require the caller’s verified canonical mailbox and current Firm membership. They scan attachments and stage clean files in the Firm Inbox for individual filing approval. Other imports may name a Project if the caller has access. Filed content is internal by default. Retries reuse Messages and finish missing attachment filings. A dry run parses and previews without archiving or writing records.",
+        "description": "Requires lawyer-tier access; writing imports also requires the PostgreSQL Inbox authority. Imports RFC 5322 email or a LinkedIn messages.csv export. The mailbox identifies the importing account. Gmail imports require the caller’s verified mailbox and current Firm membership. They scan attachments and stage clean files in My Inbox for individual filing approval. Other imports may name a Project if the caller has access. Filed content is internal by default. Retries reuse Messages and finish missing attachment filings. A dry run parses and previews without archiving or writing records.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
             "type": "object", "additionalProperties": false, "required": ["source", "mailbox", "payload_base64"],
             "properties": {
@@ -2365,6 +2365,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/slack/interactivity": {
+          "post": {
+            "summary": "Slack interactivity Request URL: complete a Deadline from its reminder",
+            "description": "Receives Slack interactive callbacks for a reminder's **Mark complete** button. The callback is verified against the Firm's own Slack signing secret (`slack_signing_secret`) with Slack's `v0` HMAC signature and a timestamp window, never a session. The clicking Slack member is resolved to a currently admitted lawyer holding a firm-side participation on the named Project, and the durable `DeadlineSlackAction` workflow completes the Deadline, records the lawyer and Slack as the source in Deadline history, and updates the clicked message while preserving its Review in Navigator link. A retried delivery or a second click joins the first run, so one click records one completion. Callbacks whose interaction the door does not implement are acknowledged without changing anything. The Firm must enable Interactivity & Shortcuts in its Slack app and store the app's Signing Secret; without it the callback is refused with `409 interactivity_not_configured`. Authorization: Slack signature verification plus an admitted lawyer with firm-side participation.",
+            "requestBody": { "required": true, "content": { "application/x-www-form-urlencoded": {
+              "schema": { "type": "object", "required": ["payload"], "properties": {
+                "payload": { "type": "string", "description": "Slack's JSON-encoded interactive callback, urlencoded" }
+              } }
+            } } },
+            "responses": {
+              "200": { "description": "The verified click was accepted and the durable completion queued (`{\"outcome\": \"queued\"}`), or an unimplemented interaction was acknowledged (`{\"ignored\": true}`)" },
+              "400": { "description": "The callback is not a readable `block_actions` payload or names no implemented action" },
+              "401": { "description": "The callback's Slack signature is missing, stale, or invalid" },
+              "403": { "description": "The clicker holds no linked Navigator Person, is not an admitted lawyer, or holds no firm-side participation on the Project" },
+              "404": { "description": "The callback names no known Project" },
+              "409": { "description": "The Firm's Slack interactivity signing secret is not configured, so the callback cannot be verified" },
+              "500": { "description": "An internal failure while resolving the clicker or queuing the completion" },
+              "503": { "description": "The durable workflow ingress is unavailable" }
+            }
+          }
+        },
         "/app/api/authorities": {
           "post": {
             "summary": "Create (or find) the global Authority for a citation, archiving its artifact",
@@ -2782,6 +2803,13 @@ fn canonical_document(base: &str) -> Value {
                 "responses": { "200": { "description": "Per-attorney calendar access" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
             }
         },
+        "/app/api/calendars/access/report": {
+            "post": {
+                "summary": "Read recorded Calendar access",
+                "description": "Reports Calendar access without enrolling the caller or changing Calendar settings. Send personal=true for the caller's recorded calendars or project_code for a Project.",
+                "responses": { "200": { "description": "Recorded Calendar access evidence" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
+            }
+        },
         "/app/api/calendars/participant-access": {
             "post": {
                 "summary": "Read one participant's Project Calendar access within one Firm",
@@ -3153,6 +3181,52 @@ fn canonical_document(base: &str) -> Value {
               "400": { "description": "Invalid Hearing filters" },
               "401": { "description": "Authentication required" },
               "403": { "description": "Interactive lawyer session required" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/hearings/{deadline}/work": {
+          "post": {
+            "summary": "Record Hearing objectives, coverage, or outcome",
+            "description": "The responsible lawyer offers coverage for the current Hearing. The named participating lawyer accepts independently. A reported next date enters Court date review as unverified.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "oneOf": [
+                { "required": ["action", "lines"], "properties": {
+                  "action": { "const": "objectives" },
+                  "lines": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "maxLength": 240 } },
+                  "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id", "substitute"], "properties": {
+                  "action": { "const": "offer_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" },
+                  "substitute": { "type": "string", "format": "uuid" }
+                }, "additionalProperties": false },
+                { "required": ["action", "offer_id"], "properties": {
+                  "action": { "const": "accept_coverage" },
+                  "offer_id": { "type": "string", "format": "uuid" }
+                }, "additionalProperties": false },
+                { "required": ["action", "report"], "properties": {
+                  "action": { "const": "report" },
+                  "report": { "type": "object", "required": ["mode", "appearances", "results", "order"], "properties": {
+                    "mode": { "type": "string", "enum": ["in_person", "remote"] },
+                    "appearances": { "type": "string", "maxLength": 500 },
+                    "results": { "type": "array", "items": { "type": "string", "enum": ["met", "partly_met", "not_met"] } },
+                    "order": { "type": "string", "maxLength": 4000 },
+                    "next_at": { "type": ["string", "null"], "format": "date-time" }
+                  }, "additionalProperties": false },
+                  "dry_run": { "type": "boolean", "default": false }
+                }, "additionalProperties": false }
+              ]
+            } } } },
+            "responses": {
+              "200": { "description": "Resulting objectives and report" },
+              "400": { "description": "Invalid objective, report, or Hearing state" },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Caller is not authorized to perform this Hearing action" },
+              "404": { "description": "Hearing unavailable to the caller" }
             }
           }
         },
@@ -3662,6 +3736,52 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "500": { "description": "The closing notation could not be opened", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/code": {
+          "post": {
+            "summary": "Rename a Project code",
+            "description":
+              "Changes `project.code` and records the DevOps follow-up for the Forgejo repository, \
+               the Project Folder names, the documents and finance prefixes, and the repository URL. \
+               The code is unique within the owning Firm, and unique across Firms because \
+               `/app/projects/{code}` addresses one Project. `project_code_available` is the check. \
+               A second rename waits until the open follow-up is finished. Authorization: Owner, or \
+               an Admin who oversees the owning Firm. A Project with no Firm is Owner only. \
+               `PATCH /app/api/projects/{id}` still cannot change `code`.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true,
+                "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code"],
+                  "properties": {
+                    "code": { "type": "string", "description": "The new Project code." }
+                  }
+                }
+              } }
+            },
+            "responses": {
+              "200": { "description": "The renamed Project and its pending follow-up", "content": { "application/json": {
+                "schema": { "type": "object" }
+              } } },
+              "400": { "description": "The code is blank, unchanged, or the wrong shape", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "404": { "description": "No matter with that id, or the caller does not oversee its Firm", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "409": { "description": "The code is already in use, or a follow-up is still open", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
             }
@@ -4180,6 +4300,15 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["attorney_id", "performed_on", "minutes", "description", "billable"], "properties": { "attorney_id": { "type": "string", "format": "uuid" }, "performed_on": { "type": "string", "format": "date" }, "minutes": { "type": "integer" }, "description": { "type": "string" }, "billable": { "type": "boolean" } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "201": { "description": "The stored time entry, with its rate snapshot", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Invalid entry, the attorney is not a participant, or no rate is set for a billable entry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
+        "/app/api/projects/{id}/time-entries/{entry_id}": {
+          "patch": {
+            "summary": "Edit a saved time entry",
+            "description": "Changes an unbilled entry's date, minutes, or narrative, the same edit the time screen makes; only the fields sent change. Only the attorney who did the work, or an Owner or Admin, may edit it. Time drawn into a billing batch, invoiced or written off is refused. Its audit history keeps the earlier version. Authorization: lawyer tier and a participation row.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "performed_on": { "type": "string", "format": "date" }, "minutes": { "type": "integer", "minimum": 0, "maximum": 1440 }, "description": { "type": "string" } } } } } },
+            "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required, or the entry is another attorney's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such entry on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The edited entry; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Nothing changed, invalid minutes or narrative, or the entry is no longer unbilled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           }
         },
         "/app/api/projects/{id}/time-entries/{entry_id}/invoice": {
@@ -4801,15 +4930,22 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
           "post": {
-            "summary": "Complete or cancel an overdue Deadline",
-            "description": "Changes one overdue row's status. A court-order or contract Deadline requires confirmation. Repeating a transition to the same status returns the saved row.",
+            "summary": "Complete, cancel, or defer an overdue Deadline",
+            "description": "Verifies one overdue row before applying a triage action. Deferral uses the expected due time and new civil date. A changed court date requires Court date review.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "required": ["action"], "additionalProperties": false,
-              "properties": { "action": { "type": "string", "enum": ["complete", "cancel"] }, "confirmed": { "type": "boolean", "default": false } }
+              "properties": {
+                "action": { "type": "string", "enum": ["complete", "cancel", "defer"] },
+                "confirmed": { "type": "boolean", "default": false },
+                "expected_due_at": { "type": "string", "format": "date-time" },
+                "target_due_on": { "type": "string", "format": "date" },
+                "relative_days": { "type": "integer", "minimum": 1, "description": "Days from today in the Deadline's zone, for preview" },
+                "preview": { "type": "boolean", "default": false }
+              }
             } } } },
             "responses": {
               "200": { "description": "The stored Deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
@@ -8258,7 +8394,7 @@ fn canonical_document(base: &str) -> Value {
                          "description": "Optional brand key worn by firm_id. Omit both fields to use the request brand. A mismatched pair is refused before opening." },
               "name":         { "type": "string", "description": "The matter's display name." },
               "code":         { "type": "string",
-                                "description": "The matter's code, stored exactly as given — lowercase letters, digits, and single hyphens, starting and ending with a letter or digit, at most 80 characters. Required. A code is chosen once at matter-open and never changes; a code already in use by another matter is refused with 409." },
+                                "description": "The matter's code, stored exactly as given — lowercase letters, digits, and single hyphens, starting and ending with a letter or digit, at most 80 characters. Required. A code is unique within the Firm. A code already in use is refused with 409. Rename it later with POST /app/api/projects/{id}/code." },
               "client_id":    { "type": "string", "format": "uuid",
                                 "description": "The client of record — a pre-existing `client`-role person, never a firm attorney." },
               "entity_id":    { "type": "string", "format": "uuid",
@@ -8962,16 +9098,17 @@ fn add_court_date_schemas(document: &mut Value) {
         "x":num,"y":num,"width":num,"height":num}});
     schemas["ForgejoCitationPin"] = mcp::tools::project_deadlines::forgejo_pin_schema();
     schemas["FilingRecord"] = mcp::tools::project_deadlines::filing_schema();
-    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page","rects"],"properties":{
-        "role":{"enum":["signed_order","trigger","authority"]},"id":{"type":"string","format":"uuid"},
+    schemas["CourtDateEvidence"] = json!({"type":"object","required":["role","id","sha256_hex","page"],"properties":{
+        "role":{"enum":["signed_order","trigger","authority","hearing_notice","proof_of_service","court_calendar","clerk_confirmation"]},"id":{"type":"string","format":"uuid"},
         "sha256_hex":{"type":"string","pattern":"^[0-9a-f]{64}$"},"page":{"type":"integer","minimum":1},
         "rects":{"type":"array","items":{"$ref":"#/components/schemas/CourtDateRect"}},
+        "excerpt":{"type":"string","maxLength":4096,"description":"Exact passage from the filed clerk email"},
         "forgejo":{"$ref":"#/components/schemas/ForgejoCitationPin"}}});
     schemas["CourtDateCalculation"] = json!({"type":"object","required":["trigger","trigger_on","offset_days","counting_basis","authority_kind"],
        "properties":{"trigger":{"type":"string"},"trigger_on":{"type":"string","format":"date"},"offset_days":{"type":"integer"},
        "counting_basis":{"enum":["calendar_days","court_days","holidays"]},"authority_kind":{"enum":["statute","court_rule","case_law"]}}});
     schemas["CourtDateDraft"] = json!({"type":"object","additionalProperties":false,"required":["kind","title"],
-        "properties":{"kind":{"enum":["signed_order","calculated"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
+        "properties":{"kind":{"enum":["signed_order","calculated","court_setting"]},"title":{"type":"string","maxLength":200},"timezone":{"type":"string"},
             "due_at":{"type":"string","format":"date-time"},"due_on":{"type":"string","format":"date"},"cutoff":{"type":"string"},
             "category":{"enum":model::project_deadlines::CATEGORIES},"calendar_role":{"enum":model::project_deadlines::CALENDAR_ROLES},
             "hearing":{"type":"object","properties":{
@@ -8987,6 +9124,8 @@ fn add_court_date_schemas(document: &mut Value) {
                     "effort_minutes":{"type":"integer","minimum":0}
                 }}}
             }},
+            "invitation_uid":{"type":"string","description":"UID of a linked Project Calendar invitation for context"},
+            "internal_target_id":{"type":"string","format":"uuid","description":"An internal Project Deadline for context"},
             "calculation":{"$ref":"#/components/schemas/CourtDateCalculation"},
             "evidence":{"type":"array","maxItems":32,"items":{"$ref":"#/components/schemas/CourtDateEvidence"}}}});
     let revision = json!({"type":"integer","minimum":1});
@@ -9009,7 +9148,8 @@ fn add_court_date_schemas(document: &mut Value) {
         (
             "/{proposal_id}/confirm",
             "post",
-            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":revision}}),
+            json!({"type":"object","additionalProperties":false,"required":["revision"],"properties":{
+                "revision":revision,"operative_setting":{"type":"boolean"}}}),
         ),
         (
             "/{proposal_id}/return",

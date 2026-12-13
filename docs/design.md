@@ -3,7 +3,9 @@
 The browser UI is the **Dioxus Components** theme: Rust components in `webapp/src/components/`, styled by
 `server/public/css/theme.css`, rendered server-side by `portal` and hydrated by the same-origin wasm bundle.
 [`workspace-layout.md`](workspace-layout.md) maps the crates. `/design` is the living gallery — every block on it is the
-production component, so the page cannot drift from what ships.
+production component, so the page cannot drift from what ships. The brand design cards show the registered marks,
+typefaces, and light palettes for Vesta Estate Planning, Daybridge Divorce, Neon Law, and the firm. Each card links to
+its site.
 
 ## Summary
 
@@ -204,11 +206,11 @@ CI's four `cargo test (workspace, shard N/4)` jobs split the whole suite, and sh
   See [`AGENTS.md`](../AGENTS.md).
 - **Table state stays in the URL.** Filtering and sorting are server-validated JSON:API 1.1 query parameters —
   `filter[...]` and `sort` — parsed by `store::listing` against each collection's `ListSpec`; an unadvertised member
-  returns `400`. A table's position is `page[offset]`, the number of rows skipped, and every pager reads "Page X of Y"
-  with that offset beside it. A second table on the same URL uses its own member, such as `page[deadline_offset]` on the
-  workbench. Collection reads can still walk a keyset with `page[size]`, `page[after]`, and `page[before]`;
-  `page[offset]` is the alternative and cannot be combined with a cursor. The People directory (`GET /app/api/people`,
-  `/app/admin/people`) and the `/design` demo are the reference implementations.
+  returns `400`. Tables carry their zero-based position in `page[offset]`. Every table pager reads "Page X of Y". A
+  second table on the same URL uses its own member, such as `page[deadline_offset]` on the workbench. Collection reads
+  can still walk a keyset with `page[size]`, `page[after]`, and `page[before]`. `page[offset]` is the alternative and
+  cannot be combined with a cursor. The People directory (`GET /app/api/people`, `/app/admin/people`) and the `/design`
+  demo are the reference implementations.
 - **No CDN, ever.** Every asset is same-origin. Swagger UI (`/app/api`) stays vendored rather than rewritten;
   `server/tests/no_cdn_assets.rs` is the build-time backstop.
 - **No rich-text editor.** Long-form input is a plain `<textarea>`.

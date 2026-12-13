@@ -121,8 +121,6 @@ pub struct HomeCopy {
     pub tagline: String,
     pub lead: String,
     pub contact_label: String,
-    #[serde(default)]
-    pub pricing: Option<HomePricingCopy>,
     /// The heading over the home Lead form; empty keeps the shared default.
     #[serde(default)]
     pub lead_heading: String,
@@ -153,15 +151,6 @@ pub struct HomeCopy {
     /// The mutual-split divorce fee and scope.
     #[serde(default)]
     pub daybridge: Option<DaybridgeCopy>,
-}
-
-/// Homepage highlights selected from the service fee schedule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomePricingCopy {
-    pub service_ids: Vec<String>,
-    pub starting_at_label: Option<String>,
-    pub link_label: String,
-    pub note: String,
 }
 
 /// A rights-cleared public photo. The loader resolves `src` through the asset lane.
@@ -425,6 +414,14 @@ pub struct StepCopy {
     pub details: Vec<String>,
 }
 
+/// One labelled step list behind a steps band's toggle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StepsTabCopy {
+    pub label: String,
+    #[serde(default)]
+    pub items: Vec<StepCopy>,
+}
+
 /// A step's screenshot, published to the asset origin under `asset_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StepImageCopy {
@@ -525,6 +522,9 @@ pub enum BandCopy {
         /// — Vesta — renders no panel markup at all.
         #[serde(default)]
         on_ramp: Option<OnRampCopy>,
+        /// Alternate step lists behind a toggle, shown instead of `items`.
+        #[serde(default)]
+        tabs: Vec<StepsTabCopy>,
     },
     /// The firm's individual services, rendered from the brand's
     /// `services-catalog.yaml` rather than listed here.
@@ -720,7 +720,6 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "legal-aid"
         | "notations"
         | "services"
-        | "explainer-ppp"
         | "gateway-delete-your-data"
         | "gateway-delete-your-debt"
         | "gateway-divorce"

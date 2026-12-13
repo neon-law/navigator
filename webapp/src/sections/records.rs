@@ -39,6 +39,8 @@ pub struct DeadlineCard {
 pub struct RosterGroup {
     pub heading: String,
     pub rows: Vec<SectionRow>,
+    #[serde(default)]
+    pub addresses: std::collections::BTreeMap<usize, crate::address_map::PostalAddress>,
 }
 
 /// The `party_roster` section's data. No groups is the empty state.
@@ -149,12 +151,15 @@ pub fn PartyRosterSection(view: RosterView) -> Element {
                         for group in view.groups.iter() {
                             FactCard { title: group.heading.clone(),
                                 ul { class: "matter-section__rows",
-                                    for row in group.rows.iter() {
+                                    for (index, row) in group.rows.iter().enumerate() {
                                         li { class: "matter-section__row",
                                             strong { "{row.label}" }
                                             if !row.detail.is_empty() {
                                                 " · "
                                                 span { "{row.detail}" }
+                                            }
+                                            if let Some(address) = group.addresses.get(&index) {
+                                                crate::address_map::AddressDisplay { address: address.clone() }
                                             }
                                             if !row.status.is_empty() {
                                                 " "
@@ -259,6 +264,7 @@ mod tests {
     fn the_roster_renders_each_group_under_its_heading() {
         let html = render(SectionView::PartyRoster(RosterView {
             groups: vec![RosterGroup {
+                addresses: std::collections::BTreeMap::new(),
                 heading: "Parties".to_string(),
                 rows: vec![SectionRow {
                     label: "Alpha Example".to_string(),

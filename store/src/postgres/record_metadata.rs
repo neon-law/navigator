@@ -62,6 +62,7 @@ pub(crate) fn columns(name: &str) -> Option<&'static [&'static str]> {
             "due_on",
             "hearing",
             "effort_minutes",
+            "effort_source",
             "filing",
             "authority_kind",
             "authority",

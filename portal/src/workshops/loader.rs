@@ -1043,7 +1043,7 @@ mod tests {
             [
                 "I. The original talk",
                 "II. Our autonomous software factory",
-                "III. Local and cloud AI",
+                "III. Local and hosted LLMs",
                 "IV. Business separation and estate planning",
                 "V. Death and digital control",
                 "VI. State removal rights",

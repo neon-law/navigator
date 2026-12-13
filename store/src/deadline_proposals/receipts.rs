@@ -180,6 +180,21 @@ pub async fn evidence_receipt(
         return Ok(None);
     };
     let authority = source.role == Role::Authority;
+    if source.role == Role::ClerkConfirmation {
+        let mut conn = pg.pool().acquire().await?;
+        let asset_id = match super::clerk_message_asset(&mut conn, project, &source).await {
+            Ok(asset_id) => asset_id,
+            Err(Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if receipt
+            .as_ref()
+            .is_none_or(|saved| saved.asset_id != asset_id || saved.forgejo.is_some())
+        {
+            return Ok(None);
+        }
+        return Ok(receipt.map(|saved| saved.0));
+    }
     let asset_id = receipt
         .as_ref()
         .map(|r| r.asset_id)

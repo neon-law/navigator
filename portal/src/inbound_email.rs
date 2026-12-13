@@ -1074,6 +1074,9 @@ pub async fn webhook(
     // Any scanner error returns 503 before storage, conversation,
     // notification, or document side effects.
     scan_attachments(state.attachment_scanner.as_ref(), &mut email).await?;
+    if route_shared_mail(&state, &email).await? {
+        return Ok(StatusCode::ACCEPTED);
+    }
     // Surface SendGrid's DKIM verdict on every inbound message — domains and
     // counts only, never an address, a subject, or a body. This is the signal
     // the operator watches before flipping NAVIGATOR_DKIM_REQUIRE_DOMAIN on:
@@ -1148,6 +1151,38 @@ pub async fn webhook(
     .await
     .map_err(InboundError::Database)?;
     Ok(StatusCode::OK)
+}
+
+async fn route_shared_mail(
+    state: &crate::AppState,
+    email: &InboundEmail,
+) -> Result<bool, InboundError> {
+    let Some(envelope) = &email.envelope else {
+        return Ok(false);
+    };
+    let Some(mailbox) = store::inbox::mailboxes::shared_mailbox_for_envelope(&envelope.to)
+        .await
+        .map_err(|error| match error {
+            store::inbox::InboxError::Denied => InboundError::InvalidEnvelope,
+            _ => InboundError::Database(error.to_string()),
+        })?
+    else {
+        return Ok(false);
+    };
+    if state
+        .inbound_email_secret
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err(InboundError::Unauthorized);
+    }
+    if email.raw.is_empty() {
+        return Err(InboundError::MissingField("email"));
+    }
+    crate::inbox::ingest_shared_mailbox(&state.application_store, &state.storage, email, &mailbox)
+        .await
+        .map_err(InboundError::Database)?;
+    Ok(true)
 }
 
 /// The inbox-process route the classification layer assigns to an inbound

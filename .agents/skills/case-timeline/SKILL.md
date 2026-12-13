@@ -43,6 +43,12 @@ File the entry's document before recording the entry, so the entry is *source pe
 
 An entry with no document is a meaningful state, not an error. Record it, and link the document when it arrives.
 
+For a DocuSign proof of service by mail, follow [the filing
+workflow](../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail) through acceptance. Link the court's
+Docket Entry to the conformed proof or accepted packet containing it. Keep the signed proof and Certificate of
+Completion with the mailing evidence in the private Project, and record rejection or missing proof on the open filing
+Task. Use the court's entry number once assigned.
+
 ## 3. Record the entry
 
 ```bash

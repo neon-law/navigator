@@ -619,6 +619,36 @@ fn the_ci_ref_must_match_the_manifest_version() {
         .stderr(str::contains(FIXTURE_PIN));
 }
 
+#[test]
+fn project_gate_requires_the_same_manifest_format_as_the_format_command() {
+    let dir = TempDir::new().unwrap();
+    scaffold(dir.path(), "example-project");
+    let manifest = dir.path().join("navigator.yaml");
+    let authored = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("# Example comment\n{authored}")).unwrap();
+
+    navigator()
+        .current_dir(dir.path())
+        .args(["format", "--check"])
+        .assert()
+        .failure();
+    gate(dir.path())
+        .failure()
+        .stdout(str::contains("run navigator format"));
+    navigator()
+        .current_dir(dir.path())
+        .arg("format")
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), authored);
+    navigator()
+        .current_dir(dir.path())
+        .args(["format", "--check"])
+        .assert()
+        .success();
+    offline_gate_is_clean(gate(dir.path()));
+}
+
 /// The fixed shell — see [`write_repository_shell`] — is exactly what
 /// `docs/project-repositories.md#a-repositorys-fixed-shell` documents, and it
 /// passes its own gate.
@@ -980,21 +1010,40 @@ fn the_gate_accepts_the_generated_onboarding_stub_and_requires_jurisdiction_afte
     let (relative, stub) = project_scaffold::scaffold_draft(project_scaffold::ONBOARDING);
     let draft = dir.path().join(relative);
     fs::create_dir_all(draft.parent().unwrap()).unwrap();
-    fs::write(&draft, &stub).unwrap();
+    let previous_stub = stub
+        .replacen(
+            "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: jurisdiction__governing_law\n",
+            "",
+            1,
+        )
+        .replacen("## Confidentiality and technology\n\n{{> technology}}\n\n", "", 1);
+    assert_ne!(previous_stub, stub);
 
-    offline_gate_is_clean(gate(dir.path()));
+    let legacy_stub = previous_stub
+        .replacen(
+            "{{client_dri}}\\\n{{client_dri.email}}\n\nDear {{client_dri}},\n\n",
+            "",
+            1,
+        )
+        .replacen("{{client_dri}}\n\n", "", 1);
+    assert_ne!(legacy_stub, previous_stub);
 
-    let authored = stub.replace(
-        &project_scaffold::template_placeholder(project_scaffold::ONBOARDING),
-        "This letter sets out the terms of our engagement.",
-    );
-    fs::write(&draft, authored).unwrap();
+    for placeholder in [stub, previous_stub, legacy_stub] {
+        fs::write(&draft, &placeholder).unwrap();
+        offline_gate_is_clean(gate(dir.path()));
 
-    gate(dir.path())
-        .failure()
-        .code(1)
-        .stdout(str::contains("N110"))
-        .stdout(str::contains("missing required `jurisdiction:` field"));
+        let authored = placeholder.replace(
+            &project_scaffold::template_placeholder(project_scaffold::ONBOARDING),
+            "This letter sets out the terms of our engagement.",
+        );
+        fs::write(&draft, authored).unwrap();
+
+        gate(dir.path())
+            .failure()
+            .code(1)
+            .stdout(str::contains("N110"))
+            .stdout(str::contains("missing required `jurisdiction:` field"));
+    }
 }
 
 #[test]

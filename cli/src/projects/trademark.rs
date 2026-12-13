@@ -130,8 +130,8 @@ pub enum TrademarkCmd {
     /// Load the USPTO ID Manual export the lawyer downloaded, as this
     /// machine's ID Manual copy.
     ///
-    /// `check`, `sheet`, and `id-search` read the loaded copy in place of the
-    /// compiled-in extract and name its version date.
+    /// Download the entire manual with Term ID, Class, Description, and Status.
+    /// `check`, `sheet`, and `id-search` use the local copy.
     IdRefresh {
         /// The CSV export downloaded from the USPTO ID Manual.
         #[arg(long)]
@@ -319,30 +319,20 @@ fn manual_path() -> anyhow::Result<PathBuf> {
     Ok(super::pinned_gate::cache_root()?.join("navigator/trademark/id-manual.yaml"))
 }
 
-/// This machine's ID Manual copy: the loaded export, or the compiled-in
-/// extract when none is loaded.
+/// The dated USPTO export used to validate wording and quote fees.
 pub(crate) fn manual() -> Result<id_manual::Manual, ExitCode> {
-    let compiled_in = || id_manual::Manual {
-        version_date: None,
-        entries: id_manual::extract().to_vec(),
-    };
-    let Ok(path) = manual_path() else {
-        return Ok(compiled_in());
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_yaml::from_str(&raw).map_err(|error| {
-            eprintln!(
-                "navigator: {} is not an ID Manual copy ({error}); run `navigator project trademark id-refresh` again",
-                path.display()
-            );
-            ExitCode::from(2)
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(compiled_in()),
-        Err(error) => {
-            eprintln!("navigator: read {}: {error}", path.display());
-            Err(ExitCode::from(2))
-        }
-    }
+    let outcome = (|| -> anyhow::Result<id_manual::Manual> {
+        let path = manual_path()?;
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_yaml::from_str(&raw)?)
+    })();
+    outcome.map_err(|error| {
+        eprintln!(
+            "navigator: cannot read a dated USPTO ID Manual export ({error}); download the entire manual as CSV \
+             and run `navigator project trademark id-refresh --from <export.csv> --version-date <date>`"
+        );
+        ExitCode::from(2)
+    })
 }
 
 fn run_id_refresh(from: &Path, version_date: NaiveDate) -> ExitCode {
@@ -350,17 +340,23 @@ fn run_id_refresh(from: &Path, version_date: NaiveDate) -> ExitCode {
         let raw = std::fs::read_to_string(from)
             .map_err(|error| anyhow::anyhow!("read {}: {error}", from.display()))?;
         let entries = id_manual::parse_export(&raw).map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(!entries.is_empty(), "the export holds no active entry");
+        anyhow::ensure!(
+            entries.iter().any(|entry| entry.status.is_acceptable()),
+            "the export holds no acceptable Nice-class entry"
+        );
         let count = entries.len();
         let manual = id_manual::Manual {
-            version_date: Some(version_date),
+            version_date,
             entries,
         };
         let path = manual_path()?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, serde_yaml::to_string(&manual)?)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("ID Manual cache has no parent directory"))?;
+        std::fs::create_dir_all(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_yaml::to_writer(file.as_file_mut(), &manual)?;
+        file.persist(path)?;
         Ok(count)
     })();
     match outcome {
@@ -411,7 +407,7 @@ fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -
             "identifications": report.identifications,
             "fees": quote,
             "invoice_lines": quote.invoice_lines(),
-            "id_manual": manual.label(),
+            "id_manual": manual.version_date.to_string(),
         });
         println!(
             "{}",
@@ -423,7 +419,7 @@ fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -
             human_report(
                 path,
                 &application.mark.text,
-                &manual.label(),
+                &manual.version_date.to_string(),
                 &report,
                 &quote
             )
@@ -545,7 +541,7 @@ fn run_sheet(path: &Path, today: NaiveDate, json: bool) -> ExitCode {
             human_report(
                 path,
                 &application.mark.text,
-                &manual.label(),
+                &manual.version_date.to_string(),
                 &report,
                 &trademark::quote(&application, &report, None)
             )
@@ -560,6 +556,7 @@ fn run_sheet(path: &Path, today: NaiveDate, json: bool) -> ExitCode {
             serde_json::to_string_pretty(&fields).unwrap_or_else(|_| "[]".into())
         );
     } else {
+        println!("ID Manual {}", manual.version_date);
         print!("{}", sheet::render(&application, &report, &quote));
     }
     ExitCode::SUCCESS
@@ -603,11 +600,19 @@ fn run_id_search(query: &str, class: Option<u8>, json: bool) -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into())
         );
-    } else if found.is_empty() {
-        println!("No ID Manual entry matches `{query}`.");
     } else {
+        println!("ID Manual {}", manual.version_date);
+        if found.is_empty() {
+            println!("No ID Manual entry matches `{query}`.");
+        }
         for entry in found {
-            println!("{}\tClass {}\t{}", entry.id, entry.class, entry.text);
+            println!(
+                "{}\tClass {}\t{}\t{}",
+                entry.id,
+                entry.class,
+                entry.status.code(),
+                entry.text
+            );
         }
     }
     ExitCode::SUCCESS

@@ -446,28 +446,56 @@ pub fn template_code(kind: &str) -> &str {
 /// drafts it. Opening a notation from these bytes is refused.
 #[must_use]
 pub fn template_stub(kind: &str) -> String {
+    template_stub_with_options(kind, true, true)
+}
+
+/// Recognize an untouched onboarding Draft across scaffold versions.
+#[must_use]
+pub fn is_generated_onboarding_stub(contents: &str) -> bool {
+    contents == template_stub(ONBOARDING)
+        || [true, false]
+            .into_iter()
+            .any(|client_dri| contents == template_stub_with_options(ONBOARDING, client_dri, false))
+}
+
+fn template_stub_with_options(kind: &str, client_dri: bool, bind_technology: bool) -> String {
     let title = if kind == ONBOARDING {
         "Onboarding letter"
     } else {
         "Offboarding letter"
     };
     let placeholder = template_placeholder(kind);
-    // An onboarding letter always carries the engagement-arbitration Clause and
-    // the two questions it binds; an offboarding letter has none.
-    let (clauses, placement, signing) = if kind == ONBOARDING {
+    let (address, signer_name) = if kind == ONBOARDING && client_dri {
         (
-            "questionnaire:\n  BEGIN:\n    _: jurisdiction__governing_law\n  jurisdiction__governing_law:\n    _: jurisdiction__arbitration_seat\n  jurisdiction__arbitration_seat:\n    _: END\nclauses:\n  arbitration:\n    source: engagement_arbitration@1\n    inputs:\n      law: jurisdiction__governing_law\n      seat: jurisdiction__arbitration_seat\nworkflow:\n  BEGIN:\n    created: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n    signature_declined: END\n",
-            "{{> arbitration}}\n\n",
+            "{{client_dri}}\\\n{{client_dri.email}}\n\nDear {{client_dri}},\n\n",
+            "{{client_dri}}\n\n",
+        )
+    } else {
+        ("", "")
+    };
+    let (technology_binding, technology_clause) = if bind_technology {
+        (
+            "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: jurisdiction__governing_law\n",
+            "## Confidentiality and technology\n\n{{> technology}}\n\n",
+        )
+    } else {
+        ("", "")
+    };
+    let (clauses, placement, firm_signature, client_signature) = if kind == ONBOARDING {
+        (
+            format!("questionnaire:\n  BEGIN:\n    _: jurisdiction__governing_law\n  jurisdiction__governing_law:\n    _: jurisdiction__arbitration_seat\n  jurisdiction__arbitration_seat:\n    _: END\nclauses:\n  conflicts:\n    source: engagement_conflicts@1\n  arbitration:\n    source: engagement_arbitration@1\n    inputs:\n      law: jurisdiction__governing_law\n      seat: jurisdiction__arbitration_seat\n{technology_binding}workflow:\n  BEGIN:\n    created: lawyer_review\n  lawyer_review:\n    approved: generate_pdf__engagement_pdf\n  generate_pdf__engagement_pdf:\n    pdf_persisted: sent_for_signature__pending\n  sent_for_signature__pending:\n    signature_received: END\n    signature_declined: END\n"),
+            format!("{technology_clause}## Conflicts\n\n{{{{> conflicts}}}}\n\n{{{{> arbitration}}}}\n\n"),
             // The Firm countersigns and the client signs the engagement
             // through the Firm's DocuSign (N136); without the client block
             // the envelope's only signer is the Firm.
-            "\nBy: {{firm.signature}}\\\nDate: {{firm.date}}\n\nBy: {{client.signature}}\\\nDate: {{client.date}}\n",
+            "\nBy: {{firm.signature}}\\\nDate: {{firm.date}}\n\n",
+            "By: {{client.signature}}\\\nDate: {{client.date}}\n",
         )
     } else {
-        ("", "", "")
+        (String::new(), String::new(), "", "")
     };
     format!(
-        "---\nkind: {kind}\ntitle: {title}\nrespondent_type: person_and_entity\nconfidential: true\n{clauses}---\n\n{placement}{placeholder}\n{signing}"
+        "---\nkind: {kind}\ntitle: {title}\nrespondent_type: person_and_entity\nconfidential: true\n{clauses}---\n\n{address}{placement}{placeholder}\n{firm_signature}{signer_name}{client_signature}"
     )
 }
 
@@ -487,10 +515,12 @@ pub fn template_placeholder(kind: &str) -> String {
 /// Whether this letter still contains the scaffold instructions.
 #[must_use]
 pub fn is_unedited_stub(contents: &str) -> bool {
-    let body = rules::frontmatter::split(contents).map(|(_, body)| body.trim());
+    let Some((_, body)) = rules::frontmatter::split(contents) else {
+        return false;
+    };
     [ONBOARDING, OFFBOARDING].iter().any(|kind| {
-        contents == template_stub(kind)
-            || body.is_some_and(|body| body == template_placeholder(kind))
+        let placeholder = template_placeholder(kind);
+        body.lines().any(|line| line.trim() == placeholder)
     })
 }
 
@@ -699,6 +729,42 @@ mod tests {
         assert_eq!(template_code(ONBOARDING), "onboarding__letter");
         assert_eq!(template_code(OFFBOARDING), "offboarding__letter");
         assert_eq!(template_code("engagement__letter"), "engagement__letter");
+    }
+
+    #[test]
+    fn all_onboarding_defaults_compile_one_shared_conflicts_clause() {
+        let scaffold = template_stub(ONBOARDING);
+        let templates = [
+            scaffold.as_str(),
+            include_str!("../../templates/notations/neon_law/onboarding__letter.md"),
+            include_str!("../../templates/notations/neon_law/firm/onboarding__arag.md"),
+            include_str!("../../templates/notations/neon_law/firm/onboarding__legalease.md"),
+        ];
+        for template in templates {
+            let compiled = rules::clauses::compile(template).expect("onboarding compiles");
+            assert!(compiled.contains("source: engagement_conflicts@1"));
+            assert_eq!(
+                compiled
+                    .matches("The Firm checks for conflicts of interest.")
+                    .count(),
+                1
+            );
+            assert!(compiled.contains("confirmed in writing, before proceeding"));
+        }
+    }
+
+    #[test]
+    fn onboarding_scaffold_compiles_its_pinned_technology_clause() {
+        let scaffold = template_stub(ONBOARDING);
+        let compiled = rules::clauses::compile(&scaffold).expect("onboarding compiles");
+        assert!(compiled.contains("source: engagement_arbitration@1"));
+        assert!(compiled.contains("source: engagement_technology@1"));
+        assert!(compiled.contains("A lawyer reviews what"));
+        for client_dri in [true, false] {
+            let earlier_stub = template_stub_with_options(ONBOARDING, client_dri, false);
+            assert!(is_generated_onboarding_stub(&earlier_stub));
+        }
+        assert!(!is_generated_onboarding_stub(&format!("{scaffold}edited")));
     }
 
     #[test]

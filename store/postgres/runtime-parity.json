@@ -735,6 +735,33 @@
     ],
     "scenario": "same-Firm round trip; cross-Firm refusal"
   },
+  "inbox_mailbox": {
+    "scenario": "Independent receiving scopes retain independent conversation and message history.",
+    "runtime_tests": [
+      {
+        "file": "store/src/postgres/inbox_tests.rs",
+        "function": "inbox_copies_and_review_state_follow_the_receiving_mailbox",
+        "proves": "One original can be received in both scopes and replay deduplicates only within the receiving mailbox."
+      }
+    ],
+    "remaining": []
+  },
+  "inbox_mailbox_grant": {
+    "scenario": "Mailbox access is explicit and revocable.",
+    "runtime_tests": [
+      {
+        "file": "store/src/postgres/inbox_tests.rs",
+        "function": "personal_inbox_sharing_is_scoped_and_revocable",
+        "proves": "A direct share permits one conversation and revocation removes list and detail access."
+      },
+      {
+        "file": "store/src/postgres/inbox_tests.rs",
+        "function": "inbox_copies_and_review_state_follow_the_receiving_mailbox",
+        "proves": "Shared roster revocation refuses direct attachment and review updates."
+      }
+    ],
+    "remaining": []
+  },
   "inbox_message_asset": {
     "remaining": [
       "Application reads of the ordered attachments through the matter Communications view require separate acceptance."

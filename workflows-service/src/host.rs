@@ -465,6 +465,13 @@ async fn run_host(
         let recovery_version = settings.config().app_version.ok_or_else(|| {
             anyhow::anyhow!("summary recovery requires the configured DBOS version")
         })?;
+        let archive = dbos_engine::iceberg_archive::Context::from_lookup(
+            postgres.clone(),
+            slack_bot,
+            slack_bot_enabled,
+            lookup,
+        )
+        .context("configure Iceberg Archives")?;
         let review_postgres = postgres.clone();
         let dbos_ingress_for_registration = Arc::clone(&dbos_ingress);
         dbos_engine::Executor::launch_hosting_with(
@@ -476,10 +483,13 @@ async fn run_host(
             },
             move |dbos| {
                 let mut launchers = register_external(dbos)?;
+                if let Some(archive) = archive {
+                    launchers.push(dbos_engine::iceberg_archive::register(dbos, archive)?);
+                }
                 launchers.push(crate::deadline_slack::register(
                     dbos,
-                    deadline_slack_store,
-                    deadline_slack_bots,
+                    deadline_slack_store.clone(),
+                    Arc::clone(&deadline_slack_bots),
                     deadline_slack_origin,
                 )?);
                 launchers.push(crate::project_change_slack::register(
@@ -594,6 +604,21 @@ async fn run_host(
                                 dbos_project_slack_surreal.clone(),
                                 postgres,
                             ));
+                    }
+                }
+                {
+                    // The Deadline Slack completion (LAW-714): the portal's
+                    // interactivity door dispatches here after verifying the
+                    // callback and authorizing the clicker.
+                    let workflow = crate::deadline_slack_action::register(
+                        dbos,
+                        deadline_slack_store.clone(),
+                        Arc::clone(&deadline_slack_bots),
+                    )?;
+                    if let Some(token) = dbos_ingress_token.clone() {
+                        registered_ingress.deadline_slack_action = Some(
+                            crate::dbos_ingress::DeadlineSlackActionIngress::new(&token, workflow),
+                        );
                     }
                 }
                 if let Some(context) = finance_aggregate_context {

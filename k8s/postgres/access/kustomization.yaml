@@ -12,4 +12,4 @@ configMapGenerator:
 images:
   - name: navigator/postgres
     newName: ghcr.io/neon-law/navigator/postgres
-    digest: sha256:88766d8b2e941b80a8135faecb9b590fa171baa047de35ca68e9eb71bb8052b2
+    digest: sha256:f3d13aeadf827cfe642729301f96e66d4b09eac96a8d84f52482917b0a36d7f1

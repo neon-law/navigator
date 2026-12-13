@@ -714,7 +714,7 @@ fn each_brand_image_builds_and_entrypoints_its_own_brand_binary() {
 
         assert!(
             body.contains(&format!(
-                "cargo build --release --target \"$(cat /tmp/rust-target)\" -p {brand}"
+                "cargo build --locked --release --target \"$(cat /tmp/rust-target)\" -p {brand}"
             )),
             "{} must build the `{brand}` brand binary",
             path.display()
@@ -1144,6 +1144,31 @@ fn no_crate_links_openssl_so_the_musl_images_can_build() {
          images cannot link it. Turn off the dependency's default `native-tls` and enable \
          its rustls feature instead"
     );
+}
+
+#[test]
+fn neon_caches_native_dependencies_before_copying_the_workspace() {
+    let body = fs::read_to_string(images_dir().join("Containerfile.neon")).unwrap();
+    let (source, dependencies_and_build) = body
+        .split_once("FROM build-tools AS native-dependencies\n")
+        .unwrap();
+    let (dependencies, build) = dependencies_and_build
+        .split_once("FROM native-dependencies AS builder\n")
+        .unwrap();
+    assert!(source.contains("RUN cargo chef prepare --recipe-path /tmp/cargo-recipe.json"));
+    assert!(dependencies
+        .contains("COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json"));
+    let dependency_copies: Vec<_> = dependencies
+        .lines()
+        .filter(|line| line.starts_with("COPY "))
+        .collect();
+    assert_eq!(
+        dependency_copies,
+        ["COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json"]
+    );
+    assert!(dependencies.contains("cargo chef cook --locked --release --jobs 1 --target"));
+    assert!(build.starts_with("COPY --from=workspace /src/ /src/\n"));
+    assert!(build.contains("cargo build --locked --release --target"));
 }
 
 /// Consume the build-only runtime proof without shipping its probe.

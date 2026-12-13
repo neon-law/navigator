@@ -140,7 +140,7 @@ async fn assert_confirm_explains_calendar_sync(client: &Client) {
     );
 }
 
-async fn assert_trial_preparation_rendered(client: &Client) {
+async fn assert_trial_review_rendered(client: &Client) {
     wait_for_text(
         client,
         "Confirm trial dates and preparation",
@@ -155,6 +155,8 @@ async fn assert_trial_preparation_rendered(client: &Client) {
         .await
         .unwrap();
     assert!(detail.contains("Preparation Tasks") && detail.contains("Prepare witness outline"));
+    assert!(detail.contains("Calendar invitation · Conflicting calendar entry"));
+    assert!(detail.contains("Internal target · Send proposed schedule"));
 }
 
 async fn capture(client: &Client, name: &str) {
@@ -268,7 +270,12 @@ async fn returned_clerk_proposal_exposes_its_revision_without_confirm_or_authori
 async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_revision() {
     let server=fixture(false,json!([
         {"id":"order","status":"pending","revision":3,"kind":"signed_order","title":"Trial setting","timezone":"America/New_York",
-         "due_at":"2030-07-16T10:00:00-04:00","category":"trial_day","hearing":{"duration_minutes":60,"location":"Courtroom 2",
+         "due_at":"2030-07-16T10:00:00-04:00","category":"trial_day",
+         "scheduling_context":{
+             "invitation":{"summary":"Conflicting calendar entry","starts_at":"2030-07-18T10:00:00-04:00"},
+             "internal_target":{"title":"Send proposed schedule","due_on":"2030-07-14"}
+         },
+         "hearing":{"duration_minutes":60,"location":"Courtroom 2",
          "appearance":{"kind":"trial_day","additional_starts":["2030-07-17T10:00:00-04:00"]},
          "prep":[{"title":"Prepare witness outline","due_at":"2030-07-15T12:00:00-04:00","effort_minutes":45}]},"evidence":[page("signed_order")]},
         {"id":"response","status":"pending","revision":3,"kind":"calculated","title":"Response deadline","timezone":"America/New_York","due_on":"2030-07-16",
@@ -319,7 +326,7 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
         .for_element(Locator::Css("[data-detail] canvas"))
         .await
         .unwrap();
-    assert_trial_preparation_rendered(&client).await;
+    assert_trial_review_rendered(&client).await;
     capture(&client, "lawyer-signed-order.png").await;
     assert_confirm_explains_calendar_sync(&client).await;
     client
@@ -358,6 +365,84 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
     click(&client, "dialog button").await;
     click(&client, "[data-detail] .nav-btn--primary").await;
     wait_for_text(&client, "Date confirmed.", Duration::from_secs(5)).await;
+    client.close().await.unwrap();
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn lawyer_reviews_the_filed_clerk_message_before_confirming_a_hearing_setting() {
+    let pending = json!({
+        "id":"hearing", "status":"pending", "kind":"court_setting", "revision":4,
+        "title":"Trial setting", "timezone":"America/New_York",
+        "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing",
+        "evidence":[{"role":"clerk_confirmation", "label":"Clerk confirmation.eml"}]
+    });
+    let mut approved = pending.clone();
+    approved["status"] = json!("approved");
+    let server = fixture(false, json!([approved])).await;
+    let Some(client) = new_client_for_fixture_or_skip(&server.uri()).await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path(API))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "can_confirm":true,"proposals":[pending]
+        })))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let excerpt = "The July 16 hearing is confirmed at 10:00 a.m. Eastern.";
+    Mock::given(method("GET"))
+        .and(path(format!("{API}/hearing/evidence/0")))
+        .and(wiremock::matchers::query_param("revision", "4"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "from":"Sample courthouse", "subject":"Confirmed hearing",
+            "before":"<em>Sample heading</em>\n", "excerpt":excerpt, "after":"\nClerk's office"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{API}/hearing/confirm")))
+        .and(wiremock::matchers::body_json(
+            json!({"revision":4,"operative_setting":true}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"hearing", "revision":4, "status":"approved"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.goto(&server.uri()).await.unwrap();
+    client
+        .wait()
+        .for_element(Locator::Css("[data-detail] blockquote"))
+        .await
+        .unwrap();
+    click(&client, "[data-detail] section button").await;
+    let message = client.find(Locator::Css("dialog[open] pre")).await.unwrap();
+    assert!(message
+        .text()
+        .await
+        .unwrap()
+        .contains("<em>Sample heading</em>"));
+    assert_eq!(
+        client
+            .find(Locator::Css("dialog[open] mark"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        excerpt
+    );
+    capture(&client, "lawyer-clerk-setting.png").await;
+    click(&client, "dialog button").await;
+    click(&client, "[data-detail] .nav-btn--primary").await;
+    wait_for_text(&client, "Date confirmed.", Duration::from_secs(5)).await;
+    wait_for_text(&client, "Reviewed (1)", Duration::from_secs(5)).await;
     client.close().await.unwrap();
     server.verify().await;
 }

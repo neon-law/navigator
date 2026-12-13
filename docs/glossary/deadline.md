@@ -50,14 +50,18 @@ internal. Choosing `internal` clears the client lead. Choosing `client` requires
 internal lead. Updates preserve visibility unless a new choice is supplied. No second visibility field is stored.
 
 **Authority.** Each Deadline records why its date binds. The authority kinds are `statute`, `court_rule`, `case_law`,
-`court_order`, `contract`, and `internal`. The authority citation identifies the governing source. Court dates enter the
-[Deadline Proposal](deadline-proposal.md) queue with their filed evidence. The separate `source` field records the
-producing workflow or the lawyer who entered the date.
+`court_order`, `court_setting`, `contract`, and `internal`. The authority citation identifies the governing source.
+Court dates enter the [Deadline Proposal](deadline-proposal.md) queue with filed evidence. The separate `source` field
+records the producing workflow or the lawyer who entered the date.
 
 Use `navigator project deadline list --overdue` to find overdue rows by short ID. Pass one or more IDs to `navigator
 project deadline complete` or `navigator project deadline cancel` with `--dry-run` to preview status changes across
-participating Projects on the selected host. Use `--confirm` for court-order and contract Deadlines. The shorter IDs can
-collide. Use the full `id` from `deadline list --json` to resolve a collision.
+participating Projects on the selected host. Use `--confirm` for court-order, court-setting and contract Deadlines. The
+shorter IDs can collide. Use the full `id` from `deadline list --json` to resolve a collision.
+
+Run `navigator project deadline defer <id> --to YYYY-MM-DD --dry-run` to preview a move. Use an ISO date or `+3d` from
+the current day in each Deadline’s time zone. Timed entries keep the same local clock time. Drop `--dry-run` to apply.
+The Deadline keeps its ID, history and replay key. Confirm contract deferrals and submit court dates for Lawyer Review.
 
 **Stored, never derived.** The due date is written down, not recomputed at read time. A rule can change — a statute is
 amended, a court rule is revised — and recomputing would silently move a date the firm already docketed and relied on.
@@ -106,9 +110,10 @@ citation, notes, source-document link, and location. The matter page carries tho
 
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day
 represents eight hours of effort. Firm Settings supplies the court, discovery, internal, and tickler defaults when work
-is first recorded. Navigator places the responsible attorney's work in free weekday hours beginning at 9 a.m. within the
-internal lead window. The calendar plan covers 30 days and uses a seven-day lead when none is set. The brief and dated
-agenda flag competing Deadlines at risk and show booked and available working time. Register a private [Attorney
+is first recorded. The Deadline records whether the estimate came from its category, an entry, or Lawyer Review.
+Navigator places the responsible attorney's work in free weekday hours beginning at 9 a.m. within the internal lead
+window. The calendar plan covers 30 days and uses a seven-day lead when none is set. The brief and dated agenda flag
+competing Deadlines at risk and show booked and available working time. Register a private [Attorney
 Calendar](attorney-calendar.md) for Navigator to reserve work in Google Calendar. Each reserved block is titled `Focus:
 <code> — <what>` and carries the Deadline's calendar description.
 

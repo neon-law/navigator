@@ -39,6 +39,29 @@ SET log_min_error_statement = panic;
 SET log_statement = 'none';
 SET password_encryption = 'scram-sha-256';
 
+-- Serialize this convergence within the target database. The bootstrap role
+-- owns the shipped extensions. If any update or grant fails, keep the previous
+-- extension versions and grants together.
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtext('navigator postgres roles'));
+CREATE EXTENSION IF NOT EXISTS age;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
+DO $$
+DECLARE shipped RECORD;
+BEGIN
+    FOR shipped IN
+        SELECT name, default_version, installed_version
+        FROM pg_available_extensions
+        WHERE name IN ('age', 'vector', 'postgis')
+          AND installed_version IS DISTINCT FROM default_version
+        ORDER BY name
+    LOOP
+        EXECUTE format('ALTER EXTENSION %I UPDATE TO %L', shipped.name, shipped.default_version);
+    END LOOP;
+END;
+$$;
+
 \set owner_password `cat /etc/navigator/postgres/migrator/password`
 \set app_password `cat /etc/navigator/postgres/app/password`
 \set backup_password `cat /etc/navigator/postgres/backup/password`
@@ -69,7 +92,6 @@ GRANT USAGE ON SCHEMA public TO navigator_app;
 -- migration login (the graph migration owns them, and execute on the loaders
 -- is revoked from PUBLIC). AGE's parser hook must be in the library preload of
 -- any session that parses Cypher, so both logins preload it per session.
-CREATE EXTENSION IF NOT EXISTS age;
 GRANT USAGE ON SCHEMA ag_catalog TO navigator_owner, navigator_app;
 -- The graph migration's idempotence guard reads ag_graph as the migration
 -- login; AGE's own runtime catalog access is in-process and needs no SQL
@@ -163,8 +185,6 @@ $$;
 CREATE EXTENSION IF NOT EXISTS citext;
 -- The People directory's substring filters ride trigram indexes; also trusted.
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
--- PostGIS requires the bootstrap superuser, like AGE.
-CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
 
 -- Objects created before these roles existed (by the bootstrap superuser)
 -- move to the migration login. Extension members stay with their extension,
@@ -273,3 +293,5 @@ SELECT 'GRANT CONNECT ON DATABASE forgejo TO navigator_archive'
 WHERE EXISTS (SELECT FROM pg_database WHERE datname = 'forgejo')
 \gexec
 \endif
+
+COMMIT;

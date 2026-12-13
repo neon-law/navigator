@@ -32,12 +32,38 @@ license:
 ";
 
 fn trademark(args: &[&str]) -> Command {
+    static CACHE: std::sync::LazyLock<TempDir> = std::sync::LazyLock::new(|| {
+        let dir = TempDir::new().unwrap();
+        let export = write(
+            &dir,
+            "synthetic-id-manual.csv",
+            concat!(
+                "Term ID,Class,Description,Status\n",
+                "009-9002,9,Downloadable mobile applications for {specify the function},A\n",
+                "035-9002,35,Online retail store services featuring clothing,A\n",
+                "045-9002,45,Rental of clothing,A\n",
+            ),
+        );
+        Command::cargo_bin("navigator")
+            .unwrap()
+            .env("XDG_CACHE_HOME", dir.path())
+            .args([
+                "project",
+                "trademark",
+                "id-refresh",
+                "--from",
+                &export,
+                "--version-date",
+                "2026-11-28",
+            ])
+            .assert()
+            .success();
+        dir
+    });
     let mut command = Command::cargo_bin("navigator").unwrap();
-    // A cache with no loaded ID Manual copy, so the compiled-in extract
-    // answers unless a test loads one.
     command
         .env("NO_COLOR", "1")
-        .env("XDG_CACHE_HOME", "/nonexistent/navigator-trademark-tests")
+        .env("XDG_CACHE_HOME", CACHE.path())
         .args(["project", "trademark"])
         .args(args);
     command
@@ -64,7 +90,7 @@ fn a_licensed_use_application_passes_and_quotes_the_firm_fee_separately() {
     .assert()
     .success()
     .stdout(
-        str::contains("fill_in (ex-009-0001)")
+        str::contains("fill_in (009-9002)")
             .and(str::contains("$350.00"))
             .and(str::contains("Firm fee"))
             .and(str::contains("$850.00"))
@@ -112,7 +138,7 @@ fn id_search_filters_by_class() {
     trademark(&["id-search", "clothing", "--class", "45"])
         .assert()
         .success()
-        .stdout(str::contains("ex-045-0002").and(str::contains("ex-035-0001").not()));
+        .stdout(str::contains("045-9002").and(str::contains("035-9002").not()));
 }
 
 #[test]
@@ -201,6 +227,97 @@ fn id_refresh_loads_an_export_that_check_then_matches_with_its_version_date() {
         .assert()
         .success()
         .stdout(str::contains("ID Manual 2026-11-28").and(str::contains("exact (009-9001)")));
+}
+
+#[test]
+fn a_referenced_term_wins_over_a_wording_match_and_retired_wording_is_reported() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join("cache");
+    let export = write(
+        &dir,
+        "id-manual.csv",
+        concat!(
+            "Term ID,Class,Description,Status\n",
+            "042-0100,42,Providing temporary use of online non-downloadable computer software applications for scheduling appointments,A\n",
+            "042-3607,42,Providing temporary use of online non-downloadable computer software applications for {indicate function of software},M\n",
+            "042-9999,42,Retired example services,D\n",
+        ),
+    );
+    trademark(&[
+        "id-refresh",
+        "--from",
+        &export,
+        "--version-date",
+        "2026-11-28",
+    ])
+    .env("XDG_CACHE_HOME", &cache)
+    .assert()
+    .success();
+
+    let application = LICENSED.replace("number: 9", "number: 42").replace(
+        "identification: Downloadable mobile applications for booking wardrobe styling appointments",
+        "identification: Providing temporary use of online non-downloadable computer software applications for scheduling appointments\n    id_manual: 042-3607",
+    );
+    let path = write(&dir, "examplemark.yaml", &application);
+    trademark(&["check", &path, "--as-of", "2026-12-01"])
+        .env("XDG_CACHE_HOME", &cache)
+        .assert()
+        .success()
+        .stdout(
+            str::contains("ID Manual 2026-11-28")
+                .and(str::contains("fill_in (042-3607)"))
+                .and(str::contains("status M"))
+                .and(str::contains("$350.00"))
+                .and(str::contains("TM101").not())
+                .and(str::contains("TM102").not()),
+        );
+
+    let unsupported = application
+        .replace("042-3607", "ex-042-0001")
+        .replace(
+            "Providing temporary use of online non-downloadable computer software applications for scheduling appointments",
+            "Software as a service (SAAS) services featuring software for scheduling appointments",
+        );
+    let path = write(&dir, "unsupported.yaml", &unsupported);
+    trademark(&["check", &path, "--as-of", "2026-12-01"])
+        .env("XDG_CACHE_HOME", &cache)
+        .assert()
+        .success()
+        .stdout(
+            str::contains("TM101")
+                .and(str::contains("TM102"))
+                .and(str::contains("$550.00")),
+        );
+
+    let retired = application
+        .replace("042-3607", "042-9999")
+        .replace(
+            "Providing temporary use of online non-downloadable computer software applications for scheduling appointments",
+            "Retired example services",
+        );
+    let path = write(&dir, "retired.yaml", &retired);
+    trademark(&["check", &path, "--as-of", "2026-12-01"])
+        .env("XDG_CACHE_HOME", &cache)
+        .assert()
+        .success()
+        .stdout(
+            str::contains("status D")
+                .and(str::contains("TM101"))
+                .and(str::contains("TM102"))
+                .and(str::contains("$550.00")),
+        );
+}
+
+#[test]
+fn check_requires_a_dated_export_instead_of_quoting_from_example_wording() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "examplemark.yaml", LICENSED);
+    trademark(&["check", &path])
+        .env("XDG_CACHE_HOME", dir.path())
+        .assert()
+        .code(2)
+        .stdout(str::is_empty())
+        .stderr(str::contains("dated USPTO ID Manual export").and(str::contains("id-refresh")));
 }
 
 const ST96: &str = concat!(

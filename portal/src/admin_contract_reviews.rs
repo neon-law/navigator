@@ -835,7 +835,7 @@ pub struct MemoInput<'a> {
 
 /// Assemble the review-memo Typst source from the signed-off findings + risk
 /// summary + the load-bearing disclaimers (named playbook; not a full audit;
-/// attorney accountable; zero-retention AI). Every dynamic value is inserted
+/// attorney accountable; zero-retention model). Every dynamic value is inserted
 /// as a Typst string literal (`#"…"`) so arbitrary attorney/finding text can
 /// never break the markup.
 #[must_use]
@@ -885,7 +885,7 @@ pub fn assemble_memo_typst(input: &MemoInput<'_>) -> String {
         " playbook only — it is not a full audit. A clause this memo does not flag is not \
          thereby approved; silence means the clause was outside the playbook's scope. A \
          licensed Neon Law attorney has reviewed and is accountable for every finding above. \
-         To produce the review, the contract text was processed through a zero-retention AI \
+         To produce the review, the contract text was processed through a zero-retention model \
          service that is not trained on Company data; the contract and this memo are \
          confidential.\n",
     );
@@ -1021,7 +1021,7 @@ mod tests {
         assert!(typ.contains("§7.2 Liability"));
         assert!(typ.contains("Suggested redline:"));
         assert!(typ.contains("not a full audit"));
-        assert!(typ.contains("zero-retention AI"));
+        assert!(typ.contains("zero-retention model"));
     }
 
     #[test]

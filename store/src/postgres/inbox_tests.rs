@@ -48,6 +48,327 @@ struct Fixture {
 }
 
 #[tokio::test]
+async fn personal_inbox_sharing_is_scoped_and_revocable() {
+    let Some(f) = fixture().await else { return };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        sqlx::query(
+            "INSERT INTO person_firm_role (person_id, firm_id, membership)
+             SELECT person_id, $1, 'lawyer' FROM unnest($2::uuid[]) AS t(person_id)
+             ON CONFLICT (person_id, firm_id) DO NOTHING",
+        )
+        .bind(f.firm)
+        .bind([f.owner, f.lawyer].as_slice())
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let first = pg_inbox::ingest_inbound_on(
+            &f.pg,
+            &f.db,
+            &inbound(
+                f.firm,
+                channel::EMAIL,
+                "owner@example.com",
+                "personal-first",
+                "sender@example.com",
+            ),
+        )
+        .await
+        .unwrap();
+        let second = pg_inbox::ingest_inbound_on(
+            &f.pg,
+            &f.db,
+            &inbound(
+                f.firm,
+                channel::EMAIL,
+                "owner@example.com",
+                "personal-second",
+                "another@example.com",
+            ),
+        )
+        .await
+        .unwrap();
+        let mailbox: Uuid = sqlx::query_scalar(
+            "INSERT INTO inbox_mailbox (firm_id, address, owner_person_id)
+             VALUES ($1, 'owner@example.com', $2) RETURNING id",
+        )
+        .bind(f.firm)
+        .bind(f.owner)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE inbox_conversation SET mailbox_id = $1 WHERE id = ANY($2)")
+            .bind(mailbox)
+            .bind([first.conversation_id, second.conversation_id].as_slice())
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+
+        let visible = |actor: Uuid, conversation: Uuid| {
+            pg_inbox::intake_detail_on(&f.pg, &f.db, actor, conversation)
+        };
+        assert!(visible(f.owner, first.conversation_id).await.is_ok());
+        assert!(matches!(
+            visible(f.lawyer, first.conversation_id).await,
+            Err(InboxError::Denied | InboxError::NotFound)
+        ));
+
+        sqlx::query(
+            "INSERT INTO inbox_mailbox_grant (mailbox_id, person_id, conversation_id, granted_by)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(mailbox)
+        .bind(f.lawyer)
+        .bind(first.conversation_id)
+        .bind(f.owner)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        assert!(visible(f.lawyer, first.conversation_id).await.is_ok());
+        assert!(matches!(
+            visible(f.lawyer, second.conversation_id).await,
+            Err(InboxError::Denied | InboxError::NotFound)
+        ));
+        let rows = pg_inbox::list_intake_on(&f.pg, &f.db, f.lawyer)
+            .await
+            .unwrap();
+        assert!(rows.iter().any(|row| row.id == first.conversation_id));
+        assert!(rows.iter().all(|row| row.id != second.conversation_id));
+
+        sqlx::query(
+            "UPDATE inbox_mailbox_grant SET revoked_at = now(), revoked_by = $3
+             WHERE mailbox_id = $1 AND person_id = $2",
+        )
+        .bind(mailbox)
+        .bind(f.lawyer)
+        .bind(f.owner)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            visible(f.lawyer, first.conversation_id).await,
+            Err(InboxError::Denied | InboxError::NotFound)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn inbox_copies_and_review_state_follow_the_receiving_mailbox() {
+    let Some(f) = fixture().await else { return };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        use crate::inbox::{mailboxes, work};
+        sqlx::query(
+            "INSERT INTO person_firm_role (person_id, firm_id, membership)
+             SELECT person_id, $1, 'lawyer' FROM unnest($2::uuid[]) AS t(person_id)
+             ON CONFLICT (person_id, firm_id) DO NOTHING",
+        )
+        .bind(f.firm)
+        .bind([f.owner, f.lawyer].as_slice())
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE person SET email_confirmed = true WHERE id = $1")
+            .bind(f.owner)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let personal =
+            mailboxes::ensure_personal_mailbox(&f.db, f.owner, f.firm, "owner@example.com")
+                .await
+                .unwrap();
+        let shared = create_and_check_group_route(&f).await;
+        let mut email = inbound(
+            f.firm,
+            channel::EMAIL,
+            "group@example.com",
+            "same-original",
+            "sender@example.com",
+        );
+        email.subject = Some("Payment confirmation");
+        let (mine, group) = tokio::join!(
+            pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &email, personal.id, None, &[]),
+            pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &email, shared.id, None, &[]),
+        );
+        let mine = mine.unwrap();
+        let group = group.unwrap();
+        assert_ne!(mine.message_id, group.message_id);
+        let group_replay = pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &email, shared.id, None, &[])
+            .await
+            .unwrap();
+        assert!(group_replay.deduped);
+        assert_eq!(group.message_id, group_replay.message_id);
+        assert!(
+            pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, group.conversation_id)
+                .await
+                .is_err()
+        );
+        mailboxes::set_mailbox_grant(f.owner, shared.id, f.lawyer, None, true)
+            .await
+            .unwrap();
+        let detail = pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, group.conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.conversation.work.receipt_tags,
+            ["Payment confirmation"]
+        );
+        assert!(detail.conversation.work.needs_review);
+        assert!(
+            pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, mine.conversation_id)
+                .await
+                .is_err()
+        );
+
+        let review_revision = check_shared_inbox_review(
+            &f,
+            &email,
+            shared.id,
+            group.conversation_id,
+            detail.conversation.work.review_revision,
+        )
+        .await;
+
+        mailboxes::set_mailbox_grant(f.owner, shared.id, f.lawyer, None, false)
+            .await
+            .unwrap();
+        assert!(
+            pg_inbox::readable_attachment_on(&f.pg, &f.db, f.lawyer, group.message_id)
+                .await
+                .is_err()
+        );
+        assert!(work::update_work(
+            f.lawyer,
+            group.conversation_id,
+            work::WorkChange::Review {
+                needs_review: false,
+                revision: review_revision,
+            }
+        )
+        .await
+        .is_err());
+    })
+    .await;
+}
+
+async fn create_and_check_group_route(f: &Fixture) -> crate::inbox::mailboxes::Mailbox {
+    use crate::inbox::mailboxes;
+
+    let shared = mailboxes::create_shared_mailbox(
+        f.owner,
+        f.firm,
+        "group@example.com",
+        "group-inbound@example.test",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mailboxes::shared_mailbox_for_envelope(&["group@example.com".into()])
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        mailboxes::shared_mailbox_for_envelope(&["group-inbound@example.test".into()])
+            .await
+            .unwrap(),
+        Some(shared.clone())
+    );
+    shared
+}
+
+async fn check_shared_inbox_review(
+    f: &Fixture,
+    email: &IngestInbound<'_>,
+    mailbox: Uuid,
+    conversation: Uuid,
+    initial_revision: i64,
+) -> i64 {
+    use crate::inbox::work;
+
+    work::update_work(
+        f.lawyer,
+        conversation,
+        work::WorkChange::Assign {
+            person_id: Some(f.lawyer),
+        },
+    )
+    .await
+    .unwrap();
+    work::update_work(
+        f.lawyer,
+        conversation,
+        work::WorkChange::ReceiptTag {
+            tag: "Payment confirmation".into(),
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    work::update_work(
+        f.lawyer,
+        conversation,
+        work::WorkChange::ReceiptTag {
+            tag: "Receipt".into(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    work::update_work(
+        f.lawyer,
+        conversation,
+        work::WorkChange::Review {
+            needs_review: false,
+            revision: initial_revision,
+        },
+    )
+    .await
+    .unwrap();
+    pg_inbox::ingest_mailbox_on(&f.pg, &f.db, email, mailbox, None, &[])
+        .await
+        .unwrap();
+    let reviewed = pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, conversation)
+        .await
+        .unwrap();
+    assert!(!reviewed.conversation.work.needs_review);
+    let reply = inbound(
+        f.firm,
+        channel::EMAIL,
+        "group@example.com",
+        "late-reply",
+        "sender@example.com",
+    );
+    let late = pg_inbox::ingest_mailbox_on(
+        &f.pg,
+        &f.db,
+        &reply,
+        mailbox,
+        None,
+        &["same-original".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(late.conversation_id, conversation);
+    let reviewed = pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, conversation)
+        .await
+        .unwrap();
+    assert!(reviewed.conversation.work.needs_review);
+    assert_eq!(reviewed.conversation.work.receipt_tags, ["Receipt"]);
+    assert_eq!(reviewed.conversation.work.owner, Some(f.lawyer));
+    assert!(work::update_work(
+        f.lawyer,
+        conversation,
+        work::WorkChange::Review {
+            needs_review: false,
+            revision: initial_revision,
+        },
+    )
+    .await
+    .is_err());
+    reviewed.conversation.work.review_revision
+}
+
+#[tokio::test]
 async fn native_triage_assignment_respects_source_and_target_scope() {
     let Some(f) = fixture().await else { return };
     PostgresDb::with_test_db(f.pg.clone(), async {
@@ -766,6 +1087,7 @@ async fn assert_mailbox_preview_scope(f: Fixture) {
     let page = |actor_id, firm_id, after| {
         pg_inbox::unprocessed_inbox_scoped_on(
             &f.pg,
+            actor_id,
             None,
             Some(pg_inbox::MailboxPreviewPage {
                 actor_id,
@@ -833,6 +1155,7 @@ async fn assert_mailbox_preview_scope(f: Fixture) {
     );
     let linked_intake = pg_inbox::unprocessed_inbox_scoped_on(
         &f.pg,
+        f.owner,
         None,
         Some(pg_inbox::MailboxPreviewPage {
             actor_id: f.owner,
@@ -852,7 +1175,7 @@ async fn assert_mailbox_preview_scope(f: Fixture) {
     assert_eq!(linked_intake.len(), 3);
     assert!(linked_intake.iter().any(|row| Some(row.id) == unbranded));
 
-    let regular_queue = pg_inbox::unprocessed_inbox_on(&f.pg, Some(&[f.firm]))
+    let regular_queue = pg_inbox::unprocessed_inbox_on(&f.pg, f.owner, Some(&[f.firm]))
         .await
         .unwrap();
     assert_eq!(regular_queue.len(), 8);
@@ -2325,14 +2648,14 @@ async fn assert_native_processing_and_acknowledgment_lifecycles(fixture: Fixture
         .unwrap();
     assert!(initial.route.is_none() && initial.processed_at.is_none());
     assert_eq!(
-        pg_inbox::unprocessed_inbox_on(&fixture.pg, Some(&[fixture.firm]))
+        pg_inbox::unprocessed_inbox_on(&fixture.pg, fixture.owner, Some(&[fixture.firm]))
             .await
             .unwrap()
             .len(),
         1
     );
     assert!(
-        pg_inbox::unprocessed_inbox_on(&fixture.pg, Some(&[Uuid::now_v7()]))
+        pg_inbox::unprocessed_inbox_on(&fixture.pg, fixture.owner, Some(&[Uuid::now_v7()]))
             .await
             .unwrap()
             .is_empty()
@@ -2351,10 +2674,12 @@ async fn assert_native_processing_and_acknowledgment_lifecycles(fixture: Fixture
         crate::inbox::mark_processed(&fixture.db, ingested.message_id, "garbage", now, None).await,
         Err(InboxError::InvalidRoute(_))
     ));
-    assert!(pg_inbox::unprocessed_inbox_on(&fixture.pg, None)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        pg_inbox::unprocessed_inbox_on(&fixture.pg, fixture.owner, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     pg_inbox::mark_processed_on(
         &fixture.pg,
         ingested.message_id,
@@ -2374,7 +2699,7 @@ async fn assert_native_processing_and_acknowledgment_lifecycles(fixture: Fixture
         Some(crate::inbox::nef_outcome::NO_PROJECT),
     );
     assert_eq!(
-        pg_inbox::unprocessed_inbox_on(&fixture.pg, None)
+        pg_inbox::unprocessed_inbox_on(&fixture.pg, fixture.owner, None)
             .await
             .unwrap()
             .len(),
@@ -2390,10 +2715,12 @@ async fn assert_native_processing_and_acknowledgment_lifecycles(fixture: Fixture
     )
     .await
     .unwrap();
-    assert!(pg_inbox::unprocessed_inbox_on(&fixture.pg, None)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        pg_inbox::unprocessed_inbox_on(&fixture.pg, fixture.owner, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_acknowledgment_lifecycle(&fixture, &ingested).await;
 }
 
@@ -2716,6 +3043,56 @@ async fn bare_attachment_ids_and_metadata_are_not_firm_receipt_evidence() {
         .unwrap()
         .is_empty());
     }).await;
+}
+
+#[tokio::test]
+async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let directory = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn cloud::StorageService> =
+            Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+        let first = crate::inbox::ingest_attachment_on(
+            Some(&f.pg),
+            &f.db,
+            &storage,
+            f.firm,
+            Some(f.project),
+            "notice.TXT",
+            "text/plain",
+            b"synthetic filing notice",
+        )
+        .await
+        .unwrap();
+        let retry = crate::inbox::ingest_attachment_on(
+            Some(&f.pg),
+            &f.db,
+            &storage,
+            f.firm,
+            Some(f.project),
+            "notice.TXT",
+            "text/plain",
+            b"synthetic filing notice",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.asset_id, retry.asset_id);
+        let asset = crate::assets::find_by_id(&f.db, first.asset_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.project_id, Some(f.project));
+        assert_eq!(asset.visibility, crate::documents::visibility::INTERNAL);
+        let slug = format!("mail/inbox/{}.txt", first.sha256);
+        assert_eq!(asset.slug.as_deref(), Some(slug.as_str()));
+        let revisions = crate::assets::revisions(&f.db, f.project, &slug)
+            .await
+            .unwrap();
+        assert_eq!(revisions.len(), 1);
+    })
+    .await;
 }
 
 #[tokio::test]

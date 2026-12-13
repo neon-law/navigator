@@ -112,6 +112,7 @@ pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
 pub(crate) mod handoffs_api;
 mod hearing_coverage;
+mod hearing_work;
 pub(crate) mod inbox_import_api;
 pub(crate) mod item_drawer;
 pub(crate) mod lawyer_mailbox;
@@ -192,6 +193,7 @@ mod forgejo_release_api;
 pub mod forgejo_webhook;
 pub mod github_oidc;
 pub mod glossary;
+mod gmail_inbox_archive;
 pub mod google_oauth;
 pub mod gov_forms;
 pub mod guieb_shook_site;
@@ -204,6 +206,7 @@ pub mod inbox;
 pub(crate) mod inbox_api;
 pub mod inbox_sms;
 pub mod inbox_transport;
+mod inbox_workspace_actions;
 pub mod intake;
 pub mod integrations;
 pub(crate) mod integrations_api;
@@ -222,6 +225,7 @@ pub mod notation_pdf;
 pub mod notation_preview_doc;
 pub(crate) mod notation_run;
 pub mod oauth;
+mod oauth_navigation;
 pub mod openapi;
 pub mod password_reset;
 pub mod people_commands;
@@ -252,6 +256,7 @@ pub mod signature_flow;
 pub mod signature_render;
 pub mod signature_status;
 mod signup_age;
+pub mod slack_interactivity;
 pub mod social_oauth;
 pub mod social_webhooks;
 pub mod ssh_keys;
@@ -1232,6 +1237,14 @@ pub fn bootstrap_with_forgejo_oidc(
     };
     crate::deadlines_api::install_mirror(api_state.clone());
     let hearing_reader = Arc::new(crate::hearing_coverage::reader(api_state.clone()));
+    // Slack callbacks authenticate with the Firm's signature and Project participation.
+    let slack_callbacks = Router::new()
+        .route(
+            slack_interactivity::PATH,
+            axum::routing::post(slack_interactivity::slack_interactivity_door),
+        )
+        .with_state(api_state.clone())
+        .layer(axum::middleware::from_fn(crate::private_chart::no_store));
     let api = session_boundary(
         api::routes()
             .with_state(api_state)
@@ -1272,10 +1285,9 @@ pub fn bootstrap_with_forgejo_oidc(
     // `/app/api/openapi.json`. Unlike `api::routes()` above, these mount with
     // no session boundary and no `require_policy` at all: the reference is
     // public, precisely so a reader never needs a session just to see what
-    // the API looks like. What stays gated is the API `api::routes()`
-    // describes, not the description of it — `/app/api/people` and every
-    // other operation still runs the full session + policy stack above, so
-    // "Try it out" against a real operation still needs a session, and
+    // the API looks like. The session-authenticated operations, including
+    // `/app/api/people`, run the full session and policy stack above.
+    // "Try it out" against a session-authenticated operation needs a session, and
     // `crate::policy::swagger_ui_unauthenticated` is what that failure
     // renders (a friendly 401 rather than a redirect an XHR can't follow).
     let api_docs = api::doc_routes();
@@ -2527,6 +2539,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .layer(axum::middleware::from_fn(clax_feedback::gate))
         .with_state(state)
         .merge(api)
+        .merge(slack_callbacks)
         .merge(api_docs)
         .merge(admin)
         .merge(formation_routes)
@@ -4100,6 +4113,7 @@ mod crawler_discovery_tests {
         let document = LlmsTxt {
             title: "Acme Law".to_string(),
             summary: "What Acme does.".to_string(),
+            introduction: Some("Start a Project repository."),
             pages: vec![
                 LlmsTxtLink {
                     title: "Acme Law".to_string(),
@@ -4123,6 +4137,7 @@ mod crawler_discovery_tests {
         // shared half and arrive without the brand supplying them.
         assert!(out.contains("Nothing is legal advice without a signed retainer"));
         assert!(out.contains("`{{placeholders}}`"));
+        assert!(out.contains("\nStart a Project repository.\n\n## Pages\n"));
     }
 
     /// A section with nothing in it is a heading a crawler reads as a promise.
@@ -4131,6 +4146,7 @@ mod crawler_discovery_tests {
         let mut document = LlmsTxt {
             title: "Acme Law".to_string(),
             summary: "What Acme does.".to_string(),
+            introduction: None,
             pages: Vec::new(),
             sections: vec![LlmsTxtSection {
                 heading: "Corpus".to_string(),
@@ -4185,6 +4201,8 @@ pub struct LlmsTxt {
     pub title: String,
     /// The one-line `>` summary beneath the H1.
     pub summary: String,
+    /// Optional brand-specific Markdown before the page index.
+    pub introduction: Option<&'static str>,
     /// The `## Pages` links: the brand's own anonymous pages.
     pub pages: Vec<LlmsTxtLink>,
     /// Corpus sections below `## Pages`, such as the firm's talks.
@@ -4231,6 +4249,10 @@ fn render_llms_txt(base: &str, document: &LlmsTxt) -> String {
         "# {}\n\n> {}\n\n{LLMS_TXT_NOTES}",
         document.title, document.summary
     );
+
+    if let Some(introduction) = document.introduction {
+        let _ = write!(out, "\n{}\n", introduction.trim());
+    }
 
     let mut write_links = |heading: &str, links: &[LlmsTxtLink]| {
         if links.is_empty() {

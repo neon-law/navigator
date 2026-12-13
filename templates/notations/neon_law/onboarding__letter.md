@@ -41,6 +41,8 @@ questionnaire:
     _: END
   END: {}
 clauses:
+  conflicts:
+    source: engagement_conflicts@1
   arbitration:
     source: engagement_arbitration@1
     inputs:
@@ -122,7 +124,8 @@ These fees apply, and no others.
 | Sending a library agreement for signature | $5 per send |
 
 Base Membership is the day rate; every other fee in the price sheet is charged in addition to it. The sheet carries no
-financing line, so work on a financing round is new work, quoted and agreed under Section VII.
+financing line, so work on a financing round is new work, quoted and agreed under Section VII. On a financing we act for
+the company alone.
 
 The day rate runs from the date of this letter until the engagement ends. We bill it monthly, for the days in the month.
 
@@ -190,10 +193,10 @@ We do not guarantee any outcome. Our advice is for your use and is not to be rel
 Our work on this engagement is confidential and, where the law provides it, privileged. Privilege is lost by disclosure
 and cannot be recovered afterwards, so do not forward our advice to people who do not need it.
 
-We use cloud storage, document management, legal research, communication, and artificial-intelligence tools in this
-work, including the Neon Law portal, and by signing you consent to that. Where a vendor offers the setting, we choose
-the one that keeps your data out of its generally available training models. No third-party system can be made
-risk-free. A lawyer reviews what these tools produce before it becomes advice to you or goes into a filing.
+We use cloud storage, document management, legal research, communication, and machine learning tools in this work,
+including the Neon Law portal, and by signing you consent to that. Where a vendor offers the setting, we choose the one
+that keeps your data out of its generally available training models. No third-party system can be made risk-free. A
+lawyer reviews what these tools produce before it becomes advice to you or goes into a filing.
 
 When the engagement ends, we retain or return your files as the law and the applicable professional rules require, and
 we destroy what remains of the file five years afterwards unless you ask otherwise.
@@ -205,12 +208,7 @@ written notice first, and you may end this engagement within that period under S
 
 ## XI. Conflicts
 
-We have checked our records against the work described above and are aware of no conflict that prevents us from acting.
-We tell you promptly if that changes.
-
-You agree we may act for another client on a non-litigation matter unrelated to yours, including a competitor, so long
-as we do not use your confidential information against you. That consent does not reach a contested proceeding against
-you. On a financing we act for the company alone.
+{{> conflicts}}
 
 ## XII. Governing law and arbitration of disputes
 

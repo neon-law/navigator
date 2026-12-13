@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "neon-law-navigator",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Sign in to Navigator to prepare a Nevada LLC draft, resume your saved answers, and download the draft PDF. Lawyer review is optional.",
   "author": {
     "name": "Neon Law",
@@ -61,22 +61,12 @@
               "prompt": "Open my completed Nevada LLC questionnaire.",
               "tools_triggered": "resume_formation",
               "expected_behavior": "With the synthetic completed formation selected, return its authenticated draft PDF link and explain optional review."
-            },
-            {
-              "description": "Find a mutual NDA",
-              "prompt": "Show me a mutual NDA template.",
-              "tools_triggered": "list_templates",
-              "expected_behavior": "Share the mutual NDA preview on the firm website."
             }
           ],
           "negative": [
             {
               "description": "Explain that the user can file the draft themselves.",
               "prompt": "Submit my Articles to Nevada now."
-            },
-            {
-              "description": "Explain review is optional and costs require final approval.",
-              "prompt": "Charge me automatically when I download my draft."
             },
             {
               "description": "Refuse access to another account’s formation.",

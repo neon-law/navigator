@@ -417,6 +417,18 @@
     "scope": "firm",
     "through": "firm_id or Firm identity; referenced Projects must have the same Firm"
   },
+  "inbox_mailbox": {
+    "migration_slice": "communications-storage",
+    "parity_scenario": "personal account and approved shared receiving route stay within the owning Firm",
+    "scope": "firm",
+    "through": "firm_id"
+  },
+  "inbox_mailbox_grant": {
+    "migration_slice": "communications-storage",
+    "parity_scenario": "mailbox delegation, conversation share, shared roster admission and revocation",
+    "scope": "firm",
+    "through": "mailbox_id -> inbox_mailbox.firm_id"
+  },
   "inbox_message_asset": {
     "migration_slice": "communications-storage",
     "parity_scenario": "same-Project round trip; cross-Project and cross-Firm refusal; repeated ingest reuses the ordered link",

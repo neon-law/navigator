@@ -56,10 +56,14 @@ pub enum TimeCmd {
         /// The Time Entry's id (the "Time Entry" id `time list` prints).
         entry_id: Uuid,
     },
-    /// Change a pending entry's minutes, narrative, or date.
+    /// Change an entry's hours, narrative, or date: pending time, or saved time until it is invoiced.
     Edit {
-        /// The pending entry's id, from `time list`.
+        /// The entry's id, from `time list` (a pending entry's id or a saved Time Entry's id).
         id: Uuid,
+        /// New hours in tenths (0.5 is 30 minutes; partial tenths round up).
+        #[arg(long, conflicts_with = "minutes")]
+        hours: Option<String>,
+        /// New whole minutes, instead of `--hours`.
         #[arg(long)]
         minutes: Option<i32>,
         #[arg(long)]
@@ -212,13 +216,18 @@ impl TimeCmd {
             ),
             Self::Edit {
                 id,
+                hours,
                 minutes,
                 narrative,
                 performed_on,
             } => (
                 Method::PATCH,
                 format!("{ROOT}/{id}"),
-                Some(edit_body(*minutes, narrative.as_deref(), *performed_on)?),
+                Some(edit_body(
+                    edit_minutes(hours.as_deref(), *minutes)?,
+                    narrative.as_deref(),
+                    *performed_on,
+                )?),
             ),
             Self::Approve {
                 id,
@@ -293,6 +302,37 @@ fn add_minutes_and_charge(
     Ok((minutes, charge))
 }
 
+/// An edit's new minutes, from `--hours` or `--minutes`, if either is named.
+fn edit_minutes(hours: Option<&str>, minutes: Option<i32>) -> Result<Option<i32>> {
+    hours.map_or(Ok(minutes), |hours| hours_to_minutes(hours).map(Some))
+}
+
+/// A pending entry's edit as a saved Time Entry's: the store calls the narrative its description.
+fn entry_edit_body(proposal_body: Value) -> Value {
+    let mut body = proposal_body;
+    if let Some(object) = body.as_object_mut() {
+        if let Some(narrative) = object.remove("narrative") {
+            object.insert("description".into(), narrative);
+        }
+    }
+    body
+}
+
+/// Where an edit goes: time still in review (pending, staged Jujutsu, discarded) goes to the review list, which answers
+/// for itself; anything else is saved time, by its Time Entry id or the review id `time add` printed, and is edited
+/// as a Time Entry.
+fn edit_path(list: &Value, id: Uuid) -> Option<String> {
+    const IN_REVIEW: [&str; 2] = ["pending_review", "discarded"];
+    let id = id.to_string();
+    let in_review = list.as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["id"].as_str() == Some(id.as_str())
+                && IN_REVIEW.contains(&row["status"].as_str().unwrap_or_default())
+        })
+    });
+    (!in_review).then(|| format!("time-entries/{id}"))
+}
+
 /// The fields an edit changes; at least one.
 fn edit_body(
     minutes: Option<i32>,
@@ -343,6 +383,43 @@ pub async fn run(
 
 pub(crate) async fn send(route: &str, token: &str, action: &TimeCmd) -> Result<Value> {
     let (method, path, body) = action.request()?;
+    if let TimeCmd::Edit { id, .. } = action {
+        let list = request(
+            route,
+            token,
+            reqwest::Method::GET,
+            "time-entry-proposals",
+            None,
+        )
+        .await?;
+        if let Some(path) = edit_path(&list, *id) {
+            let body = body.map(entry_edit_body);
+            let entry = request(route, token, method, &path, body).await?;
+            return Ok(entry_as_row(&entry));
+        }
+    }
+    request(route, token, method, &path, body).await
+}
+
+/// A saved Time Entry in the shape `time list` prints.
+fn entry_as_row(entry: &Value) -> Value {
+    json!({
+        "id": entry["id"],
+        "performed_on": entry["performed_on"],
+        "minutes": entry["minutes"],
+        "status": entry["billing_status"],
+        "source": entry["source"],
+        "narrative": entry["description"],
+    })
+}
+
+async fn request(
+    route: &str,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value> {
     let client = remote::authenticated_client_builder(route)?.build()?;
     let mut request = client
         .request(method, format!("{route}/{path}"))
@@ -555,6 +632,10 @@ mod tests {
         );
         assert_eq!(body, Some(json!({"minutes": 18})));
         assert!(parse(&["edit", &id.to_string()]).request().is_err());
+        let (_, _, body) = parse(&["edit", &id.to_string(), "--hours", "0.7"])
+            .request()
+            .unwrap();
+        assert_eq!(body, Some(json!({"minutes": 42})), "--hours reads tenths");
         assert!(
             parse(&["approve", &id.to_string(), "--charge", "plan-claim"])
                 .request()
@@ -582,6 +663,37 @@ mod tests {
         );
         let (_, _, body) = parse(&["backfill", "--dry-run"]).request().unwrap();
         assert_eq!(body, Some(json!({"since": null, "dry_run": true})));
+    }
+
+    #[test]
+    fn an_edit_of_saved_time_goes_to_the_time_entry_and_pending_time_to_review() {
+        let saved = Uuid::now_v7();
+        let pending = Uuid::now_v7();
+        let list = json!([
+            {"id": pending.to_string(), "status": "pending_review"},
+            {"id": saved.to_string(), "status": "unbilled"},
+        ]);
+        assert_eq!(
+            edit_path(&list, saved),
+            Some(format!("time-entries/{saved}"))
+        );
+        assert_eq!(edit_path(&list, pending), None);
+        let added = Uuid::now_v7();
+        assert_eq!(
+            edit_path(&list, added),
+            Some(format!("time-entries/{added}")),
+            "the review id of time saved by `time add` names its entry"
+        );
+        assert_eq!(
+            entry_edit_body(json!({"minutes": 42, "narrative": "Drafted a letter"})),
+            json!({"minutes": 42, "description": "Drafted a letter"})
+        );
+        let row = entry_as_row(
+            &json!({"id": saved.to_string(), "performed_on": "2026-11-20",
+            "minutes": 42, "billing_status": "unbilled", "source": "manual", "description": "Drafted a letter"}),
+        );
+        assert_eq!(row["status"], "unbilled");
+        assert_eq!(row["narrative"], "Drafted a letter");
     }
 
     #[test]

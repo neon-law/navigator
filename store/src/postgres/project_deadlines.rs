@@ -446,6 +446,37 @@ pub(crate) async fn lock_project(
     Ok(())
 }
 
+async fn resolve_effort(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    deadline: &Normalized,
+    prior: Option<&Deadline>,
+    reviewed: bool,
+) -> Result<(i32, Option<crate::project_deadlines::EffortSource>), DeadlineError> {
+    use crate::project_deadlines::EffortSource;
+    let (minutes, source) = match (deadline.effort_minutes, prior) {
+        (Some(minutes), _) => (
+            minutes,
+            Some(if reviewed {
+                EffortSource::Reviewed
+            } else {
+                EffortSource::Entered
+            }),
+        ),
+        (None, Some(row)) => (row.effort_minutes, row.effort_source),
+        (None, None) => (
+            default_effort(conn, project, deadline.category.as_deref()).await?,
+            Some(EffortSource::CategoryDefault),
+        ),
+    };
+    if minutes < 0 {
+        return Err(DeadlineError::Invalid(
+            "effort minutes must be nonnegative".into(),
+        ));
+    }
+    Ok((minutes, source))
+}
+
 pub(crate) async fn persist_on(
     conn: &mut sqlx::PgConnection,
     requested_id: Uuid,
@@ -490,21 +521,11 @@ pub(crate) async fn persist_on(
     } else {
         stored.status
     };
-    let effort = match n
-        .effort_minutes
-        .or_else(|| old.as_ref().map(|row| row.effort_minutes))
-    {
-        Some(minutes) => minutes,
-        None => default_effort(conn, project, n.category.as_deref()).await?,
-    };
-    if effort < 0 {
-        return Err(DeadlineError::Invalid(
-            "effort minutes must be nonnegative".into(),
-        ));
-    }
+    let (effort, effort_source) = resolve_effort(conn, project, n, old.as_ref(), reviewed).await?;
     // Identical retries do not create another calendar notification revision.
     if let Some(existing) = old.as_ref().filter(|row| {
         row.calendar_review_pending == pending
+            && row.effort_source == effort_source
             && same_payload(row, stored, status, same_due, effort)
     }) {
         return Ok(existing.clone());
@@ -534,7 +555,8 @@ pub(crate) async fn persist_on(
         "due_at": n.due_at,  "authority_kind": n.authority_kind, "authority": n.authority,
         "source": n.source, "source_document_id": stored.source_document_id,
         "owner_person_id": stored.owner_person_id, "status": status, "calendar_role": n.calendar_role,
-        "category": n.category, "effort_minutes": effort, "internal_lead_days": n.internal_lead_days,
+        "category": n.category, "effort_minutes": effort, "effort_source": effort_source,
+        "internal_lead_days": n.internal_lead_days,
         "client_lead_days": n.client_lead_days, "replay_key": n.replay_key,
         "calendar_sequence": sequence, "inserted_at": inserted, "updated_at": chrono::Utc::now(),
     });
@@ -558,7 +580,7 @@ mod tests {
     use crate::project_deadlines::DeadlineError;
     use chrono::DateTime;
     use model::project_deadlines::{
-        Appearance, DeponentRole, Hearing, PreparationDeadline, TakenBy,
+        Appearance, DeponentRole, EffortSource, Hearing, PreparationDeadline, TakenBy,
     };
     use uuid::Uuid;
 
@@ -800,6 +822,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(discovered.effort_minutes, 45);
+        assert_eq!(
+            discovered.effort_source,
+            Some(EffortSource::CategoryDefault)
+        );
+        let explicit = normalized(
+            "2026-11-03T17:00:00+00:00",
+            Some("discovery"),
+            Some(45),
+            None,
+        );
+        let entered = persist(
+            &pg,
+            discovered.id,
+            project_id,
+            &stored(&explicit, None),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(entered.effort_source, Some(EffortSource::Entered));
+        let reviewed = persist(
+            &pg,
+            entered.id,
+            project_id,
+            &stored(&explicit, None),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reviewed.effort_source, Some(EffortSource::Reviewed));
+        let preserved = persist(&pg, reviewed.id, project_id, &discovery_row, false, None)
+            .await
+            .unwrap();
+        assert_eq!(preserved.effort_minutes, 45);
+        assert_eq!(preserved.effort_source, Some(EffortSource::Reviewed));
         let blank_input = normalized("2026-11-04T17:00:00+00:00", None, None, None);
         let blank_row = stored(&blank_input, None);
         let blank = persist(&pg, Uuid::now_v7(), project_id, &blank_row, false, None)

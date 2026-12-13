@@ -69,6 +69,7 @@ pub mod merge;
 pub mod passage;
 pub mod pleading;
 pub mod safety;
+pub mod signing;
 
 pub use acroform::{
     blank_acroform, blank_acroform_with, field_names, fill_acroform, flatten, page_text,

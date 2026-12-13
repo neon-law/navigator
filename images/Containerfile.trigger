@@ -110,8 +110,10 @@ COPY skills             skills
 # dir, so that tree must be staged too (the 26.11.9 KIND fixture failed on it).
 COPY assumptions        assumptions
 
+# Limit compiler concurrency for release builds on memory-constrained runners.
+ARG CARGO_BUILD_JOBS=2
 RUN if [ "$CRATE" = "billing-workflows" ] && [ "$BIN" = "trigger" ]; then BIN=billing-canary-trigger; fi \
-    && CARGO_BUILD_JOBS=2 cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
+    && CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
     && cp "target/x86_64-unknown-linux-musl/release/${BIN}" /trigger-bin
 
 # ---------- Stage 2: runtime ----------

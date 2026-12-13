@@ -32,6 +32,7 @@ pub struct Delivery {
 pub struct Row {
     pub recipient: String,
     pub counsel_for: Option<String>,
+    pub role: Option<String>,
     /// One cell per paper, in column order: every delivery of it.
     pub cells: Vec<Vec<Delivery>>,
 }
@@ -61,13 +62,17 @@ pub fn matrix(manifest: &Manifest, papers: &[&Paper]) -> Result<Matrix> {
                 );
             }
         }
-        let index = if let Some(index) = rows.iter().position(|row| row.recipient == recipient.name)
-        {
+        let index = if let Some(index) = rows.iter().position(|row| {
+            row.recipient == recipient.name
+                && (manifest.new_case.is_none()
+                    || (row.role == recipient.role && row.counsel_for == recipient.counsel_for))
+        }) {
             index
         } else {
             rows.push(Row {
                 recipient: recipient.name.clone(),
-                counsel_for: None,
+                counsel_for: recipient.counsel_for.clone(),
+                role: manifest.new_case.as_ref().and(recipient.role.clone()),
                 cells: vec![Vec::new(); papers.len()],
             });
             rows.len() - 1
@@ -78,10 +83,13 @@ pub fn matrix(manifest: &Manifest, papers: &[&Paper]) -> Result<Matrix> {
         }
         for (column, title) in titles.iter().enumerate() {
             if recipient.papers.is_empty() || recipient.papers.iter().any(|paper| paper == title) {
-                row.cells[column].push(Delivery {
+                let delivery = Delivery {
                     method: recipient.method,
                     address: recipient.address.clone(),
-                });
+                };
+                if !row.cells[column].contains(&delivery) {
+                    row.cells[column].push(delivery);
+                }
             }
         }
     }
@@ -108,6 +116,7 @@ fn manifest_conflicts(manifest: &Manifest) -> Vec<String> {
             .filter(|other| other.name == recipient.name)
             .map(|other| format!("{} ({})", other.address, other.method.as_str()))
             .collect();
+        addresses.sort_unstable();
         addresses.dedup();
         if addresses.len() > 1 {
             conflicts.push(format!(
@@ -130,7 +139,11 @@ impl Matrix {
         header.extend(self.papers.iter().cloned());
         table.set_header(header);
         for row in &self.rows {
-            let mut cells = vec![row.recipient.clone()];
+            let name = match &row.role {
+                Some(role) => format!("{} ({role})", row.recipient),
+                None => row.recipient.clone(),
+            };
+            let mut cells = vec![name];
             cells.extend(row.cells.iter().map(|deliveries| {
                 deliveries
                     .iter()
@@ -149,10 +162,13 @@ impl Matrix {
         &self,
         manifest: &Manifest,
         profile: &Profile,
-        served_on: NaiveDate,
+        served_on: Option<NaiveDate>,
     ) -> Option<String> {
         let declarant = manifest.declarant.as_ref()?;
-        let date = served_on.format("%B %-d, %Y");
+        let date = served_on.map_or_else(
+            || "__________".into(),
+            |date| date.format("%B %-d, %Y").to_string(),
+        );
         let mut out = String::new();
         let _ = writeln!(out, "## DECLARATION OF SERVICE\n");
         let _ = writeln!(
@@ -195,7 +211,7 @@ impl Matrix {
         let _ = writeln!(
             out,
             "\nI declare under penalty of perjury under the laws of {} that the foregoing is true and correct. \
-             Executed on {date} at {}.\n",
+             Executed on __________ at {}.\n",
             profile.jurisdiction, declarant.executed_at
         );
         let _ = writeln!(out, "{}\n", declarant.name);
@@ -259,6 +275,9 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
             folder.join(super::MANIFEST).display()
         );
     }
+    if let Some(case) = &manifest.new_case {
+        return assemble_initial(&folder, &manifest, case, &request);
+    }
     let profile = Profile::named(manifest.court.as_deref())?;
     let papers = scan(&folder)?;
     let matrix = matrix(&manifest, &filed_papers(&papers))?;
@@ -271,12 +290,10 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
     for conflict in &matrix.conflicts {
         println!("conflict: {conflict}");
     }
-    let served_on = match (request.served_on, request.dry_run) {
-        (Some(date), _) => date,
-        (None, true) => chrono::Local::now().date_naive(),
-        (None, false) => bail!("pass --served-on YYYY-MM-DD: the date service was made"),
-    };
-    match matrix.declaration(&manifest, &profile, served_on) {
+    if !request.dry_run && request.served_on.is_none() {
+        bail!("pass --served-on YYYY-MM-DD: the date service was made");
+    }
+    match matrix.declaration(&manifest, &profile, request.served_on) {
         Some(declaration) => match request.out {
             Some(out) => {
                 std::fs::write(out, &declaration)?;
@@ -293,6 +310,9 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
         println!("dry run: no service was recorded");
         return Ok(ExitCode::SUCCESS);
     }
+    let served_on = request
+        .served_on
+        .ok_or_else(|| anyhow!("pass --served-on YYYY-MM-DD: the date service was made"))?;
     if !matrix.conflicts.is_empty() {
         bail!(
             "settle each address conflict in {} before recording service",
@@ -328,6 +348,69 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn assemble_initial(
+    folder: &Path,
+    manifest: &Manifest,
+    case: &super::clark::NewCase,
+    request: &Request<'_>,
+) -> Result<ExitCode> {
+    if !request.dry_run || request.served_on.is_some() {
+        bail!("assemble initial service with --dry-run. After the server reports delivery, record each delivery with project service add --document");
+    }
+    if manifest.recipients.iter().any(|recipient| {
+        recipient
+            .role
+            .as_deref()
+            .is_none_or(|role| role.trim().is_empty())
+    }) {
+        bail!("record each initial service recipient's capacity in packet.yaml");
+    }
+    let approved = super::clark::service_papers(folder, case)?;
+    let papers = approved.iter().map(|(paper, _)| paper).collect::<Vec<_>>();
+    let matrix = matrix(manifest, &papers)?;
+    println!("{}", matrix.table());
+    for conflict in &matrix.conflicts {
+        println!("conflict: {conflict}");
+    }
+    for (paper, asset) in &approved {
+        println!("{} · {} · Asset {asset}", paper.title, paper.path.display());
+    }
+    if let Some(output) = request.out {
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if !parent.starts_with(folder.join(super::clark::EVIDENCE)) || !matrix.conflicts.is_empty()
+        {
+            bail!("use a new directory inside .clark-filing and resolve address conflicts before assembly");
+        }
+        let temporary = tempfile::tempdir_in(&parent)?;
+        for (index, row) in matrix.rows.iter().enumerate() {
+            let directory = temporary.path().join(format!("recipient-{}", index + 1));
+            std::fs::create_dir(&directory)?;
+            println!(
+                "recipient-{} · {} · {}",
+                index + 1,
+                row.recipient,
+                row.role.as_deref().unwrap_or_default()
+            );
+            for (column, deliveries) in row.cells.iter().enumerate() {
+                if !deliveries.is_empty() {
+                    let paper = &approved[column].0;
+                    std::fs::copy(&paper.path, directory.join(format!("{}.pdf", paper.title)))?;
+                }
+            }
+        }
+        // Reserve the destination before moving the complete assembly into it.
+        std::fs::create_dir(output)?;
+        std::fs::rename(temporary.path(), output)?;
+        println!("Assembled reviewed court returns in {}", output.display());
+    }
+    println!("Proof pending until the server reports actual delivery");
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fixtures::packet;
@@ -351,12 +434,18 @@ mod tests {
             .declaration(
                 &manifest,
                 &Profile::named(None).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 10),
             )
             .unwrap();
         assert!(declaration.contains("**Opposing Counsel**, counsel for Respondent"));
         assert!(declaration.contains("by electronic service to counsel@example.com: Declaration of Petitioner; Motion to Modify;"));
-        assert!(declaration.contains("Executed on December 10, 2026 at Sampleton."));
+        assert!(declaration.contains("On December 10, 2026, I served"));
+        assert!(declaration.contains("Executed on __________ at Sampleton."));
+        let planned = matrix
+            .declaration(&manifest, &Profile::named(None).unwrap(), None)
+            .unwrap();
+        assert!(planned.contains("On __________, I served"));
+        assert!(planned.contains("Executed on __________ at Sampleton."));
     }
 
     #[test]
@@ -366,6 +455,17 @@ mod tests {
         manifest.recipients[0].papers = vec!["no-such-paper".into()];
         let papers = scan(dir.path()).unwrap();
         assert!(matrix(&manifest, &filed_papers(&papers)).is_err());
+    }
+
+    #[test]
+    fn separated_duplicate_addresses_count_once_in_the_service_matrix() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.recipients.push(manifest.recipients[0].clone());
+        let papers = scan(dir.path()).unwrap();
+        let matrix = matrix(&manifest, &filed_papers(&papers)).unwrap();
+        assert_eq!(matrix.rows[0].cells[0].len(), 2);
+        assert!(matrix.conflicts[0].starts_with("Opposing Counsel is listed at 2 addresses"));
     }
 
     #[test]

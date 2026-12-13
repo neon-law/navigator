@@ -69,10 +69,43 @@ async fn backfilled_time_is_added_edited_approved_and_billed_once() {
 
         let unbilled = site.json(&["time", "list", "--status", "unbilled"]);
         assert_eq!(unbilled.as_array().unwrap().len(), 1);
-        site.navigator(&["time", "edit", &id, "--minutes", "6"])
+        // Saved time is edited the way it was recorded, by its Time Entry id or by the review id `time add` printed.
+        let by_review_id = site.json(&["time", "edit", &id, "--minutes", "6"]);
+        assert_eq!(by_review_id["id"], entry.as_str());
+        assert_eq!(by_review_id["minutes"], 6);
+        assert_eq!(by_review_id["status"], "unbilled");
+        let edited = site.json(&[
+            "time",
+            "edit",
+            &entry,
+            "--hours",
+            "0.7",
+            "--narrative",
+            "Synthetic call with opposing counsel and follow-up",
+        ]);
+        assert_eq!(edited["minutes"], 42);
+        assert_eq!(
+            edited["narrative"],
+            "Synthetic call with opposing counsel and follow-up"
+        );
+        let time = site.json(&["billing"])["project_time"].clone();
+        assert_eq!(time[0]["minutes"], 42);
+        site.navigator(&["time", "edit", &entry, "--hours", "0.7"])
             .assert()
             .failure()
-            .stderr(predicates::str::contains("only a pending"));
+            .stderr(predicates::str::contains("nothing changed"));
+        store::time_entries::write_off(
+            &site.pg,
+            Uuid::parse_str(&entry).unwrap(),
+            site.lawyer,
+            "Synthetic",
+        )
+        .await
+        .unwrap();
+        site.navigator(&["time", "edit", &entry, "--minutes", "12"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("can no longer be edited"));
         site.navigator(&[
             "time",
             "add",

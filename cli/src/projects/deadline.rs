@@ -14,7 +14,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub(crate) mod appearance;
+pub(crate) mod hearing_work;
 pub(crate) mod triage;
+
+pub use triage::DeferTarget;
 
 use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};
 use crate::{
@@ -2057,6 +2060,7 @@ mod tests {
             hearing: None,
             replay_key: None,
             effort_minutes: 0,
+            effort_source: None,
             scheduling_policy: model::project_deadlines::SchedulingPolicy::default(),
             hearing_policy: None,
         }
