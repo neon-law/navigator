@@ -331,41 +331,44 @@ website:
       - text: B.S., City University of New York
     email: waleed@guiebshook.com
   - path: /attorneys/nicholas-shook
-    title: Nicholas Shook
-    description: Nicholas Shook, Founding Partner, Guieb & Shook P.C. Family law, probate and estate planning attorney.
+    title: Nick Shook
+    heading: Nicholas Shook
+    description: Nick Shook, Founding Partner, Guieb & Shook P.C. Family law, probate and estate planning attorney.
       Former Apple software engineer.
     role: Founding Partner
     portrait: portraits/nick-shook.jpg
     body: |-
       ## Overview
 
-      Nicholas Shook practices family law, probate and estate planning. He handles divorce, custody and support cases, guides personal representatives and heirs through probate, and prepares wills and trusts. He also takes on business disputes, real estate matters and privacy questions, and appeals.
+      Nick Shook brings a software discipline to his legal practice, which serves emerging technology companies and individuals. He leads [Daybridge Divorce](https://www.daybridgedivorce.com/), the firm’s flat-fee divorce practice, [Abhaya Immigration](https://www.abhayaimmigration.com/), its immigration practice, and [Vesta Estate Planning](https://www.vestaestateplanning.com/probate), its trust administration and probate practice.
 
-      He leads [Daybridge Divorce](https://www.daybridgedivorce.com/), the firm’s flat-fee divorce service, and [Vesta Estate Planning](https://www.vestaestateplanning.com/), its estate planning service.
+      Before founding Guieb & Shook, Nick worked in technology as an engineer and a lawyer. His legal work included advising businesses on transactions and licensing and representing clients in commercial disputes. At the firm, he handles business litigation, advises on privacy and data protection, and provides efficient consumer advice.
 
-      Before founding Guieb & Shook, he litigated business disputes, worked on mergers and acquisitions and obtained cannabis business licenses. His pro bono work has included criminal and civil rights matters.
+      At Apple, Nick worked in finance as a data and platform engineer and helped modernize a thirty-petabyte data lake. He helped Apple’s finance organization address requirements under China’s Personal Information Protection Law (PIPL), the European Union’s General Data Protection Regulation (GDPR), and the California Consumer Privacy Act (CCPA). He later taught Swift Server and agentic engineering. Before Apple, he built an accounts receivable system used by national banks.
 
-      He is also a software engineer. He spent years at Apple, in finance data and platform engineering and then teaching programming. There he helped the finance organization comply with the GDPR, China’s Personal Information Protection Law and the California Consumer Privacy Act, and helped migrate a 30-petabyte finance data warehouse to the cloud. Before Apple, he built an accounts receivable system used by national banks.
+      Nick began building legal software in law school to help lawyers spend less time on routine work and make legal services easier to access. That work led to [Navigator](https://www.neonlaw.com/), the open-source software the firm uses to manage matters and keep documents, communications, and next steps together across an API, MCP, CLI, and LSP. He credits the people he has worked with throughout his career for shaping it.
+
+      Outside of work, Nick enjoys family time, travel, hot yoga, Barry’s, and cooking.
 
       ## Representative experience
 
-      Before founding Guieb & Shook, Nicholas:
+      Before founding Guieb & Shook, Nick:
 
       - Won an appeal in Nevada in a civil rights action under [42 U.S.C. § 1983](https://uscode.house.gov/us/usc/119-118/t42/s1983/) alleging [Eighth Amendment](https://www.archives.gov/founding-docs/bill-of-rights-transcript) violations arising from the abuse of an incarcerated person.
-      - Litigated business disputes involving cryptocurrency.
-      - Worked on mergers and acquisitions totaling more than $100 million.
-      - Obtained cannabis business licenses for clients in California, Nevada and Illinois.
+      - Worked on mergers and acquisitions totaling more than $100 million across health care, cannabis, and hardware.
+      - Represented clients in family law, probate, criminal matters, and cryptocurrency recovery.
+      - Obtained cannabis and other specialized business licenses for clients in California, Washington, Nevada, and Illinois.
     facts:
     - label: Practice areas
       entries:
       - text: Dispute Resolution
         href: /practice/dispute-resolution
-      - text: Family Law & Divorce
-        href: /practice/family-law
+      - text: Business Litigation
+        href: /practice/business-litigation
       - text: Privacy & Data Protection
         href: /practice/privacy-data-protection
-      - text: Real Estate
-        href: /practice/real-estate
+      - text: Family Law & Divorce
+        href: /practice/family-law
       - text: Trust Administration & Probate
         href: /practice/probate
     - label: Bar admissions
