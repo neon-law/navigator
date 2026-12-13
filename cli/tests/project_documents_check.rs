@@ -92,10 +92,16 @@ fn help_states_the_check_is_read_only() {
 }
 
 #[test]
-fn a_misspelled_folder_and_a_bad_invoice_fail_with_their_rules() {
+fn an_unusable_folder_name_and_a_bad_invoice_fail_with_their_rules() {
     let dir = TempDir::new().unwrap();
     matter_tree(dir.path());
-    write(dir.path(), "Docket Filing/order.pdf", BODY);
+    // A Project's own folder is accepted like a standard one.
+    write(
+        dir.path(),
+        "Licenses and Renewals/2027.01.04_renewal-confirmation.pdf",
+        BODY,
+    );
+    write(dir.path(), "Padded /2026.01.02_note.pdf", BODY);
     write(dir.path(), "invoices/receipt.pdf", BODY);
 
     navigator()
@@ -107,7 +113,8 @@ fn a_misspelled_folder_and_a_bad_invoice_fail_with_their_rules() {
         .failure()
         .code(1)
         .stdout(
-            predicates::str::contains("Docket Filing: not a Matter Folder or sibling folder")
+            predicates::str::contains("Padded : `Padded ` is not a usable folder name")
+                .and(predicates::str::contains("Licenses and Renewals").not())
                 .and(predicates::str::contains(
                     "invoices/receipt.pdf: does not match the invoice filename pattern",
                 ))
@@ -121,7 +128,7 @@ fn the_same_tree_gives_the_same_report_wherever_it_lives() {
     matter_tree(&checkout.path().join("documents"));
     write(
         &checkout.path().join("documents"),
-        "Docket Filing/order.pdf",
+        "Padded /2026.01.02_note.pdf",
         BODY,
     );
     write(
@@ -132,7 +139,11 @@ fn the_same_tree_gives_the_same_report_wherever_it_lives() {
 
     let drive = TempDir::new().unwrap();
     matter_tree(&drive.path().join("shook-estate"));
-    write(drive.path(), "shook-estate/Docket Filing/order.pdf", BODY);
+    write(
+        drive.path(),
+        "shook-estate/Padded /2026.01.02_note.pdf",
+        BODY,
+    );
     write(drive.path(), "shook-estate/invoices/receipt.pdf", BODY);
 
     let from_checkout = String::from_utf8(
@@ -164,11 +175,11 @@ fn the_same_tree_gives_the_same_report_wherever_it_lives() {
             .iter()
             .map(|(location, _)| location.as_str())
             .collect::<Vec<_>>(),
-        vec!["Docket Filing", "invoices/receipt.pdf"]
+        vec!["Padded ", "invoices/receipt.pdf"]
     );
     for (_, message) in findings(&from_checkout) {
         assert!(
-            message.starts_with("not a Matter Folder")
+            message.contains("is not a usable folder name")
                 || message.starts_with("does not match the invoice filename pattern"),
             "{message}"
         );
@@ -278,7 +289,7 @@ fn drive_local_names_the_missing_mount_or_asks_for_disambiguation() {
     let matter = checkout
         .path()
         .join("Library/CloudStorage/GoogleDrive-nick@firm/Shared drives/Legal/shook-estate");
-    write(&matter, "Docket Filing/order.pdf", BODY);
+    write(&matter, "Padded /2026.01.02_note.pdf", BODY);
     navigator()
         .args(["project", "documents", "check", "--drive-local", "--json"])
         .env("HOME", checkout.path())
@@ -286,7 +297,7 @@ fn drive_local_names_the_missing_mount_or_asks_for_disambiguation() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicates::str::contains("Docket Filing"));
+        .stdout(predicates::str::contains("Padded "));
     assert_eq!(
         findings(
             &String::from_utf8(
@@ -301,6 +312,6 @@ fn drive_local_names_the_missing_mount_or_asks_for_disambiguation() {
             .unwrap()
         )[0]
         .0,
-        "Docket Filing"
+        "Padded "
     );
 }

@@ -57,12 +57,13 @@ pub struct DocumentPointer {
     /// kind, so no asset-lane value describes it (LAW-82).
     pub kind: String,
     pub visibility: String,
-    /// The [`MatterFolder`] this document's bytes are downloaded into, when
-    /// it is not the one [`MatterFolder::for_kind`] names. Absent on every
-    /// pointer written before LAW-189, which every existing pointer keeps
-    /// byte for byte.
+    /// The [`Folder`] this document's bytes are downloaded into, when it is
+    /// not the one [`MatterFolder::for_kind`] names: one of the standard
+    /// matter folders or any folder the Project lays out for itself. Absent
+    /// on every pointer written before LAW-189, which every existing pointer
+    /// keeps byte for byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<MatterFolder>,
+    pub folder: Option<Folder>,
     pub current_version: PointerVersion,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_version: Option<Uuid>,
@@ -347,19 +348,11 @@ impl MatterFolder {
         Self::ALL.into_iter().find(|folder| folder.as_str() == name)
     }
 
-    /// The folder `name` names, or [`UnknownFolderError`] — the fails-closed
-    /// check every persisted folder write runs (LAW-241). A value that is
-    /// not one of the Firm's matter folders, spelled exactly as
-    /// [`as_str`](MatterFolder::as_str) spells it, is an error, never a
-    /// silently-defaulted placement.
+    /// The standard folder `name` names, or [`UnknownFolderError`]. Only
+    /// callers that need one of the standard folders use this; a persisted
+    /// folder write accepts any usable [`Folder`].
     pub fn parse_checked(name: &str) -> Result<Self, UnknownFolderError> {
         Self::parse(name).ok_or_else(|| UnknownFolderError(name.to_string()))
-    }
-
-    /// Validate an optional folder name, failing closed (LAW-241) — the
-    /// shape an ingest identity or an upload session carries.
-    pub fn parse_checked_folder(name: Option<&str>) -> Result<Option<Self>, UnknownFolderError> {
-        name.map(Self::parse_checked).transpose()
     }
 
     /// The folder a document of `kind` lands in when its pointer names none.
@@ -411,6 +404,125 @@ impl MatterFolder {
 /// captures) are keyed to that path.
 pub const SIBLING_FOLDERS: &[&str] = &["onboarding", "offboarding", "invoices", "cases", "rules"];
 
+/// Top-level names below `documents/` a [`Folder`] may not start with: the
+/// sibling folders, whose own rules key to the slug, and the legacy `mail`
+/// tree.
+const RESERVED_TOP_FOLDERS: &[&str] = &[
+    "onboarding",
+    "offboarding",
+    "invoices",
+    "cases",
+    "rules",
+    "mail",
+];
+
+/// A folder below a checkout's `documents/` that a document's bytes sit in.
+///
+/// A Project lays out its own folders: a litigation matter starts from the
+/// standard matter folders ([`MatterFolder`]), and any other Project — a
+/// transaction, the Firm's own records, a lawyer's own Project — uses
+/// whatever folders its checkout holds. A standard name keeps its rules
+/// (the kind a dropped file is uploaded as, docket handling); any other name
+/// is just a place. The name is a relative path, `/`-separated, spelled
+/// exactly as on disk. It refuses only what cannot be a safe folder: empty
+/// or dot components, surrounding whitespace, control characters, a
+/// backslash, or a reserved top-level name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Folder(String);
+
+impl Folder {
+    /// The longest folder name accepted, in bytes.
+    pub const MAX_LEN: usize = 1024;
+
+    /// `name` as a folder, or [`UnknownFolderError`] when it cannot be one —
+    /// the fails-closed check every persisted folder write runs (LAW-241).
+    pub fn parse(name: &str) -> Result<Self, UnknownFolderError> {
+        let refuse = || UnknownFolderError(name.to_string());
+        if name.is_empty() || name.len() > Self::MAX_LEN || name.contains('\\') {
+            return Err(refuse());
+        }
+        for component in name.split('/') {
+            if component.is_empty()
+                || component == "."
+                || component == ".."
+                || component.trim() != component
+                || component.chars().any(char::is_control)
+            {
+                return Err(refuse());
+            }
+        }
+        let top = name.split('/').next().unwrap_or_default();
+        if RESERVED_TOP_FOLDERS.contains(&top) {
+            return Err(refuse());
+        }
+        Ok(Self(name.to_string()))
+    }
+
+    /// Validate an optional folder name, failing closed (LAW-241) — the
+    /// shape an ingest identity or an upload session carries.
+    pub fn parse_optional(name: Option<&str>) -> Result<Option<Self>, UnknownFolderError> {
+        name.map(Self::parse).transpose()
+    }
+
+    /// The folder's name on disk and in a pointer's `folder:` key.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The standard matter folder this is, if it is one.
+    #[must_use]
+    pub fn standard(&self) -> Option<MatterFolder> {
+        MatterFolder::parse(&self.0)
+    }
+
+    /// Whether this is the standard folder `folder`.
+    #[must_use]
+    pub fn is(&self, folder: MatterFolder) -> bool {
+        self.0 == folder.as_str()
+    }
+
+    /// The kind a file dropped into this folder is uploaded with when its
+    /// path names no more specific one: the standard folder's, or
+    /// `unclassified` in a Project's own folder.
+    #[must_use]
+    pub fn default_kind(&self) -> &'static str {
+        self.standard()
+            .map_or("unclassified", MatterFolder::default_kind)
+    }
+}
+
+impl From<MatterFolder> for Folder {
+    fn from(folder: MatterFolder) -> Self {
+        Self(folder.as_str().to_string())
+    }
+}
+
+impl PartialEq<MatterFolder> for Folder {
+    fn eq(&self, other: &MatterFolder) -> bool {
+        self.is(*other)
+    }
+}
+
+impl std::fmt::Display for Folder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for Folder {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Folder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::parse(&name).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Whether an older slug already names its path below `documents/`.
 #[must_use]
 pub fn is_legacy_rooted_slug(slug: &std::path::Path) -> bool {
@@ -425,12 +537,19 @@ pub fn is_legacy_rooted_slug(slug: &std::path::Path) -> bool {
 }
 
 /// Where a document named `slug` sits below a checkout's `documents/`.
-/// Sibling folders and legacy rooted slugs keep their paths. Other slugs
-/// are relative to `folder`, including its full path for nested folders.
+/// Sibling folders, legacy rooted slugs, and a slug that already starts
+/// with its folder keep their paths, so no folder ever nests inside itself.
+/// Other slugs are relative to `folder`, including its full path for nested
+/// folders.
 #[must_use]
-pub fn documents_path(slug: &str, folder: MatterFolder) -> String {
+pub fn documents_path(slug: &str, folder: &Folder) -> String {
     let first = slug.split('/').next().unwrap_or_default();
-    if SIBLING_FOLDERS.contains(&first) || is_legacy_rooted_slug(std::path::Path::new(slug)) {
+    if SIBLING_FOLDERS.contains(&first)
+        || is_legacy_rooted_slug(std::path::Path::new(slug))
+        || slug
+            .strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
         slug.to_string()
     } else {
         format!("{}/{slug}", folder.as_str())
@@ -448,9 +567,10 @@ impl DocumentPointer {
     /// The folder this document's bytes belong in: `folder:` when the
     /// pointer names one, else the one its `kind` maps to.
     #[must_use]
-    pub fn matter_folder(&self) -> MatterFolder {
+    pub fn matter_folder(&self) -> Folder {
         self.folder
-            .unwrap_or_else(|| MatterFolder::for_kind(&self.kind))
+            .clone()
+            .unwrap_or_else(|| MatterFolder::for_kind(&self.kind).into())
     }
 }
 
@@ -546,10 +666,10 @@ pub enum PointerError {
     Receipt(#[from] crate::documents::ReceiptMetadataError),
 }
 
-/// Why a persisted folder name was refused (LAW-241): it is not one of the
-/// Firm's matter folders, spelled exactly as [`MatterFolder::as_str`]
-/// spells it. Every folder write fails closed — an unknown value is an
-/// error, never a silent default.
+/// Why a folder name was refused (LAW-241): it cannot be a safe folder
+/// below `documents/` (see [`Folder::parse`]), or a caller that needs one of
+/// the standard matter folders was given another name. Every folder write
+/// fails closed — a refused value is an error, never a silent default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownFolderError(pub String);
 
@@ -557,13 +677,11 @@ impl std::fmt::Display for UnknownFolderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "`{}` is not a matter folder. Accepted values are: {}.",
+            "`{}` is not a usable folder name: use a relative path of non-empty \
+             names without surrounding spaces, `.` or `..`, backslashes, or a \
+             reserved top-level name ({})",
             self.0,
-            MatterFolder::ALL
-                .iter()
-                .map(|folder| folder.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            RESERVED_TOP_FOLDERS.join(", ")
         )
     }
 }
@@ -863,13 +981,31 @@ mod tests {
         // migration names them.
         assert_eq!(plain.matter_folder(), MatterFolder::WorkProduct);
 
-        plain.folder = Some(MatterFolder::Discovery);
+        plain.folder = Some(MatterFolder::Discovery.into());
         let yaml = plain.to_yaml().unwrap();
         assert!(yaml.contains("folder: Discovery\n"), "{yaml}");
         assert_eq!(DocumentPointer::from_yaml(&yaml).unwrap(), plain);
 
-        let invalid = yaml.replace("folder: Discovery", "folder: Discoveries");
-        assert!(DocumentPointer::from_yaml(&invalid).is_err());
+        // A Project's own folder round-trips like a standard one.
+        let own = yaml.replace("folder: Discovery", "folder: Licenses and Renewals/2027");
+        let parsed = DocumentPointer::from_yaml(&own).unwrap();
+        assert_eq!(
+            parsed.matter_folder().as_str(),
+            "Licenses and Renewals/2027"
+        );
+        assert_eq!(parsed.matter_folder().standard(), None);
+
+        for refused in [
+            "../Outside",
+            " Padded",
+            "a//b",
+            "rules",
+            "mail/inbox",
+            "a\\b",
+        ] {
+            let invalid = yaml.replace("folder: Discovery", &format!("folder: '{refused}'"));
+            assert!(DocumentPointer::from_yaml(&invalid).is_err(), "{refused}");
+        }
 
         for (kind, folder) in [
             ("exhibit", MatterFolder::ClientProduction),
@@ -1167,11 +1303,14 @@ mod tests {
         );
         assert!(!MatterFolder::ClientProduction.is_nested_subfolder());
         assert_eq!(
-            documents_path("agreement.pdf", MatterFolder::ClientProductionAgreements),
+            documents_path(
+                "agreement.pdf",
+                &MatterFolder::ClientProductionAgreements.into()
+            ),
             "Client Production/Agreements/agreement.pdf"
         );
         assert_eq!(
-            documents_path("img.png", MatterFolder::ClientProductionScreenshots),
+            documents_path("img.png", &MatterFolder::ClientProductionScreenshots.into()),
             "Client Production/Screenshots/img.png"
         );
         assert!(!MatterFolder::WorkProduct.is_work_product_subfolder());
@@ -1179,13 +1318,13 @@ mod tests {
         let research = MatterFolder::ResearchWorkProduct;
         assert_eq!(research.as_str(), "Work Product/Research (Work Product)");
         assert_eq!(
-            documents_path("memo.docx", research),
+            documents_path("memo.docx", &research.into()),
             "Work Product/Research (Work Product)/memo.docx"
         );
         assert_eq!(
             documents_path(
                 "Evidence Summaries/notes.md",
-                MatterFolder::DiscoveryWorkProduct
+                &MatterFolder::DiscoveryWorkProduct.into()
             ),
             "Work Product/Discovery (Work Product)/Evidence Summaries/notes.md"
         );
@@ -1194,7 +1333,7 @@ mod tests {
         assert_eq!(
             documents_path(
                 "Answer/motion_to_dismiss.pdf",
-                MatterFolder::PleadingsWorkProduct
+                &MatterFolder::PleadingsWorkProduct.into()
             ),
             "Work Product/Pleadings (Work Product)/Answer/motion_to_dismiss.pdf"
         );
@@ -1203,17 +1342,45 @@ mod tests {
     #[test]
     fn a_documents_path_sits_in_its_matter_folder_unless_a_sibling_folder_holds_it() {
         assert_eq!(
-            documents_path("pleadings/motion.pdf", MatterFolder::DocketFilings),
+            documents_path("pleadings/motion.pdf", &MatterFolder::DocketFilings.into()),
             "Docket Filings/pleadings/motion.pdf"
         );
         assert_eq!(
-            documents_path("memo.docx", MatterFolder::WorkProduct),
+            documents_path("memo.docx", &MatterFolder::WorkProduct.into()),
             "Work Product/memo.docx"
         );
         assert_eq!(
-            documents_path("onboarding/engagement.pdf", MatterFolder::WorkProduct),
+            documents_path(
+                "onboarding/engagement.pdf",
+                &MatterFolder::WorkProduct.into()
+            ),
             "onboarding/engagement.pdf"
         );
+    }
+
+    /// A Project's own folder is just a place: its bytes sit at the folder
+    /// plus the slug, and a slug that already starts with its folder never
+    /// nests the folder inside itself.
+    #[test]
+    fn a_projects_own_folder_holds_its_bytes_without_nesting() {
+        let own = Folder::parse("Licenses and Renewals").unwrap();
+        assert_eq!(own.default_kind(), "unclassified");
+        assert_eq!(
+            documents_path("Biennial/2027.01.04_renewal.pdf", &own),
+            "Licenses and Renewals/Biennial/2027.01.04_renewal.pdf"
+        );
+        assert_eq!(
+            documents_path("Licenses and Renewals/2027.01.04_renewal.pdf", &own),
+            "Licenses and Renewals/2027.01.04_renewal.pdf"
+        );
+        assert_eq!(
+            documents_path("Licenses and Renewals Archive/x.pdf", &own),
+            "Licenses and Renewals/Licenses and Renewals Archive/x.pdf"
+        );
+        let standard = Folder::from(MatterFolder::DocketFilings);
+        assert_eq!(standard.standard(), Some(MatterFolder::DocketFilings));
+        assert_eq!(standard.default_kind(), "pleading");
+        assert_eq!(Folder::parse("Docket Filings").unwrap(), standard);
     }
 
     #[test]

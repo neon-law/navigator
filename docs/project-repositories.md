@@ -133,7 +133,16 @@ nothing below `documents/` is ever committed. Neither folder is a second documen
 
 ### Matter folders
 
-On a fresh checkout, `project sync` creates five top-level [Matter Folders](glossary/matter-folder.md):
+Not every Project is a litigation case. A transactional matter, the firm's own records, and a lawyer's own Project each
+lay out the folders they need, and a litigation matter can add folders named for that case. A Project's folders are what
+its checkout holds below `documents/`: create, rename, or delete a folder locally and `project sync` makes that the
+Project's layout in Navigator. Nothing moves a document into a standard folder, and nothing recreates a folder the owner
+deleted. A file in one of the Project's own folders keeps its whole path as its slug, and its Pointer's `folder:` names
+that folder. A file the owner moves or renames in the checkout is followed: sync moves the live document's slug and
+folder and its Pointer to match, and leaves the bytes where they are.
+
+The standard folders below are a starting point for a litigation matter, not a required list. On a fresh checkout,
+`project sync` creates five top-level [Matter Folders](glossary/matter-folder.md):
 
 | Folder | Holds | `kind` that maps there |
 | --- | --- | --- |

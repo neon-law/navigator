@@ -293,7 +293,7 @@ pub struct HandoffPreview {
 struct HandoffPreviewFile {
     #[serde(flatten)]
     file: HandoffFile,
-    folder: crate::document_pointers::MatterFolder,
+    folder: crate::document_pointers::Folder,
     visibility: String,
     work_product: bool,
 }
@@ -320,15 +320,18 @@ pub async fn preview(
             let folder = row
                 .folder
                 .as_deref()
-                .and_then(MatterFolder::parse)
-                .unwrap_or_else(|| MatterFolder::for_kind(row.kind.as_deref().unwrap_or_default()));
+                .and_then(|folder| crate::document_pointers::Folder::parse(folder).ok())
+                .unwrap_or_else(|| {
+                    MatterFolder::for_kind(row.kind.as_deref().unwrap_or_default()).into()
+                });
+            let work_product = folder
+                .as_str()
+                .starts_with(MatterFolder::WorkProduct.as_str());
             HandoffPreviewFile {
                 file,
                 folder,
                 visibility: row.visibility,
-                work_product: folder
-                    .as_str()
-                    .starts_with(MatterFolder::WorkProduct.as_str()),
+                work_product,
             }
         })
         .collect();

@@ -1209,7 +1209,7 @@ pub struct IntegrityAsset {
     #[serde(default)]
     pub docket_link: Option<model::document_pointers::DocketLink>,
     #[serde(default)]
-    pub matter_folder: Option<model::document_pointers::MatterFolder>,
+    pub matter_folder: Option<model::document_pointers::Folder>,
 }
 
 /// One server-side external-id finding. Empty until a pointer carries an
@@ -1284,7 +1284,7 @@ pub struct LiveDocumentSummary {
 /// Optional placement and execution metadata for a document upload.
 #[derive(Debug, Clone, Default)]
 pub struct DocumentExecution {
-    pub folder: Option<model::document_pointers::MatterFolder>,
+    pub folder: Option<model::document_pointers::Folder>,
     pub envelope_id: Option<Uuid>,
     pub receipt: Option<model::documents::ReceiptMetadata>,
     pub signing: Option<model::documents::Signing>,
@@ -1300,7 +1300,7 @@ impl DocumentExecution {
             self.envelope_id,
         )
         .map_err(anyhow::Error::msg)?;
-        if let Some(folder) = self.folder {
+        if let Some(folder) = &self.folder {
             body["folder"] = serde_json::json!(folder.as_str());
         }
         if let Some(id) = self.envelope_id {
@@ -2734,7 +2734,7 @@ pub async fn document_upload(
     slug: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
 ) -> ExitCode {
     document_upload_landing(
         host,
@@ -2766,7 +2766,7 @@ pub(crate) async fn document_upload_landing(
     slug: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
     land: bool,
 ) -> ExitCode {
     if let Err(error) = refuse_editor_artifact(file) {
@@ -2812,7 +2812,7 @@ async fn document_upload_from(
     slug: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
     land: bool,
 ) -> ExitCode {
     run(async {
@@ -2884,7 +2884,7 @@ async fn file_upload_target(
     content_type: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
 ) -> Result<()> {
     if transcript_quality.is_some() && kind != "transcript" {
         return Err(anyhow!("--quality is valid only with --kind transcript"));
@@ -2899,12 +2899,12 @@ async fn file_upload_target(
     }
     // The matter folder the bytes are kept in: `--folder`, else the one
     // `--file` already sits in (LAW-189).
-    let requested_folder = folder;
+    let requested_folder = folder.clone();
     let folder = folder.or_else(|| {
         let documents =
             std::fs::canonicalize(root.join(crate::document_sync::DOCUMENT_DIRECTORY)).ok()?;
         let canonical = std::fs::canonicalize(file).ok()?;
-        crate::document_layout::matter_folder_of(canonical.strip_prefix(documents).ok()?)
+        crate::document_layout::folder_of(canonical.strip_prefix(documents).ok()?)
     });
     let mut pointer = client
         .upload_bytes_with_details(
@@ -2976,7 +2976,7 @@ pub async fn document_upload_directory(
     content_type: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
 ) -> ExitCode {
     if let Err(error) = model::documents::validate_onboarding_envelope(
         kind,
@@ -3023,7 +3023,7 @@ async fn document_upload_directory_from<F, Fut>(
     content_type: Option<&str>,
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
-    folder: Option<model::document_pointers::MatterFolder>,
+    folder: Option<model::document_pointers::Folder>,
     mut login: F,
 ) -> ExitCode
 where
@@ -3117,7 +3117,7 @@ where
                         content_type,
                         transcript_quality,
                         execution,
-                        folder,
+                        folder.clone(),
                     )
                     .await
                 }
@@ -3763,7 +3763,7 @@ fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
             let relative = if let Some(path) = pointer.checkout_path.as_deref() {
                 PathBuf::from(path)
             } else {
-                crate::document_layout::bytes_relative(Path::new(key), pointer.matter_folder())
+                crate::document_layout::bytes_relative(Path::new(key), &pointer.matter_folder())
             };
             bytes_relative(&relative.to_string_lossy())
         }
@@ -8882,7 +8882,7 @@ mod tests {
                 None,
                 None,
                 &DocumentExecution::default(),
-                Some(store::document_pointers::MatterFolder::Discovery),
+                Some(store::document_pointers::MatterFolder::Discovery.into()),
                 false,
             )
             .await,
@@ -8892,7 +8892,7 @@ mod tests {
         let pointer = store::document_pointers::DocumentPointer::from_yaml(&raw).unwrap();
         assert_eq!(
             pointer.folder,
-            Some(store::document_pointers::MatterFolder::Discovery)
+            Some(store::document_pointers::MatterFolder::Discovery.into())
         );
         assert_eq!(pointer.current_version.version, 1);
         assert_eq!(pointer.current_version.asset_id, document_id);

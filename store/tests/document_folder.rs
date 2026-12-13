@@ -8,7 +8,6 @@
 //! and refuses a document that is not on the given matter.
 
 use store::assets::{find_by_id, for_project, set_folder};
-use store::document_pointers::MatterFolder;
 use store::documents::{ingest_bytes_as, visibility, DocumentIdentity, IngestArgs};
 #[path = "support/native_project.rs"]
 mod native_project;
@@ -74,6 +73,39 @@ async fn a_named_folder_persists_and_reads_back() {
     .await;
 }
 
+/// A Project lays out its own folders: a folder outside the standard ones
+/// persists like any other and places the document there.
+#[tokio::test]
+async fn a_projects_own_folder_persists_and_places_the_document() {
+    store::test_support::with_postgres(async {
+        let (db, storage, _tmp, project_id) = fixtures().await;
+        let asset_id =
+            file_document(&db, &storage, project_id, Some("Licenses and Renewals")).await;
+        let asset = find_by_id(&db, asset_id)
+            .await
+            .expect("read the asset back")
+            .expect("the asset exists");
+        assert_eq!(asset.folder.as_deref(), Some("Licenses and Renewals"));
+        assert!(
+            asset.documents_path().starts_with("Licenses and Renewals/"),
+            "{}",
+            asset.documents_path()
+        );
+        assert_eq!(
+            set_folder(
+                &db,
+                project_id,
+                asset_id,
+                Some("Licenses and Renewals/2027")
+            )
+            .await
+            .expect("move it to a subfolder"),
+            Some(true)
+        );
+    })
+    .await;
+}
+
 /// A folder-less upload keeps the kind's default placement: the row carries
 /// no folder at all, not an empty string.
 #[tokio::test]
@@ -90,8 +122,8 @@ async fn an_unnamed_folder_stays_none() {
     .await;
 }
 
-/// A folder that is not one of the Firm's matter folders is refused before
-/// anything is stored — the fails-closed rule, never a silent default.
+/// A name that cannot be a folder is refused before anything is stored —
+/// the fails-closed rule, never a silent default.
 #[tokio::test]
 async fn an_unknown_folder_is_refused_and_writes_nothing() {
     store::test_support::with_postgres(async {
@@ -111,7 +143,7 @@ async fn an_unknown_folder_is_refused_and_writes_nothing() {
             },
             &DocumentIdentity {
                 slug: Some("agreement"),
-                folder: Some("Left Drawer"),
+                folder: Some("../Left Drawer"),
                 ..Default::default()
             },
             b"bytes",
@@ -200,15 +232,15 @@ async fn a_folder_write_is_scoped_and_fails_closed() {
             .expect("set the folder on another matter");
         assert_eq!(absent, None, "the asset is not on that matter");
 
-        let refused = set_folder(&db, project_id, asset_id, Some("Left Drawer")).await;
+        let refused = set_folder(&db, project_id, asset_id, Some("../Left Drawer")).await;
         let error = refused.expect_err("an unknown folder is refused");
         assert!(
             error.to_string().contains("Left Drawer"),
             "the refusal names the value: {error}"
         );
         assert!(
-            error.to_string().contains(MatterFolder::Discovery.as_str()),
-            "the refusal names the accepted values: {error}"
+            error.to_string().contains("is not a usable folder name"),
+            "the refusal says why: {error}"
         );
         assert_eq!(
             find_by_id(&db, asset_id).await.unwrap().unwrap().folder,

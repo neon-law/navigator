@@ -19,6 +19,7 @@ mod counsel;
 pub mod credentials;
 pub mod document_deletion;
 pub mod document_layout;
+pub mod document_moves;
 pub mod document_ocr;
 mod document_packets;
 pub mod document_pull;

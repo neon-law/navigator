@@ -6883,7 +6883,7 @@ fn canonical_document(base: &str) -> Value {
                     },
                     "visibility": { "type": "string", "enum": ["client", "internal"] },
                     "description": { "type": "string" },
-                    "folder": { "type": "string", "description": "The matter folder the document is filed in (LAW-241), spelled exactly as the Firm's matter folders spell it. An unknown value is refused with `400 invalid_folder` and writes nothing." },
+                    "folder": { "type": "string", "description": "The folder the document is filed in (LAW-241): a standard matter folder or one the Project laid out for itself, as a relative path below `documents/`. A name that cannot be a folder (empty or dot components, surrounding spaces, a backslash, a reserved top-level name) is refused with `400 invalid_folder` and writes nothing." },
                     "signing": { "$ref": "#/components/schemas/DocumentSigning" },
                     "envelope_id": { "type": "string", "format": "uuid",
                       "description": "Required for DocuSign-signed onboarding. Verified as completed in the Firm account." },
@@ -6950,7 +6950,7 @@ fn canonical_document(base: &str) -> Value {
                     "envelope_id": { "type": "string", "format": "uuid",
                       "description": "Required for DocuSign-signed onboarding. Verified as completed in the Firm account." },
                     "notarization": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNotarization" } },
-                    "folder": { "type": "string", "description": "The matter folder the document is filed in (LAW-241), spelled exactly as the Firm's matter folders spell it. An unknown value is refused with `400 invalid_folder` and opens no session." },
+                    "folder": { "type": "string", "description": "The folder the document is filed in (LAW-241): a standard matter folder or one the Project laid out for itself, as a relative path below `documents/`. A name that cannot be a folder is refused with `400 invalid_folder` and opens no session." },
                     "declared_size": { "type": "integer", "description": "The byte size of the whole file, as the client counts it; at most the streaming cap" },
                     "declared_sha256": { "type": "string", "description": "Lowercase hex SHA-256 of the whole file, as the client hashed it" }
                   }
@@ -7728,7 +7728,7 @@ fn canonical_document(base: &str) -> Value {
                     "filename": { "type": "string", "description": "Stored filename, when present, in the Lawyer lens." },
                     "revision": { "type": "object", "description": "Revision summary in the same format as the revisions route, available in the Lawyer lens." },
                     "sha256_matches": { "type": "boolean" },
-                    "matter_folder": { "type": "string", "description": "Effective live Matter Folder in the Lawyer lens." },
+                    "matter_folder": { "type": "string", "description": "Effective live folder in the Lawyer lens: a standard matter folder or one of the Project's own." },
                     "docket_name_matches": { "type": "boolean", "description": "Whether exactly one linked Docket Entry gives a document in Docket Filings its current DKT filename. False while the link is unresolved or disagrees. Omitted for other folders." },
                     "docket_link": { "type": "string", "enum": ["unresolved", "verified", "disagrees"], "description": "Derived Docket Filings link state. unresolved keeps the filed document and invents no entry number. verified is one numbered entry whose DKT name matches. disagrees is a mismatched name or more than one link. Omitted for other folders." }
                   } } },

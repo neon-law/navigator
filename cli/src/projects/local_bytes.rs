@@ -12,7 +12,7 @@
 //! fails the gate: a checkout that never downloaded a document's bytes is
 //! ordinary, so [`Status::Missing`] is reported and passes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -61,8 +61,10 @@ pub fn verify_with(dir: &Path, documents: &Path) -> Result<Vec<Finding>> {
         // Bytes `project sync` has not yet moved into their matter folder
         // still sit at the slug itself (LAW-189). The checkout's own `mail/…`
         // bytes sit in its root `mail/`.
-        let relative_bytes =
-            crate::document_layout::bytes_relative(Path::new(&slug), pointer.matter_folder());
+        let relative_bytes = pointer.checkout_path.as_deref().map_or_else(
+            || crate::document_layout::bytes_relative(Path::new(&slug), &pointer.matter_folder()),
+            PathBuf::from,
+        );
         let laid_out = if documents == dir.join(crate::document_sync::DOCUMENT_DIRECTORY) {
             crate::document_layout::bytes_path(dir, &relative_bytes)
         } else {

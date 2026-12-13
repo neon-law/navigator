@@ -38,12 +38,13 @@ pub fn pointer_path_for_slug(root: &Path, slug: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Resolve a local copy to an existing identity, or use its full Matter Folder path.
+/// Resolve a local copy to an existing identity, or to the slug and folder
+/// its path names: a standard matter folder or the Project's own.
 pub fn slug_of_document_bytes(
     root: &Path,
     relative: &Path,
-) -> Result<(PathBuf, Option<model::document_pointers::MatterFolder>)> {
-    let folder = crate::document_layout::matter_folder_of(relative);
+) -> Result<(PathBuf, Option<model::document_pointers::Folder>)> {
+    let folder = crate::document_layout::folder_of(relative);
     if let Some(committed) = committed_slug_of_document_bytes(root, relative)? {
         return Ok(committed);
     }
@@ -53,7 +54,7 @@ pub fn slug_of_document_bytes(
     Ok(crate::document_layout::slug_of_bytes(relative))
 }
 
-type LocatedDocument = (PathBuf, Option<model::document_pointers::MatterFolder>);
+type LocatedDocument = (PathBuf, Option<model::document_pointers::Folder>);
 
 /// Resolve an existing Blob by the path where it actually keeps the bytes.
 pub(crate) fn committed_slug_of_document_bytes(
@@ -173,7 +174,7 @@ fn authority_sidecar_path(path: &Path) -> PathBuf {
 /// regulations, administrative proceedings, and secondary sources) —
 /// [`authority_class_belongs_in_folder`] enforces the split against the
 /// sidecar's own declared `class`.
-fn authority_capture_folder(relative: &Path) -> Option<&'static str> {
+pub(crate) fn authority_capture_folder(relative: &Path) -> Option<&'static str> {
     match top_folder(relative) {
         Some("cases") => Some("cases"),
         Some("rules") => Some("rules"),
@@ -443,14 +444,14 @@ async fn resolve_pointer_for_binary(
     relative: &Path,
     slug: &str,
     existing_pointer: Option<&model::document_pointers::DocumentPointer>,
-    dropped_into: Option<model::document_pointers::MatterFolder>,
+    dropped_into: Option<model::document_pointers::Folder>,
 ) -> Result<model::document_pointers::DocumentPointer> {
     if let Some(folder) = authority_capture_folder(relative) {
         return sync_authority_capture(host, path, bytes, existing_pointer, folder).await;
     }
     // A new file takes the kind its slug names, else its matter folder's.
     let kind = existing_pointer.map_or_else(
-        || match (inferred_kind(Path::new(slug)), dropped_into) {
+        || match (inferred_kind(Path::new(slug)), dropped_into.as_ref()) {
             ("unclassified", Some(folder)) => folder.default_kind(),
             (kind, _) => kind,
         },
@@ -475,7 +476,7 @@ async fn resolve_pointer_for_binary(
         .map(|receipt| serde_json::json!({ "receipt": receipt }));
     let execution = crate::remote::DocumentExecution {
         folder: dropped_into
-            .filter(|folder| *folder != model::document_pointers::MatterFolder::for_kind(kind)),
+            .filter(|folder| !folder.is(model::document_pointers::MatterFolder::for_kind(kind))),
         ..Default::default()
     };
     let uploaded_pointer = client
@@ -687,7 +688,7 @@ pub async fn run_project_sync(root: &Path, request: SyncRequest, only: Option<&P
 /// One slug path or directory below `documents/` (or its Blob below
 /// `blobs/`). Component matching keeps
 /// `cases` distinct from `cases-old` and never widens an explicit scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DocumentScope(Option<PathBuf>);
 
 impl DocumentScope {
@@ -753,7 +754,7 @@ impl DocumentScope {
         Ok(Self(Some(source)))
     }
 
-    fn includes(&self, relative: &Path) -> bool {
+    pub(crate) fn includes(&self, relative: &Path) -> bool {
         self.0
             .as_ref()
             .is_none_or(|selected| relative.starts_with(selected))
@@ -833,7 +834,7 @@ fn carry_recorded_keys(
     pointer: &mut model::document_pointers::DocumentPointer,
     from: &model::document_pointers::DocumentPointer,
 ) {
-    pointer.folder = from.folder;
+    pointer.folder.clone_from(&from.folder);
     pointer.docusign_envelope_id = from.docusign_envelope_id;
     pointer
         .stripe_invoice_id
@@ -873,8 +874,8 @@ fn dropped_keys_note(plan: &ProjectSyncPlan) -> String {
 /// intent, and the live row is moved to agree with it.
 #[derive(Debug, PartialEq, Eq)]
 enum FolderChange {
-    /// File the document in this matter folder.
-    Set(&'static str),
+    /// File the document in this folder.
+    Set(String),
     /// File the document where its kind's default placement puts it.
     Clear,
 }
@@ -894,12 +895,15 @@ fn folder_reconcile(plan: &ProjectSyncPlan) -> Option<FolderChange> {
     {
         return None;
     }
-    let target = committed.folder.as_ref().map(|folder| folder.as_str());
+    let target = committed
+        .folder
+        .as_ref()
+        .map(model::document_pointers::Folder::as_str);
     if target == plan.live_folder.as_deref() {
         return None;
     }
     Some(match target {
-        Some(folder) => FolderChange::Set(folder),
+        Some(folder) => FolderChange::Set(folder.to_string()),
         None => FolderChange::Clear,
     })
 }
@@ -950,9 +954,8 @@ fn adopt_live_folders(
         let Some(mut pointer) = plan.committed.clone() else {
             continue;
         };
-        pointer.folder = model::document_pointers::MatterFolder::parse_checked_folder(
-            plan.live_folder.as_deref(),
-        )?;
+        pointer.folder =
+            model::document_pointers::Folder::parse_optional(plan.live_folder.as_deref())?;
         let note = live_folder_note(plan);
         if dry_run {
             println!(
@@ -1207,10 +1210,17 @@ fn project_sync_plans_scoped(
             _ => Vec::new(),
         };
         let folder = match &committed {
-            Some(pointer) => pointer.folder,
-            None => model::document_pointers::MatterFolder::parse_checked_folder(
-                current.folder.as_deref(),
-            )?,
+            Some(pointer) => pointer.folder.clone(),
+            None => model::document_pointers::Folder::parse_optional(current.folder.as_deref())?
+                .or_else(|| {
+                    // Bytes already at `documents/<slug>` in one of the
+                    // Project's own folders are where the owner keeps this
+                    // document: its pointer takes that folder, and nothing
+                    // moves them under a kind's default folder.
+                    crate::document_layout::folder_of(&relative)
+                        .filter(crate::document_layout::is_own_folder)
+                        .filter(|_| root.join(DOCUMENT_DIRECTORY).join(&relative).is_file())
+                }),
         };
         let pointer = model::document_pointers::DocumentPointer {
             receipt: model::documents::ReceiptMetadata::from_asset_metadata(
@@ -1321,7 +1331,8 @@ fn project_sync_plans_scoped(
                 // A pulled Pointer may already name the new folder even when another checkout
                 // reconciled the live row first. Find this identity's ignored local bytes.
                 for folder in model::document_pointers::MatterFolder::ALL {
-                    let candidate = crate::document_layout::bytes_relative(&relative, folder);
+                    let candidate =
+                        crate::document_layout::bytes_relative(&relative, &folder.into());
                     let path = crate::document_layout::bytes_path(root, &candidate);
                     if path == document_target || !path.try_exists()? {
                         continue;
@@ -1952,7 +1963,7 @@ async fn upload_local_revision(
         relative,
         &slug,
         base,
-        dropped_into,
+        dropped_into.clone(),
     )
     .await?;
     if let Some(carry) = carry {
@@ -1960,7 +1971,7 @@ async fn upload_local_revision(
     }
     if pointer.authority_id.is_none() && !crate::document_layout::is_sibling(&slug_path) {
         let folder = dropped_into
-            .or_else(|| carry.and_then(|carry| carry.folder))
+            .or_else(|| carry.and_then(|carry| carry.folder.clone()))
             .unwrap_or_else(|| pointer.matter_folder());
         pointer.folder = crate::document_layout::recorded_folder(&pointer.kind, folder);
     }
@@ -2566,8 +2577,21 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
         plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
     }
     let authorities = authority_copies(root, &mode.scope)?;
-    let local = local_only_documents(root, &plans, &removed, &mode.scope)?;
+    // A document the owner moved or renamed in the checkout is followed,
+    // never put back (Waleed, 2026-12-11): see `document_moves`.
+    let local_moves = if mode.pull {
+        Vec::new()
+    } else {
+        crate::document_moves::local_moves(root, &removed, &mode.scope)?
+    };
+    let mut local = local_only_documents(root, &plans, &removed, &mode.scope)?;
     if mode.dry_run {
+        for (planned, old) in &local_moves {
+            println!(
+                "would follow the move of {}: the live document and its pointer move to match",
+                planned.describe(root, old)
+            );
+        }
         report_dry_run_plans(&plans, &authorities, &local, &adopted, &mode);
         return Ok(());
     }
@@ -2586,6 +2610,45 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
 
     let (pull, force_open) = (mode.pull, mode.force_open);
     let mut asker = Asker::new(mode.approval);
+    let mut followed = false;
+    for (planned, old) in &local_moves {
+        let label = planned.describe(root, old);
+        match asker.confirm(&format!(
+            "Follow the move of {label}, moving the live document and its pointer to match?"
+        ))? {
+            crate::document_reconcile::Resolution::Apply
+            | crate::document_reconcile::Resolution::ApplyLocal => {
+                match crate::document_moves::follow(root, client, planned).await {
+                    Ok(pointer) => {
+                        followed = true;
+                        println!(
+                            "followed the move of {label}; commit {}",
+                            pointer
+                                .strip_prefix(root)
+                                .unwrap_or(&pointer)
+                                .display()
+                        );
+                    }
+                    Err(error) => eprintln!("could not follow the move of {label}: {error:#}"),
+                }
+            }
+            crate::document_reconcile::Resolution::Refused => eprintln!(
+                "{label}: moved in the checkout; run sync with --yes, or at a terminal, to move the live document to match"
+            ),
+            crate::document_reconcile::Resolution::Decline => {}
+        }
+    }
+    if followed {
+        let inventory = client
+            .list_documents()
+            .await
+            .context("could not re-read the live inventory after following a move")?;
+        plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
+        local = local_only_documents(root, &plans, &removed, &mode.scope)?;
+        for plan in &plans {
+            raw_document_is_git_ignored(root, &plan.document_target)?;
+        }
+    }
     let mut tally = Tally::default();
     let mut steps = Vec::with_capacity(plans.len());
     for plan in &plans {
@@ -2666,15 +2729,21 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             continue;
         }
         let (target, note) = match folder_reconcile(plan) {
-            Some(FolderChange::Set(folder)) => (Some(folder), folder),
-            Some(FolderChange::Clear) => (None, "where its kind's default placement puts it"),
+            Some(FolderChange::Set(folder)) => (Some(folder.clone()), folder),
+            Some(FolderChange::Clear) => (
+                None,
+                "where its kind's default placement puts it".to_string(),
+            ),
             None => {
                 if mode.scope.0.is_some()
                     && plan.committed.as_ref().is_some_and(|committed| {
                         committed.current_version.asset_id == plan.pointer.current_version.asset_id
                             && committed.current_version.sha256
                                 == plan.pointer.current_version.sha256
-                            && committed.folder.as_ref().map(|folder| folder.as_str())
+                            && committed
+                                .folder
+                                .as_ref()
+                                .map(model::document_pointers::Folder::as_str)
                                 == plan.live_folder.as_deref()
                     })
                 {
@@ -2684,7 +2753,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             }
         };
         match client
-            .set_folder(plan.pointer.current_version.asset_id, target)
+            .set_folder(plan.pointer.current_version.asset_id, target.as_deref())
             .await
         {
             Ok(()) => {
@@ -3586,7 +3655,7 @@ fn restore_pointer_after_source_change(
 /// Every staged or pulled-down file below `documents/`. Pointers live under
 /// `blobs/`, so nothing here is one; [`legacy_layout`] moves any left over
 /// from the old layout before this runs.
-fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
     ensure_documents_tree_is_safe(documents)?;
     if !documents.is_dir() {
         return Ok(Vec::new());
@@ -4118,7 +4187,7 @@ mod tests {
         .unwrap()
         .remove(0)
         .pointer;
-        pointer.folder = folder;
+        pointer.folder = folder.map(Into::into);
         let target = root.join("blobs/onboarding/letter_signed.pdf.yaml");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, pointer.to_yaml().unwrap()).unwrap();
@@ -4141,7 +4210,7 @@ mod tests {
         let plan =
             || project_sync_plans(root.path(), vec![live.clone()], &RemovedPointers::default());
         let pointer = plan().unwrap().remove(0).pointer;
-        assert_eq!(pointer.folder, Some(MatterFolder::Engagement));
+        assert_eq!(pointer.folder, Some(MatterFolder::Engagement.into()));
         write_under(
             root.path(),
             "blobs/memo.pdf.yaml",
@@ -4218,7 +4287,7 @@ mod tests {
         );
         assert_eq!(
             folder_reconcile(&plans[0]),
-            Some(FolderChange::Set("Discovery")),
+            Some(FolderChange::Set("Discovery".to_string())),
             "the committed pointer's folder wins over the live row's"
         );
         assert_eq!(
@@ -5083,7 +5152,7 @@ mod tests {
         let rewritten = super::read_pointer(&plan.pointer_target).unwrap().unwrap();
         assert_eq!(
             rewritten.folder,
-            Some(model::document_pointers::MatterFolder::WorkProduct)
+            Some(model::document_pointers::MatterFolder::WorkProduct.into())
         );
 
         // Now the rewrite is itself an uncommitted edit: intent, left alone.

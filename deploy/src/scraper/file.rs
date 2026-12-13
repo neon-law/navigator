@@ -256,7 +256,7 @@ impl ProjectFilingStore {
             .join(crate::document_sync::DOCUMENT_DIRECTORY)
             .join(crate::document_layout::bytes_relative(
                 Path::new(name),
-                store::document_pointers::MatterFolder::DocketFilings,
+                &store::document_pointers::MatterFolder::DocketFilings.into(),
             ))
     }
 }

@@ -336,7 +336,7 @@ pub async fn name_linked_document(
             root.join("documents")
                 .join(crate::document_layout::bytes_relative(
                     Path::new(&target),
-                    MatterFolder::DocketFilings,
+                    &MatterFolder::DocketFilings.into(),
                 ))
         };
         if source != destination {
@@ -351,9 +351,11 @@ pub async fn name_linked_document(
                 std::fs::rename(&source, &destination)?;
             }
         }
-        if pointer.matter_folder() != MatterFolder::DocketFilings || source != destination {
-            pointer.folder =
-                crate::document_layout::recorded_folder(&pointer.kind, MatterFolder::DocketFilings);
+        if !pointer.matter_folder().is(MatterFolder::DocketFilings) || source != destination {
+            pointer.folder = crate::document_layout::recorded_folder(
+                &pointer.kind,
+                MatterFolder::DocketFilings.into(),
+            );
             if let Err(error) =
                 crate::document_sync::write_pointer_atomically(&path, &pointer.to_yaml()?)
             {

@@ -28,6 +28,39 @@ pub(crate) const TOP: [&str; 6] = [
     "Work Product",
 ];
 
+/// Every top folder name the standard layout uses, the six above and the
+/// optional ones a matter may also hold, plus the sibling folders whose own
+/// rules key to the slug. A document in any other top folder sits in one of
+/// the Project's own folders.
+const STANDARD_TOP: [&str; 17] = [
+    "Client Production",
+    "Correspondence (Served)",
+    "Costs",
+    "Docket Filings",
+    "Engagement",
+    "Work Product",
+    "Emails",
+    "Mail (Correspondence)",
+    "Discovery",
+    "Discovery (Served)",
+    "Court Rules",
+    "onboarding",
+    "offboarding",
+    "invoices",
+    "cases",
+    "rules",
+    "mail",
+];
+
+/// Whether any document sits in a top folder the Project laid out for
+/// itself, outside the standard layout.
+pub(crate) fn uses_own_folders(docs: &[DocRow]) -> bool {
+    docs.iter().any(|doc| {
+        let top = doc.folder.split('/').next().unwrap_or_default();
+        !top.is_empty() && !STANDARD_TOP.contains(&top)
+    })
+}
+
 /// One document, as the page lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocRow {
@@ -119,11 +152,16 @@ impl Folder {
     }
 }
 
-/// A matter's tree: the six standard folders always, then every folder that holds a document.
+/// A Project's tree: every folder that holds a document. A Project on the
+/// standard layout also shows the six standard folders when they are empty;
+/// a Project that lays out its own folders shows only its own, because its
+/// folders match what the Project is (Waleed, 2026-12-11).
 pub(crate) fn tree(docs: &[DocRow]) -> Folder {
     let mut root = Folder::default();
-    for top in TOP {
-        root.node(top);
+    if !uses_own_folders(docs) {
+        for top in TOP {
+            root.node(top);
+        }
     }
     for doc in docs {
         root.node(&doc.folder).files.push(doc.clone());
@@ -132,11 +170,11 @@ pub(crate) fn tree(docs: &[DocRow]) -> Folder {
     root
 }
 
-/// A folder outside the firm's structure. `depth` is the folder's depth within the matter, 0 for a top folder.
+/// A standard top folder nested inside another, the mark a whole-tree sync
+/// leaves. Any top folder a Project lays out for itself is fine. `depth` is
+/// the folder's depth within the matter, 0 for a top folder.
 pub(crate) fn flag(name: &str, depth: usize) -> Option<&'static str> {
-    if depth == 0 && !TOP.contains(&name) {
-        Some("Not a standard folder")
-    } else if depth > 0 && TOP.contains(&name) {
+    if depth > 0 && TOP.contains(&name) {
         Some("Top folder nested inside another")
     } else {
         None
@@ -224,6 +262,9 @@ pub struct DocumentsPage {
     stats: DocStats,
     /// Every file type in scope, for the type filter.
     kinds: Vec<String>,
+    /// The six standard top folders, then every other top folder a document
+    /// in scope sits in, for the folder filter.
+    folders: Vec<String>,
     matters: Vec<MatterDocs>,
     /// The Recent or Drafts rows, newest first, at most [`LISTED`].
     listed: Vec<DocRow>,
@@ -416,6 +457,7 @@ async fn load_documents_page_data() -> Result<DocumentsPage, ServerFnError> {
         expand: query.expand.as_deref().map(|e| e == "1"),
         firm: scope.firm,
     };
+    let folders = folder_choices(all.iter().flat_map(|(_, _, docs)| docs.iter()));
     let (stats, kinds, matters, listed, matched) =
         page_content(all, &filters, chrono::Utc::now().date_naive());
     Ok(DocumentsPage {
@@ -425,10 +467,28 @@ async fn load_documents_page_data() -> Result<DocumentsPage, ServerFnError> {
         filters,
         stats,
         kinds,
+        folders,
         matters,
         listed,
         matched,
     })
+}
+
+/// The folder filter's choices: the six standard top folders, then every
+/// other top folder a document sits in, by name.
+#[cfg(any(feature = "server", test))]
+fn folder_choices<'a>(docs: impl Iterator<Item = &'a DocRow>) -> Vec<String> {
+    let mut own: Vec<String> = docs
+        .filter_map(|doc| doc.folder.split('/').next())
+        .filter(|top| !top.is_empty() && !TOP.contains(top))
+        .map(str::to_string)
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    TOP.iter()
+        .map(|top| (*top).to_string())
+        .chain(own)
+        .collect()
 }
 
 const FOLDER_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"#;
@@ -655,7 +715,7 @@ fn listing(page: &DocumentsPage) -> Element {
             }
             select { class: "field", name: "folder", "aria-label": "Folder", "data-auto-submit": "true",
                 option { value: "", "All folders" }
-                for t in TOP { option { value: "{t}", selected: f.folder == t, "{t}" } }
+                for t in &page.folders { option { value: "{t}", selected: &f.folder == t, "{t}" } }
             }
             select { class: "field", name: "type", "aria-label": "File type", "data-auto-submit": "true",
                 option { value: "", "All file types" }
@@ -779,21 +839,50 @@ mod tests {
     }
 
     #[test]
-    fn the_six_standard_folders_always_show_and_lead_in_order() {
-        let root = tree(&[doc("Research", "a.pdf")]);
+    fn a_standard_project_shows_the_six_folders_in_order() {
+        let root = tree(&[
+            doc("Docket Filings", "a.pdf"),
+            doc("Emails", "b.eml"),
+            doc("onboarding", "c.pdf"),
+        ]);
         let names: Vec<&str> = root.kids.iter().map(|k| k.name.as_str()).collect();
         assert_eq!(&names[..6], &TOP);
-        assert_eq!(names[6], "Research");
+        assert_eq!(&names[6..], &["Emails", "onboarding"]);
+        assert_eq!(flag("Costs", 0), None);
+    }
+
+    /// A Project that lays out its own folders shows exactly those, with no
+    /// empty standard folders and no flag on any of them.
+    #[test]
+    fn a_project_with_its_own_folders_shows_only_its_own() {
+        let root = tree(&[
+            doc("Licenses and Renewals/2027", "a.pdf"),
+            doc("Costs/Receipts", "b.pdf"),
+        ]);
+        let names: Vec<&str> = root.kids.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, vec!["Costs", "Licenses and Renewals"]);
+        assert_eq!(flag("Licenses and Renewals", 0), None);
+        let html =
+            dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default(), &no_end));
+        assert!(!html.contains("Not a standard folder"), "{html}");
         assert_eq!(
-            flag("Costs", 0),
-            None,
-            "Costs is a standard folder, never flagged"
+            folder_choices(
+                [
+                    doc("Licenses and Renewals/2027", "a.pdf"),
+                    doc("Costs", "b.pdf")
+                ]
+                .iter()
+            ),
+            TOP.iter()
+                .map(|top| (*top).to_string())
+                .chain(["Licenses and Renewals".to_string()])
+                .collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn out_of_place_folders_and_loose_files_are_flagged() {
-        assert_eq!(flag("Research", 0), Some("Not a standard folder"));
+        assert_eq!(flag("Research", 0), None);
         assert_eq!(
             flag("Work Product", 1),
             Some("Top folder nested inside another")
@@ -970,6 +1059,7 @@ mod tests {
             filters,
             stats,
             kinds,
+            folders: TOP.iter().map(|top| (*top).to_string()).collect(),
             matters,
             listed,
             matched,

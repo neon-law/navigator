@@ -462,7 +462,7 @@ async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
         record.id
     } else {
         let execution = remote::DocumentExecution {
-            folder: Some(MatterFolder::Costs),
+            folder: Some(MatterFolder::Costs.into()),
             receipt: Some(input.receipt.clone()),
             ..Default::default()
         };

@@ -524,8 +524,8 @@ mod tests {
         assert!(!html.contains("Previous versions"), "{html}");
     }
 
-    /// The tab is the Documents page's tree for this matter: the six standard folders always, a folder outside
-    /// them flagged, files in their folders, and a link to a folder opening the folds down to it.
+    /// The tab is the Documents page's tree for this matter: the six standard folders on a standard matter, files in
+    /// their folders, and a link to a folder opening the folds down to it.
     #[test]
     fn the_tab_is_the_matters_folder_tree() {
         let row = |id: &str, path: &str| LawyerDocRow {
@@ -552,7 +552,7 @@ mod tests {
             html.find("<b>Work Product</b>").unwrap() < html.find("<b>onboarding</b>").unwrap(),
             "{html}"
         );
-        assert!(html.contains("Not a standard folder"), "{html}");
+        assert!(!html.contains("Not a standard folder"), "{html}");
         assert!(
             html.contains(r#"href="/app/projects/sample-litigation/documents/a2""#),
             "{html}"

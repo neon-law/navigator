@@ -1295,7 +1295,7 @@ fn docket_bytes(root: &Path, slug: &str) -> PathBuf {
     root.join(crate::document_sync::DOCUMENT_DIRECTORY).join(
         crate::document_layout::bytes_relative(
             Path::new(slug),
-            model::document_pointers::MatterFolder::DocketFilings,
+            &model::document_pointers::MatterFolder::DocketFilings.into(),
         ),
     )
 }
@@ -1425,7 +1425,7 @@ async fn file_one(
         .await?;
     pointer.folder = crate::document_layout::recorded_folder(
         &pointer.kind,
-        model::document_pointers::MatterFolder::DocketFilings,
+        model::document_pointers::MatterFolder::DocketFilings.into(),
     );
     let pointer_path = crate::document_sync::write_uploaded_pointer(root, &slug, &pointer)?;
     filed.record(&slug);
