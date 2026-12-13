@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn nicholas_shook_lists_practice_areas_alphabetically() {
+    fn nicholas_shook_leads_with_disputes_and_privacy() {
         let catalog: serde_yaml::Value =
             serde_yaml::from_str(include_str!("../locales/en/guieb-shook/home.yaml")).unwrap();
         let attorneys = catalog["website"]["attorneys"].as_sequence().unwrap();
@@ -145,8 +145,15 @@ mod tests {
             .iter()
             .map(|entry| entry["text"].as_str().unwrap())
             .collect();
-        let mut sorted = titles.clone();
-        sorted.sort_by_key(|title| title.to_lowercase());
-        assert_eq!(titles, sorted);
+        assert_eq!(
+            titles,
+            [
+                "Dispute Resolution",
+                "Business Litigation",
+                "Privacy & Data Protection",
+                "Family Law & Divorce",
+                "Trust Administration & Probate",
+            ],
+        );
     }
 }

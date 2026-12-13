@@ -88,6 +88,7 @@ pub struct PracticeCopy {
 pub struct AttorneyCopy {
     pub path: String,
     title: String,
+    heading: Option<String>,
     description: String,
     role: String,
     email: String,
@@ -667,11 +668,12 @@ fn sidebar(label: &str, current: &str, links: Vec<(&str, &str)>) -> Element {
 #[component]
 fn Attorney(site: Arc<Website>, index: usize) -> Element {
     let copy = &site.attorneys[index];
+    let heading = copy.heading.as_deref().unwrap_or(&copy.title);
     rsx! {
         section { class: "bio-hero",
             div { class: "wrap bio-hero-grid",
                 div { class: "bio-id",
-                    h1 { class: if copy.offset { "bio-title-offset" }, "{copy.title}" }
+                    h1 { class: if copy.offset { "bio-title-offset" }, "{heading}" }
                     p { class: "bio-role", "{copy.role}" }
                     dl { class: "bio-contact", div { dt { "Email" } dd { a { href: "mailto:{copy.email}", "{copy.email}" } } } }
                 }
