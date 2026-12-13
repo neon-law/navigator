@@ -1778,7 +1778,7 @@ mod tests {
     }
 
     /// Verified onboarding evidence so the close is admitted (the projects
-    /// test's make_closeable fixture, inlined).
+    /// test's `make_closeable` fixture, inlined).
     async fn seed_verified_onboarding_evidence(
         pg: &store::postgres::PostgresDb,
         project_id: uuid::Uuid,
@@ -1802,7 +1802,7 @@ mod tests {
 
     /// Seeds a closeable Project with one open Task and one Deadline, then
     /// closes it through the closeout cascade, retiring both. Returns
-    /// (task_id, closeout_id, actor). Runs inside `with_postgres`.
+    /// (`task_id`, `closeout_id`, actor). Runs inside `with_postgres`.
     async fn a_closed_project_with_retired_work() -> (uuid::Uuid, uuid::Uuid, uuid::Uuid) {
         use uuid::Uuid;
 
