@@ -672,7 +672,7 @@ async fn resolve_ci(host: &str) -> Result<(String, String)> {
 async fn resolve_ci_on(host: &str, forge: CiForge) -> Result<(String, String)> {
     let base = credentials::base_url(host);
     let minted = mint_actions_ci_token(&base, forge, forge.seed_mint_path()).await?;
-    minted.credentials(base)
+    minted.credentials(&base)
 }
 
 /// Exchange this run's Actions OIDC ID token for a Navigator session bound to
@@ -691,7 +691,7 @@ pub async fn resolve_ci_document_on(host: &str, forge: CiForge) -> Result<(Strin
     let mint_path = forge.document_mint_path();
     preflight_dns(&base, mint_path)?;
     let minted = mint_actions_ci_token(&base, forge, mint_path).await?;
-    minted.credentials(base)
+    minted.credentials(&base)
 }
 
 /// One gate remote-call attempt, classified for [`retry_gate_call`]. A
@@ -1095,7 +1095,7 @@ struct CiSeedTokenResponse {
 }
 
 impl CiSeedTokenResponse {
-    fn credentials(self, base: String) -> Result<(String, String)> {
+    fn credentials(self, base: &str) -> Result<(String, String)> {
         anyhow::ensure!(
             matches!(self.api_base_path.as_str(), "" | "/integrations/ci"),
             "CI token exchange returned an invalid API base path"
