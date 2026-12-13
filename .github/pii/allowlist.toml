@@ -187,10 +187,6 @@ reason = "The firm's principal, by name; public in the bar directories."
 values = ["Nick Shook", "Nicholas Shook", "Nicholas Richard Shook"]
 
 [[names]]
-reason = "Nicholas Shook's short name, as he uses it in his own published bio on the Guieb & Shook website (approved by Waleed Amer, 2026-12-13)."
-values = ["Nick"]
-
-[[names]]
 reason = "A Neon Law team member, by name; published on the public /team page."
 values = ["Waleed Amer"]
 
@@ -304,6 +300,10 @@ values = ["clark", "wahkiakum", "walla"]
 [[non_name_words]]
 reason = "Latin legal term of art in published court form titles (in forma pauperis fee-waiver applications) and a San Francisco street name in the court seeds' provenance comments — published court reference data, not people."
 values = ["pauperis", "forma", "mcallister"]
+
+[[non_name_words]]
+reason = "The Swift programming language (\"Swift Server\"), which Nicholas Shook taught, in his published bio on the Guieb & Shook website; not a person (approved by Waleed Amer, 2026-12-13)."
+values = ["swift"]
 
 [[names]]
 reason = "Corporate party in the published Nevada case citation used by the synthetic litigation fixture."
