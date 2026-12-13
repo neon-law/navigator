@@ -476,20 +476,16 @@ pub(crate) async fn resolve_intake_state(
     notation_id: Uuid,
     requested_question: Option<&str>,
 ) -> Result<webapp::client_intake::IntakeState, Response> {
-    let Some(session) = session else {
-        return Err(not_found());
-    };
+    let session = session.ok_or_else(not_found)?;
     let (notation, personal) =
         visible_notation(&state.application_store, session, project_id, notation_id).await?;
-    let Some(project) = store::projects::find_by_id(&state.application_store, project_id)
+    let project = store::projects::find_by_id(&state.application_store, project_id)
         .await
         .map_err(|e| {
             tracing::error!(error = %e, %project_id, "intake: project lookup failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
         })?
-    else {
-        return Err(not_found());
-    };
+        .ok_or_else(not_found)?;
     let flow_label = flow_label(&state.application_store, notation.template_id).await;
 
     let step = notation_session::client_intake_step_at(
