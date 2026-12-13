@@ -70,17 +70,12 @@ navigator project feedback-check --all-projects --range origin/main..HEAD \
   --git-private-terms-only --pr-title "$pr_title" --pr-body-file "$pr_body_file"
 ```
 
-After the deterministic checks, use a local LLM to look for matter narratives and combinations of clues that can
-identify a client. Run the review on issue and PR drafts, comments, commit messages, paths, and the outgoing patch. For
-a long draft or patch, use coherent sections and review all of them. Review binary material by hand.
+Review the exact draft and outgoing patch for private facts that automated checks may miss. Look for matter narratives
+and combinations of details that could identify a client. Review binary files by hand. If a finding could identify a
+client, resolve it before sharing the material.
 
-With `llama-completion` available and `NAVIGATOR_CONFIDENTIALITY_MODEL` set to a local instruction-tuned GGUF model, run
-`scripts/review-confidentiality.sh "$draft_file"` from the repository root. The script runs offline and reports only a
-verdict. Resolve a flagged or incomplete review before publishing. Confirm the result by reviewing the exact material
-yourself. Resolve deterministic findings independently of the model.
-
-The required GitHub CI check runs after publication to GitHub and before merging. The local review covers disclosure
-before the first push, draft PR creation, comment, and attachment upload.
+The required GitHub CI check runs after publication to GitHub and before merging. Run the authenticated check and review
+the material before the first push, draft PR creation, comment, or attachment upload.
 
 ## Seed layers and public firm facts
 
