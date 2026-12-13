@@ -3800,6 +3800,11 @@ jobs:
           tar -xzf "dist/navigator-${TAG}-linux.tar.gz" -C cli-image navigator
           tar -xzf "dist/hudson-${TAG}-linux.tar.gz" -C cli-image hudson
           printf 'FROM scratch\nCOPY navigator /navigator\nCOPY hudson /hudson\nENTRYPOINT ["/navigator"]\n' > cli-image/Containerfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build CLI image
+        run: |
+          docker buildx build --platform linux/amd64 --file cli-image/Containerfile \
+            --output type=cacheonly cli-image
       - name: authenticate to Artifact Registry
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -3812,8 +3817,7 @@ jobs:
           registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.auth.outputs.access_token }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: publish and sign CLI image
+      - name: publish CLI image
         id: publish
         env:
           IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/navigator-cli
