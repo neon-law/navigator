@@ -6893,17 +6893,8 @@ pub fn parse_asset_kind(value: &str) -> Result<String, String> {
     }
 }
 
-pub fn parse_matter_folder(value: &str) -> Result<model::document_pointers::MatterFolder, String> {
-    model::document_pointers::MatterFolder::parse(value).ok_or_else(|| {
-        format!(
-            "`{value}` is not a matter folder. Accepted values are: {}.",
-            model::document_pointers::MatterFolder::ALL
-                .iter()
-                .map(|folder| folder.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })
+pub fn parse_matter_folder(value: &str) -> Result<model::document_pointers::Folder, String> {
+    model::document_pointers::Folder::parse(value).map_err(|error| error.to_string())
 }
 
 pub fn parse_document_visibility(value: &str) -> Result<String, String> {

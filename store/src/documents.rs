@@ -416,7 +416,7 @@ fn validate_upload_session(args: &UploadSessionArgs<'_>) -> Result<i64, UploadSe
     }
     // LAW-241: fail closed on an unknown folder before any session row or
     // staged byte exists.
-    crate::document_pointers::MatterFolder::parse_checked_folder(args.folder)
+    crate::document_pointers::Folder::parse_optional(args.folder)
         .map_err(UploadSessionError::from)?;
     if args.declared_sha256.len() != 64
         || !args
@@ -1208,7 +1208,7 @@ async fn ingest_bytes_as_inner(
     if !rules::kind::Kind::parse(args.kind).is_some_and(|k| k.valid_for(rules::kind::Lane::Asset)) {
         return Err(IngestError::InvalidKind(args.kind.to_string()));
     }
-    crate::document_pointers::MatterFolder::parse_checked_folder(identity.folder)?;
+    crate::document_pointers::Folder::parse_optional(identity.folder)?;
     let pg = crate::postgres::matter::authority_for("asset")
         .await
         .map_err(crate::assets::AssetError::from)?;

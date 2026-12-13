@@ -1,14 +1,16 @@
 //! Document placement in a Project checkout.
 //!
-//! Fresh checkouts get five top-level matter folders and the seven Work Product
-//! subfolders. Existing pointers keep their identities and placement, including
-//! optional and legacy folders. New documents placed in a Matter Folder keep the
-//! folder in their slug; sibling folders such as `invoices/` keep their own naming rules.
+//! A Project lays out its own folders below `documents/`. A fresh checkout
+//! starts from the standard matter folders; once `documents/` exists, its
+//! folders are the owner's to add, rename, or delete. Existing pointers keep
+//! their identities and placement, including optional and legacy folders. A new
+//! document keeps the folder it was dropped into, standard or the Project's
+//! own; sibling folders such as `invoices/` keep their own naming rules.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use model::document_pointers::{is_legacy_rooted_slug, DocumentPointer, MatterFolder};
+use model::document_pointers::{is_legacy_rooted_slug, DocumentPointer, Folder, MatterFolder};
 
 use crate::document_sync::{DOCUMENT_DIRECTORY, POINTER_DIRECTORY};
 
@@ -60,10 +62,33 @@ pub fn matter_folder_of(relative: &Path) -> Option<MatterFolder> {
     first_component(relative).and_then(MatterFolder::parse)
 }
 
-/// The bytes path, below `documents/`, for `slug` kept in `folder`.
+/// The folder a path below `documents/` sits in: a standard matter folder
+/// ([`matter_folder_of`]), else the Project's own top-level folder holding
+/// it. A file at the top of `documents/`, a sibling folder, the Case
+/// Timeline, and the legacy `mail` tree name none.
 #[must_use]
-pub fn bytes_relative(slug: &Path, folder: MatterFolder) -> PathBuf {
-    if is_sibling(slug) || is_legacy_rooted_slug(slug) {
+pub fn folder_of(relative: &Path) -> Option<Folder> {
+    if let Some(folder) = matter_folder_of(relative) {
+        return Some(folder.into());
+    }
+    if relative.components().count() < 2 || is_sibling(relative) || is_case_timeline(relative) {
+        return None;
+    }
+    first_component(relative).and_then(|first| Folder::parse(first).ok())
+}
+
+/// Whether `folder` is one of the Project's own folders rather than a
+/// standard matter folder.
+#[must_use]
+pub fn is_own_folder(folder: &Folder) -> bool {
+    folder.standard().is_none()
+}
+
+/// The bytes path, below `documents/`, for `slug` kept in `folder`. A slug
+/// that already starts with its folder is not nested inside it again.
+#[must_use]
+pub fn bytes_relative(slug: &Path, folder: &Folder) -> PathBuf {
+    if is_sibling(slug) || is_legacy_rooted_slug(slug) || slug.starts_with(folder.as_str()) {
         slug.to_path_buf()
     } else {
         Path::new(folder.as_str()).join(slug)
@@ -104,15 +129,20 @@ pub fn relative_of_bytes<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
 pub fn document_path(root: &Path, slug: &Path, pointer: &DocumentPointer) -> PathBuf {
     match pointer.checkout_path.as_deref() {
         Some(path) => bytes_path(root, Path::new(path)),
-        None => bytes_path(root, &bytes_relative(slug, pointer.matter_folder())),
+        None => bytes_path(root, &bytes_relative(slug, &pointer.matter_folder())),
     }
 }
 
-/// The slug a bytes path (below `documents/`) names, and the matter folder it
-/// was found in. A file outside every matter folder is its own slug.
+/// The slug a bytes path (below `documents/`) names, and the folder it was
+/// found in. A standard matter folder is not part of the slug. In one of
+/// the Project's own folders the slug is the whole path, so the slug path is
+/// the folder and two files of the same name in different folders never
+/// share a slug. A file at the top of `documents/` or in a sibling folder is
+/// its own slug.
 #[must_use]
-pub fn slug_of_bytes(relative: &Path) -> (PathBuf, Option<MatterFolder>) {
-    match matter_folder_of(relative) {
+pub fn slug_of_bytes(relative: &Path) -> (PathBuf, Option<Folder>) {
+    match folder_of(relative) {
+        Some(folder) if is_own_folder(&folder) => (relative.to_path_buf(), Some(folder)),
         Some(folder) => (
             relative
                 .strip_prefix(folder.as_str())
@@ -128,20 +158,18 @@ pub fn slug_of_bytes(relative: &Path) -> (PathBuf, Option<MatterFolder>) {
 /// `None` when `kind` already maps there, so a pointer names a folder only
 /// when it has to.
 #[must_use]
-pub fn recorded_folder(kind: &str, folder: MatterFolder) -> Option<MatterFolder> {
-    (MatterFolder::for_kind(kind) != folder).then_some(folder)
+pub fn recorded_folder(kind: &str, folder: Folder) -> Option<Folder> {
+    (!folder.is(MatterFolder::for_kind(kind))).then_some(folder)
 }
 
 /// Give a fresh checkout the default document tree and a Blob directory.
-/// Once `documents/` exists, leave its folder choices to the owner, except
-/// that every matter holds `Costs`: the complete accounting of its receipts
-/// and expenses (Waleed, 2026-12-05).
+/// Once `documents/` exists, its folders are the owner's: sync never
+/// recreates one the owner deleted or adds one they did not make, because a
+/// Project's folders match what the Project is (Waleed, 2026-12-11).
 pub fn ensure_tree(root: &Path) -> Result<()> {
     let documents = root.join(DOCUMENT_DIRECTORY);
     let mut folders = vec![root.join(POINTER_DIRECTORY)];
-    if documents.exists() {
-        folders.push(documents.join(MatterFolder::Costs.as_str()));
-    } else {
+    if !documents.exists() {
         folders.extend(
             MatterFolder::TREE
                 .into_iter()
@@ -186,11 +214,13 @@ pub struct Move {
     pub to: String,
 }
 
-/// What [`relocate_bytes`] did: the moves, and the files it left alone
-/// because the destination already exists.
+/// What [`relocate_bytes`] did: the moves, the pointers that took the
+/// Project's own folder their bytes already sit in, and the files it left
+/// alone because the destination already exists.
 #[derive(Debug, Default)]
 pub struct Relocation {
     pub moves: Vec<Move>,
+    pub adopted: Vec<String>,
     pub skipped: Vec<String>,
 }
 
@@ -201,6 +231,10 @@ impl Relocation {
         for movement in &self.moves {
             println!("{verb} {} -> {}", movement.from, movement.to);
         }
+        let keep = if dry_run { "would keep" } else { "kept" };
+        for adopted in &self.adopted {
+            println!("{keep} {adopted}");
+        }
         for skipped in &self.skipped {
             println!("left {skipped}");
         }
@@ -209,8 +243,10 @@ impl Relocation {
 
 /// Move the local bytes of every committed pointer from `documents/<slug>`,
 /// where they sat before the matter folders, into the folder the pointer
-/// names. Pointers are not read for anything else and never written, so a
-/// checksum or asset id cannot change. Idempotent; a destination that
+/// names. Bytes at `documents/<slug>` inside one of the Project's own
+/// folders are already where the owner put them: they stay, and a pointer
+/// that names no folder takes that one, the only pointer key this writes, so
+/// a checksum or asset id cannot change. Idempotent; a destination that
 /// already exists is left alone and reported. `dry_run` touches nothing.
 pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
     let documents = root.join(DOCUMENT_DIRECTORY);
@@ -230,9 +266,27 @@ pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
         if !legacy.is_file() {
             continue;
         }
-        let Some(pointer) = crate::document_sync::read_pointer(&root.join(&relative))? else {
+        let Some(mut pointer) = crate::document_sync::read_pointer(&root.join(&relative))? else {
             continue;
         };
+        if pointer.checkout_path.is_none() {
+            if let Some(own) = folder_of(&slug).filter(is_own_folder) {
+                if pointer.folder.is_none() {
+                    let label = display(root, &legacy);
+                    relocation
+                        .adopted
+                        .push(format!("{label} in its folder {own}"));
+                    if !dry_run {
+                        pointer.folder = Some(own);
+                        crate::document_sync::write_pointer_atomically(
+                            &root.join(&relative),
+                            &pointer.to_yaml()?,
+                        )?;
+                    }
+                }
+                continue;
+            }
+        }
         let target = document_path(root, &slug, &pointer);
         if target.exists() {
             relocation.skipped.push(format!(
@@ -250,7 +304,7 @@ pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
     }
     relocate_mail(root, &documents, dry_run, &mut relocation)?;
     if !dry_run {
-        remove_emptied_directories(&documents)?;
+        remove_emptied_directories(root, &documents, &relocation.moves)?;
     }
     Ok(relocation)
 }
@@ -400,10 +454,13 @@ pub fn migrate_folder_tree(root: &Path, dry_run: bool) -> Result<()> {
             // A pointer on the bare `Discovery` folder is refiled onto the
             // served twin the fresh tree creates; its YAML is rewritten —
             // the only pointer write this verb makes (LAW-215).
-            let legacy_discovery = pointer.folder == Some(MatterFolder::Discovery);
+            let legacy_discovery = pointer
+                .folder
+                .as_ref()
+                .is_some_and(|folder| folder.is(MatterFolder::Discovery));
             let mut effective = pointer.clone();
             if legacy_discovery {
-                effective.folder = Some(MatterFolder::DiscoveryServed);
+                effective.folder = Some(MatterFolder::DiscoveryServed.into());
             }
             if legacy_discovery && !dry_run {
                 let raw = std::fs::read_to_string(&pointer_path)
@@ -506,6 +563,7 @@ fn move_file(root: &Path, from: &Path, to: &Path, dry_run: bool) -> Result<()> {
 /// Move bytes left at `documents/<slug>` for a live document with no pointer
 /// yet into the matter folder its live `kind` names, so `project sync`
 /// compares them with the live copy instead of downloading a second one.
+/// Bytes in one of the Project's own folders stay where the owner put them.
 /// `removed` slugs are a pending deletion's leftovers and stay where they are.
 pub fn relocate_unpointed(
     root: &Path,
@@ -515,7 +573,7 @@ pub fn relocate_unpointed(
     let documents = root.join(DOCUMENT_DIRECTORY);
     let mut moves = Vec::new();
     for (slug, kind) in live {
-        if is_sibling(slug) || is_legacy_rooted_slug(slug) || matter_folder_of(slug).is_some() {
+        if is_sibling(slug) || is_legacy_rooted_slug(slug) || folder_of(slug).is_some() {
             continue;
         }
         let legacy = documents.join(slug);
@@ -524,7 +582,7 @@ pub fn relocate_unpointed(
         if !legacy.is_file() || pointer.exists() || removed(&slashed) {
             continue;
         }
-        let target = documents.join(bytes_relative(slug, MatterFolder::for_kind(kind)));
+        let target = documents.join(bytes_relative(slug, &MatterFolder::for_kind(kind).into()));
         if target.exists() {
             continue;
         }
@@ -537,20 +595,31 @@ pub fn relocate_unpointed(
     Ok(moves)
 }
 
-/// Remove directories the relocation emptied, outside the matter folders and
-/// the sibling folders. A directory still holding anything is kept.
-fn remove_emptied_directories(documents: &Path) -> Result<()> {
-    let mut directories: Vec<PathBuf> = walkdir::WalkDir::new(documents)
-        .min_depth(1)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_dir())
-        .map(walkdir::DirEntry::into_path)
-        .filter(|path| {
-            path.strip_prefix(documents)
-                .is_ok_and(|below| !is_sibling(below) && matter_folder_of(below).is_none())
+/// Remove directories the relocation emptied: the folders a moved file came
+/// from, and their parents, below `documents/` and outside the matter
+/// folders and the sibling folders. A directory still holding anything is
+/// kept, and so is every folder no move touched, so an empty folder the
+/// owner made stays.
+fn remove_emptied_directories(root: &Path, documents: &Path, moves: &[Move]) -> Result<()> {
+    let mut directories: Vec<PathBuf> = moves
+        .iter()
+        .flat_map(|movement| {
+            root.join(&movement.from)
+                .ancestors()
+                .skip(1)
+                .map(Path::to_path_buf)
+                .collect::<Vec<_>>()
         })
+        .filter(|path| {
+            path.strip_prefix(documents).is_ok_and(|below| {
+                below.components().count() > 0
+                    && !is_sibling(below)
+                    && matter_folder_of(below).is_none()
+            })
+        })
+        .filter(|path| path.is_dir())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
     // Deepest first, so a parent is empty once its children are gone.
     directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
@@ -580,16 +649,25 @@ mod tests {
     fn a_slug_maps_to_a_matter_folder_and_back() {
         let slug = Path::new("pleadings/complaint.pdf");
         assert_eq!(
-            bytes_relative(slug, MatterFolder::DocketFilings),
+            bytes_relative(slug, &MatterFolder::DocketFilings.into()),
             PathBuf::from("Docket Filings/pleadings/complaint.pdf")
         );
         assert_eq!(
             slug_of_bytes(Path::new("Docket Filings/pleadings/complaint.pdf")),
-            (slug.to_path_buf(), Some(MatterFolder::DocketFilings))
+            (slug.to_path_buf(), Some(MatterFolder::DocketFilings.into()))
         );
+        // Outside every standard folder, the top folder is the Project's
+        // own and the whole path is the slug.
         assert_eq!(
             slug_of_bytes(Path::new("pleadings/complaint.pdf")),
-            (slug.to_path_buf(), None)
+            (
+                slug.to_path_buf(),
+                Some(Folder::parse("pleadings").unwrap())
+            )
+        );
+        assert_eq!(
+            slug_of_bytes(Path::new("complaint.pdf")),
+            (PathBuf::from("complaint.pdf"), None)
         );
     }
 
@@ -610,37 +688,40 @@ mod tests {
     #[test]
     fn a_sibling_folder_keeps_its_bytes_at_the_slug() {
         let slug = Path::new("onboarding/letter_signed.pdf");
-        assert_eq!(bytes_relative(slug, MatterFolder::WorkProduct), slug);
+        assert_eq!(
+            bytes_relative(slug, &MatterFolder::WorkProduct.into()),
+            slug
+        );
         assert!(is_sibling(slug));
     }
 
     #[test]
     fn a_folder_is_recorded_only_when_the_kind_does_not_name_it() {
         assert_eq!(
-            recorded_folder("exhibit", MatterFolder::ClientProduction),
+            recorded_folder("exhibit", MatterFolder::ClientProduction.into()),
             None
         );
         assert_eq!(
-            recorded_folder("unclassified", MatterFolder::Discovery),
-            Some(MatterFolder::Discovery)
+            recorded_folder("unclassified", MatterFolder::Discovery.into()),
+            Some(MatterFolder::Discovery.into())
         );
         // LAW-215: the new kind-to-folder defaults record the subfolder a
         // kind now names, and a file dropped into one needs no `folder:`.
         assert_eq!(
-            recorded_folder("memo", MatterFolder::ResearchWorkProduct),
+            recorded_folder("memo", MatterFolder::ResearchWorkProduct.into()),
             None
         );
         assert_eq!(
-            recorded_folder("transcript", MatterFolder::ClientCallsWorkProduct),
+            recorded_folder("transcript", MatterFolder::ClientCallsWorkProduct.into()),
             None
         );
         assert_eq!(
-            recorded_folder("onboarding", MatterFolder::Engagement),
+            recorded_folder("onboarding", MatterFolder::Engagement.into()),
             None
         );
         assert_eq!(
-            recorded_folder("memo", MatterFolder::WorkProduct),
-            Some(MatterFolder::WorkProduct)
+            recorded_folder("memo", MatterFolder::WorkProduct.into()),
+            Some(MatterFolder::WorkProduct.into())
         );
     }
 
@@ -658,26 +739,29 @@ mod tests {
             matter_folder_of(Path::new(
                 "Work Product/Motions (Work Product)/motions/dismiss.pdf"
             )),
-            Some(MatterFolder::MotionsWorkProduct)
+            Some(MatterFolder::MotionsWorkProduct.into())
         );
         assert_eq!(
             slug_of_bytes(Path::new(
                 "Work Product/Motions (Work Product)/motions/dismiss.pdf"
             )),
-            (slug.to_path_buf(), Some(MatterFolder::MotionsWorkProduct))
+            (
+                slug.to_path_buf(),
+                Some(MatterFolder::MotionsWorkProduct.into())
+            )
         );
         // A file directly under `Work Product/` still names the parent, and
         // a lookalike first component is not a subfolder.
         assert_eq!(
             matter_folder_of(Path::new("Work Product/notes.md")),
-            Some(MatterFolder::WorkProduct)
+            Some(MatterFolder::WorkProduct.into())
         );
         assert_eq!(
             matter_folder_of(Path::new("Work Product (old)/notes.md")),
             None
         );
         assert_eq!(
-            bytes_relative(slug, MatterFolder::MotionsWorkProduct),
+            bytes_relative(slug, &MatterFolder::MotionsWorkProduct.into()),
             PathBuf::from("Work Product/Motions (Work Product)/motions/dismiss.pdf")
         );
         // The Client Production subfolders match the same way.
@@ -686,38 +770,39 @@ mod tests {
         )));
         assert_eq!(
             matter_folder_of(Path::new("Client Production/Agreements/nda.pdf")),
-            Some(MatterFolder::ClientProductionAgreements)
+            Some(MatterFolder::ClientProductionAgreements.into())
         );
         assert_eq!(
             matter_folder_of(Path::new("Client Production/exhibit.pdf")),
-            Some(MatterFolder::ClientProduction)
+            Some(MatterFolder::ClientProduction.into())
         );
         assert_eq!(
             slug_of_bytes(Path::new("Client Production/Screenshots/img.png")),
             (
                 PathBuf::from("img.png"),
-                Some(MatterFolder::ClientProductionScreenshots)
+                Some(MatterFolder::ClientProductionScreenshots.into())
             )
         );
     }
 
-    /// Every matter holds Costs: a fresh checkout gets it with the standard tree, and an existing one gains it
-    /// without any other folder being added.
+    /// A fresh checkout starts from the standard tree; once `documents/`
+    /// exists its folders are the owner's, and none is added back.
     #[test]
-    fn every_checkout_holds_costs() {
+    fn a_fresh_checkout_gets_the_standard_tree_and_an_existing_one_is_left_alone() {
         let fresh = tempfile::tempdir().unwrap();
         ensure_tree(fresh.path()).unwrap();
         assert!(fresh.path().join("documents/Costs").is_dir());
         assert!(fresh.path().join("documents/Work Product").is_dir());
 
         let existing = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(existing.path().join("documents/Work Product")).unwrap();
+        std::fs::create_dir_all(existing.path().join("documents/Licenses and Renewals")).unwrap();
         ensure_tree(existing.path()).unwrap();
-        assert!(existing.path().join("documents/Costs").is_dir());
-        assert!(
-            !existing.path().join("documents/Engagement").exists(),
-            "the owner's other folder choices stay"
-        );
+        let mut names: Vec<_> = std::fs::read_dir(existing.path().join("documents"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Licenses and Renewals"]);
     }
 
     /// A legacy nested folder is created only when a pointer puts its bytes there.
@@ -767,14 +852,21 @@ mod tests {
         assert!(legacy.is_file() && bytes.is_file());
         assert!(!root.path().join("blobs/nested/evidence.pdf.yaml").exists());
         migrate_checkout(root.path(), false).unwrap();
-        assert!(!legacy.exists() && !bytes.exists());
+        // The bytes sit in a folder the owner made: they stay, and the
+        // pointer takes that folder, its only change, so its identity holds.
+        assert!(!legacy.exists() && bytes.is_file());
         let pointer = root.path().join("blobs/nested/evidence.pdf.yaml");
-        assert_eq!(std::fs::read_to_string(&pointer).unwrap(), yaml);
-        let destination = documents.join("Client Production/nested/evidence.pdf");
-        assert_eq!(std::fs::read(&destination).unwrap(), b"bytes");
+        let kept = DocumentPointer::from_yaml(&std::fs::read_to_string(&pointer).unwrap()).unwrap();
+        let mut expected = DocumentPointer::from_yaml(&yaml).unwrap();
+        expected.folder = Some(Folder::parse("nested").unwrap());
+        assert_eq!(kept, expected);
+        assert!(!documents.join("Client Production/nested").exists());
         migrate_checkout(root.path(), false).unwrap();
-        assert_eq!(std::fs::read(&destination).unwrap(), b"bytes");
-        assert_eq!(std::fs::read_to_string(pointer).unwrap(), yaml);
+        assert_eq!(std::fs::read(&bytes).unwrap(), b"bytes");
+        assert_eq!(
+            DocumentPointer::from_yaml(&std::fs::read_to_string(pointer).unwrap()).unwrap(),
+            expected
+        );
     }
     #[test]
     fn relocation_keeps_conflicting_edited_destination_and_moves_distinct_live_bytes() {

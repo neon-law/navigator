@@ -3,8 +3,14 @@ title: "Matter Folder"
 description: "A Matter Folder is one of the lawyer-facing folders in a Project checkout that hold git-ignored bytes."
 ---
 
-A Matter Folder holds Git-ignored [Document](document.md) bytes in a Project checkout. On a fresh checkout, `navigator
-project sync` creates five folders under `documents/`:
+A Matter Folder holds Git-ignored [Document](document.md) bytes in a Project checkout. Not every Project is a litigation
+case, so a Project's folders are whatever its checkout holds below `documents/`: a transactional matter, the firm's own
+records, or a lawyer's own Project lays out its own, and a litigation matter can add folders named for that case. Sync
+keeps each folder the owner makes, follows a file the owner moves, and never moves a document into a standard folder or
+recreates one the owner deleted. A Pointer's `folder:` may name any such folder.
+
+The standard folders are a litigation matter's starting point. On a fresh checkout, `navigator project sync` creates
+five folders under `documents/`:
 
 - `Client Production`
 - `Correspondence (Served)`
@@ -34,8 +40,9 @@ migration filed them there; no `kind` maps to them by default. New files dropped
 
 The Documents page shows folders that contain a Document the reader can see, directly or in a subfolder. Each Document
 appears at its path below `documents/`. The page reads the live Document's folder and falls back to its kind's default.
-The move form offers the valid Matter Folders, including empty destinations. A client sees each shared Document once as
-its newest shared revision.
+The move form offers the standard folders and each folder the Project laid out for itself. A Project that uses folders
+of its own shows only the folders its documents sit in; one on the standard layout also shows the empty standard
+folders. A client sees each shared Document once as its newest shared revision.
 
 - Vocabulary: [`store::document_pointers::MatterFolder`](../../model/src/document_pointers.rs) · Layout:
   [`cli/src/document_layout.rs`](../../cli/src/document_layout.rs)

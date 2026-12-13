@@ -274,7 +274,11 @@ pub async fn import_project_files_with_folders(
             }
             let path = if client_intake {
                 format!("Client Production/{}", entry.relative_path)
-            } else if classify_path(&entry.relative_path).is_some() {
+            } else if classify_path(&entry.relative_path).is_some()
+                || entry.relative_path.contains('/')
+            {
+                // A standard matter folder, or a folder the Project laid
+                // out for itself: the provider's folder is the document's.
                 entry.relative_path.clone()
             } else {
                 format!(

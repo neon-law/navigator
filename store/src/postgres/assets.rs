@@ -495,7 +495,7 @@ pub(crate) async fn file_revision(
     {
         return Err(RevisionError::KindNotFilable(args.kind.into()));
     }
-    crate::document_pointers::MatterFolder::parse_checked_folder(identity.folder)
+    crate::document_pointers::Folder::parse_optional(identity.folder)
         .map_err(crate::documents::IngestError::from)?;
     let mut identity = identity.clone();
     if identity.slug.is_none() && args.kind == "onboarding" {

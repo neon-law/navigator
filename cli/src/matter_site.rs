@@ -189,12 +189,12 @@ pub enum DocumentAction {
         /// slug: `documents/Discovery/set-one/rogs.pdf` is `set-one/rogs.pdf`.
         #[arg(long)]
         slug: Option<String>,
-        /// The matter folder `navigator project sync` downloads the bytes
-        /// into: `Client Production`, `Correspondence (Served)`, `Discovery`,
-        /// `Docket Filings`, or `Work Product`. When omitted, the folder
-        /// `--file` sits in, else the one `--kind` maps to.
+        /// The folder `navigator project sync` downloads the bytes into: a
+        /// standard matter folder such as `Docket Filings` or `Work Product`,
+        /// or any folder the Project lays out for itself. When omitted, the
+        /// folder `--file` sits in, else the one `--kind` maps to.
         #[arg(long, value_parser = parse_matter_folder)]
-        folder: Option<model::document_pointers::MatterFolder>,
+        folder: Option<model::document_pointers::Folder>,
         /// Transcript quality marker. Only accepted when `--kind transcript`.
         #[arg(long, value_parser = parse_transcript_quality)]
         quality: Option<String>,

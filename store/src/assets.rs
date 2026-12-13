@@ -169,8 +169,8 @@ impl Asset {
 
     /// The current folder when this revision can be moved by editing its Project Pointer.
     #[must_use]
-    pub fn movable_folder(&self) -> Option<crate::document_pointers::MatterFolder> {
-        use crate::document_pointers::{MatterFolder, SIBLING_FOLDERS};
+    pub fn movable_folder(&self) -> Option<crate::document_pointers::Folder> {
+        use crate::document_pointers::{Folder, MatterFolder, SIBLING_FOLDERS};
         let slug = self.slug.as_deref()?;
         if self.deleted_at.is_some()
             || self.drive_checkout_path().is_some()
@@ -186,20 +186,20 @@ impl Asset {
         Some(
             self.folder
                 .as_deref()
-                .map(MatterFolder::parse_checked)
+                .map(Folder::parse)
                 .transpose()
                 .ok()?
                 .unwrap_or_else(|| {
-                    MatterFolder::for_kind(self.kind.as_deref().unwrap_or_default())
+                    MatterFolder::for_kind(self.kind.as_deref().unwrap_or_default()).into()
                 }),
         )
     }
 
     /// Where this document sits below a Project checkout's `documents/`, by
     /// the same rule `navigator project sync` lays it out with: the slug, or
-    /// the filename of a one-off, in the matter folder the row's persisted
-    /// `folder` names (LAW-241) — the pointer's `folder:` key — else the
-    /// one its kind maps to.
+    /// the filename of a one-off, in the folder the row's persisted `folder`
+    /// names (LAW-241) — the pointer's `folder:` key, a standard matter
+    /// folder or the Project's own — else the one its kind maps to.
     #[must_use]
     pub fn documents_path(&self) -> String {
         let name = self
@@ -213,13 +213,14 @@ impl Asset {
         let folder = self
             .folder
             .as_deref()
-            .and_then(crate::document_pointers::MatterFolder::parse)
+            .and_then(|folder| crate::document_pointers::Folder::parse(folder).ok())
             .unwrap_or_else(|| {
                 crate::document_pointers::MatterFolder::for_kind(
                     self.kind.as_deref().unwrap_or_default(),
                 )
+                .into()
             });
-        crate::document_pointers::documents_path(name, folder)
+        crate::document_pointers::documents_path(name, &folder)
     }
 }
 
@@ -1037,18 +1038,22 @@ pub async fn set_folder(
     folder: Option<&str>,
 ) -> Result<Option<bool>, SetFolderError> {
     let folder = folder
-        .map(crate::document_pointers::MatterFolder::parse_checked)
+        .map(crate::document_pointers::Folder::parse)
         .transpose()?;
     let current = find_by_id(db, asset_id).await?;
     let Some(asset) = current.filter(|asset| asset.project_id == Some(project_id)) else {
         return Ok(None);
     };
-    if asset.folder.as_deref() == folder.map(crate::document_pointers::MatterFolder::as_str) {
+    if asset.folder.as_deref()
+        == folder
+            .as_ref()
+            .map(crate::document_pointers::Folder::as_str)
+    {
         return Ok(Some(false));
     }
     patch_postgres(
         asset_id,
-        json!({"folder":folder.map(crate::document_pointers::MatterFolder::as_str)}),
+        json!({"folder":folder.as_ref().map(crate::document_pointers::Folder::as_str)}),
     )
     .await?;
 

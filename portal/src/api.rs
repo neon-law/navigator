@@ -8835,7 +8835,7 @@ async fn upload_document_door(
     if let Some(error) = input.evidence.as_ref().and_then(|e| e.validate().err()) {
         return Ok(bad_request("invalid_evidence", &error.to_string()));
     }
-    let folder = match store::document_pointers::MatterFolder::parse_checked_folder(
+    let folder = match store::document_pointers::Folder::parse_optional(
         input
             .folder
             .as_deref()
@@ -9065,7 +9065,9 @@ async fn upload_document_door(
             signing: input.signing,
             notarization: input.notarization.clone(),
             evidence: input.evidence.clone(),
-            folder: folder.map(store::document_pointers::MatterFolder::as_str),
+            folder: folder
+                .as_ref()
+                .map(store::document_pointers::Folder::as_str),
         };
         match mail_provenance.as_ref() {
             Some(provenance) => {
@@ -9334,7 +9336,7 @@ fn streaming_session_args<'a>(
 /// folder, or the `400` response the door replies with.
 fn validate_upload_session_metadata(
     input: &CreateUploadSessionRequest,
-) -> Result<(&str, &str, Option<store::document_pointers::MatterFolder>), Response> {
+) -> Result<(&str, &str, Option<store::document_pointers::Folder>), Response> {
     let filename = input.filename.trim();
     if filename.is_empty() {
         return Err(bad_request("filename_required", "A filename is required."));
@@ -9373,7 +9375,7 @@ fn validate_upload_session_metadata(
     {
         return Err(bad_request("invalid_notarization", &error.to_string()));
     }
-    let folder = match store::document_pointers::MatterFolder::parse_checked_folder(
+    let folder = match store::document_pointers::Folder::parse_optional(
         input
             .folder
             .as_deref()
@@ -9481,7 +9483,9 @@ async fn create_upload_session_door(
         kind,
         &slug,
         derived_from,
-        folder.map(store::document_pointers::MatterFolder::as_str),
+        folder
+            .as_ref()
+            .map(store::document_pointers::Folder::as_str),
     );
     args.metadata = metadata;
     match store::documents::create_upload_session(&state.application_store, &args).await {
@@ -9739,7 +9743,7 @@ async fn document_pointer(
         folder: current
             .folder
             .as_deref()
-            .and_then(store::document_pointers::MatterFolder::parse),
+            .and_then(|folder| store::document_pointers::Folder::parse(folder).ok()),
         current_version: store::document_pointers::PointerVersion {
             version: revisions.len(),
             asset_id: current.id,
@@ -10930,7 +10934,7 @@ struct IntegrityAsset {
     sha256_matches: Option<bool>,
     /// Effective live placement. Present for the lawyer gate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    matter_folder: Option<store::document_pointers::MatterFolder>,
+    matter_folder: Option<store::document_pointers::Folder>,
     /// Only a validation result, never docket content. Present for the lawyer gate.
     #[serde(skip_serializing_if = "Option::is_none")]
     docket_name_matches: Option<bool>,
@@ -11126,19 +11130,21 @@ async fn populate_docket_name_checks(
     rows: &mut [IntegrityAsset],
 ) -> Result<(), ApiError> {
     use store::document_pointers::MatterFolder;
-    if !rows
-        .iter()
-        .any(|row| row.matter_folder == Some(MatterFolder::DocketFilings))
-    {
+    if !rows.iter().any(|row| {
+        row.matter_folder
+            .as_ref()
+            .is_some_and(|f| f.is(MatterFolder::DocketFilings))
+    }) {
         return Ok(());
     }
     let entries = store::cases::docket_for_project(&state.application_store, id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
-    for row in rows
-        .iter_mut()
-        .filter(|row| row.matter_folder == Some(MatterFolder::DocketFilings))
-    {
+    for row in rows.iter_mut().filter(|row| {
+        row.matter_folder
+            .as_ref()
+            .is_some_and(|f| f.is(MatterFolder::DocketFilings))
+    }) {
         let linked: Vec<_> = entries
             .iter()
             .filter(|entry| entry.document_asset_id == Some(row.asset_id))
@@ -11229,9 +11235,9 @@ async fn integrity_row(
             asset
                 .folder
                 .as_deref()
-                .and_then(MatterFolder::parse)
+                .and_then(|folder| store::document_pointers::Folder::parse(folder).ok())
                 .unwrap_or_else(|| {
-                    MatterFolder::for_kind(asset.kind.as_deref().unwrap_or_default())
+                    MatterFolder::for_kind(asset.kind.as_deref().unwrap_or_default()).into()
                 })
         }),
         docket_name_matches: None,

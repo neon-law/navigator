@@ -1093,7 +1093,7 @@ fn desired_pointer(
         kind: kind.to_string(),
         visibility: operative.visibility.clone(),
         // The live chain has no folder; a committed one is kept (LAW-189).
-        folder: local.and_then(|pointer| pointer.folder),
+        folder: local.and_then(|pointer| pointer.folder.clone()),
         current_version: PointerVersion {
             version: operative.version,
             asset_id: operative.asset_id,
@@ -1303,27 +1303,26 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
             continue;
         }
         if entry.file_type().is_dir() {
-            // A top-level directory must be a Matter Folder or a sibling
-            // folder: a misspelled one (LAW-217's example) is invisible to
-            // every check keyed to the checkout. Anything below an unknown
-            // directory is that one finding, not one per file. A
-            // dot-directory is Finder and sync-tool litter, like `.DS_Store`,
-            // and is never a document.
+            // A Project lays out its own folders (Waleed, 2026-12-11): any
+            // top-level directory is a folder, standard or the Project's own.
+            // Only a name that cannot be a folder at all — surrounding
+            // spaces, a control character — is one finding, and nothing
+            // below it is checked file by file. A dot-directory is Finder and
+            // sync-tool litter, like `.DS_Store`, and is never a document.
             if entry.depth() == 1 && !entry.file_name().to_string_lossy().starts_with('.') {
                 let name = relative
                     .to_str()
                     .map_or_else(|| relative.display().to_string(), str::to_string);
-                if crate::document_layout::matter_folder_of(relative).is_none()
-                    && !crate::document_layout::is_sibling(relative)
+                if !crate::document_layout::is_sibling(relative)
+                    && relative.to_str() != Some(crate::document_layout::MAIL_DIRECTORY)
                 {
-                    errors.push(CheckFailure {
-                        location: name,
-                        message: format!(
-                            "not a Matter Folder or sibling folder; the known ones are {}",
-                            known_folders()
-                        ),
-                    });
-                    unknown.push(relative.to_path_buf());
+                    if let Err(error) = model::document_pointers::Folder::parse(&name) {
+                        errors.push(CheckFailure {
+                            location: name,
+                            message: error.to_string(),
+                        });
+                        unknown.push(relative.to_path_buf());
+                    }
                 }
             }
             continue;
@@ -1430,16 +1429,6 @@ pub fn document_filename_finding(relative: &Path, path: &Path, file_name: &str) 
         return None;
     }
     Some(rules::c004::finding_message(file_name))
-}
-
-fn known_folders() -> String {
-    let mut names: Vec<&str> = model::document_pointers::MatterFolder::ALL
-        .iter()
-        .map(|folder| folder.as_str())
-        .collect();
-    names.extend_from_slice(model::document_pointers::SIBLING_FOLDERS);
-    names.push(crate::projects::docket::timeline_write::FOLDER);
-    names.join(", ")
 }
 
 /// The walk error for [`check_documents_root`]: the `macOS` permission note
@@ -3587,25 +3576,33 @@ mod tests {
             .collect()
     }
 
+    /// A Project lays out its own folders: a top-level folder outside the
+    /// standard ones is checked like any other, and only a name that cannot
+    /// be a folder at all is reported, beside a bad invoice.
     #[test]
-    fn a_matter_folder_misspelling_and_a_bad_invoice_are_both_reported() {
+    fn a_projects_own_folder_passes_and_an_unusable_name_and_a_bad_invoice_are_reported() {
         let dir = tempfile::tempdir().unwrap();
         matter_tree(dir.path());
-        std::fs::create_dir_all(dir.path().join("Docket Filing")).unwrap();
-        std::fs::write(dir.path().join("Docket Filing/order.pdf"), BODY).unwrap();
+        std::fs::create_dir_all(dir.path().join("Licenses and Renewals/2027")).unwrap();
+        std::fs::write(
+            dir.path()
+                .join("Licenses and Renewals/2027/2027.01.04_renewal-confirmation.pdf"),
+            BODY,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("Padded ")).unwrap();
+        std::fs::write(dir.path().join("Padded /2026.01.02_note.pdf"), BODY).unwrap();
         std::fs::write(dir.path().join("invoices/receipt.pdf"), BODY).unwrap();
 
         let errors = check_documents_root(dir.path()).unwrap();
         let locations = locations(&errors);
         assert_eq!(
             locations,
-            vec!["Docket Filing", "invoices/receipt.pdf"],
+            vec!["Padded ", "invoices/receipt.pdf"],
             "both findings, with the paths below the tree root"
         );
         assert!(
-            errors[0]
-                .message
-                .contains("not a Matter Folder or sibling folder"),
+            errors[0].message.contains("is not a usable folder name"),
             "{}",
             errors[0].message
         );

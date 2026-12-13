@@ -237,7 +237,11 @@ async fn each_edit_is_asked_individually_with_its_evidence() {
     ])
     .await;
     for slug in ["a/one.pdf", "b/two.pdf"] {
-        put(w.root.path(), &format!("documents/{slug}"), EDITED);
+        put(
+            w.root.path(),
+            &format!("documents/Docket Filings/{slug}"),
+            EDITED,
+        );
     }
     put(
         w.root.path(),
@@ -282,7 +286,11 @@ async fn all_answers_the_rest_and_quit_stops_asking() {
     )
     .await;
     for (id, slug) in ids.iter().zip(slugs) {
-        put(w.root.path(), &format!("documents/{slug}"), EDITED);
+        put(
+            w.root.path(),
+            &format!("documents/Docket Filings/{slug}"),
+            EDITED,
+        );
         put(
             w.root.path(),
             &format!("blobs/{slug}.yaml"),
@@ -301,7 +309,11 @@ async fn all_answers_the_rest_and_quit_stops_asking() {
     ])
     .await;
     for (id, slug) in ids.iter().zip(slugs).take(2) {
-        put(quitting.root.path(), &format!("documents/{slug}"), EDITED);
+        put(
+            quitting.root.path(),
+            &format!("documents/Docket Filings/{slug}"),
+            EDITED,
+        );
         put(
             quitting.root.path(),
             &format!("blobs/{slug}.yaml"),

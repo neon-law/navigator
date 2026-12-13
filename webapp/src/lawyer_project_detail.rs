@@ -537,6 +537,29 @@ async fn project_source(
     (Some(recorded.to_owned()), activity)
 }
 
+/// The folders a document can be moved to: every standard matter folder,
+/// then each top folder the Project laid out for itself, by name.
+#[cfg(feature = "server")]
+fn document_move_folders(
+    documents: &[crate::lawyer_project_documents::LawyerDocRow],
+) -> Vec<String> {
+    use store::document_pointers::{Folder, MatterFolder};
+    let mut own: Vec<String> = documents
+        .iter()
+        .filter_map(|doc| doc.path.split_once('/').map(|(top, _)| top))
+        .filter_map(|top| Folder::parse(top).ok())
+        .filter(|folder| folder.standard().is_none())
+        .map(|folder| folder.as_str().to_string())
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    MatterFolder::ALL
+        .iter()
+        .map(|folder| folder.as_str().to_string())
+        .chain(own)
+        .collect()
+}
+
 #[cfg(feature = "server")]
 fn forgejo_repository_url(recorded: &str, root: &str, firm: &str, code: &str) -> Option<String> {
     let expected = format!("{}/{firm}/{code}", root.trim().trim_end_matches('/'));
@@ -982,49 +1005,50 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let service_lines = service_lines(&application_store, id)
         .await
         .map_err(server_error)?;
-    let documents = store::assets::grouped_for_project(&application_store, id)
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .map(|group| {
-            let service = std::iter::once(group.current.id)
-                .chain(group.revisions.iter().map(|revision| revision.id))
-                .filter_map(|asset| service_lines.get(&asset))
-                .flatten()
-                .cloned()
-                .collect();
-            let path = group.current.documents_path();
-            LawyerDocRow {
-                record_expense: pending_receipts
-                    .iter()
-                    .any(|receipt| receipt.id == group.current.id),
-                date: crate::workspace_documents::asset_date(&group.current),
-                id: group.current.id.to_string(),
-                move_from: viewer
-                    .is_firm_side()
-                    .then(|| group.current.movable_folder())
+    let documents: Vec<crate::lawyer_project_documents::LawyerDocRow> =
+        store::assets::grouped_for_project(&application_store, id)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|group| {
+                let service = std::iter::once(group.current.id)
+                    .chain(group.revisions.iter().map(|revision| revision.id))
+                    .filter_map(|asset| service_lines.get(&asset))
                     .flatten()
-                    .map(|f| f.as_str().to_owned()),
-                filename: group.current.filename.unwrap_or_default(),
-                path,
-                visibility: visibility_word(&group.current.visibility),
-                revisions: group
-                    .revisions
-                    .into_iter()
-                    .map(|revision| LawyerDocRevision {
-                        id: revision.id.to_string(),
-                        filename: revision.filename.unwrap_or_default(),
-                        visibility: visibility_word(&revision.visibility),
-                        created_at: revision
-                            .inserted_at
-                            .format("%-d %b %y %H:%M UTC")
-                            .to_string(),
-                    })
-                    .collect(),
-                service,
-            }
-        })
-        .collect();
+                    .cloned()
+                    .collect();
+                let path = group.current.documents_path();
+                LawyerDocRow {
+                    record_expense: pending_receipts
+                        .iter()
+                        .any(|receipt| receipt.id == group.current.id),
+                    date: crate::workspace_documents::asset_date(&group.current),
+                    id: group.current.id.to_string(),
+                    move_from: viewer
+                        .is_firm_side()
+                        .then(|| group.current.movable_folder())
+                        .flatten()
+                        .map(|f| f.as_str().to_owned()),
+                    filename: group.current.filename.unwrap_or_default(),
+                    path,
+                    visibility: visibility_word(&group.current.visibility),
+                    revisions: group
+                        .revisions
+                        .into_iter()
+                        .map(|revision| LawyerDocRevision {
+                            id: revision.id.to_string(),
+                            filename: revision.filename.unwrap_or_default(),
+                            visibility: visibility_word(&revision.visibility),
+                            created_at: revision
+                                .inserted_at
+                                .format("%-d %b %y %H:%M UTC")
+                                .to_string(),
+                        })
+                        .collect(),
+                    service,
+                }
+            })
+            .collect();
     let letters = if active_tab == MatterTab::Overview {
         overview_letters(
             &application_store,
@@ -1272,11 +1296,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         repository_url,
         participations,
         testimonial,
+        document_move_folders: document_move_folders(&documents),
         documents,
-        document_move_folders: store::document_pointers::MatterFolder::ALL
-            .iter()
-            .map(|folder| folder.as_str().to_string())
-            .collect(),
         notations,
         envelopes,
         error,

@@ -2063,11 +2063,18 @@ async fn project_sync_seeds_only_the_default_folders_and_respects_later_changes(
     assert!(names("documents/Work Product/Discovery (Work Product)").is_empty());
     assert!(root.join("blobs").is_dir());
 
+    // Once `documents/` exists its folders are the owner's: a deleted
+    // standard folder, Costs included, stays deleted, and a new empty folder
+    // of the Project's own stays.
     fs::remove_dir(root.join("documents/Engagement")).unwrap();
+    fs::remove_dir(root.join("documents/Costs")).unwrap();
     fs::create_dir(root.join("documents/Work Product/Client Notes")).unwrap();
+    fs::create_dir(root.join("documents/Licenses and Renewals")).unwrap();
     let (output, stdout, stderr) = fx.sync(&[]).await;
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(!root.join("documents/Engagement").exists());
+    assert!(!root.join("documents/Costs").exists());
+    assert!(root.join("documents/Licenses and Renewals").is_dir());
     assert!(root.join("documents/Work Product/Client Notes").is_dir());
     assert!(writes(&fx.server).await.is_empty());
 }
@@ -2102,14 +2109,16 @@ async fn scoped_sync_files_one_new_document_under_its_rooted_identity() {
 }
 
 /// LAW-189: a Project synced before the matter folders moves every pointer
-/// to `blobs/` byte for byte and its bytes into the folder its kind names,
-/// reporting each move. Nothing is uploaded, and a second run moves nothing.
+/// to `blobs/` byte for byte and the bytes at the top of `documents/` into
+/// the folder their kind names, reporting each move. Nothing is uploaded,
+/// and a second run moves nothing. (Bytes already in a folder of the
+/// Project's own stay there: see `document_layout`'s tests.)
 #[tokio::test(flavor = "multi_thread")]
 async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_asset_id() {
     let fx = checkout().await;
     let (complaint, memo) = (Uuid::now_v7(), Uuid::now_v7());
     let mut inventory = live_chain("complaint.pdf", &[(complaint, FILED)]);
-    let mut memo_live = live_document(memo, NEWER, "memos/analysis.pdf");
+    let mut memo_live = live_document(memo, NEWER, "analysis.pdf");
     memo_live["kind"] = "memo".into();
     inventory.push(memo_live);
     mount_inventory(&fx.server, fx.project_id, inventory).await;
@@ -2119,7 +2128,7 @@ async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_ass
     memo_pointer["kind"] = "memo".into();
     for (slug, bytes, pointer) in [
         ("complaint.pdf", FILED, &complaint_pointer),
-        ("memos/analysis.pdf", NEWER, &memo_pointer),
+        ("analysis.pdf", NEWER, &memo_pointer),
     ] {
         write(root, &format!("documents/{slug}"), bytes);
         write(
@@ -2135,7 +2144,7 @@ async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_ass
     );
     let before = [
         fs::read(root.join("documents/complaint.pdf.yaml")).unwrap(),
-        fs::read(root.join("documents/memos/analysis.pdf.yaml")).unwrap(),
+        fs::read(root.join("documents/analysis.pdf.yaml")).unwrap(),
     ];
 
     let (output, stdout, stderr) = fx.sync(&[]).await;
@@ -2144,7 +2153,7 @@ async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_ass
     for expected in [
         "moved 2 pointer(s) from documents/ to blobs/",
         "moved documents/complaint.pdf -> documents/Docket Filings/complaint.pdf",
-        "moved documents/memos/analysis.pdf -> documents/Work Product/Research (Work Product)/memos/analysis.pdf",
+        "moved documents/analysis.pdf -> documents/Work Product/Research (Work Product)/analysis.pdf",
     ] {
         assert!(
             stdout.contains(expected),
@@ -2157,7 +2166,7 @@ async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_ass
         "the pointer is moved, never rewritten"
     );
     assert_eq!(
-        fs::read(root.join("blobs/memos/analysis.pdf.yaml")).unwrap(),
+        fs::read(root.join("blobs/analysis.pdf.yaml")).unwrap(),
         before[1]
     );
     assert_eq!(
@@ -2168,22 +2177,14 @@ async fn project_sync_migrates_a_flat_project_without_changing_a_checksum_or_ass
         fx.pointer("complaint.pdf").current_version.sha256,
         sha256(FILED)
     );
-    assert_eq!(
-        fx.pointer("memos/analysis.pdf").current_version.asset_id,
-        memo
-    );
+    assert_eq!(fx.pointer("analysis.pdf").current_version.asset_id, memo);
     assert_eq!(
         fs::read(root.join("documents/Docket Filings/complaint.pdf")).unwrap(),
         FILED
     );
     assert_eq!(
-        fs::read(root.join("documents/Work Product/Research (Work Product)/memos/analysis.pdf"))
-            .unwrap(),
+        fs::read(root.join("documents/Work Product/Research (Work Product)/analysis.pdf")).unwrap(),
         NEWER
-    );
-    assert!(
-        !root.join("documents/memos").exists(),
-        "the emptied folder is removed"
     );
     assert!(!root.join("documents/.gitignore").exists());
     assert!(stdout.contains("0 added, 0 updated, 2 skipped"), "{stdout}");
@@ -2419,10 +2420,147 @@ async fn project_sync_uploads_a_file_dropped_into_a_matter_folder_with_its_kind(
     let pointer = fx.pointer("set-one/responses.pdf");
     assert_eq!(
         pointer.folder,
-        Some(store::document_pointers::MatterFolder::Discovery)
+        Some(store::document_pointers::MatterFolder::Discovery.into())
     );
     assert_eq!(pointer.current_version.asset_id, created);
     assert_eq!(fx.local("set-one/responses.pdf"), bytes);
+}
+
+/// A Project lays out its own folders: a new file in one stays exactly
+/// where the owner put it, its slug is its whole path, and its pointer and
+/// the live row record that folder. Nothing moves it under Work Product, and
+/// the folder is never nested inside itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_keeps_a_file_in_the_projects_own_folder_where_it_is() {
+    let fx = checkout().await;
+    let created = Uuid::now_v7();
+    mount_inventory(&fx.server, fx.project_id, Vec::new()).await;
+    let bytes = b"synthetic renewal confirmation";
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{}/documents",
+            fx.project_id
+        )))
+        .respond_with(ResponseTemplate::new(201).set_body_json({
+            let mut pointer = committed_pointer(created, bytes, 1, None, "internal");
+            pointer["kind"] = "unclassified".into();
+            pointer
+        }))
+        .mount(&fx.server)
+        .await;
+    let slug = "Licenses and Renewals/Biennial/2027.01.04_renewal-confirmation.pdf";
+    write(fx.root.path(), &format!("documents/{slug}"), bytes);
+
+    let (output, stdout, stderr) = fx.sync(&["--yes"]).await;
+
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let posts = writes(&fx.server).await;
+    assert_eq!(posts.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(body["slug"], slug);
+    assert_eq!(body["kind"], "unclassified");
+    assert_eq!(body["folder"], "Licenses and Renewals");
+    let pointer = fx.pointer(slug);
+    assert_eq!(
+        pointer.folder.as_ref().map(|folder| folder.as_str()),
+        Some("Licenses and Renewals")
+    );
+    let root = fx.root.path();
+    assert_eq!(fs::read(root.join("documents").join(slug)).unwrap(), bytes);
+    assert!(!root
+        .join("documents/Work Product/Licenses and Renewals")
+        .exists());
+    assert!(!root
+        .join("documents/Licenses and Renewals/Licenses and Renewals")
+        .exists());
+}
+
+/// In a litigation matter, a subfolder the lawyer makes for that case is
+/// part of its layout: a filing moved into one in Finder is followed, never
+/// put back. Sync moves the live document's slug and its pointer to match,
+/// downloads nothing, and leaves the bytes where the lawyer put them.
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_follows_a_file_moved_into_a_case_subfolder() {
+    let fx = checkout().await;
+    let asset = Uuid::now_v7();
+    let (old_slug, new_slug) = ("motion.pdf", "Motion to Dismiss/motion.pdf");
+    let mut pointer = committed_pointer(asset, FILED, 1, None, "internal");
+    pointer["kind"] = "filing".into();
+    write_pair(fx.root.path(), old_slug, None, &pointer);
+    write(
+        fx.root.path(),
+        &format!("documents/Docket Filings/{new_slug}"),
+        FILED,
+    );
+
+    let inventory_route = format!("/app/api/projects/{}/documents", fx.project_id);
+    Mock::given(method("GET"))
+        .and(path(&inventory_route))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json([live_document(asset, FILED, old_slug)]),
+        )
+        .up_to_n_times(1)
+        .mount(&fx.server)
+        .await;
+    mount_inventory(
+        &fx.server,
+        fx.project_id,
+        vec![live_document(asset, FILED, new_slug)],
+    )
+    .await;
+    let document_route = format!("{inventory_route}/{asset}");
+    Mock::given(method("PATCH"))
+        .and(path(&document_route))
+        .and(wiremock::matchers::body_partial_json(
+            serde_json::json!({"slug": new_slug, "reslug": true, "dry_run": false}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"slug": new_slug, "previous_slug": old_slug, "dry_run": false}),
+        ))
+        .expect(1)
+        .mount(&fx.server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(&document_route))
+        .and(wiremock::matchers::body_json(
+            serde_json::json!({"folder": null}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&fx.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/app/projects/acme/documents/{asset}/download"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(FILED.to_vec()))
+        .expect(0)
+        .mount(&fx.server)
+        .await;
+
+    let (output, stdout, stderr) = fx.sync(&["--yes"]).await;
+
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("followed the move of"), "{stdout}");
+    let root = fx.root.path();
+    assert!(!root.join(format!("blobs/{old_slug}.yaml")).exists());
+    let moved = fx.pointer(new_slug);
+    assert_eq!(moved.current_version.asset_id, asset);
+    assert_eq!(
+        moved.folder, None,
+        "a filing's folder is its kind's default"
+    );
+    assert_eq!(
+        fs::read(root.join(format!("documents/Docket Filings/{new_slug}"))).unwrap(),
+        FILED
+    );
+    assert!(!root
+        .join(format!("documents/Docket Filings/{old_slug}"))
+        .exists());
+    assert!(writes(&fx.server)
+        .await
+        .iter()
+        .all(|request| request.method != wiremock::http::Method::POST));
 }
 
 #[tokio::test(flavor = "multi_thread")]

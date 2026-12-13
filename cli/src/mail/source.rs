@@ -142,11 +142,14 @@ impl SourceFile<'_> {
             "the source slug does not resolve to the filed message; retry filing"
         );
         let folder = if Path::new(&target).starts_with(MatterFolder::Emails.as_str()) {
-            MatterFolder::Emails
+            MatterFolder::Emails.into()
         } else {
-            pointer.folder.unwrap_or(MatterFolder::MailCorrespondence)
+            pointer
+                .folder
+                .clone()
+                .unwrap_or_else(|| MatterFolder::MailCorrespondence.into())
         };
-        if pointer.folder != Some(folder) {
+        if pointer.folder.as_ref() != Some(&folder) {
             client
                 .set_folder(pointer.current_version.asset_id, Some(folder.as_str()))
                 .await?;

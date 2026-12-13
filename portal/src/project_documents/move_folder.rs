@@ -9,7 +9,7 @@ use axum::{
     Extension, Form,
 };
 use cloud::forgejo_governance::{FileUpdate, GovernedForge, UpdateProposal};
-use model::document_pointers::{DocumentPointer, MatterFolder};
+use model::document_pointers::{DocumentPointer, Folder, MatterFolder};
 use store::access::ProjectLens;
 use uuid::Uuid;
 
@@ -34,8 +34,8 @@ fn replacement(
     raw: &str,
     id: Uuid,
     sha: &str,
-    from: MatterFolder,
-    to: MatterFolder,
+    from: &Folder,
+    to: &Folder,
 ) -> Result<Option<String>, Failure> {
     let mut pointer = DocumentPointer::from_yaml(raw).map_err(|_| CHANGED)?;
     if pointer.current_version.asset_id != id
@@ -44,13 +44,13 @@ fn replacement(
     {
         return Err(CHANGED);
     }
-    if pointer.matter_folder() == to {
+    if &pointer.matter_folder() == to {
         return Ok(None);
     }
-    if pointer.matter_folder() != from {
+    if &pointer.matter_folder() != from {
         return Err(CHANGED);
     }
-    pointer.folder = (to != MatterFolder::for_kind(&pointer.kind)).then_some(to);
+    pointer.folder = (!to.is(MatterFolder::for_kind(&pointer.kind))).then(|| to.clone());
     pointer.to_yaml().map(Some).map_err(|_| CHANGED)
 }
 
@@ -87,9 +87,9 @@ pub(crate) async fn submit(
     if operative.is_none_or(|row| row.id != id) {
         return Err(CHANGED);
     }
-    let from = MatterFolder::parse(&form.from).ok_or(CHANGED)?;
-    let to = MatterFolder::parse(&form.folder)
-        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, "Choose a Matter Folder."))?;
+    let from = Folder::parse(&form.from).map_err(|_| CHANGED)?;
+    let to = Folder::parse(form.folder.trim())
+        .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "Choose a folder."))?;
     if current != from && current != to {
         return Err(CHANGED);
     }
@@ -111,7 +111,7 @@ pub(crate) async fn submit(
             "This Project needs its owning Firm’s Forgejo repository to propose a move.",
         ));
     }
-    let message = propose_move(&forge, &code, slug, &asset, from, to).await?;
+    let message = propose_move(&forge, &code, slug, &asset, &from, &to).await?;
     let page = project_documents_path(db, project.id).await;
     let document_path = asset.documents_path();
     let directory = document_path
@@ -130,8 +130,8 @@ async fn propose_move(
     code: &str,
     slug: &str,
     asset: &store::assets::Asset,
-    from: MatterFolder,
-    to: MatterFolder,
+    from: &Folder,
+    to: &Folder,
 ) -> Result<String, Failure> {
     let path = format!("blobs/{slug}.yaml");
     let checkout = format!("Update this Project checkout to the merged main. From its root, run navigator project sync --only {path}");
@@ -201,7 +201,7 @@ mod tests {
                 )
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "_csrf={csrf}&from=Work+Product&folder=Unknown"
+                    "_csrf={csrf}&from=Work+Product&folder=..%2FOutside"
                 )))
                 .unwrap();
             app.clone().oneshot(request).await.unwrap().status()
@@ -217,7 +217,8 @@ mod tests {
             cloud::ForgeService::ensure_repository(&forge, &project.code).await.unwrap();
             let pointer = format!("kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 14\n", document.sha256_hex);
             forge.set_file(&project.code, "blobs/memo.pdf.yaml", &pointer);
-            let propose = || propose_move(&forge, &project.code, "memo.pdf", &document, MatterFolder::for_kind("memo"), MatterFolder::Engagement);
+            let (from, to) = (Folder::from(MatterFolder::for_kind("memo")), Folder::from(MatterFolder::Engagement));
+            let propose = || propose_move(&forge, &project.code, "memo.pdf", &document, &from, &to);
             for _ in 0..2 {
                 assert!(propose().await.unwrap().contains("Move proposed"));
             }
@@ -226,7 +227,7 @@ mod tests {
             let proposed = pulls.values().next().unwrap();
             assert_eq!(proposed.path, "blobs/memo.pdf.yaml");
             let parsed = DocumentPointer::from_yaml(&proposed.content).unwrap();
-            assert_eq!(parsed.folder, Some(MatterFolder::Engagement));
+            assert_eq!(parsed.folder, Some(MatterFolder::Engagement.into()));
             assert_eq!(parsed.current_version.asset_id, asset);
             forge.set_file(&project.code, &proposed.path, &proposed.content);
             assert!(propose().await.unwrap().contains("already names this folder"));
@@ -259,20 +260,26 @@ mod tests {
         let id = Uuid::from_u128(1);
         let sha = "a".repeat(64);
         let raw = format!("kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha}\n  size_bytes: 5\n");
-        let default_folder = MatterFolder::for_kind("memo");
-        let destination = MatterFolder::Engagement;
+        let default_folder = &Folder::from(MatterFolder::for_kind("memo"));
+        let destination = &Folder::from(MatterFolder::Engagement);
         let moved = replacement(&raw, id, &sha, default_folder, destination)
             .unwrap()
             .unwrap();
         let mut expected = DocumentPointer::from_yaml(&raw).unwrap();
-        expected.folder = Some(destination);
+        expected.folder = Some(destination.clone());
         assert_eq!(DocumentPointer::from_yaml(&moved).unwrap(), expected);
         assert_eq!(
             replacement(&moved, id, &sha, default_folder, destination),
             Ok(None)
         );
         assert_eq!(
-            replacement(&moved, id, &sha, default_folder, MatterFolder::Costs),
+            replacement(
+                &moved,
+                id,
+                &sha,
+                default_folder,
+                &MatterFolder::Costs.into()
+            ),
             Err(CHANGED)
         );
         assert_eq!(
