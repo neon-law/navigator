@@ -386,7 +386,7 @@ fn navigation_group(href: &str, label: &str, pages: Vec<(&str, &str)>) -> Elemen
 const OFFICES: [(&str, [&str; 2]); 4] = [
     (
         "New York",
-        ["12 E 49th St, 18th Floor", "New York, NY 10017"],
+        ["26 Broadway, 3rd Floor, Suite 073", "New York, NY 10004"],
     ),
     ("California", ["1515 20th Street", "Bakersfield, CA 93301"]),
     (
