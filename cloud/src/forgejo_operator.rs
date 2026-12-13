@@ -195,7 +195,7 @@ impl ForgejoOperator {
             .await
             .map_err(|_| OperatorMintError::InvalidConfig(FORGEJO_IDENTITY_DIR))?;
         Ok(builder
-            .header(reqwest::header::AUTHORIZATION, format!("token {token}"))
+            .bearer_auth(token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .timeout(REQUEST_TIMEOUT))
     }
