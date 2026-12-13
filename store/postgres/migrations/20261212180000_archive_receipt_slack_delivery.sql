@@ -2,10 +2,7 @@
 -- deployment scheduler can create a request without an operator.
 ALTER TABLE archive_receipt DROP CONSTRAINT archive_receipt_phase_check;
 ALTER TABLE archive_receipt ALTER COLUMN requested_by_person_id DROP NOT NULL;
-ALTER TABLE archive_receipt ADD CONSTRAINT archive_receipt_requester_check CHECK (
-    (phase IN ('pre', 'post') AND requested_by_person_id IS NOT NULL)
-    OR (phase = 'scheduled' AND requested_by_person_id IS NULL)
-);
+ALTER TABLE archive_receipt ADD CONSTRAINT archive_receipt_requester_check CHECK ((phase IN ('pre', 'post') AND requested_by_person_id IS NOT NULL) OR (phase = 'scheduled' AND requested_by_person_id IS NULL));
 
 -- A Slack delivery has its own lifecycle; the verified receipt stays immutable.
 CREATE TABLE archive_receipt_slack_delivery (
