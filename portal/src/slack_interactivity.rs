@@ -36,7 +36,7 @@ pub(crate) fn verify_slack_signature(
         return false;
     };
     let now = chrono::Utc::now().timestamp();
-    if (now - timestamp).abs() > SIGNATURE_CLOCK_TOLERANCE_SECONDS {
+    if now.abs_diff(timestamp) > SIGNATURE_CLOCK_TOLERANCE_SECONDS.unsigned_abs() {
         return false;
     }
     let expected = sign_slack_body(signing_secret, timestamp, body);
@@ -186,6 +186,13 @@ async fn complete_from_click(
     payload: &InteractivityPayload,
     action: workflows::deadline_action::CompleteAction,
 ) -> Response {
+    let (Some(channel), Some(message)) = (payload.channel.as_ref(), payload.message.as_ref())
+    else {
+        return bad_request("missing_message");
+    };
+    if project.internal_slack_channel_id.as_deref() != Some(channel.id.as_str()) {
+        return forbidden("the reminder is outside the Project's private Slack channel");
+    }
     let Some(user) = payload.user.as_ref() else {
         return unauthorized();
     };
@@ -231,20 +238,19 @@ async fn complete_from_click(
     };
     let workflow_id =
         workflows::trigger::deadline_slack_action_workflow_id(action.deadline_id, &action.revision);
-    let body = serde_json::json!({
-        "workflow_id": workflow_id,
-        "request": {
-            "project_id": project.id,
-            "deadline_id": action.deadline_id,
-            "actor_person_id": person.id,
-            "actor_name": person.name,
-            "channel_id": payload.channel.as_ref().map_or_else(String::new, |channel| channel.id.clone()),
-            "message_ts": payload.message.as_ref().map_or_else(String::new, |message| message.ts.clone()),
-            "revision": action.revision,
-            "portal_origin": state.canonical_base_url,
-            "project_code": project.code,
-        },
-    });
+    let mut body = vec![
+        ("project_id", project.id.to_string()),
+        ("deadline_id", action.deadline_id.to_string()),
+        ("actor_person_id", person.id.to_string()),
+        ("actor_name", person.name),
+        ("channel_id", channel.id.clone()),
+        ("message_ts", message.ts.clone()),
+        ("revision", action.revision),
+        ("project_code", project.code.clone()),
+    ];
+    if let Some(origin) = &state.canonical_base_url {
+        body.push(("portal_origin", origin.clone()));
+    }
     match workflows::trigger::start_dbos_deadline_slack_action(&ingress, &token, &body).await {
         Ok(()) => {
             tracing::info!(
@@ -310,19 +316,18 @@ fn unauthorized() -> Response {
 mod tests {
     use super::*;
 
-    const SECRET: &str = "test-signing-secret";
-
-    fn signed_body(timestamp: i64, body: &str) -> String {
-        sign_slack_body(SECRET, timestamp, body.as_bytes())
+    fn signing_secret() -> String {
+        hex::encode(rand::random::<[u8; 32]>())
     }
 
     #[test]
     fn a_fresh_signature_from_the_firm_verifies() {
         let now = chrono::Utc::now().timestamp();
         let body = "payload=%7B%22type%22%3A%22block_actions%22%7D";
-        let signature = signed_body(now, body);
+        let secret = signing_secret();
+        let signature = sign_slack_body(&secret, now, body.as_bytes());
         assert!(verify_slack_signature(
-            SECRET,
+            &secret,
             &now.to_string(),
             body.as_bytes(),
             &signature
@@ -333,9 +338,10 @@ mod tests {
     fn an_expired_signature_is_refused() {
         let stale = chrono::Utc::now().timestamp() - SIGNATURE_CLOCK_TOLERANCE_SECONDS - 1;
         let body = "payload=x";
-        let signature = signed_body(stale, body);
+        let secret = signing_secret();
+        let signature = sign_slack_body(&secret, stale, body.as_bytes());
         assert!(!verify_slack_signature(
-            SECRET,
+            &secret,
             &stale.to_string(),
             body.as_bytes(),
             &signature
@@ -343,18 +349,29 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_range_timestamp_is_refused() {
+        assert!(!verify_slack_signature(
+            &signing_secret(),
+            &i64::MIN.to_string(),
+            b"",
+            ""
+        ));
+    }
+
+    #[test]
     fn a_wrong_secret_or_a_tampered_body_is_refused() {
         let now = chrono::Utc::now().timestamp();
         let body = "payload=x";
-        let signature = signed_body(now, body);
+        let secret = signing_secret();
+        let signature = sign_slack_body(&secret, now, body.as_bytes());
         assert!(!verify_slack_signature(
-            "another-secret",
+            &signing_secret(),
             &now.to_string(),
             body.as_bytes(),
             &signature
         ));
         assert!(!verify_slack_signature(
-            SECRET,
+            &secret,
             &now.to_string(),
             "payload=changed".as_bytes(),
             &signature

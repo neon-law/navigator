@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
 use uuid::Uuid;
 
+use crate::deadline_slack::review_url;
 use crate::firm_slack::ProjectSlackBots;
 use crate::nightly_project_update::slack::slack_plain_text;
 
@@ -27,8 +28,6 @@ use crate::nightly_project_update::slack::slack_plain_text;
 pub(crate) enum Outcome {
     /// The Deadline was completed now and the message was updated.
     Completed,
-    /// The Deadline was already completed; the message was still refreshed.
-    AlreadyComplete,
     /// The reminder is older than the Deadline's latest change, so the click
     /// acted on nothing.
     Stale,
@@ -88,18 +87,6 @@ fn completed_message(request: &Request) -> String {
     text
 }
 
-fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
-    let mut url = url::Url::parse(origin?).ok()?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return None;
-    }
-    url.path_segments_mut()
-        .ok()?
-        .clear()
-        .extend(["app", "projects", code, "deadlines"]);
-    Some(url.into())
-}
-
 pub(crate) fn register(
     dbos: &DBOS,
     store: ApplicationStore,
@@ -124,7 +111,7 @@ pub(crate) fn register(
                 },
             )
             .await?;
-            if outcome == Outcome::Gone {
+            if outcome != Outcome::Completed {
                 return Ok(outcome);
             }
             // The completion is recorded; the message refresh is best-effort.
@@ -161,34 +148,21 @@ async fn complete(
     store: &ApplicationStore,
     request: &Request,
 ) -> Result<Outcome, dbos::Error<ActionError>> {
-    use store::project_deadlines;
-    let Some(deadline) = project_deadlines::find(store, request.project_id, request.deadline_id)
-        .await
-        .map_err(|_| dbos::Error::Application(ActionError::Store))?
-    else {
-        return Ok(Outcome::Gone);
-    };
-    if deadline.updated_at != request.revision {
-        return Ok(Outcome::Stale);
-    }
-    if deadline.status == project_deadlines::STATUS_COMPLETE {
-        return Ok(Outcome::AlreadyComplete);
-    }
-    if deadline.status != project_deadlines::STATUS_OPEN {
-        return Ok(Outcome::Stale);
-    }
-    project_deadlines::complete(store, request.project_id, request.deadline_id)
-        .await
-        .map_err(|_| dbos::Error::Application(ActionError::Store))?;
-    project_deadlines::stamp_latest_event(
+    use store::project_deadlines::{complete_from_slack, DeadlineError};
+    match complete_from_slack(
         store,
+        request.project_id,
         request.deadline_id,
+        &request.revision,
         request.actor_person_id,
-        "slack",
     )
     .await
-    .map_err(|_| dbos::Error::Application(ActionError::Store))?;
-    Ok(Outcome::Completed)
+    {
+        Ok(_) => Ok(Outcome::Completed),
+        Err(DeadlineError::NotFound) => Ok(Outcome::Gone),
+        Err(DeadlineError::Conflict) => Ok(Outcome::Stale),
+        Err(_) => Err(dbos::Error::Application(ActionError::Store)),
+    }
 }
 
 /// Best-effort refresh of the clicked message; the completion is already
@@ -257,7 +231,7 @@ mod tests {
         assert!(text.contains("Example Lawyer"), "{text}");
         assert!(text.contains(REVIEW_LINK), "{text}");
         assert!(
-            text.contains("https://example.test/app/projects/slack-completion-fixture/deadlines")
+            text.contains("https://example.test/app/projects/slack-completion-fixture/deadlines?review=court-dates")
         );
     }
 
@@ -353,12 +327,16 @@ mod tests {
                 1
             );
 
-            // An older reminder cannot complete a changed Deadline either.
-            let stale = Request {
-                revision: "2020-01-01T00:00:00Z".into(),
-                ..request.clone()
-            };
-            assert_eq!(complete(&db, &stale).await.unwrap(), Outcome::Stale);
+            let reopened = store::project_deadlines::reopen(&db, project.id, deadline.id)
+                .await
+                .unwrap();
+            assert_eq!(complete(&db, &request).await.unwrap(), Outcome::Stale);
+            let current = store::project_deadlines::find(&db, project.id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.updated_at, reopened.updated_at);
+            assert_eq!(current.status, store::project_deadlines::STATUS_OPEN);
         })
         .await;
     }

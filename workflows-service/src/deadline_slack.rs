@@ -21,7 +21,7 @@ pub(crate) use workflows::deadline_action::{
 };
 use workflows::SlackBot;
 
-use crate::firm_slack::ProjectSlackBots;
+use crate::firm_slack::{post_once, ProjectSlackBots};
 use crate::nightly_project_update::slack::{matter_link, slack_plain_text};
 use crate::project_slack::LaneError;
 
@@ -447,22 +447,20 @@ pub(crate) async fn post_review_notice(
     code: &str,
     complete: Option<&CompleteAction>,
 ) -> Result<(), workflows::SlackBotError> {
-    let Some(url) = review_url(origin, code) else {
-        // No portal origin to link the matter from; the Mark complete button
-        // still works, since its action value is self-contained.
-        let blocks = review_blocks(text, None, complete);
-        slack
-            .post_blocks_with_receipt(channel, text, &blocks, correlation)
-            .await?;
-        return Ok(());
-    };
+    let url = review_url(origin, code);
+    if url.is_none() && complete.is_none() {
+        return post_once(slack, channel, correlation, text).await;
+    }
     if slack
         .message_receipt_by_correlation(channel, correlation)
         .await?
         .is_none()
     {
-        let blocks = review_blocks(text, Some(&url), complete);
-        let fallback = format!("{text}\n<{url}|Review in Navigator>");
+        let blocks = review_blocks(text, url.as_deref(), complete);
+        let fallback = url.map_or_else(
+            || text.to_owned(),
+            |url| format!("{text}\n<{url}|Review in Navigator>"),
+        );
         slack
             .post_blocks_with_receipt(channel, &fallback, &blocks, correlation)
             .await?;
@@ -470,7 +468,7 @@ pub(crate) async fn post_review_notice(
     Ok(())
 }
 
-fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
+pub(crate) fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
     let mut url = url::Url::parse(origin?).ok()?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return None;
@@ -970,7 +968,7 @@ mod tests {
             "CPRIVATE",
             "corr-1",
             "File the motion",
-            Some("https://example.test"),
+            None,
             "example",
             None,
         )
