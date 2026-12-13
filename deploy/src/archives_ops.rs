@@ -678,6 +678,159 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn freshness_requires_a_recent_cutoff_from_each_scheduled_source() {
+        use store::archive_receipts::{self as receipts, VerificationScope, VerifiedFacts};
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let environment = if store::config::staging_from(|key| std::env::var(key).ok()).unwrap()
+            {
+                "staging"
+            } else {
+                "production"
+            };
+            let freshness = || run(ArchivesCmd::Freshness { max_age_hours: 13 });
+            assert_eq!(freshness().await, ExitCode::FAILURE);
+
+            let now = chrono::Utc::now();
+            for (slot_age, forgejo_age, expected) in
+                [(36, 24, ExitCode::FAILURE), (24, 2, ExitCode::SUCCESS)]
+            {
+                let slot = now - chrono::Duration::hours(slot_age);
+                receipts::request_scheduled(&pg, environment, "26.12.13", slot)
+                    .await
+                    .unwrap();
+                let claimed = receipts::claim_next(&pg, now).await.unwrap().unwrap();
+                let facts = VerifiedFacts {
+                    generation_id: uuid::Uuid::now_v7(),
+                    inventory_sha256: "a".repeat(64),
+                    navigator_cutoff_at: now - chrono::Duration::hours(1),
+                    forgejo_cutoff_at: now - chrono::Duration::hours(forgejo_age),
+                    verified_at: now,
+                    objects: 3,
+                    tables: 2,
+                    rows: 1,
+                    verification_scope: VerificationScope::SealedLocal,
+                };
+                receipts::record_verified(&pg, claimed.id, &facts, now)
+                    .await
+                    .unwrap();
+                assert_eq!(freshness().await, expected);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn archive_config_binds_the_same_source_authority_in_local_and_object_modes() {
+        store::test_support::with_postgres(async {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = dir.path().join("object.json");
+            let destinations = dir.path().join("destinations.json");
+            let identity = dir.path().join("identity.json");
+            std::fs::write(&destinations, "[]").unwrap();
+            std::fs::write(
+                &settings,
+                serde_json::json!({
+                    "bucket": "example-sealed-archive",
+                    "prefix": "synthetic/source",
+                    "authentication": "gke_metadata",
+                    "max_generation_bytes": 1000000,
+                    "max_object_bytes": 100000,
+                    "max_objects": 2048,
+                    "max_rows_per_table": 100
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                run(ArchivesCmd::SourceIdentity {
+                    out: identity.clone()
+                })
+                .await,
+                ExitCode::SUCCESS
+            );
+            let identity: serde_json::Value = read(&identity).await.unwrap();
+            for local in [true, false] {
+                let out = dir.path().join(format!("config-{local}.json"));
+                let command = ArchivesCmd::Config {
+                    local_root: local.then(|| dir.path().to_owned()),
+                    object_store: (!local).then(|| settings.clone()),
+                    destinations: destinations.clone(),
+                    source_project_number: None,
+                    coverage: None,
+                    registered_navigator_only: true,
+                    out: out.clone(),
+                };
+                assert_eq!(run(command).await, ExitCode::SUCCESS);
+                let config: Config = read(&out).await.unwrap();
+                assert_eq!(
+                    config.source_identity_sha256,
+                    identity["source_identity_sha256"]
+                );
+                assert_eq!(config.object_store.is_none(), local);
+                assert_eq!(config.format_version, if local { 1 } else { 2 });
+                assert!(matches!(
+                    config.capture,
+                    operations::CaptureScope::RegisteredNavigator
+                ));
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_operator_can_reopen_a_local_generation_but_cannot_claim_a_paired_receipt() {
+        store::test_support::with_postgres(async {
+            let (dir, config_path, mut config) = configured();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            config.source_identity_sha256 = operations::source_identity(pg.pool()).await.unwrap();
+            config.destinations.clear();
+            std::fs::create_dir(&config.local_root).unwrap();
+            std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+            let initial = dir.path().join("first.json");
+            let replay = dir.path().join("replay.json");
+            let verify = dir.path().join("verified.json");
+            let capture = |reuse_local, out| ArchivesCmd::Capture {
+                config: config_path.clone(),
+                reuse_local,
+                capture_id: None,
+                delivery_attempt: 0,
+                out,
+            };
+            assert_eq!(run(capture(None, initial.clone())).await, ExitCode::SUCCESS);
+            assert_eq!(
+                run(capture(Some(initial.clone()), replay.clone())).await,
+                ExitCode::SUCCESS
+            );
+            let first: operations::Report = read(&initial).await.unwrap();
+            let repeated: operations::Report = read(&replay).await.unwrap();
+            assert_eq!(
+                first.local.inventory_sha256,
+                repeated.local.inventory_sha256
+            );
+            assert_eq!(first.local.cutoff_at, repeated.local.cutoff_at);
+            assert_eq!(
+                run(ArchivesCmd::VerifySealed {
+                    config: config_path,
+                    receipt: replay,
+                    out: verify.clone(),
+                })
+                .await,
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                run(ArchivesCmd::Receipt {
+                    verification: verify
+                })
+                .await,
+                ExitCode::FAILURE
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn the_receipts_worker_waits_for_settings_then_records_a_refusal_as_a_failed_receipt() {
         use store::archive_receipts::{self as receipts, Phase, State};
         store::test_support::with_postgres(async {

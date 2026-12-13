@@ -280,6 +280,48 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
+    #[tokio::test]
+    async fn archive_scheduler_requires_a_real_bot_and_explicit_versioned_routing() {
+        store::test_support::with_postgres(async {
+            let postgres = PostgresDb::application().await.unwrap();
+            let lookup = |real_bot,
+                          flag: Option<&str>,
+                          channel: Option<&str>,
+                          release: Option<&str>,
+                          staging| {
+                Context::from_lookup(
+                    postgres.clone(),
+                    Arc::new(crate::CapturingSlackBot::new()),
+                    real_bot,
+                    |key| match key {
+                        ENABLED_ENV => flag.map(str::to_owned),
+                        OPS_CHANNEL_ENV => channel.map(str::to_owned),
+                        super::super::RELEASE_ENV => release.map(str::to_owned),
+                        store::config::NAVIGATOR_STAGING => {
+                            Some(if staging { "true" } else { "false" }.into())
+                        }
+                        _ => None,
+                    },
+                )
+            };
+            let on = Some("true");
+            let ops = Some("synthetic-ops");
+            let version = Some("26.12.13");
+            assert!(lookup(false, None, None, None, true).unwrap().is_none());
+            assert!(lookup(false, on, ops, version, true).is_err());
+            assert!(lookup(true, on, Some(" "), version, true).is_err());
+            assert!(lookup(true, on, ops, Some("latest"), true).is_err());
+
+            let staging = lookup(true, on, ops, version, true).unwrap().unwrap();
+            assert_eq!(staging.environment, "staging");
+            assert_eq!(staging.release, "26.12.13");
+            assert_eq!(staging.channel, "synthetic-ops");
+            let production = lookup(true, on, ops, version, false).unwrap().unwrap();
+            assert_eq!(production.environment, "production");
+        })
+        .await;
+    }
+
     #[test]
     fn archive_schedule_uses_both_utc_slots_and_catches_up_to_the_most_recent() {
         let at = |day, hour, minute| {
