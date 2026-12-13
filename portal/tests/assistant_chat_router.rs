@@ -192,6 +192,87 @@ async fn an_empty_personal_balance_keeps_the_prompt_without_invoking_the_router(
 }
 
 #[tokio::test]
+async fn workspace_credit_stays_on_the_portal_before_and_during_checkout() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let client_id = person(&pg, Role::Client).await;
+        let client = session(client_id, Role::Client);
+        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let profile = "/portal/profile#workspace-credit";
+        let top_up_path = "/portal/profile/workspace-credit/top-up";
+        let return_path = "/portal/profile/workspace-credit/return";
+
+        let response = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), profile);
+        for dollars in [9, i64::MAX] {
+            let form = format!("_csrf={}&dollars={dollars}", client.csrf_token);
+            let response = send(&router, &sessions, &client, top_up_path, Some(form)).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                location(&response),
+                "/portal/profile?top_up=minimum#workspace-credit"
+            );
+        }
+
+        fund_client(&pg, client_id).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project_id = store::personal_projects::credit_project(&pg, client_id, firm)
+            .await
+            .unwrap()
+            .unwrap();
+        let project = store::projects::find_by_id(&db, project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store::firm_secrets::stripe_trust_route(&db, &project)
+            .await
+            .unwrap()
+            .is_none());
+
+        let empty = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(empty.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&empty), profile);
+
+        let now = chrono::Utc::now();
+        let top_up = store::credit_top_ups::open(
+            &pg,
+            &store::credit_top_ups::NewTopUp {
+                person_id: client_id,
+                email: client.email.as_deref().unwrap(),
+                project_id,
+                firm_id: firm,
+                account_id: "acct_synthetic",
+                top_up_cents: 1_000,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        store::purchases::record_stripe_checkout(
+            &pg,
+            top_up.id,
+            "cs_synthetic",
+            "https://checkout.example.test/synthetic",
+            now,
+        )
+        .await
+        .unwrap();
+        let pending = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(pending.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&pending),
+            "/portal/profile?top_up=pending#workspace-credit"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_lawyer_with_one_cent_remaining_cannot_invoke_the_router() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
