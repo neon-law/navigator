@@ -7,6 +7,28 @@ singular table names, such as `person.role` and `person_project_role.participati
 
 See [Storage models and writes](../storage-models.md) for PostgreSQL access and admission.
 
+## Navigator and legal terms
+
+| Navigator term | Legal term |
+| --- | --- |
+| [Project](project.md) | [Matter](matter.md) |
+| [Lawyer DRI](directly-responsible-individual-dri.md) | Lead Attorney |
+| Upload | File (in File & Serve) |
+| Share | Serve (in File & Serve) |
+
+Each pair maps one Navigator term to one legal term in this context. PostgreSQL records the underlying work:
+
+- **Project and Matter.** Both names refer to the same `project` row.
+- **Lawyer DRI and Lead Attorney.** Each designation is stored as `person_project_role.is_lawyer_dri`. A matter
+  can have more than one Lead Attorney.
+- **Upload and File.** A completed document upload records a [Document](document.md) in `asset`. An in-flight
+  streaming upload uses `document_upload_session`. Electronic court filings use [E-Filing
+  Transactions](e-filing-transaction.md) to track submission and acceptance. Use **File** for submission to the court in
+  this workflow.
+- **Share and Serve.** An [Evidence Share](evidence-share.md) records recipient access in `evidence_share`.
+  [Service](service.md) is recorded in `project_service` for a document, recipient, method, and date. Use **Serve** for
+  delivery that qualifies as service in the matter.
+
 ## Authoring
 
 One file per term. Each `<slug>.md` beside this README is one entry: its `title:` frontmatter is the term as a reader
