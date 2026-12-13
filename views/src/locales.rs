@@ -604,6 +604,8 @@ pub enum BandCopy {
         heading: String,
         #[serde(default)]
         body: Option<String>,
+        #[serde(default)]
+        body_runs: Paragraph,
         email: String,
         #[serde(default)]
         action: Option<HeroCtaCopy>,

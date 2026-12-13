@@ -824,6 +824,15 @@
   font-weight: 600;
 }
 
+#connect-mcp .fm-step {
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(1rem, 4vw, 1.5rem);
+}
+
+#connect-mcp .fm-step::before {
+  content: none;
+}
+
 .fm-step__title {
   margin: 0;
   align-self: center;
@@ -1374,13 +1383,10 @@
 
 .fm-package__body p {
   margin: 0 0 0.75rem;
-  max-width: 68ch;
   color: var(--nav-color-text-muted);
 }
 
-/* One command per block, so triple-clicking a line selects that command and not
-   its neighbour. `overflow-x` rather than wrapping: a wrapped shell command
-   pasted into a terminal is a command a reader has to repair. */
+/* Keep the installation commands on separate, unwrapped lines. */
 .fm-package__command {
   margin: 0.5rem 0 0;
   padding: 0.75rem 1rem;

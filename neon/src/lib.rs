@@ -206,7 +206,6 @@ pub fn sitemap_for(
                 "/notations/about",
                 "/blog",
                 "/presentations",
-                "/testimonials",
             ]
             .iter()
             .map(|path| (*path).to_string())

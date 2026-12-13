@@ -351,6 +351,8 @@ pub enum Band {
     Cta {
         heading: String,
         body: Option<String>,
+        #[serde(default)]
+        body_runs: Paragraph,
         email: String,
         #[serde(default)]
         action: Option<HeroCta>,
@@ -1212,8 +1214,8 @@ pub(crate) fn Bands(
                                     }
                                     if !agentic_coding_tools.is_empty() {
                                         div { class: "fm-project-network__external",
-                                        p { class: "fm-project-network__external-label", "Agentic Legal Coding" }
-                                        ul { class: "fm-project-network__tools", "aria-label": "Agentic legal coding tools",
+                                        p { class: "fm-project-network__external-label", "Models" }
+                                        ul { class: "fm-project-network__tools", "aria-label": "Models",
                                             for tool in agentic_coding_tools.iter() {
                                                 li { class: "fm-project-network__tool", "{tool}" }
                                             }
@@ -1320,13 +1322,9 @@ pub(crate) fn Bands(
                                             Prose { runs: paragraph.clone() }
                                         }
                                     }
-                                    // One block per command. A reader
-                                    // triple-clicks a line to select it, and two
-                                    // commands in one block select together.
-                                    // The copy button is the one-click path.
-                                    for command in package.commands.iter() {
+                                    if !package.commands.is_empty() {
                                         PlainCodeBlock {
-                                            code: command.clone(),
+                                            code: package.commands.join("\n"),
                                             class: "fm-package__command".to_string(),
                                         }
                                     }
@@ -1335,11 +1333,13 @@ pub(crate) fn Bands(
                         }
                     }
                 },
-                Band::Cta { heading, body, email, action } => rsx! {
+                Band::Cta { heading, body, body_runs, email, action } => rsx! {
                     section { class: "fm-band fm-band--cta",
                         div { class: "fm-band__inner",
                             h2 { class: "fm-cta__heading", "{heading}" }
-                            if let Some(body) = body.as_ref() {
+                            if !body_runs.is_empty() {
+                                Prose { runs: body_runs.clone(), class: "fm-cta__body".to_string() }
+                            } else if let Some(body) = body.as_ref() {
                                 p { class: "fm-cta__body", "{body}" }
                             }
                             if let Some(action) = action {
@@ -1470,9 +1470,9 @@ fn StepTabs(anchor: String, label: String, tabs: Vec<StepsTab>) -> Element {
 /// Classes such as `fm-card__link` belong on controls with their own visual
 /// affordance. A run inside a sentence is prose.
 #[component]
-pub(crate) fn Prose(runs: Paragraph) -> Element {
+pub(crate) fn Prose(runs: Paragraph, #[props(default)] class: Option<String>) -> Element {
     rsx! {
-        p {
+        p { class: class,
             for run in runs.iter() {
                 if let Some(href) = run.href.as_ref() {
                     if is_external_href(href) {
@@ -1696,28 +1696,14 @@ mod tests {
         );
     }
 
-    /// The Homebrew route renders the trust line and one install command,
-    /// each with its own copy button.
     #[test]
-    fn the_homebrew_command_renders_once() {
+    fn homebrew_commands_share_one_copy_button() {
         let out = downloads_html();
-        assert_eq!(
-            out.matches(r#"class="fm-package__command""#).count(),
-            2,
-            "trust, then one install command, because brew upgrades in place: {out}"
-        );
-        assert_eq!(
-            out.matches("data-copy-code=\"true\"").count(),
-            2,
-            "each command has one copy button: {out}"
-        );
+        assert_eq!(out.matches(r#"class="fm-package__command""#).count(), 1);
+        assert_eq!(out.matches(r#"data-copy-code="true""#).count(), 1);
         assert!(
-            out.contains(crate::cli_release::HOMEBREW_TRUST_COMMAND),
-            "the trust line comes with the install command: {out}"
-        );
-        assert!(
-            out.contains(crate::cli_release::HOMEBREW_INSTALL_COMMAND),
-            "the install command names the tap: {out}"
+            out.contains(&crate::cli_release::HOMEBREW_COMMANDS.join("\n")),
+            "the trust and install commands appear on consecutive lines: {out}"
         );
         assert!(
             !out.contains("brew upgrade "),
@@ -1811,6 +1797,7 @@ mod tests {
                 Band::Cta {
                     heading: "Tell us about the matter.".to_string(),
                     body: None,
+                    body_runs: Vec::new(),
                     email: "support@neonlaw.com".to_string(),
                     action: None,
                 },
@@ -1843,6 +1830,7 @@ mod tests {
                         bands: vec![Band::Cta {
                             heading: "Start with a conversation".into(),
                             body: None,
+                            body_runs: Vec::new(),
                             email: "public@example.com".into(),
                             action: Some(HeroCta {
                                 href: views::brand::consultation_url().into(),
@@ -1961,10 +1949,11 @@ mod tests {
                 "Midpage".to_string(),
             ],
             agentic_coding_tools: vec![
-                "Antigravity".to_string(),
-                "Claude Code".to_string(),
-                "Codex".to_string(),
-                "Cursor".to_string(),
+                "Gemini".to_string(),
+                "Claude".to_string(),
+                "ChatGPT".to_string(),
+                "Grok".to_string(),
+                "JEV".to_string(),
             ],
             saas_tools: vec![
                 "Descript".to_string(),
@@ -2170,11 +2159,12 @@ mod tests {
             "Web API MCP CLI",
             "MCPs",
             "Court Listener",
-            "Agentic Legal Coding",
-            "Antigravity",
-            "Claude Code",
-            "Codex",
-            "Cursor",
+            "Models",
+            "Gemini",
+            "Claude",
+            "ChatGPT",
+            "Grok",
+            "JEV",
             "SaaS",
             "DocuSign",
             "Google Workspace",
@@ -2234,12 +2224,7 @@ mod tests {
                 "missing notation-flow label {label}: {out}"
             );
         }
-        for absent in [
-            "fm-project-network__tool-panels",
-            "MCPs",
-            "Agentic Legal Coding",
-            "SaaS",
-        ] {
+        for absent in ["fm-project-network__tool-panels", "MCPs", "Models", "SaaS"] {
             assert!(
                 !out.contains(absent),
                 "a source-to-Notation map has no tool panel {absent}: {out}"
@@ -2752,6 +2737,7 @@ mod tests {
                 bands: vec![Band::Cta {
                     heading: "Tell us about the company.".to_string(),
                     body: Some("What you are building, and who is on the cap table.".to_string()),
+                    body_runs: Vec::new(),
                     email: "support@neonlaw.com".to_string(),
                     action: None,
                 }],

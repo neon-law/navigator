@@ -640,11 +640,13 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
         BandCopy::Cta {
             heading,
             body,
+            body_runs,
             email,
             action,
         } => Band::Cta {
             heading,
             body,
+            body_runs: body_runs.into_iter().map(copy_run_to_marketing).collect(),
             email,
             action: action.map(|HeroCtaCopy { href, label }| HeroCta { href, label }),
         },
@@ -2165,16 +2167,27 @@ mod tests {
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
         assert_eq!(
             content.hero_lead,
-            "Neon Law Navigator is open-source agentic legal software used by lawyers and \
-             pro se litigants interested in exercising legal rights."
+            "Open-source agentic legal software used by lawyers and \
+             pro se litigants to exercise legal rights."
         );
         let text = serde_yaml::to_string(&content).expect("home serializes");
         assert!(!text.contains("Represent yourself"));
-        let Band::Cards { items, .. } = &content.bands[0] else {
+        let Band::Cards {
+            description, items, ..
+        } = &content.bands[0]
+        else {
             panic!("the home opens on its cards");
         };
         assert_eq!(items.len(), 3, "the home publishes three doors");
-        assert!(text.contains("does not create an attorney-client relationship"));
+        assert_eq!(
+            description.as_deref(),
+            Some(concat!(
+                "Navigator ships with an MCP to use in your LLM inferences, a CLI to run legal ",
+                "software on your machine, an LSP to help you write efficient markdown Notation ",
+                "templates, and a Web service to securely store your data and durably execute ",
+                "your legal workflows."
+            ))
+        );
         assert!(text.contains("href: /lawyers"));
         assert!(!text.contains("href: /navigator"));
         for retired in [
@@ -2193,15 +2206,22 @@ mod tests {
     #[test]
     fn neon_lawyers_page_maps_the_connected_project() {
         let content = lawyers(&views::brand::DEFAULT_BRANDING);
-        assert_eq!(content.tagline, "One connected Project");
+        assert_eq!(content.tagline, "Connected Legal Agents");
         let kinds: Vec<&str> = content
             .bands
             .iter()
             .map(|band| match band {
                 Band::ProjectNetwork { .. } => "project_network",
                 Band::Video { .. } => "video",
-                Band::Cta { action, .. } => {
-                    assert!(action.is_none(), "the closing band links no retired page");
+                Band::Cta {
+                    action, body_runs, ..
+                } => {
+                    assert!(action.is_none(), "the closing band keeps its inquiry form");
+                    assert!(body_runs.iter().any(|run| {
+                        run.text == "public repository"
+                            && run.href.as_deref()
+                                == Some("https://www.github.com/neon-law/navigator")
+                    }));
                     "cta"
                 }
                 _ => panic!("the lawyers page publishes the connected Project"),
@@ -2210,7 +2230,6 @@ mod tests {
         assert_eq!(kinds, ["project_network", "video", "cta"]);
         let text = serde_yaml::to_string(&content).expect("lawyers serializes");
         assert!(!text.contains("href: /navigator"));
-        assert_eq!(content.tagline, "One connected Project");
         assert_ne!(content.tagline, "Exacting Agentic Lawyering");
     }
 
