@@ -62,12 +62,12 @@ struct Consent {
     authenticated_at_micros: i64,
 }
 
-fn consent_cookie(value: String, secure: bool) -> Cookie<'static> {
+fn consent_cookie(value: String) -> Cookie<'static> {
     Cookie::build((COOKIE, value))
         .path(CALLBACK)
         .http_only(true)
         .same_site(tower_cookies::cookie::SameSite::Lax)
-        .secure(secure)
+        .secure(true)
         .max_age(tower_cookies::cookie::time::Duration::minutes(10))
         .build()
 }
@@ -132,10 +132,7 @@ async fn authorize_browser_archive(
             &crate::oauth::pkce_challenge(&consent.verifier),
         )
         .append_pair("code_challenge_method", "S256");
-    cookies.add(consent_cookie(
-        state.sessions.encode_signed_bytes(&bytes),
-        state.secure_cookies,
-    ));
+    cookies.add(consent_cookie(state.sessions.encode_signed_bytes(&bytes)));
     Redirect::to(authorize.as_str()).into_response()
 }
 
@@ -182,7 +179,7 @@ pub async fn callback(
     }) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    cookies.remove(consent_cookie(String::new(), state.secure_cookies));
+    cookies.remove(consent_cookie(String::new()));
     let back = format!("/app/inbox/{}", consent.conversation);
     let (Some(config), Some(code)) = (Config::from_env(), query.code) else {
         return crate::inbox::redirect_error(&back, "Gmail authorization was not completed.");
@@ -926,6 +923,7 @@ mod tests {
             let cookie = cookie_jar.get(COOKIE).unwrap();
             assert_eq!(cookie.path(), Some(CALLBACK));
             assert_eq!(cookie.http_only(), Some(true));
+            assert_eq!(cookie.secure(), Some(true));
             let different_actor = Uuid::now_v7();
             let denied = authorize_browser_archive(
                 &fixture.state,
