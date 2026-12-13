@@ -1306,7 +1306,8 @@ async fn check_two_brand_portal() {
             for mode in ["client", "client-dri"] {
                 assert!(
                     source.contains(&format!(
-                        r#"href="{origin}{path}?as={mode}" target="_blank""#
+                        r#"href="{origin}/portal?as={mode}&#38;of={}" target="_blank""#,
+                        project.code,
                     )),
                     "{source}"
                 );
@@ -1318,7 +1319,7 @@ async fn check_two_brand_portal() {
                 let _guard = tracing::subscriber::set_default(audit.subscriber());
                 request(
                     brand.canonical_host(),
-                    &format!("{path}?as={mode}"),
+                    &format!("/portal?as={mode}&of={}", project.code),
                     &lawyer,
                 )
                 .await
@@ -1329,12 +1330,37 @@ async fn check_two_brand_portal() {
             let logged = audit.text();
             assert!(
                 logged.contains("project visited")
+                    && logged.contains(r#"route=/portal"#)
+                    && logged.contains(&lawyer.person_id.unwrap().to_string())
+                    && logged.contains(brand.as_str())
                     && logged.contains(&format!(r#"preview="{mode}""#)),
                 "{logged}"
             );
             let detail = response_text(preview).await;
             assert!(detail.contains("This visit is logged.") && !detail.contains("new-menu"));
+            assert!(!detail.contains("Back to lawyer view"));
+            let other_mode = if mode == "client" {
+                "client-dri"
+            } else {
+                "client"
+            };
+            assert!(detail.contains(&format!(
+                r#"href="/portal?as={other_mode}&#38;of={}""#,
+                project.code
+            )));
         }
+    }
+    let landing = format!("/portal?as=client-dri&of={}", sibling.code);
+    for (host, reader) in [
+        ("www.neonlaw.com", &lawyer),
+        (invited_host, &client),
+        (invited_host, &clerk),
+        (invited_host, &login(&fx.outsider)),
+    ] {
+        assert_eq!(
+            request(host, &landing, reader).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+        );
     }
     let preview_path = format!("{}?as=client-dri", url.path());
     let source = response_text(

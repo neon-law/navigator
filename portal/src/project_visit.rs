@@ -33,12 +33,20 @@ pub(crate) async fn log_project_visit(
         .get::<MatchedPath>()
         .map(|matched| matched.as_str().to_owned());
     let session = request.extensions().get::<SessionData>().cloned();
+    let brand = request
+        .extensions()
+        .get::<views::brand::BrandKey>()
+        .copied();
     // A client workspace page names its previewed matter in `of`; without one
     // it is the client's own page, not a visit to any one matter.
-    let project_code = route
-        .as_deref()
-        .filter(|route| is_project_page_route(route))
-        .and_then(|_| project_code_from_path(request.uri().path()))
+    let project_code = webapp::client_preview::portal_preview(request.uri())
+        .map(|(code, _)| code)
+        .or_else(|| {
+            route
+                .as_deref()
+                .filter(|route| is_project_page_route(route))
+                .and_then(|_| project_code_from_path(request.uri().path()))
+        })
         .or_else(|| {
             route
                 .as_deref()
@@ -88,6 +96,7 @@ pub(crate) async fn log_project_visit(
         person_id = %person_id,
         project_id = %project.id,
         route = %route,
+        brand = brand.map(views::brand::BrandKey::as_str),
         role = session.role.as_str(),
         preview = preview.map_or("none", webapp::client_preview::ClientPreview::slug),
         "project visited"

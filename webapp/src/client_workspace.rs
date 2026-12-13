@@ -130,7 +130,6 @@ pub fn ClientShell(
     active: ClientPage,
     logo: Option<crate::components::AppLogo>,
     firm_name: String,
-    #[props(default)] workbench_href: Option<String>,
     children: Element,
 ) -> Element {
     let name = logo
@@ -139,7 +138,6 @@ pub fn ClientShell(
         .filter(|name| !name.is_empty())
         .unwrap_or(firm_name);
     let src = logo.map(|logo| logo.src).filter(|src| !src.is_empty());
-    let exit_href = workbench_href.unwrap_or_else(|| format!("/app/projects/{of}"));
     rsx! {
         document::Stylesheet { href: crate::redesign::STYLESHEET_HREF }
         document::Stylesheet { href: crate::redesign::APP_STYLESHEET_HREF }
@@ -171,9 +169,7 @@ pub fn ClientShell(
                         }
                     }
                 }
-                if preview.is_some() {
-                    a { class: "preview-exit", href: "{exit_href}", "Back to lawyer view" }
-                } else {
+                if preview.is_none() {
                     nav { class: "client-account", "aria-label": "Account",
                         a { href: crate::app_chrome::APP_PROFILE_HREF, "Profile" }
                         a { href: crate::app_chrome::APP_SIGN_OUT_HREF, "Sign out" }
@@ -269,7 +265,6 @@ pub struct ClientWorkspace {
     /// The previewed matter's code; empty for the client themself.
     pub of: String,
     #[serde(default)]
-    pub workbench_href: Option<String>,
     pub logo: Option<crate::components::AppLogo>,
     pub firm_name: String,
     /// The client's name; empty when the previewed matter has no client.
@@ -442,7 +437,6 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
         page,
         preview: scope.preview,
         of: scope.of.clone(),
-        workbench_href: crate::client_preview::workbench_href(scope.preview, &scope.of).await,
         logo,
         firm_name,
         ..ClientWorkspace::default()
@@ -721,7 +715,6 @@ pub fn workspace(view: &ClientWorkspace) -> Element {
             active: view.page,
             logo: view.logo.clone(),
             firm_name: view.firm_name.clone(),
-            workbench_href: view.workbench_href.clone(),
             header { class: "page-header", h1 { "{view.page.label()}" } }
             {body}
         }
@@ -1048,10 +1041,7 @@ mod tests {
             html.contains(r#"href="/app/client/chat?as=client&#38;of=m""#),
             "{html}"
         );
-        assert!(
-            html.contains(r#"class="preview-exit" href="/app/projects/m""#),
-            "{html}"
-        );
+        assert!(!html.contains("Back to lawyer view"), "{html}");
         assert!(!html.contains("My questions"), "{html}");
         assert!(html.contains("https://example.test/app/mcp"), "{html}");
         assert!(!html.contains("Sign out"), "{html}");

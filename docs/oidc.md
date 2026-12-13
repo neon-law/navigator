@@ -42,6 +42,11 @@ on the brand host. Only the provider leg crosses to the callback origin, and onl
 A captured handoff URL fails in any other browser, because the nonce lives in an `HttpOnly` cookie on the brand host.
 The handoff answers with `Referrer-Policy: no-referrer`.
 
+When a lawyer opens a client preview at `/portal`, the Brand host can ask the callback origin for an existing browser
+session using the same nonce-bound handoff. The receiving Brand rechecks the Person's admission and role, preserves the
+original authentication time and expiry, and records the successful handoff in the audit log. If the callback origin has
+no usable browser session, the Brand's sign-in flow resumes with the preview URL as its destination.
+
 `/app` on a host that is neither the callback origin nor a live brand host still answers 303 to the callback origin. A
 303 starts a new GET; it does not replay a submitted request body across hosts. The `/app/health` and `/app/readyz`
 probes remain exempt.

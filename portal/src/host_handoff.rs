@@ -33,8 +33,10 @@ use serde::{Deserialize, Serialize};
 use tower_cookies::{cookie::SameSite, Cookie, Cookies};
 use uuid::Uuid;
 
-use crate::oauth::{expired_cookie, post_login_landing, session_cookie, AuthState};
-use crate::session::{now_unix_secs, random_token_32, SessionData};
+use crate::oauth::{expired_cookie, post_login_landing, session_cookie, AuthState, LoginQuery};
+use crate::session::{
+    now_unix_secs, random_token_32, SessionData, SessionSource, SESSION_COOKIE_NAME,
+};
 
 /// The brand host's own cookie that binds a handoff to the browser that
 /// started the sign-in.
@@ -49,6 +51,8 @@ const RETURN_HOST_TTL_SECS: i64 = 10 * 60;
 /// How long the signed handoff payload stays redeemable.
 const HANDOFF_TTL_SECS: i64 = 60;
 
+pub(crate) const PORTAL_SESSION_PATH: &str = "/auth/portal-session";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReturnHost {
     host: String,
@@ -60,6 +64,10 @@ struct ReturnHost {
 struct Handoff {
     #[serde(default)]
     authenticated_at_micros: i64,
+    #[serde(default)]
+    session_exp: Option<i64>,
+    #[serde(default)]
+    email_verified: bool,
     host: String,
     nonce: String,
     person_id: Uuid,
@@ -161,10 +169,82 @@ pub(crate) fn handoff_redirect(
     if record.exp <= now_unix_secs() || !s.canonical_host.is_handoff_host(&record.host) {
         return None;
     }
+    sign_handoff(s, &record.host, record.nonce, session, landing)
+}
+
+fn brand_origin(host: &str) -> String {
+    let scheme = if is_loopback(host) { "http" } else { "https" };
+    format!("{scheme}://{host}")
+}
+
+/// Reuse the workbench's browser session before falling back to normal Brand sign-in.
+pub(crate) async fn portal_session(
+    State(s): State<AuthState>,
+    cookies: Cookies,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> Response {
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let landing = crate::oauth::safe_return_to(&q.return_to);
+    let Ok(uri) = landing.parse::<axum::http::Uri>() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if webapp::client_preview::portal_preview(&uri).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("return_to", landing)
+        .finish();
+    let login = format!("/auth/login?{query}");
+    if s.canonical_host.is_handoff_host(host) {
+        let Ok(origin) = url::Url::parse(s.oauth.redirect_uri()) else {
+            return Redirect::to(&login).into_response();
+        };
+        return brand_host_login_redirect(&origin, host, &format!("{PORTAL_SESSION_PATH}?{query}"));
+    }
+    if !s.canonical_host.is_sign_in_host(host) {
+        return Redirect::to(&login).into_response();
+    }
+    let (Some(brand_host), Some(nonce)) = (q.return_host, q.handoff_nonce) else {
+        return Redirect::to(&login).into_response();
+    };
+    if !s.canonical_host.is_handoff_host(&brand_host) || nonce.len() < 16 {
+        return Redirect::to(&login).into_response();
+    }
+    let session = cookies
+        .get(SESSION_COOKIE_NAME)
+        .and_then(|cookie| s.sessions.decode(cookie.value()))
+        .filter(|session| {
+            session.source == SessionSource::Browser
+                && session.scope.is_none()
+                && !session.is_expired()
+        });
+    if let Some(session) = session {
+        if let Some(response) = sign_handoff(&s, &brand_host, nonce, &session, landing) {
+            return response;
+        }
+    }
+    Redirect::to(&format!("{}{login}", brand_origin(&brand_host))).into_response()
+}
+
+fn sign_handoff(
+    s: &AuthState,
+    host: &str,
+    nonce: String,
+    session: &SessionData,
+    landing: &str,
+) -> Option<Response> {
     let payload = Handoff {
         authenticated_at_micros: session.authenticated_at_micros,
-        host: record.host.clone(),
-        nonce: record.nonce,
+        session_exp: Some(session.exp),
+        email_verified: session.email_verified,
+        host: host.to_owned(),
+        nonce,
         person_id: session.person_id?,
         sub: session.sub.clone(),
         email: session.email.clone(),
@@ -175,15 +255,19 @@ pub(crate) fn handoff_redirect(
     let token = s
         .sessions
         .encode_signed_bytes(&serde_json::to_vec(&payload).expect("handoff serializes"));
-    let scheme = if is_loopback(&record.host) {
-        "http"
-    } else {
-        "https"
-    };
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("t", &token)
         .finish();
-    Some(Redirect::to(&format!("{scheme}://{}/auth/handoff?{query}", record.host)).into_response())
+    Some(
+        (
+            [
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            Redirect::to(&format!("{}/auth/handoff?{query}", brand_origin(host))),
+        )
+            .into_response(),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,7 +305,9 @@ pub(crate) async fn handoff(
     else {
         return refuse();
     };
-    let bound = payload.exp > now_unix_secs()
+    let now = now_unix_secs();
+    let bound = payload.exp > now
+        && payload.session_exp.is_none_or(|exp| exp > now)
         && host.is_some_and(|host| host.eq_ignore_ascii_case(&payload.host))
         && nonce.is_some_and(|nonce| {
             crate::oauth::constant_time_eq(nonce.as_bytes(), payload.nonce.as_bytes())
@@ -256,15 +342,30 @@ pub(crate) async fn handoff(
     let mut session = SessionData::fresh(payload.sub, person.role);
     session.authenticated_at_micros = payload.authenticated_at_micros;
     session.email = payload.email;
+    session.email_verified = payload.email_verified;
+    if let Some(exp) = payload.session_exp {
+        session.exp = exp;
+    }
     session.person_id = Some(person.id);
     session.provider = payload.provider;
     cookies.add(session_cookie(
         s.sessions.encode(&session),
         s.secure_cookies,
     ));
+    tracing::info!(
+        target: "audit",
+        audit = true,
+        person_id = %person.id,
+        auth_host = %payload.host,
+        brand = views::brand::brand_key().as_str(),
+        "browser session handed off"
+    );
     let landing = post_login_landing(person.role, &payload.landing);
     (
-        [(header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
         Redirect::to(&landing),
     )
         .into_response()

@@ -1241,11 +1241,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .and_then(|host| host.to_str().ok());
 
     Ok(LawyerDetailView {
-        client_portal_href: views::brand::project_portal_href(
-            &project.brand,
-            &project.code,
-            authority,
-        ),
+        client_portal_href: views::brand::project_origin_for_request(&project.brand, authority)
+            .map(|origin| format!("{origin}{}", crate::client_preview::PORTAL_PATH)),
         matter_answers: if active_tab == MatterTab::Fields {
             store::answers::current_for_project(&application_store, id)
                 .await

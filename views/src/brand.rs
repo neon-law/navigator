@@ -1336,7 +1336,7 @@ pub fn project_origin_for_request(brand: &str, authority: Option<&str>) -> Optio
     project_origin(brand, &base)
 }
 
-/// The canonical client-facing Project link shared by invitations and previews.
+/// The canonical client-facing Project invitation link.
 #[must_use]
 pub fn project_portal_href(brand: &str, code: &str, authority: Option<&str>) -> Option<String> {
     let origin = project_origin_for_request(brand, authority)?;

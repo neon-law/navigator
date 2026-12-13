@@ -1,42 +1,7 @@
-//! The top-level `/portal` namespace is retired; this stops a route coming back.
-//!
-//! ENG-81 collapsed the old per-tier namespaces, `/portal` among them, into one
-//! `/app` namespace, and the paths that used to hang off `/portal` now live under
-//! `/app` — the government-forms index at `/app/forms`, the client-DRI-view stop
-//! at `/app/view-as-client/stop`, a matter's notation documents under
-//! `/app/projects/{code}/...`. Nothing serves a top-level `/portal` any more,
-//! deliberately without a redirect shim, and
-//! `server/tests/routes.rs::the_retired_project_prefixes_are_not_served` pins
-//! that for the handful of paths that once existed.
-//!
-//! That test is not this one. It walks a fixed list of yesterday's paths and
-//! asserts each answers `404`, so a route registered tomorrow at
-//! `/portal/anything` is not in the list and sails straight past it. This guard
-//! asserts over the *registrations* instead: every route path named anywhere in
-//! the workspace, whether written as a literal at the registration site or as
-//! the `&str` constant one passes. A path cannot be registered without its
-//! literal existing somewhere, so covering both forms covers the namespace
-//! rather than a snapshot of it.
-//!
-//! Asserting over the registrations rather than the live router is forced, not
-//! preferred: `portal::mount` makes a brand host declare its `host_paths`
-//! explicitly precisely because, as `portal/src/lib.rs` records, Axum's
-//! `Router` "does not expose registered paths for inspection". There is no
-//! assembled router to interrogate.
-//!
-//! **`portal` is three different words and only one of them is retired.** What
-//! survives, and must keep working:
-//!
-//! * A **Project's Portal** at `/app/projects/{code}/portal` — one per
-//!   matter, the client-facing React bundle. Live, current vocabulary, and the
-//!   reason this guard matches a leading `/portal` rather than the word: a path
-//!   that merely *ends* in `portal` is the thing we ship.
-//! * The **`portal` Rust crate**, Navigator's Axum crate. Renaming it is a far
-//!   larger blast radius and is not what this guard is for.
-//! * A stale top-level `/portal` deep link arriving as `return_to` on the login
-//!   door, which `portal::oauth::post_login_landing` folds into the caller's
-//!   tier landing. That is input sanitizing on a link already sitting in sent
-//!   email, not a route, so this guard does not see it — and should not.
+//! The client preview owns the exact Brand path `/portal`.
+//! This guard keeps that landing page from growing a separate route namespace.
+//! It checks literal registrations and paths named through constants because
+//! Axum does not expose a composed router's registration inventory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -120,13 +85,9 @@ impl PathSite {
     }
 }
 
-/// Is `path` a top-level `/portal` route?
-///
-/// `/portal` itself and anything below it. Deliberately anchored at the front:
-/// `/app/projects/{code}/portal` is a Project's Portal, which is live,
-/// and `/portalish` is a different word.
-fn is_top_level_portal(path: &str) -> bool {
-    path == "/portal" || path.starts_with("/portal/")
+/// Whether the path is below the exact Brand preview landing.
+fn is_retired_portal_subpath(path: &str) -> bool {
+    path.starts_with("/portal/")
 }
 
 /// Whether the byte at `offset` in `text` opens a real string literal, i.e. is
@@ -314,7 +275,7 @@ fn workspace_sites() -> Vec<PathSite> {
 }
 
 #[test]
-fn no_route_registration_names_a_top_level_portal_path() {
+fn no_route_registration_names_a_retired_portal_subpath() {
     let sites = workspace_sites();
 
     // A constant holding a retired path is a registration waiting to happen,
@@ -322,24 +283,21 @@ fn no_route_registration_names_a_top_level_portal_path() {
     // `RegistrationVia` arm below report the call site too.
     let retired_constants: Vec<&PathSite> = sites
         .iter()
-        .filter(|site| site.kind == SiteKind::Constant && is_top_level_portal(&site.value))
+        .filter(|site| site.kind == SiteKind::Constant && is_retired_portal_subpath(&site.value))
         .collect();
 
     let mut hits: Vec<String> = sites
         .iter()
-        .filter(|site| site.kind == SiteKind::Registration && is_top_level_portal(&site.value))
+        .filter(|site| {
+            site.kind == SiteKind::Registration && is_retired_portal_subpath(&site.value)
+        })
         .map(PathSite::describe)
         .collect();
     hits.extend(retired_constants.iter().map(|site| site.describe()));
 
     assert!(
         hits.is_empty(),
-        "the top-level `/portal` namespace is retired — its paths live under \
-         `/app` now, and nothing serves `/portal` (see \
-         `server/tests/routes.rs::the_retired_project_prefixes_are_not_served`). \
-         A Project's Portal at `/app/projects/{{code}}/portal` is a \
-         different thing and is allowed. Found {} site(s) naming the retired \
-         namespace:\n  {}",
+        "the Brand preview uses the exact path `/portal`. Found {} registration site(s) below that landing page:\n  {}",
         hits.len(),
         hits.join("\n  ")
     );
@@ -350,13 +308,13 @@ fn no_route_registration_names_a_top_level_portal_path() {
 /// Separate from the test above because it needs the constant table built
 /// first: `.route(PORTAL_FORMS_PATH, …)` says nothing on its own line.
 #[test]
-fn no_registration_reaches_a_top_level_portal_path_through_a_constant() {
+fn no_registration_reaches_a_retired_portal_subpath_through_a_constant() {
     let sites = workspace_sites();
     // Constant *names* whose value is a retired path — matched against what a
     // registration actually writes, which is the name and never the value.
     let retired: Vec<&str> = sites
         .iter()
-        .filter(|site| site.kind == SiteKind::Constant && is_top_level_portal(&site.value))
+        .filter(|site| site.kind == SiteKind::Constant && is_retired_portal_subpath(&site.value))
         .filter_map(|site| site.name.as_deref())
         .collect();
 
@@ -425,8 +383,13 @@ fn the_collector_finds_the_real_router() {
          `PROJECT_PORTAL_PATH` from portal/src/project_portal.rs)"
     );
 
-    // The word this guard must *not* break: one Project's Portal is a
-    // live route whose path ends in `portal`, registered through a constant.
+    // These exact landing and compatibility routes remain discoverable.
+    assert!(sites
+        .iter()
+        .any(|s| s.kind == SiteKind::RegistrationVia && s.value == "PORTAL_PATH"));
+    assert!(sites
+        .iter()
+        .any(|s| s.kind == SiteKind::Constant && s.value == "/portal"));
     let project_portal = sites
         .iter()
         .any(|s| s.kind == SiteKind::Constant && s.value == "/app/projects/{project_code}/portal");
@@ -443,29 +406,32 @@ mod classifier {
     use super::*;
 
     #[test]
-    fn a_top_level_portal_path_is_the_retired_namespace() {
-        assert!(is_top_level_portal("/portal"));
-        assert!(is_top_level_portal("/portal/"));
-        assert!(is_top_level_portal("/portal/forms"));
-        assert!(is_top_level_portal("/portal/forms/{file}"));
-        assert!(is_top_level_portal("/portal/view-as-client/stop"));
-        assert!(is_top_level_portal(
+    fn only_paths_below_the_portal_landing_are_retired() {
+        assert!(is_retired_portal_subpath("/portal/"));
+        assert!(is_retired_portal_subpath("/portal/forms"));
+        assert!(is_retired_portal_subpath("/portal/forms/{file}"));
+        assert!(is_retired_portal_subpath("/portal/view-as-client/stop"));
+        assert!(is_retired_portal_subpath(
             "/portal/notations/{id}/documents/{doc_id}"
         ));
     }
 
-    /// The three live meanings of the word, none of which this guard may flag.
     #[test]
-    fn a_project_client_portal_is_not_the_retired_namespace() {
-        assert!(!is_top_level_portal("/app/projects/{project_code}/portal"));
-        assert!(!is_top_level_portal("/app/projects/{project_code}/portal/"));
-        assert!(!is_top_level_portal(
+    fn the_portal_landing_and_app_paths_are_allowed() {
+        assert!(!is_retired_portal_subpath("/portal"));
+        assert!(!is_retired_portal_subpath(
+            "/app/projects/{project_code}/portal"
+        ));
+        assert!(!is_retired_portal_subpath(
+            "/app/projects/{project_code}/portal/"
+        ));
+        assert!(!is_retired_portal_subpath(
             "/app/projects/{project_code}/portal/{*asset}"
         ));
-        assert!(!is_top_level_portal("/app/projects/some-code/portal"));
+        assert!(!is_retired_portal_subpath("/app/projects/some-code/portal"));
         // A different word that merely starts the same way.
-        assert!(!is_top_level_portal("/portalish"));
-        assert!(!is_top_level_portal("/app/forms"));
+        assert!(!is_retired_portal_subpath("/portalish"));
+        assert!(!is_retired_portal_subpath("/app/forms"));
     }
 
     #[test]
@@ -477,7 +443,7 @@ mod classifier {
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].kind, SiteKind::Registration);
         assert_eq!(sites[0].value, "/portal/forms");
-        assert!(is_top_level_portal(&sites[0].value));
+        assert!(is_retired_portal_subpath(&sites[0].value));
     }
 
     /// The shape the guard exists for: a route added later, which no
@@ -490,7 +456,7 @@ mod classifier {
         );
         let flagged: Vec<&PathSite> = sites
             .iter()
-            .filter(|s| is_top_level_portal(&s.value))
+            .filter(|s| is_retired_portal_subpath(&s.value))
             .collect();
         assert_eq!(flagged.len(), 1, "{sites:?}");
     }
@@ -532,7 +498,7 @@ mod classifier {
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].kind, SiteKind::Constant);
         assert_eq!(sites[0].value, "/portal");
-        assert!(is_top_level_portal(&sites[0].value));
+        assert!(!is_retired_portal_subpath(&sites[0].value));
         // The name is what a registration writes, so it has to be captured
         // beside the value or the indirection check above matches nothing.
         assert_eq!(sites[0].name.as_deref(), Some("PORTAL_LANDING_PATH"));
@@ -555,7 +521,7 @@ mod classifier {
             .iter()
             .find(|s| s.kind == SiteKind::RegistrationVia)
             .expect("the registration");
-        assert!(is_top_level_portal(&declared.value));
+        assert!(is_retired_portal_subpath(&declared.value));
         assert_eq!(declared.name.as_deref(), Some(registered.value.as_str()));
     }
 

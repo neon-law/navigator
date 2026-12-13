@@ -16,6 +16,35 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// The Brand-hosted landing page for a read-only client preview.
+pub const PORTAL_PATH: &str = "/portal";
+
+/// The matter and lens named by the portal landing URL.
+#[cfg(feature = "server")]
+#[must_use]
+pub fn portal_preview(uri: &axum::http::Uri) -> Option<(&str, ClientPreview)> {
+    if uri.path() != PORTAL_PATH {
+        return None;
+    }
+    let query = uri.query()?;
+    Some((
+        crate::client_workspace::matter_of(query)?,
+        ClientPreview::parse(query)?,
+    ))
+}
+
+/// The Project named by a matter overview or its Brand portal landing.
+#[cfg(feature = "server")]
+pub(crate) async fn request_matter_code(uri: &axum::http::Uri) -> Option<String> {
+    if uri.path() == PORTAL_PATH {
+        return portal_preview(uri).map(|(code, _)| code.to_owned());
+    }
+    dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Path<String>, _>()
+        .await
+        .ok()
+        .map(|axum::extract::Path(code)| code)
+}
+
 /// Which client rendering a firm-side reader asked to preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientPreview {
@@ -115,37 +144,18 @@ impl ClientPreview {
 }
 
 /// The firm page's links to the two client renderings. Each opens in its own
-/// tab, so the workbench stays where the reader left it. `path` is the
-/// Project Brand's portal URL.
+/// tab, so the workbench stays where the reader left it.
 #[component]
-pub fn ClientPreviewToggle(path: String) -> Element {
+pub fn ClientPreviewToggle(path: String, code: String) -> Element {
     rsx! {
         nav { class: "client-preview-toggle", "aria-label": "View this matter as",
             for preview in [ClientPreview::Client, ClientPreview::ClientDri] {
-                a { class: "btn", href: "{preview.href(&path)}", target: "_blank", rel: "noopener",
+                a { class: "btn", href: "{preview.href_of(&path, &code)}", target: "_blank", rel: "noopener",
                     "View as {preview.label()}"
                 }
             }
         }
     }
-}
-
-/// Resolve the exit link for a preview opened on a practice Brand's host.
-#[cfg(feature = "server")]
-pub(crate) async fn workbench_href(preview: Option<ClientPreview>, code: &str) -> Option<String> {
-    use dioxus_fullstack_core::FullstackContext;
-    use views::brand::{project_origin_for_request, BrandKey};
-
-    preview?;
-    if crate::app_chrome::request_brand().await == BrandKey::Neon {
-        return None;
-    }
-    let headers = FullstackContext::extract::<axum::http::HeaderMap, _>()
-        .await
-        .ok()?;
-    let authority = headers.get(axum::http::header::HOST)?.to_str().ok()?;
-    let origin = project_origin_for_request(BrandKey::Neon.as_str(), Some(authority))?;
-    Some(format!("{origin}/app/projects/{code}"))
 }
 
 /// The frame of a matter page. A client's page, and a firm-side reader's
@@ -161,7 +171,6 @@ pub fn MatterFrame(
     #[props(default)] code: String,
     #[props(default)] logo: Option<crate::components::AppLogo>,
     #[props(default)] firm_name: String,
-    #[props(default)] workbench_href: Option<String>,
     children: Element,
 ) -> Element {
     if preview.is_none() && !client {
@@ -175,7 +184,6 @@ pub fn MatterFrame(
             active: crate::client_workspace::ClientPage::Matters,
             logo,
             firm_name,
-            workbench_href,
             {children}
         }
     }
@@ -219,12 +227,12 @@ mod tests {
     #[test]
     fn the_firm_page_opens_each_preview_in_its_own_tab() {
         let html = dioxus_ssr::render_element(rsx! {
-            ClientPreviewToggle { path: "/app/projects/m".to_string() }
+            ClientPreviewToggle { path: PORTAL_PATH.to_string(), code: "m".to_string() }
         });
         for slug in ["client", "client-dri"] {
             assert!(
                 html.contains(&format!(
-                    r#"href="/app/projects/m?as={slug}" target="_blank" rel="noopener""#
+                    r#"href="/portal?as={slug}&#38;of=m" target="_blank" rel="noopener""#
                 )),
                 "{html}"
             );
@@ -232,7 +240,7 @@ mod tests {
     }
 
     /// A matter preview wears the client's frame: every destination keeps
-    /// the lens, Matters is current, and there is a way back.
+    /// the lens and Matters is current.
     #[test]
     fn a_matter_preview_wears_the_clients_frame_and_says_it_is_logged() {
         let html = dioxus_ssr::render_element(rsx! {
@@ -252,10 +260,7 @@ mod tests {
             html.contains(r#"href="/app/projects/m/documents?as=client&#38;of=m""#),
             "{html}"
         );
-        assert!(
-            html.contains(r#"class="preview-exit" href="/app/projects/m""#),
-            "{html}"
-        );
+        assert!(!html.contains("Back to lawyer view"), "{html}");
         for lawyer_only in ["Billing", "Reports", "new-menu", "ws-menu"] {
             assert!(!html.contains(lawyer_only), "{lawyer_only}: {html}");
         }

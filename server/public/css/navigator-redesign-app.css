@@ -609,14 +609,13 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 }
 .client-shell .preview-as .label { color: inherit; opacity: .8; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .client-shell .preview-as b { font-size: 14px; }
-.client-shell .preview-as a, .client-shell .preview-exit { text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; }
+.client-shell .preview-as a { text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; }
 .client-shell .nav a {
   display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 8px; color: inherit; font-size: 13.5px;
 }
 .client-shell .nav a svg { width: 18px; height: 18px; flex: none; color: inherit; }
 .client-shell .nav a.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .client-shell .nav a.active svg { color: var(--accent); }
-.client-shell .preview-exit { display: block; padding: 8px 10px; color: inherit; margin-top: auto; }
 .client-shell .client-account { margin-top: auto; display: flex; gap: 14px; padding: 8px 10px; font-size: 12.5px; }
 .client-shell .client-account a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .client-shell .preview-banner {

@@ -97,9 +97,8 @@ pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
     .ok()
     .and_then(|axum::Extension(pid)| pid.0)
     .and_then(|raw| raw.parse::<uuid::Uuid>().ok());
-    let Ok(axum::extract::Path(code)) =
-        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Path<String>, _>().await
-    else {
+    let uri = dioxus_fullstack_core::FullstackContext::extract::<axum::http::Uri, _>().await?;
+    let Some(code) = crate::client_preview::request_matter_code(&uri).await else {
         commit_not_found();
         return Ok(MatterViewerKind::None);
     };
@@ -131,9 +130,15 @@ pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
             .await
             .map_err(|e| ServerFnError::new(e.clone()))?;
     // A firm-side reader may ask for a client rendering instead of the workbench.
-    let viewer =
-        crate::client_preview::preview_for(viewer, crate::client_preview::requested().await)
-            .map_or(viewer, |preview| Some(preview.viewer()));
+    let preview =
+        crate::client_preview::preview_for(viewer, crate::client_preview::requested().await);
+    if uri.path() == crate::client_preview::PORTAL_PATH
+        && (preview.is_none() || crate::app_chrome::request_brand().await.as_str() != project.brand)
+    {
+        commit_not_found();
+        return Ok(MatterViewerKind::None);
+    }
+    let viewer = preview.map_or(viewer, |preview| Some(preview.viewer()));
     let kind = match viewer {
         // `matter_viewer` itself carries no privileged short-circuit (ENG-81)
         // — this branch is the dispatcher's own, on top of that unchanged

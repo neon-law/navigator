@@ -223,6 +223,7 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
         );
         let app = crate::router(state);
 
+        let mut primary_lawyer_cookie = None;
         for (host, landing, person) in [
             (
                 "localhost:30067",
@@ -299,6 +300,12 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
                 &callback_cookies,
             )
             .await;
+            if person.role == Role::Lawyer {
+                primary_lawyer_cookie = Some(
+                    response_cookie(&callback, SESSION_COOKIE_NAME)
+                        .split(';').next().unwrap().to_owned(),
+                );
+            }
             let handoff = url::Url::parse(location(&callback)).unwrap();
             assert_eq!(handoff.origin(), welcome_url.origin());
             assert_eq!(handoff.path(), "/auth/handoff");
@@ -324,6 +331,42 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
                 welcome
             );
         }
+
+        let host = "127.0.0.1:30068";
+        let landing = "/portal?as=client-dri&of=example-sibling";
+        let primary_cookie = primary_lawyer_cookie.unwrap();
+        let entry = browser_request(&app, host, landing, "").await;
+        let brand_start = browser_request(&app, host, location(&entry), "").await;
+        let nonce = response_cookie(&brand_start, HANDOFF_NONCE_COOKIE)
+            .split(';').next().unwrap();
+        let detour = url::Url::parse(location(&brand_start)).unwrap();
+        assert_eq!(detour.host_str(), Some(primary));
+        let central_path = path_and_query(&detour);
+
+        let fallback = browser_request(&app, primary, central_path, "").await;
+        let fallback = url::Url::parse(location(&fallback)).unwrap();
+        assert_eq!(fallback.path(), "/auth/login");
+        assert_eq!(fallback.host_str(), Some("127.0.0.1"));
+        assert_eq!(fallback.query_pairs().next().unwrap().1, landing);
+
+        let shared = browser_request(&app, primary, central_path, &primary_cookie).await;
+        let jump = url::Url::parse(location(&shared)).unwrap();
+        assert_eq!(jump.path(), "/auth/handoff");
+        assert_eq!(jump.host_str(), Some("127.0.0.1"));
+        let refused = browser_request(&app, host, path_and_query(&jump), "").await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let returned = browser_request(&app, host, path_and_query(&jump), nonce).await;
+        assert_eq!(location(&returned), landing);
+        let cookie = response_cookie(&returned, SESSION_COOKIE_NAME)
+            .split(';').next().unwrap();
+        let decode = |cookie: &str| sessions().decode(cookie.split_once('=').unwrap().1).unwrap();
+        let source = decode(&primary_cookie);
+        let shared = decode(cookie);
+        assert_eq!(shared.person_id, Some(lawyer.id));
+        assert_eq!(shared.role, Role::Lawyer);
+        assert_eq!(shared.authenticated_at_micros, source.authenticated_at_micros);
+        assert_eq!(shared.exp, source.exp);
+        assert_ne!(shared.csrf_token, source.csrf_token);
     })
     .await;
 }

@@ -1315,8 +1315,8 @@ async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // The same browser verifies both Brands and the preview exit.
-async fn project_show_opens_and_exits_the_client_preview() {
+#[allow(clippy::too_many_lines)] // The same browser verifies both Brands and preview modes.
+async fn project_show_opens_each_client_preview_at_the_brand_portal() {
     let Some(browser) = new_client_or_skip().await else {
         return;
     };
@@ -1393,7 +1393,8 @@ async fn project_show_opens_and_exits_the_client_preview() {
         let workbench = url::Url::parse(&format!("{primary}{path}")).unwrap();
         browser.goto(workbench.as_str()).await.unwrap();
         for mode in ["client", "client-dri"] {
-            let target = url::Url::parse(&format!("{origin}{path}?as={mode}")).unwrap();
+            let target =
+                url::Url::parse(&format!("{origin}/portal?as={mode}&of={}", project.code)).unwrap();
             let selector = format!(".matter-head a[href='{target}'][target='_blank']");
             browser
                 .wait()
@@ -1427,16 +1428,11 @@ async fn project_show_opens_and_exits_the_client_preview() {
                 .await
                 .unwrap();
             wait_for_text(&browser, "This visit is logged.", Duration::from_secs(10)).await;
-            if origin != primary {
-                let exit = format!(".client-preview a.preview-exit[href='{workbench}']");
-                browser
-                    .wait()
-                    .for_element(Locator::Css(&exit))
-                    .await
-                    .unwrap();
-                scroll_and_js_click(&browser, &exit).await;
-                browser.wait().for_url(&workbench).await.unwrap();
-            }
+            assert!(browser
+                .find_all(Locator::LinkText("Back to lawyer view"))
+                .await
+                .unwrap()
+                .is_empty());
             browser.close_window().await.unwrap();
             browser
                 .switch_to_window(workbench_tab.clone())
@@ -1471,13 +1467,11 @@ async fn project_show_opens_and_exits_the_client_preview() {
         .await
         .unwrap()
         .is_empty());
-    click_and_reach(
-        &browser,
-        ".client-preview a.preview-exit[href='/app/projects/sample-litigation']",
-        "/app/projects/sample-litigation",
-        Duration::from_secs(20),
-    )
-    .await;
+    assert!(browser
+        .find_all(Locator::LinkText("Back to lawyer view"))
+        .await
+        .unwrap()
+        .is_empty());
     browser.close().await.unwrap();
 }
 
