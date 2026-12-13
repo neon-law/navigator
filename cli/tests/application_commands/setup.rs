@@ -467,6 +467,14 @@ async fn whoami_and_logout_read_and_forget_the_stored_session() {
 /// loopback listener with `callback`, where `{state}` stands for the state
 /// the login minted.
 async fn login(site: &Site, callback: &'static str) -> Ran {
+    login_with_confirmation(site, callback, None).await
+}
+
+async fn login_with_confirmation(
+    site: &Site,
+    callback: &'static str,
+    answer: Option<&'static str>,
+) -> Ran {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("navigator"));
     command
         .current_dir(site.dir.path())
@@ -483,8 +491,14 @@ async fn login(site: &Site, callback: &'static str) -> Ran {
             "NAVIGATOR_CREDENTIALS_FILE",
             site.dir.path().join("credentials.json"),
         )
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    let terminal = answer.map(|_| {
+        let terminal = nix::pty::openpty(None, None).unwrap();
+        command.stdin(std::process::Stdio::from(terminal.slave));
+        std::fs::File::from(terminal.master)
+    });
     tokio::task::spawn_blocking(move || {
         let mut child = command.spawn().unwrap();
         let mut printed = std::io::BufReader::new(child.stdout.take().unwrap());
@@ -501,6 +515,9 @@ async fn login(site: &Site, callback: &'static str) -> Ran {
         let callback = callback.replace("{state}", &query["state"]);
         write!(socket, "GET /cb?{callback} HTTP/1.1\r\n\r\n").unwrap();
         let _ = socket.read_to_end(&mut Vec::new());
+        if let (Some(mut terminal), Some(answer)) = (terminal.as_ref(), answer) {
+            writeln!(terminal, "{answer}").unwrap();
+        }
         let (mut stdout, mut stderr) = (String::new(), String::new());
         printed.read_to_string(&mut stdout).unwrap();
         child
@@ -557,6 +574,51 @@ async fn login_stores_only_a_session_the_deployment_accepts() {
     );
     let who = site.navigator(&["site", "whoami"]).await;
     assert!(who.succeeded().starts_with("lawyer@example.com (lawyer)"));
+}
+
+#[tokio::test]
+async fn a_login_requires_confirmation_before_replacing_a_lawyer_session() {
+    let site = Site::signed_out().await;
+    let stored = site.dir.path().join("credentials.json");
+    let host = site.server.uri();
+    let previous = json!({
+        "hosts": { (host): {
+            "token": "original-session", "person_email": "lawyer@example.com",
+            "role": "lawyer", "expires_at": 4_102_444_800_i64,
+        }}
+    });
+    let original = serde_json::to_vec(&previous).unwrap();
+    std::fs::write(&stored, &original).unwrap();
+    site.answer(
+        "GET",
+        "/auth/cli/whoami",
+        200,
+        json!({"email": "lawyer@example.com", "role": "client", "exp": 4_102_444_800_i64}),
+    )
+    .await;
+    let ran = login(&site, "token=other-session&state={state}").await;
+    assert!(
+        ran.stdout.contains("lawyer@example.com (client)"),
+        "{}",
+        ran.stdout
+    );
+    ran.refused(2, "interactive terminal");
+    assert_eq!(std::fs::read(&stored).unwrap(), original);
+
+    login_with_confirmation(&site, "token=other-session&state={state}", Some("no"))
+        .await
+        .refused(2, "account change declined");
+    assert_eq!(std::fs::read(&stored).unwrap(), original);
+
+    let confirmed =
+        login_with_confirmation(&site, "token=other-session&state={state}", Some("yes")).await;
+    assert!(confirmed
+        .succeeded()
+        .contains("Replace the stored session?"));
+    let saved = cli::credentials::load(&stored).unwrap();
+    let session = saved.get(&site.server.uri()).unwrap();
+    assert_eq!(session.token, "other-session");
+    assert_eq!(session.role.as_deref(), Some("client"));
 }
 
 const FRONTMATTER_TAIL: &str = "respondent_type: person\nconfidential: true\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\nworkflow:\n  BEGIN:\n    intake_submitted: lawyer_review\n  lawyer_review:\n    approved: END\n    rejected: END\n  END: {}\n---\n";

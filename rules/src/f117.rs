@@ -59,6 +59,10 @@ pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
     "document_summary", // The member's summary of the document under review.
     "letter_subject",   // The one-clause subject of a member-directed plan letter.
     "business_forum",   // Negotiated courts; governing law remains a jurisdiction reference.
+    // Plan retainer answers freeze the reviewed details in the signed letter.
+    "plan_case_number", // Exact identifier copied from the Project's verified plan record.
+    "plan_billing_terms", // Lawyer-approved timing for member billing, or no member charges.
+    "plan_pass_through_costs", // Matter-specific expense allocation and approval threshold.
     // Traffic-citation intake: facts copied verbatim from the citation. No
     // registry seeds traffic courts (they sit below the county), and the
     // number, charge, and prior record are as printed or as the driver says.

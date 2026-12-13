@@ -32,6 +32,14 @@ async fn coordinates(host: Option<&str>, project: Option<&str>) -> Result<(Strin
     Ok((base, token, id))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("communication {action} refused: {status} {body}")]
+struct CommunicationRefused {
+    action: String,
+    status: reqwest::StatusCode,
+    body: String,
+}
+
 async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {
     let response = request
         .timeout(Duration::from_secs(30))
@@ -44,7 +52,12 @@ async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {
         .await
         .context("read communication response")?;
     if !status.is_success() {
-        return Err(anyhow!("communication {action} refused: {status} {body}"));
+        return Err(CommunicationRefused {
+            action: action.to_owned(),
+            status,
+            body,
+        }
+        .into());
     }
     serde_json::from_str(&body).context("parse communication response")
 }
@@ -332,14 +345,32 @@ pub async fn create_row(
 ) -> Result<Value> {
     let body = create_body(new)?;
     let (base, token, id) = coordinates(host, project).await?;
-    call(
+    let result = call(
         reqwest::Client::new()
             .post(format!("{base}/app/api/projects/{id}/communications"))
-            .bearer_auth(token)
+            .bearer_auth(&token)
             .json(&body),
         "create",
     )
-    .await
+    .await;
+    match result {
+        Err(error)
+            if error
+                .downcast_ref::<CommunicationRefused>()
+                .is_some_and(|refusal| {
+                    matches!(
+                        refusal.status,
+                        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+                    )
+                }) =>
+        {
+            if let Ok(identity) = crate::login::fetch_whoami(&base, &token).await {
+                return Err(error.context(format!("signed in as {}", identity.label())));
+            }
+            Err(error)
+        }
+        other => other,
+    }
 }
 
 /// What `navigator project communication note` logs (LAW-230).

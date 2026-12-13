@@ -69,9 +69,16 @@ pub(super) async fn resolve_visible_project(
     let mut matching = projects
         .into_iter()
         .filter(|project| project.code == project_code);
-    let project = matching
-        .next()
-        .ok_or_else(|| anyhow!("no visible matter with that code"))?;
+    let Some(project) = matching.next() else {
+        let error = match crate::login::fetch_whoami(base, token).await {
+            Ok(identity) => anyhow!(
+                "signed in as {}; this matter is not visible to that account",
+                identity.label()
+            ),
+            Err(_) => anyhow!("no visible matter with that code"),
+        };
+        return Err(error);
+    };
     anyhow::ensure!(
         matching.next().is_none(),
         "more than one visible matter has that code"
@@ -267,6 +274,38 @@ mod tests {
             .expect_err("an absent code is an error");
 
         assert!(format!("{error:#}").contains("no visible matter"));
+    }
+
+    #[tokio::test]
+    async fn a_hidden_project_reports_the_identity_of_the_bearer_used() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .and(header("authorization", "Bearer original-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/auth/cli/whoami"))
+            .and(header("authorization", "Bearer original-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "email": "client@example.com", "role": "client", "exp": 4_102_444_800_i64,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = resolve_project_id(&server.uri(), "original-session", "hidden-project")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("signed in as client@example.com (client)"),
+            "{error}"
+        );
+        assert!(error.contains("not visible to that account"), "{error}");
+        assert!(!error.contains("original-session"), "{error}");
+        assert!(!error.contains("hidden-project"), "{error}");
     }
 
     #[tokio::test]

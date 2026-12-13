@@ -1,8 +1,9 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use model::social::PostReceiptMetadata;
 use serde::Deserialize;
 use serde_json::json;
 use store::posts::{AccountAlias, SourceCaptions, SourcePost};
@@ -48,11 +49,28 @@ pub(crate) struct RecordPost {
     video_asset: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RecordInput {
+    Post(RecordPost),
+    Receipts(PostReceiptMetadata),
+}
+
 pub(crate) async fn record(
     State(state): State<ApiState>,
     AdminSession(actor): AdminSession,
-    Json(input): Json<RecordPost>,
+    Json(input): Json<RecordInput>,
 ) -> Result<Response, BlogError> {
+    let input = match input {
+        RecordInput::Post(post) => post,
+        RecordInput::Receipts(metadata) => {
+            authorize(&state, &actor, &metadata.brand).await?;
+            let changed = store::posts::import_receipts(&state.application_store, metadata)
+                .await
+                .map_err(receipt_error)?;
+            return Ok(Json(json!({"changed":changed})).into_response());
+        }
+    };
     authorize(&state, &actor, &input.brand).await?;
     let now = Utc::now();
     if input.publish_at > now {
@@ -351,12 +369,33 @@ async fn authorize(state: &ApiState, actor: &SessionData, brand: &str) -> Result
     }
 }
 
+fn receipt_error(error: store::posts::PostError) -> BlogError {
+    match error {
+        store::posts::PostError::NotFound => ApiError::NotFound.into(),
+        store::posts::PostError::Db(_) => database(error),
+        _ => BlogError::Invalid(error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BlogStatusQuery {
+    #[serde(default)]
+    receipt_metadata: bool,
+}
+
 pub(crate) async fn status(
     State(state): State<ApiState>,
     AdminSession(actor): AdminSession,
     Path((brand, slug)): Path<(String, String)>,
+    Query(query): Query<BlogStatusQuery>,
 ) -> Result<Response, BlogError> {
     authorize(&state, &actor, &brand).await?;
+    if query.receipt_metadata {
+        let metadata = store::posts::export_receipts(&state.application_store, &brand, &slug)
+            .await
+            .map_err(receipt_error)?;
+        return Ok(Json(metadata).into_response());
+    }
     let accounts = store::social_accounts::for_actor(
         &state.application_store,
         actor.role,

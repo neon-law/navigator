@@ -161,8 +161,8 @@ fn write_manifest(dir: &Path, name: &str, host: &str) {
 fn credential(expires_at: i64) -> HostCredential {
     HostCredential {
         token: "synthetic-stored-session".into(),
-        person_email: None,
-        role: None,
+        person_email: Some("lawyer@example.com".into()),
+        role: Some("lawyer".into()),
         expires_at,
     }
 }
@@ -182,6 +182,7 @@ async fn interactive_workspace_commands_renew_a_shared_host_once_before_work() {
             .and(path("/auth/cli/whoami"))
             .and(header("authorization", format!("Bearer {TOKEN}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "email": "lawyer@example.com",
                 "role": "lawyer",
                 "exp": chrono::Utc::now().timestamp() + 3600
             })))
@@ -223,6 +224,39 @@ async fn interactive_workspace_commands_renew_a_shared_host_once_before_work() {
         let saved = credentials::load(&workspace.temp.path().join("credentials.json")).unwrap();
         assert_eq!(saved.get(&workspace.primary.uri()).unwrap().token, TOKEN);
     }
+}
+
+#[tokio::test]
+async fn automatic_renewal_refuses_to_replace_the_saved_account() {
+    let workspace = Workspace::new().await;
+    let stored = workspace.temp.path().join("credentials.json");
+    let before = std::fs::read(&stored).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/auth/cli/whoami"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "email": "other@example.com",
+            "role": "lawyer",
+            "exp": chrono::Utc::now().timestamp() + 3600
+        })))
+        .expect(1)
+        .mount(&workspace.primary)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(0)
+        .mount(&workspace.primary)
+        .await;
+
+    let (child, _terminal) = workspace.spawn(false, false, true);
+    workspace.callback(("token", TOKEN)).await;
+    let output = finish(child).await;
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("other@example.com (lawyer)"), "{stderr}");
+    assert!(stderr.contains("account or role changed"), "{stderr}");
+    assert_eq!(std::fs::read(stored).unwrap(), before);
 }
 
 #[tokio::test]

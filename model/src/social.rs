@@ -176,6 +176,137 @@ fn x_text_eligible(text: &str) -> bool {
     !text.trim().is_empty() && weight.saturating_add(candidates.saturating_mul(23)) <= 280
 }
 
+/// Frontmatter fields that describe a Post's public provider receipts.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostReceiptMetadata {
+    pub kind: PostReceiptKind,
+    pub brand: String,
+    pub slug: String,
+    pub social_links: Vec<PostReceiptLink>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostReceiptKind {
+    Post,
+}
+
+/// One confirmed public identifier and permalink with its Brand handle.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostReceiptLink {
+    pub provider: String,
+    pub account: String,
+    pub post_id: String,
+    pub permalink: String,
+}
+
+impl PostReceiptLink {
+    /// Refuse unsafe URLs, including query parameters that can carry OAuth data.
+    /// # Errors
+    /// The provider, post ID or public permalink is invalid.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_publication_link(&self.provider, &self.post_id, &self.permalink)?;
+        let url = url::Url::parse(&self.permalink)
+            .map_err(|_| format!("the {} permalink is invalid", self.provider))?;
+        if self
+            .url_account(&url)
+            .is_some_and(|account| !account.eq_ignore_ascii_case(&self.account))
+        {
+            return Err(format!(
+                "the {} permalink names a different account",
+                self.provider
+            ));
+        }
+        if self.public_id_mismatch(&url) {
+            return Err(format!(
+                "the {} permalink names a different post",
+                self.provider
+            ));
+        }
+        if url.fragment().is_some()
+            || url.query_pairs().any(|(key, value)| {
+                !matches!(
+                    (self.provider.as_str(), key.as_ref()),
+                    ("youtube", "v") | ("facebook", "id" | "fbid" | "story_fbid")
+                ) || value.is_empty()
+                    || value.len() > 128
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_:-".contains(&b))
+            })
+        {
+            return Err(format!(
+                "the {} permalink includes non-public metadata",
+                self.provider
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the provider URL identifies this handle in its account segment.
+    #[must_use]
+    pub fn identifies_account(&self) -> bool {
+        url::Url::parse(&self.permalink).is_ok_and(|url| {
+            self.url_account(&url)
+                .is_some_and(|account| account.eq_ignore_ascii_case(&self.account))
+        })
+    }
+
+    fn public_id_mismatch(&self, url: &url::Url) -> bool {
+        let mut path = url.path_segments().into_iter().flatten();
+        let (account, route, id) = (path.next(), path.next(), path.next());
+        match self.provider.as_str() {
+            "youtube" => {
+                let path_id = match (url.host_str(), account, route) {
+                    (Some("youtu.be"), Some(id), _) | (_, Some("shorts" | "live"), Some(id)) => {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                path_id.is_some_and(|id| id != self.post_id)
+                    || url
+                        .query_pairs()
+                        .any(|(key, id)| key == "v" && id != self.post_id)
+            }
+            "x" if route == Some("status") => id.is_some_and(|id| id != self.post_id),
+            "tiktok" if route == Some("video") => id.is_some_and(|id| id != self.post_id),
+            "facebook" => {
+                let path_id = id.filter(|_| matches!(route, Some("posts" | "videos")));
+                let receipt_id = self.post_id.rsplit('_').next().unwrap_or_default();
+                // A numeric receipt cannot be compared to Facebook's opaque pfbid.
+                let mismatch = |id: &str| {
+                    id.bytes().all(|byte| byte.is_ascii_digit())
+                        && receipt_id.bytes().all(|byte| byte.is_ascii_digit())
+                        && id != receipt_id
+                };
+                path_id.is_some_and(mismatch)
+                    || url.query_pairs().any(|(key, id)| {
+                        matches!(key.as_ref(), "story_fbid" | "fbid") && mismatch(&id)
+                    })
+            }
+            // Instagram and Threads use public shortcodes distinct from API IDs.
+            _ => false,
+        }
+    }
+
+    fn url_account<'a>(&self, url: &'a url::Url) -> Option<&'a str> {
+        let mut path = url.path_segments()?;
+        let account = path.next()?;
+        let route = path.next()?;
+        let post = path.next()?;
+        let route_matches = matches!(
+            (self.provider.as_str(), route),
+            ("facebook", "posts" | "videos")
+                | ("threads", "post")
+                | ("tiktok", "video")
+                | ("x", "status")
+        );
+        (route_matches && !post.is_empty()).then(|| account.trim_start_matches('@'))
+    }
+}
+
 /// The hosts each provider's permalinks live on.
 const SOCIAL_LINK_HOSTS: &[(&str, &[&str])] = &[
     (
@@ -259,4 +390,87 @@ pub fn validate_provider_link(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod receipt_metadata_tests {
+    use super::PostReceiptLink;
+
+    #[test]
+    fn comparable_public_post_ids_must_agree_with_the_receipt() {
+        // These constructed URLs exercise validation without a provider or live account.
+        for (provider, post_id, domain, path, accepted) in [
+            (
+                "tiktok",
+                "123",
+                "www.tiktok.com",
+                "@synthetic-fixture/video/123",
+                true,
+            ),
+            (
+                "tiktok",
+                "123",
+                "www.tiktok.com",
+                "@synthetic-fixture/video/456",
+                false,
+            ),
+            (
+                "tiktok",
+                "123",
+                "www.tiktok.com",
+                "@synthetic-other/video/123",
+                false,
+            ),
+            (
+                "facebook",
+                "12_34",
+                "www.facebook.com",
+                "synthetic-fixture/posts/34",
+                true,
+            ),
+            (
+                "facebook",
+                "12_34",
+                "www.facebook.com",
+                "synthetic-fixture/posts/56",
+                false,
+            ),
+            (
+                "instagram",
+                "123",
+                "www.instagram.com",
+                "p/synthetic-shortcode/",
+                true,
+            ),
+            (
+                "youtube",
+                "abc",
+                "www.youtube.com",
+                "watch?v=synthetic-other",
+                false,
+            ),
+            (
+                "youtube",
+                "abc",
+                "www.youtube.com",
+                "watch?v=abc&v=synthetic-other",
+                false,
+            ),
+            (
+                "facebook",
+                "12_34",
+                "www.facebook.com",
+                "synthetic-fixture/posts/34?story_fbid=56",
+                false,
+            ),
+        ] {
+            let link = PostReceiptLink {
+                provider: provider.into(),
+                account: "synthetic-fixture".into(),
+                post_id: post_id.into(),
+                permalink: format!("https://{domain}/{path}"),
+            };
+            assert_eq!(link.validate().is_ok(), accepted, "{provider} {path}");
+        }
+    }
 }
