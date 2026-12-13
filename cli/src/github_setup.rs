@@ -3982,7 +3982,10 @@ mod tests {
             .iter()
             .find(|s| s["name"] == "gate the content tree with navigator")
             .unwrap();
-        assert!(content.get("if").is_none());
+        assert_eq!(
+            content["if"].as_str(),
+            Some("github.event_name == 'pull_request'")
+        );
         assert!(!workflow.contains("ops github check-signatures"));
     }
 
