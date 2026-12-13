@@ -6,7 +6,7 @@
 # cannot be pointed at the wrong legal entity by configuration. The same
 # recipe carries its matching PostgreSQL migrator and Dioxus client assets.
 
-# ---------- Stage 1: builder ----------
+# ---------- Build toolchain ----------
 #
 # Compile the `neon` brand binary statically against musl. The runtime stage
 # also carries the dynamically linked self-contained DOCX adapter.
@@ -14,7 +14,7 @@
 # `aws-lc-rs` provider for `wss://` Surreal endpoints; it and `ring` both
 # musl-target fine. We pin to the project's Rust 1.98.0 toolchain.
 
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100-bookworm AS build-tools
 
 # Toolchain prep: musl target + musl gcc for any C deps. The musl target
 # is chosen from BuildKit's automatic TARGETARCH so the SAME Containerfile
@@ -36,17 +36,13 @@ RUN apt-get update \
 
 WORKDIR /src
 
-# Copy the full workspace in one layer and build. A single COPY + build
-# benefits from Docker layer caching when neither `Cargo.lock` nor source
-# changes.
-#
 # `rust-toolchain.toml` must land BEFORE `rustup target add`: the override
 # pins a specific 1.98.0 toolchain that rustup re-syncs the first time cargo
 # runs in this dir. Adding the target beforehand (against the base image's
 # default toolchain) leaves the re-synced toolchain without the musl std,
 # and `cargo build --target …-musl` then fails with `can't find crate for
 # std`. Adding it here attaches the target to the toolchain the build uses.
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY rust-toolchain.toml ./
 RUN rustup target add "$(cat /tmp/rust-target)"
 
 # Dioxus wasm toolchain (issue #641): the `webapp` client bundle that hydrates
@@ -105,6 +101,10 @@ RUN cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked \
     && esbuild --version \
     && wasm-bindgen --version
 
+RUN cargo install cargo-chef --version 0.1.78 --locked
+
+FROM build-tools AS workspace
+COPY Cargo.toml Cargo.lock ./
 COPY model             model
 COPY rules             rules
 COPY project-scaffold project-scaffold
@@ -171,6 +171,18 @@ COPY examples          examples
 # that tree must be staged too (deploy run 41198940005 failed on the missing
 # council/SKILL.md).
 COPY .agents           .agents
+RUN cargo chef prepare --recipe-path /tmp/cargo-recipe.json
+
+# Keep native dependencies in a registry-cacheable layer keyed by the recipe.
+# Both native builds use the same toolchain, directory, profile, and target.
+FROM build-tools AS native-dependencies
+COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json
+RUN cargo chef cook --locked --release --jobs 1 --target "$(cat /tmp/rust-target)" \
+      --recipe-path /tmp/cargo-recipe.json -p neon --bin neon -p store --bin navigator-migrate \
+      -p repos --examples
+
+FROM native-dependencies AS builder
+COPY --from=workspace /src/ /src/
 
 # The same image carries `navigator-migrate`, the PostgreSQL migration
 # entrypoint the `navigator-migrate` Job runs before `web` rolls
@@ -181,7 +193,7 @@ COPY .agents           .agents
 #
 # Serialize Cargo jobs to reduce peak memory. Two jobs exhausted the
 # 8-vCPU runner's memory while compiling portal in release run 48753093195.
-RUN CARGO_BUILD_JOBS=1 cargo build --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
+RUN CARGO_BUILD_JOBS=1 cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
     && cp "target/$(cat /tmp/rust-target)/release/navigator-migrate" /usr/local/bin/navigator-migrate \
