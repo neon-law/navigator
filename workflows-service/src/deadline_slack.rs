@@ -959,6 +959,149 @@ mod tests {
         }
     }
 
+    /// A closeout-retired Deadline is `cancelled`, so the candidate sweep
+    /// selects nothing from it, while a kept Deadline (still `open` after the
+    /// close) stays eligible behind the roster filter (ENG-1530 row 4).
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_closeout_leaves_retired_deadlines_out_of_the_sweep_and_keeps_kept_ones() {
+        use store::projects::{DeadlineCloseoutDecision, Transition};
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Slack closeout sweep").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let due = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+            let base = project_deadlines::NewDeadline {
+                project_id: project.id,
+                title: None,
+                description: None,
+                due_at: due.clone(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "Scheduling order".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: Some(lawyer_id),
+                calendar_role: "firm".into(),
+                category: Some("court".into()),
+                internal_lead_days: None,
+                client_lead_days: None,
+                replay_key: None,
+                filing: None,
+            };
+            let mut retire_input = base.clone();
+            retire_input.title = Some("Retired at closeout".into());
+            let retiring = project_deadlines::create(&db, &retire_input).await.unwrap();
+            let mut keep_input = base;
+            keep_input.title = Some("Kept obligation".into());
+            let keeping = project_deadlines::create(&db, &keep_input).await.unwrap();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "UPDATE project_deadlines SET calendar_review_pending=false WHERE project_id=$1",
+            )
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(candidates(&db, Utc::now()).await.unwrap().len(), 2);
+
+            // Verified onboarding evidence, so the close is admitted: an
+            // onboarding Asset whose envelope ids match (the store test's
+            // make_closeable fixture, inlined).
+            let envelope = Uuid::now_v7().to_string();
+            sqlx::query(
+                "INSERT INTO asset \
+                 (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+                 VALUES ($1,'blobs/closeout','application/pdf',1,'closeout',$2,'onboarding',$3)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(project.id)
+            .bind(serde_json::json!({
+                "docusign_envelope_id": envelope,
+                "verified_onboarding_envelope_id": envelope,
+            }))
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            let closeout_id = Uuid::now_v7();
+            let (closed, report) = store::projects::close_with_dispositions(
+                &db,
+                project.id,
+                store::projects::ClosureReason::EngagementCompleted,
+                store::projects::CloseoutPlan {
+                    closeout_id,
+                    closeout_reason: Some("matter closed".into()),
+                    actor_person_id: lawyer_id,
+                    deadlines: vec![
+                        store::projects::CloseoutDeadlineDecision {
+                            deadline_id: retiring.id,
+                            decision: DeadlineCloseoutDecision::Retire,
+                        },
+                        store::projects::CloseoutDeadlineDecision {
+                            deadline_id: keeping.id,
+                            decision: DeadlineCloseoutDecision::Keep,
+                        },
+                    ],
+                    expected_open_task_ids: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(closed.status, "closed");
+            assert_eq!(report.applied_deadline_receipts.len(), 2);
+            // The parent Project is closed, so the roster is empty and the
+            // sweep selects nothing — a kept Deadline's reminders stop because
+            // the matter closed, not because its row changed (OD-13, decision
+            // 3). The kept row itself is still open:
+            let after = candidates(&db, Utc::now()).await.unwrap();
+            assert!(
+                after.is_empty(),
+                "a closed Project yields no reminder candidates"
+            );
+            let open_rows = project_deadlines::open_for_projects(&[project.id])
+                .await
+                .unwrap();
+            assert!(
+                !open_rows.iter().any(|row| row.id == retiring.id),
+                "a retired Deadline is not open"
+            );
+            assert!(
+                open_rows.iter().any(|row| row.id == keeping.id),
+                "a kept Deadline stays open on its row"
+            );
+
+            // Reopening the matter re-admits the kept Deadline to the sweep
+            // while the retired one stays out — the status rule, not the
+            // closeout, is what the sweep reads.
+            store::projects::transition_project_attested(
+                &db,
+                project.id,
+                Transition::Reopen,
+                None,
+                Some(store::projects::ReopenReason::NewMatterEvent),
+                None,
+                Some(lawyer_id),
+            )
+            .await
+            .unwrap();
+            let reopened = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(
+                reopened.iter().map(|r| r.deadline_id).collect::<Vec<_>>(),
+                vec![keeping.id],
+                "only the kept Deadline returns to the sweep"
+            );
+        })
+        .await;
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn deadline_slack_selects_one_overdue_court_date_and_stops_the_sweep() {
