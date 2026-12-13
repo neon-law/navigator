@@ -1458,11 +1458,27 @@ jobs:
           cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
       # Retry on the same builder with a fresh token, including after a
       # slow registry operation or an ambiguous upload result.
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "refresh the registry token for retry"
       - name: refresh the registry token for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         id: gcp-retry
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with: *publish_service_refresh_inputs
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "log in to the image registry for retry"
       - name: log in to the image registry for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -1470,6 +1486,14 @@ jobs:
           registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.gcp-retry.outputs.access_token }}
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "retry image push"
       - name: retry image push
         if: ${{ steps.build-push.outcome == 'failure' }}
         timeout-minutes: 90
@@ -1818,11 +1842,27 @@ jobs:
           cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
       # Retry on the same builder with a fresh token, including after a
       # slow registry operation or an ambiguous upload result.
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "refresh the registry token for retry"
       - name: refresh the registry token for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         id: gcp-retry
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with: *publish_triggers_refresh_inputs
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "log in to the image registry for retry"
       - name: log in to the image registry for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -1830,6 +1870,14 @@ jobs:
           registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.gcp-retry.outputs.access_token }}
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: ${{ steps.build-push.outcome == 'failure' }}
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-triggers ${{ matrix.image }}"
+          step: "retry image push"
       - name: retry image push
         if: ${{ steps.build-push.outcome == 'failure' }}
         timeout-minutes: 90
