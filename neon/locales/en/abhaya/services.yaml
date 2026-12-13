@@ -119,7 +119,7 @@ bands:
               href: https://www.uscis.gov/policy-manual/volume-6-part-i-chapter-3
         details:
           - Covers a standard joint I-751 and supporting evidence. Waiver and late filings need separate review.
-      # Irina Vinogradsky lists $1,500 for standard naturalization.
+      # The published benchmark for standard naturalization is $1,500.
       # https://www.iv-law.com/immigration-attorneys-fees/
       - id: naturalization
         after: [resident]
