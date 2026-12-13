@@ -1,8 +1,8 @@
 //! The firm-wide Tasks page in the prototype's layout (`tasksView`, `taskList` and `quickTask` in
 //! `guieb-shook/navigator/v1/app.js`): every task across the viewer's matters, grouped Overdue, Today, This week,
-//! Later and No due date, with Completed folded away below, a quick-add row and a Mine / Everyone switch.
+//! Later and No due date, with a separate Completed tab, a quick-add row and a Mine / Everyone switch.
 //!
-//! Checking a task off completes it in place (`navigator-redesign.js`), with the same Undo as everywhere else. The
+//! Checking a task off moves it to Completed, with the same Undo as everywhere else. The
 //! quick-add posts to the chosen matter's own task form, which checks the viewer's access to that matter and comes
 //! back here.
 
@@ -10,8 +10,12 @@ use chrono::{Datelike, Days, NaiveDate};
 use dioxus::prelude::*;
 
 use super::home::{code_of, due_tag};
-use super::{Agenda, Entry};
+use super::{Agenda, Entry, Surface};
+use crate::components::pagination::{position, OFFSET_PARAM};
+use crate::components::Pagination;
 use crate::redesign::{ic, initials};
+
+const PAGE_SIZE: u32 = 50;
 
 /// The groups of open tasks (`g(...)` in `tasksView`), in order.
 const GROUPS: [&str; 5] = ["Overdue", "Today", "This week", "Later", "No due date"];
@@ -33,54 +37,105 @@ fn everyone(view: &Agenda) -> bool {
     view.filters.assignee.as_deref() == Some("everyone")
 }
 
-fn href(view: &Agenda, everyone: bool) -> String {
+fn query(view: &Agenda, everyone: bool, completed: bool) -> Vec<(String, String)> {
     let scope = if everyone { "everyone" } else { "mine" };
-    match view.firm {
-        Some(firm) => format!("/app/tasks?assignee={scope}&firm={firm}"),
-        None => format!("/app/tasks?assignee={scope}"),
+    let mut pairs = vec![("assignee".to_string(), scope.to_string())];
+    if let Some(firm) = view.firm {
+        pairs.push(("firm".to_string(), firm.to_string()));
     }
+    if completed {
+        pairs.push(("status".to_string(), "complete".to_string()));
+    }
+    pairs
+}
+
+fn href(pairs: &[(String, String)]) -> String {
+    let query: Vec<_> = pairs
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                super::calendar::enc(key),
+                super::calendar::enc(value)
+            )
+        })
+        .collect();
+    format!("{}?{}", Surface::Tasks.path(), query.join("&"))
 }
 
 pub(super) fn tasks(view: &Agenda) -> Element {
     let today = view.today;
     let all = everyone(view);
-    let mut list: Vec<&Entry> = view
+    let completed = view.filters.status.as_deref() == Some("complete");
+    let (done, open): (Vec<&Entry>, Vec<&Entry>) = view
         .entries
         .iter()
         .filter(|e| e.kind == "Task" && (all || e.mine))
-        .collect();
-    list.sort_by(|a, b| {
-        (a.date.is_none(), a.date, &a.title).cmp(&(b.date.is_none(), b.date, &b.title))
+        .partition(|e| e.state == "done");
+    let open_count = open.len();
+    let mut list = if completed { done } else { open };
+    list.sort_unstable_by(|a, b| {
+        (a.date.is_none(), a.date, &a.title, &a.href).cmp(&(
+            b.date.is_none(),
+            b.date,
+            &b.title,
+            &b.href,
+        ))
     });
-    let (done, open): (Vec<&Entry>, Vec<&Entry>) =
-        list.into_iter().partition(|e| e.state == "done");
-    let here = href(view, all);
+    let (offset, page, total) = position(
+        view.filters.offset.unwrap_or_default(),
+        u64::from(PAGE_SIZE),
+        u64::try_from(list.len()).unwrap_or(u64::MAX),
+    );
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let rows = &list[start..list.len().min(start.saturating_add(PAGE_SIZE as usize))];
+    let pairs = query(view, all, completed);
+    let mut return_query = pairs.clone();
+    if offset > 0 {
+        return_query.push((OFFSET_PARAM.to_string(), offset.to_string()));
+    }
+    let here = href(&return_query);
     rsx! {
         div { class: "page-head",
             div {
                 h1 { "Tasks" }
-                p { "{open.len()} open · tasks with a due date also show on the calendar" }
+                p { "{open_count} open · tasks with a due date also show on the calendar" }
             }
             div { class: "actions",
                 div { class: "seg",
-                    a { class: if all { "" } else { "on" }, href: "{href(view, false)}", "Mine" }
-                    a { class: if all { "on" } else { "" }, href: "{href(view, true)}", "Everyone" }
+                    a { class: if all { "" } else { "on" }, href: "{href(&query(view, false, completed))}", "Mine" }
+                    a { class: if all { "on" } else { "" }, href: "{href(&query(view, true, completed))}", "Everyone" }
                 }
             }
+        }
+        nav { class: "tabs", "aria-label": "Task status",
+            a { class: if completed { "" } else { "on" }, href: "{href(&query(view, all, false))}",
+                "aria-current": (!completed).then_some("page"), "Open" }
+            a { class: if completed { "on" } else { "" }, href: "{href(&query(view, all, true))}",
+                "aria-current": completed.then_some("page"), "Completed" }
         }
         if let Some(error) = &view.filters.error {
             div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
         }
         div { class: "card",
-            {quick_add(view, &here)}
-            for name in GROUPS {
-                {day_group(name, &open.iter().copied().filter(|e| group(e.date, today) == name).collect::<Vec<_>>(), today, &view.csrf, &here)}
+            if completed {
+                {task_list(rows, today, &view.csrf, &here)}
+            } else {
+                {quick_add(view, &here)}
+                div { class: "open-task-list",
+                    for name in GROUPS {
+                        {day_group(name, &rows.iter().copied().filter(|e| group(e.date, today) == name).collect::<Vec<_>>(), today, &view.csrf, &here)}
+                    }
+                    if rows.is_empty() { div { class: "empty", "All done." } }
+                }
             }
-            if open.is_empty() { div { class: "empty", "All done." } }
-            details {
-                summary { class: "day-label", style: "cursor:pointer", b { "Completed" } span { "{done.len()}" } }
-                {task_list(&done, today, &view.csrf, &here)}
-            }
+        }
+        Pagination {
+            current: u32::try_from(page).unwrap_or(u32::MAX),
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            page_size: PAGE_SIZE,
+            base_path: Surface::Tasks.path().to_string(),
+            extra_query: pairs,
         }
     }
 }
@@ -105,7 +160,7 @@ fn day_group(name: &str, rows: &[&Entry], today: NaiveDate, csrf: &str, here: &s
 /// The prototype's `taskList`: a check, the title with its matter and date, and the assignee with a due tag.
 fn task_list(rows: &[&Entry], today: NaiveDate, csrf: &str, here: &str) -> Element {
     if rows.is_empty() {
-        return rsx! { div { class: "empty", "No tasks." } };
+        return rsx! { div { class: "empty", "No completed tasks." } };
     }
     rsx! {
         for entry in rows.iter() {

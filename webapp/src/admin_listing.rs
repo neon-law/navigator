@@ -656,7 +656,7 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
                     }
                 }
                 // Paginated listings (the email log) carry `page[offset]` anchors.
-                // A one-page table still names its page and offset.
+                // A one-page table still names its page.
                 if let Some(page) = view.pagination.as_ref() {
                     Pagination {
                         current: page.current,

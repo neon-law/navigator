@@ -1,10 +1,10 @@
 //! Prev / next pagination as a Dioxus component (issue #641, Phase 2).
 //!
 //! Pagination lives in the JSON:API offset parameter `page[offset]` (rows
-//! skipped, snapped to the page size). Every pager says "Page X of Y" and
-//! shows that offset. Links are real anchors so paging works before hydration.
+//! skipped, snapped to the page size). Every pager says "Page X of Y".
+//! Links are real anchors so paging works before hydration.
 //! The boundary pages render the unreachable side as a non-anchor
-//! `aria-disabled` span. A one-page list still names its page and offset.
+//! `aria-disabled` span. A one-page list still names its page.
 //! Styled by the Dioxus Components theme (`.nav-pagination`).
 
 use std::fmt::Write as _;
@@ -41,8 +41,8 @@ where
     Ok(raw.and_then(|value| value.trim().parse::<u64>().ok()))
 }
 
-/// A prev/next strip with "Page X of Y" and the row offset. `current` is
-/// clamped to `1..=total`. `extra_query` (the active sort, filters, and any
+/// A prev/next strip labeled "Page X of Y". `current` is clamped to
+/// `1..=total`. `extra_query` (the active sort, filters, and any
 /// other table's offset) rides on every page link. `page_param` names the
 /// offset parameter this pager writes, defaulting to [`OFFSET_PARAM`].
 #[component]
@@ -61,7 +61,6 @@ pub fn Pagination(
     let offset_of =
         |page: u32| u64::from(page.saturating_sub(1)).saturating_mul(u64::from(page_size));
     let href = |page: u32| page_href(&base_path, offset_of(page), &extra_query, &page_param);
-    let offset = offset_of(current);
     rsx! {
         nav { class: "nav-pagination", "aria-label": "Pagination",
             ul { class: "nav-pagination__list",
@@ -76,9 +75,6 @@ pub fn Pagination(
                 }
                 li { class: "nav-pagination__item", "aria-current": "page",
                     span { class: "nav-pagination__status", "Page {current} of {total}" }
-                }
-                li { class: "nav-pagination__item",
-                    span { class: "nav-pagination__offset", "Offset {offset}" }
                 }
                 if current < total {
                     li { class: "nav-pagination__item",
@@ -143,13 +139,13 @@ mod tests {
     }
 
     #[test]
-    fn a_single_page_still_names_its_page_and_offset() {
+    fn a_single_page_still_names_its_page() {
         fn app() -> Element {
             rsx! { Pagination { current: 1, total: 1, page_size: 10, base_path: "/preview/table".to_string() } }
         }
         let html = ssr(app);
         assert!(html.contains("Page 1 of 1"), "{html}");
-        assert!(html.contains("Offset 0"), "{html}");
+        assert!(!html.contains("Offset"), "{html}");
         assert!(!html.contains("href="), "{html}");
     }
 
@@ -165,7 +161,6 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Page 1 of 3"), "{html}");
-        assert!(html.contains("Offset 0"), "{html}");
     }
 
     #[test]
@@ -179,7 +174,6 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Page 3 of 3"), "{html}");
-        assert!(html.contains("Offset 20"), "{html}");
         assert!(
             html.contains(r#"<span class="nav-pagination__link">Next</span>"#),
             "{html}"
@@ -200,7 +194,6 @@ mod tests {
             html.contains(r#"href="/preview/table?page%5Boffset%5D=50""#),
             "{html}"
         );
-        assert!(html.contains("Offset 25"), "{html}");
     }
 
     #[test]
@@ -210,7 +203,6 @@ mod tests {
         }
         let html = ssr(app);
         assert!(html.contains("Page 3 of 3"), "{html}");
-        assert!(html.contains("Offset 20"), "{html}");
     }
 
     #[test]
@@ -258,7 +250,6 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(html.contains("Offset 10"), "{html}");
     }
 
     #[test]

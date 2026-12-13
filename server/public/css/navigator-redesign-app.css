@@ -212,6 +212,10 @@ a.ev, a.more { text-decoration: none; }
 #shell .nav-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
 #shell .nav-card__body { padding: 14px 16px; }
 #shell .nav-form-card__title { margin: 0 0 10px; font-size: 14.5px; font-weight: 650; }
+/* Keep the row available to Undo without showing it on the open Tasks tab. */
+.open-task-list .item.done,
+.open-task-list .agenda-day:not(:has(.item:not(.done))) { display: none; }
+
 #shell .nav-pagination__list { display: flex; gap: 10px; align-items: center; justify-content: flex-end; list-style: none; margin: 12px 0 0; padding: 0; font-size: 12.5px; color: var(--ink-3); }
 #shell .nav-pagination__link { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--rule-2); border-radius: 8px; background: var(--surface); color: var(--ink); text-decoration: none; }
 #shell .nav-pagination__item--disabled .nav-pagination__link { opacity: .45; }

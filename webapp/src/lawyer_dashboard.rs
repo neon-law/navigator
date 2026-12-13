@@ -1288,14 +1288,12 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Page 2 of 3"), "{html}");
-        assert!(html.contains("Offset 10"), "{html}");
     }
 
     #[test]
-    fn a_single_page_names_its_page_and_offset() {
+    fn a_single_page_names_its_page() {
         let html = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
         assert!(html.contains("Page 1 of 1"), "{html}");
-        assert!(html.contains("Offset 0"), "{html}");
     }
 
     /// ENG-720: the KPI list carries State and Next columns read from

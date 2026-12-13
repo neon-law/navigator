@@ -303,7 +303,7 @@ async fn demo_table_ssrs_its_rows_with_sort_and_pagination_anchors() {
         "pagination anchor: {html}"
     );
     assert!(html.contains("Page 1 of 2"), "{html}");
-    assert!(html.contains("Offset 0"), "{html}");
+    assert!(!html.contains("Offset"), "{html}");
     // Default (unsorted) order keeps the source order — Aquarius is on page 1.
     assert!(html.contains("Aquarius"), "{html}");
 }
