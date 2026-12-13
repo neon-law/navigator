@@ -152,10 +152,26 @@ pub async fn reconcile(
 ) -> Result<MirrorReport, MirrorError> {
     let project = find_project(application_store, project_id).await?;
     if project.status != "open" {
-        return Ok(MirrorReport {
-            outcome: MirrorOutcome::SkippedClosed,
-            ..MirrorReport::empty(MirrorOutcome::SkippedClosed, dry_run)
-        });
+        // A closed matter's calendar is otherwise read-only, but a Deadline
+        // retired by a closeout receipt must still lose its mirror event on
+        // the next sync (ENG-1530). The closed pass is deletion-only: no
+        // provisioning, no upserts, no two-way settlement, no task calendar.
+        return match recorded_calendar_id(&project) {
+            Some(calendar_id) => {
+                sweep_closeout_retired(
+                    application_store,
+                    calendar,
+                    &calendar_id,
+                    project_id,
+                    dry_run,
+                )
+                .await
+            }
+            None => Ok(MirrorReport {
+                outcome: MirrorOutcome::SkippedClosed,
+                ..MirrorReport::empty(MirrorOutcome::SkippedClosed, dry_run)
+            }),
+        };
     }
     let recorded = recorded_calendar_id(&project);
     if dry_run {
@@ -211,6 +227,55 @@ pub async fn reconcile(
         dry_run,
     )
     .await
+}
+
+/// Deletion-only reconciliation for a closed Project (ENG-1530). The nightly
+/// queue visits open Projects only, so a closeout's retired Deadlines would
+/// otherwise keep their Google mirror events forever. This pass deletes the
+/// mirror events whose Deadline rows no longer produce a live entry — which,
+/// on a closed matter, is every cancelled (retired or cancelled) deadline —
+/// and writes nothing else: no provisioning, no upserts, no two-way
+/// settlement, no task calendar.
+async fn sweep_closeout_retired(
+    application_store: &ApplicationStore,
+    calendar: &dyn CalendarService,
+    calendar_id: &str,
+    project_id: Uuid,
+    dry_run: bool,
+) -> Result<MirrorReport, MirrorError> {
+    let mut report = MirrorReport::empty(MirrorOutcome::Mirrored, dry_run);
+    let rows = project_deadlines::list(application_store, project_id)
+        .await
+        .map_err(|error| MirrorError::Db(error.to_string()))?;
+    let stored = calendar
+        .mirrored_events(calendar_id, MARKER_KEY, MARKER_VALUE)
+        .await?;
+    // The same live-set rule an open pass applies: cancelled deadlines are
+    // not live, everything else (including completed ones) is.
+    let live: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| row.status != project_deadlines::STATUS_CANCELLED)
+        .map(|row| row.id.to_string())
+        .collect();
+    let db = crate::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| MirrorError::Db(e.to_string()))?;
+    let retired: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.status == project_deadlines::STATUS_CANCELLED)
+        .map(|row| row.id)
+        .collect();
+    remove_stale_events(
+        calendar,
+        &db,
+        calendar_id,
+        stored,
+        &live,
+        &retired,
+        &mut report,
+    )
+    .await;
+    Ok(report)
 }
 
 /// The diff half of a pass, shared by the applied and dry-run paths: read
@@ -3229,6 +3294,162 @@ mod tests {
                     Some("https://law.test/")
                 ))
             );
+        })
+        .await;
+    }
+
+    /// Seeds a mirrored calendar Project with two Deadlines, then closes it
+    /// through the closeout cascade, retiring one and keeping the other.
+    /// Returns (retiring_id, keeping_id, recorded_calendar_id, actor).
+    async fn close_with_retired_and_kept(
+        project_id: Uuid,
+        calendar: &FakeCalendar,
+    ) -> (Uuid, Uuid, String, Uuid) {
+        use crate::projects::{
+            close_with_dispositions, CloseoutDeadlineDecision, CloseoutPlan,
+            DeadlineCloseoutDecision,
+        };
+
+        let db = ApplicationStore::uninitialized();
+        super::ensure_calendar(&db, project_id, calendar)
+            .await
+            .unwrap();
+        let recorded = super::find_project(&db, project_id)
+            .await
+            .unwrap()
+            .calendar_id
+            .unwrap();
+        project_deadlines::create(&db, &sample(project_id))
+            .await
+            .unwrap();
+        let mut kept_input = sample(project_id);
+        kept_input.title = Some("Statutory deadline that survives".into());
+        kept_input.category = None;
+        let keeping = project_deadlines::create(&db, &kept_input).await.unwrap();
+        let sync = |project_id| reconcile(&db, calendar, project_id, None, false);
+        assert_eq!(sync(project_id).await.unwrap().upserted.len(), 2);
+
+        let actor: Uuid = sqlx::query_scalar("SELECT id FROM person ORDER BY id LIMIT 1")
+            .fetch_one(
+                crate::postgres::PostgresDb::application()
+                    .await
+                    .unwrap()
+                    .pool(),
+            )
+            .await
+            .unwrap();
+        let retiring: Uuid =
+            sqlx::query_scalar("SELECT id FROM project_deadlines WHERE project_id=$1 AND id<>$2")
+                .bind(project_id)
+                .bind(keeping.id)
+                .fetch_one(
+                    crate::postgres::PostgresDb::application()
+                        .await
+                        .unwrap()
+                        .pool(),
+                )
+                .await
+                .unwrap();
+        let (closed, _) = close_with_dispositions(
+            &db,
+            project_id,
+            crate::projects::ClosureReason::EngagementCompleted,
+            CloseoutPlan {
+                closeout_id: Uuid::now_v7(),
+                closeout_reason: Some("matter closed".into()),
+                actor_person_id: actor,
+                deadlines: vec![
+                    CloseoutDeadlineDecision {
+                        deadline_id: retiring,
+                        decision: DeadlineCloseoutDecision::Retire,
+                    },
+                    CloseoutDeadlineDecision {
+                        deadline_id: keeping.id,
+                        decision: DeadlineCloseoutDecision::Keep,
+                    },
+                ],
+                expected_open_task_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(closed.status, "closed");
+        (retiring, keeping.id, recorded, actor)
+    }
+
+    /// A retired Deadline drops out of `live` at closeout status, so the
+    /// closeout's own reconciliation pass deletes its Google event
+    /// (ENG-1530 Verification row 4).
+    #[tokio::test]
+    async fn a_retired_deadline_loses_its_mirror_event_on_the_next_sync() {
+        use crate::test_support::seed_calendar_project;
+
+        crate::test_support::with_postgres(async {
+            let (project_id, _) = seed_calendar_project().await;
+            let calendar = FakeCalendar::default();
+            let (_retiring, keeping, recorded, _actor) =
+                close_with_retired_and_kept(project_id, &calendar).await;
+
+            // The closeout's own reconciliation pass runs against the closed
+            // Project by ID and prunes the retired Deadline's mirror event.
+            let db = ApplicationStore::uninitialized();
+            let report = reconcile(&db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(
+                report.deleted.len(),
+                1,
+                "the retired deadline's mirror event is deleted"
+            );
+            let remaining = calendar
+                .mirrored_events(&recorded, MARKER_KEY, MARKER_VALUE)
+                .await
+                .unwrap();
+            assert_eq!(
+                remaining.len(),
+                1,
+                "the kept deadline's mirror event survives"
+            );
+            assert_eq!(
+                remaining[0]
+                    .private_properties
+                    .get(DEADLINE_ID_KEY)
+                    .map(String::as_str),
+                Some(keeping.to_string().as_str()),
+                "the surviving event is the kept deadline's"
+            );
+        })
+        .await;
+    }
+
+    /// The keep decision leaves the row open: Project-scoped reads still
+    /// surface the kept Deadline after a reopen.
+    #[tokio::test]
+    async fn a_kept_deadline_stays_open_and_visible_after_a_reopen() {
+        use crate::projects::ReopenReason;
+        use crate::test_support::seed_calendar_project;
+
+        crate::test_support::with_postgres(async {
+            let (project_id, _) = seed_calendar_project().await;
+            let calendar = FakeCalendar::default();
+            let (_retiring, keeping, _recorded, actor) =
+                close_with_retired_and_kept(project_id, &calendar).await;
+            crate::projects::transition_project_attested(
+                &ApplicationStore::uninitialized(),
+                project_id,
+                crate::projects::Transition::Reopen,
+                None,
+                Some(ReopenReason::NewMatterEvent),
+                None,
+                Some(actor),
+            )
+            .await
+            .unwrap();
+            let open_rows = crate::project_deadlines::open_for_projects(&[project_id])
+                .await
+                .unwrap();
+            assert!(open_rows.iter().any(|row| row.id == keeping));
         })
         .await;
     }

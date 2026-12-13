@@ -2098,6 +2098,182 @@ pub(super) mod tests {
         .await;
     }
 
+    /// A closeout keeps every retired Task out of the workspace agenda and its
+    /// counts (the `deleted_at IS NULL` filters hold), while a kept Deadline
+    /// remains visible in Project-scoped reads (ENG-1530 Verification row 4).
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_closeout_clears_retired_tasks_from_the_agenda_and_keeps_kept_deadlines() {
+        use crate::people::ViewerRole;
+        use store::project_deadlines::NewDeadline;
+        use store::projects::{DeadlineCloseoutDecision, Transition};
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "closeout-agenda").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Closeout matter").await;
+            store::projects::designate_dri(&db, matter.id, lawyer, store::projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            let deadline = |title: Option<&str>| NewDeadline {
+                project_id: matter.id,
+                title: title.map(str::to_owned),
+                description: None,
+                due_at: "2099-05-06T15:00:00Z".into(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "Scheduling order".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: Some(lawyer),
+                calendar_role: "firm".into(),
+                category: Some("court".into()),
+                internal_lead_days: Some(3),
+                client_lead_days: None,
+                replay_key: None,
+                filing: None,
+            };
+            store::project_deadlines::create(&db, &deadline(Some("Kept obligation")))
+                .await
+                .unwrap();
+            store::tasks::create(
+                &pg,
+                matter.id,
+                lawyer,
+                &store::tasks::NewProjectTask {
+                    title: "Draft the file".into(),
+                    body: None,
+                    assignee_id: Some(lawyer),
+                    due_on: chrono::NaiveDate::from_ymd_opt(2099, 1, 2),
+                    filing: None,
+                },
+            )
+            .await
+            .unwrap();
+            let mut extra: store::tasks::NewProjectTask = serde_json::from_value(serde_json::json!({
+                "title": "Serve the paper"
+            }))
+            .unwrap();
+            extra.due_on = None;
+            store::tasks::create(&pg, matter.id, lawyer, &extra)
+                .await
+                .unwrap();
+
+            // Verified onboarding evidence so the close is admitted (the
+            // store test's make_closeable fixture, inlined).
+            let envelope = Uuid::now_v7().to_string();
+            sqlx::query(
+                "INSERT INTO asset \
+                 (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+                 VALUES ($1,'blobs/closeout','application/pdf',1,'closeout',$2,'onboarding',$3)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(matter.id)
+            .bind(serde_json::json!({
+                "docusign_envelope_id": envelope,
+                "verified_onboarding_envelope_id": envelope,
+            }))
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            let counts = workspace_counts(std::slice::from_ref(&matter))
+                .await
+                .unwrap();
+            assert_eq!((counts.overdue, counts.open_tasks), (0, 2));
+
+            let keep_id: Uuid =
+                sqlx::query_scalar("SELECT id FROM project_deadlines WHERE project_id=$1")
+                    .bind(matter.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            let (closed, _) = store::projects::close_with_dispositions(
+                &db,
+                matter.id,
+                store::projects::ClosureReason::EngagementCompleted,
+                store::projects::CloseoutPlan {
+                    closeout_id: Uuid::now_v7(),
+                    closeout_reason: Some("matter closed".into()),
+                    actor_person_id: lawyer,
+                    deadlines: vec![store::projects::CloseoutDeadlineDecision {
+                        deadline_id: keep_id,
+                        decision: DeadlineCloseoutDecision::Keep,
+                    }],
+                    // The cascade retires both still-open Tasks regardless
+                    // of the expected list.
+                    expected_open_task_ids: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(closed.status, "closed");
+
+            let retired: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM project_task_dispositions WHERE project_id=$1")
+                    .bind(matter.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(retired, 2, "both open Tasks retire with receipts");
+
+            // The agenda read drops both retired Tasks (deleted_at IS NULL)
+            // and keeps the kept Deadline, whose row stayed open.
+            let view = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "mode=detailed",
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            assert!(view.entries.iter().all(|e| e.kind != "Task"));
+            let kept = view
+                .entries
+                .iter()
+                .find(|e| e.title == "Kept obligation")
+                .unwrap();
+            assert_eq!(kept.state, store::project_deadlines::STATUS_OPEN);
+            let counts = workspace_counts(std::slice::from_ref(&matter))
+                .await
+                .unwrap();
+            assert_eq!(counts.open_tasks, 0, "retired Tasks leave the counts");
+
+            // Reopening restores the kept Deadline's visibility in
+            // Project-scoped reads; the retired Tasks stay retired.
+            store::projects::transition_project_attested(
+                &db,
+                matter.id,
+                Transition::Reopen,
+                None,
+                Some(store::projects::ReopenReason::NewMatterEvent),
+                None,
+                Some(lawyer),
+            )
+            .await
+            .unwrap();
+            let open_rows = store::project_deadlines::list_for_projects(&[matter.id])
+                .await
+                .unwrap();
+            assert!(open_rows.iter().any(|row| row.id == keep_id));
+            let restored = store::tasks::list_for_projects(&pg, &[matter.id])
+                .await
+                .unwrap();
+            assert!(
+                restored.is_empty(),
+                "retired Tasks stay out of list_for_projects after a reopen"
+            );
+        })
+        .await;
+    }
+
     /// A calendar view reads the matter's own Google calendar through the request's provider: its events join the
     /// agenda, a private one as Busy, and it offers the events that can take guests.
     #[cfg(feature = "server")]
