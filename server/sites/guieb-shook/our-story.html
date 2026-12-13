@@ -27,7 +27,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script src="/assets/js/plausible.js" defer></script><script src="https://plausible.io/js/pa-CjqS6UQxwrqmMRdiG44m3.js" defer></script>
 </head>
-<body class="subpage">
+<body class="subpage" data-page="our-story">
 
 
   <!-- Our Story and Our Name, moved off the home page 2026-11-14 so the personal side is there for visitors
@@ -42,13 +42,13 @@
         <span></span><span></span><span></span>
       </button>
       <nav class="nav" id="primary-nav" aria-label="Primary">
-        <div class="nav-item has-menu"><a href="./#about" aria-current="true">About</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show About pages"></button>
+        <div class="nav-item has-menu"><a href="about" aria-current="true">About</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show About pages"></button>
           <ul class="nav-menu">
             <li><a href="our-story">Our Story</a></li>
-            <li><a href="our-story#name">Our Name</a></li>
+            <li><a href="our-name">Our Name</a></li>
           </ul>
         </div>
-        <div class="nav-item has-menu"><a href="./#practice">Practice Areas</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Practice Areas pages"></button>
+        <div class="nav-item has-menu"><a href="practice">Practice Areas</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Practice Areas pages"></button>
           <ul class="nav-menu">
             <li><a href="practice/dispute-resolution">Dispute Resolution</a></li>
             <li><a href="practice/business-litigation">Business Litigation</a></li>
@@ -62,13 +62,13 @@
             <li><a href="practice/privacy-data-protection">Privacy &amp; Data Protection</a></li>
           </ul>
         </div>
-        <div class="nav-item has-menu"><a href="./#attorneys">Attorneys</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Attorneys pages"></button>
+        <div class="nav-item has-menu"><a href="attorneys">Attorneys</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Attorneys pages"></button>
           <ul class="nav-menu">
             <li><a href="attorneys/waleed-amer">Waleed Amer</a></li>
             <li><a href="attorneys/nicholas-shook">Nicholas Shook</a></li>
           </ul>
         </div>
-        <div class="nav-item has-menu"><a href="./#contact">Contact</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Contact pages"></button>
+        <div class="nav-item has-menu"><a href="start-a-conversation">Contact</a><button class="sub-toggle" type="button" aria-expanded="false" aria-label="Show Contact pages"></button>
           <ul class="nav-menu">
             <li><a href="contact">Contact Us</a></li>
           </ul>
@@ -128,7 +128,7 @@
           <div class="name-col">
             <p class="name-mark">Shook</p>
             <p>Nicholas Shook is the proud son of Richard and Me Ray, who met serendipitously despite growing up half a world apart.</p>
-            <p>The firm carries the Shook name in that same spirit: bridging the distance between people, places and ideas.</p>
+            <p>The firm carries the Shook name in that same spirit: bridging the distance between people, places, and ideas.</p>
           </div>
         </div>
       </div>
@@ -156,10 +156,10 @@
   <footer class="site-footer">
     <p class="footer-announce">Founded in New York &middot; Rooted in California</p>
     <div class="wrap footer-grid">
-      <div class="office"><h3>New York</h3><p>26 Broadway,<br>3rd Floor, Suite 073<br>New York, NY 10004</p></div>
-      <div class="office"><h3>California</h3><p>1515 20th Street<br>Bakersfield, CA 93301</p></div>
-      <div class="office"><h3>Nevada</h3><p>5150 Mae Anne Ave,<br class="addr-br"> Ste 405-9002<br>Reno, NV 89523</p></div>
-      <div class="office"><h3>Washington</h3><p>1111 Main St,<br class="addr-br"> Ste 201E<br>Vancouver, WA 98660</p></div>
+      <div class="office"><h3>New York</h3><p>26 Broadway<br>3rd Floor, Ste&nbsp;073<br>New York, NY 10004</p></div>
+      <div class="office"><h3>California</h3><p>1515 20th St<br>Bakersfield, CA 93301</p></div>
+      <div class="office"><h3>Nevada</h3><p>5150 Mae Anne Ave<br>Ste&nbsp;405-9002<br>Reno, NV 89523</p></div>
+      <div class="office"><h3>Washington</h3><p>1111 Main St<br>Ste&nbsp;201E<br>Vancouver, WA 98660</p></div>
       <div class="footer-col-rule" aria-hidden="true"></div>
       <nav class="office footer-legal-col" aria-label="Legal">
         <h3>Legal</h3>
@@ -208,5 +208,40 @@
     }
   </script>
 
+  <script>
+    /* Section addresses without "#" (Waleed, 2026-12-13): /about, /practice, /attorneys and /start-a-conversation
+       open the home page at that section, and /our-name opens Our Story at the namesake section. On this page a
+       click scrolls smoothly and puts the clean address in the bar; Back and Forward return to each section. */
+    (function () {
+      var MAP = { 'about': 'about', 'practice': 'practice', 'attorneys': 'attorneys',
+                  'start-a-conversation': 'contact', 'our-name': 'name' };
+      var page = document.body.getAttribute('data-page');   /* 'home' or 'our-story' */
+      function last(u) { var p = u.pathname; return p.slice(p.lastIndexOf('/') + 1); }
+      function dir(u) { var p = u.pathname; return p.slice(0, p.lastIndexOf('/') + 1); }
+      function isPage(u) { var l = last(u); return page === 'home' ? (l === '' || l === 'index' || l === './')
+                                                                   : (l === 'our-story' || l === 'our-story'); }
+      function section(u) { var id = MAP[last(u)]; return id ? document.getElementById(id) : null; }
+      function go(u, smooth) {
+        var el = section(u), html = document.documentElement;
+        if (!el && !isPage(u)) return false;
+        if (!smooth) { html.style.scrollBehavior = 'auto'; }
+        if (el) el.scrollIntoView(); else window.scrollTo(0, 0);
+        if (!smooth) { html.style.scrollBehavior = ''; }
+        return true;
+      }
+      var start = section(location);
+      if (start) { go(location, false); window.addEventListener('load', function () { if (section(location) === start) go(location, false); }); }
+      document.addEventListener('click', function (e) {
+        var a = e.target.closest ? e.target.closest('a[href]') : null;
+        if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target) return;
+        var u = new URL(a.getAttribute('href'), location.href);
+        if (u.origin !== location.origin || dir(u) !== dir(location) || !(section(u) || isPage(u))) return;
+        e.preventDefault();
+        if (u.pathname !== location.pathname) history.pushState(null, '', u.pathname);
+        go(u, true);
+      });
+      window.addEventListener('popstate', function () { go(location, false); });
+    })();
+  </script>
 </body>
 </html>
