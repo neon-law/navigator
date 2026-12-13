@@ -3319,37 +3319,55 @@ mod tests {
             .unwrap()
             .calendar_id
             .unwrap();
-        project_deadlines::create(&db, &sample(project_id))
-            .await
-            .unwrap();
+        let mut retiring_input = sample(project_id);
+        // A far-future due date keeps the pre-close reconcile's `upcoming`
+        // gate open: a past-due Deadline is never upserted to the mirror.
+        retiring_input.due_at = "2099-11-02T17:00:00-08:00".into();
+        let retiring = previously_published(&db, &retiring_input).await;
         let mut kept_input = sample(project_id);
         kept_input.title = Some("Statutory deadline that survives".into());
-        kept_input.category = None;
-        let keeping = project_deadlines::create(&db, &kept_input).await.unwrap();
+        kept_input.due_at = "2099-11-02T17:00:00-08:00".into();
+        let keeping = previously_published(&db, &kept_input).await;
         let sync = |project_id| reconcile(&db, calendar, project_id, None, false);
         assert_eq!(sync(project_id).await.unwrap().upserted.len(), 2);
 
-        let actor: Uuid = sqlx::query_scalar("SELECT id FROM person ORDER BY id LIMIT 1")
-            .fetch_one(
-                crate::postgres::PostgresDb::application()
-                    .await
-                    .unwrap()
-                    .pool(),
-            )
-            .await
-            .unwrap();
-        let retiring: Uuid =
-            sqlx::query_scalar("SELECT id FROM project_deadlines WHERE project_id=$1 AND id<>$2")
-                .bind(project_id)
-                .bind(keeping.id)
-                .fetch_one(
-                    crate::postgres::PostgresDb::application()
-                        .await
-                        .unwrap()
-                        .pool(),
-                )
+        // seed_calendar_project mints no person; the closeout needs only a
+        // stable actor id to attribute its receipts and audit events to.
+        let actor: Uuid = sqlx::query_scalar(
+            "INSERT INTO person(id, name, email) \
+             VALUES ($1, 'Calendar Actor', 'calendar-actor@example.com') RETURNING id",
+        )
+        .bind(Uuid::now_v7())
+        .fetch_one(
+            crate::postgres::PostgresDb::application()
                 .await
-                .unwrap();
+                .unwrap()
+                .pool(),
+        )
+        .await
+        .unwrap();
+        // Verified onboarding evidence so the close is admitted as an active
+        // matter (the Slack and archives closeout fixtures inline the same row).
+        let envelope = Uuid::now_v7().to_string();
+        sqlx::query(
+            "INSERT INTO asset \
+             (id, storage_key, content_type, byte_size, sha256_hex, project_id, kind, metadata) \
+             VALUES ($1,'blobs/closeout','application/pdf',1,'closeout',$2,'onboarding',$3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project_id)
+        .bind(serde_json::json!({
+            "docusign_envelope_id": envelope,
+            "verified_onboarding_envelope_id": envelope,
+        }))
+        .execute(
+            crate::postgres::PostgresDb::application()
+                .await
+                .unwrap()
+                .pool(),
+        )
+        .await
+        .unwrap();
         let (closed, _) = close_with_dispositions(
             &db,
             project_id,
@@ -3360,7 +3378,7 @@ mod tests {
                 actor_person_id: actor,
                 deadlines: vec![
                     CloseoutDeadlineDecision {
-                        deadline_id: retiring,
+                        deadline_id: retiring.id,
                         decision: DeadlineCloseoutDecision::Retire,
                     },
                     CloseoutDeadlineDecision {
@@ -3374,7 +3392,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(closed.status, "closed");
-        (retiring, keeping.id, recorded, actor)
+        (retiring.id, keeping.id, recorded, actor)
     }
 
     /// A retired Deadline drops out of `live` at closeout status, so the
