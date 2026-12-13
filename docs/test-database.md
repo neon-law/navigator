@@ -14,7 +14,7 @@ journal tests` step in `.github/workflows/ci.yml`):
 ```bash
 docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
   -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
-  ghcr.io/neon-law/navigator/postgres@sha256:f3d13aeadf827cfe642729301f96e66d4b09eac96a8d84f52482917b0a36d7f1
+  ghcr.io/neon-law/navigator/postgres@sha256:e305c2e5bd147ff1ca265851692e6d7a1bf9d01ca60bda35001a12e79f919901
 docker exec -i test-postgres psql -U postgres -d smoke -v ON_ERROR_STOP=1 < store/postgres/schema.sql
 ```
 
