@@ -195,7 +195,7 @@ impl ForgejoOperator {
             .await
             .map_err(|_| OperatorMintError::InvalidConfig(FORGEJO_IDENTITY_DIR))?;
         Ok(builder
-            .header(reqwest::header::AUTHORIZATION, format!("token {token}"))
+            .bearer_auth(token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .timeout(REQUEST_TIMEOUT))
     }
@@ -286,7 +286,7 @@ impl ForgejoOperator {
         let login = self.find_login_by_email(email).await?;
         let replaced = self.delete_managed_token(&login).await?;
         let action = "creating the managed Git token";
-        let url = format!("{}/users/{login}/tokens", self.api_base);
+        let url = format!("{}/admin/users/{login}/tokens", self.api_base);
         let body = serde_json::json!({
             "name": MANAGED_TOKEN_TITLE,
             "scopes": GIT_TOKEN_SCOPES,
@@ -314,7 +314,7 @@ impl ForgejoOperator {
         let action = "listing an account's access tokens";
         for page in 1..=MAX_PAGES {
             let url = format!(
-                "{}/users/{login}/tokens?page={page}&limit={PAGE_LIMIT}",
+                "{}/admin/users/{login}/tokens?page={page}&limit={PAGE_LIMIT}",
                 self.api_base
             );
             let response =
@@ -345,7 +345,7 @@ impl ForgejoOperator {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{method, path, query_param};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     async fn identity(server: &MockServer, login: &str) {
@@ -381,7 +381,7 @@ mod tests {
         identity(&server, "navigator-operator").await;
         accounts(&server).await;
         Mock::given(method("GET"))
-            .and(path("/api/v1/users/synthetic-lawyer/tokens"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": 7, "name": "navigator:git"},
                 {"id": 9, "name": "by hand"},
@@ -401,7 +401,8 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/api/v1/users/synthetic-lawyer/tokens"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .and(header("authorization", "Bearer synthetic-token"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 11, "name": MANAGED_TOKEN_TITLE, "sha1": "fresh-minted-token",
             })))
