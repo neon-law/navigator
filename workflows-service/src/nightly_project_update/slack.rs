@@ -217,6 +217,7 @@ pub async fn post_notice(
             &text,
             portal_origin,
             &project.code,
+            None,
         )
         .await
         .map_err(slack_error)?;

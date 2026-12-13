@@ -16,6 +16,9 @@ use store::project_deadlines::{self, Deadline, STATUS_OPEN};
 use store::projects::{self, Project};
 use uuid::Uuid;
 use workflows::dbos_engine::ScheduleStarter;
+pub(crate) use workflows::deadline_action::{
+    complete_action_value, CompleteAction, COMPLETE_ACTION_ID,
+};
 use workflows::SlackBot;
 
 use crate::firm_slack::{post_once, ProjectSlackBots};
@@ -369,6 +372,11 @@ impl Delivery {
             &post,
             self.portal_origin.as_deref(),
             &project.code,
+            Some(&CompleteAction {
+                project_id: project.id,
+                deadline_id: deadline.id,
+                revision: deadline.updated_at.clone(),
+            }),
         )
         .await
         .map_err(|_| ReminderError::Delivery)
@@ -427,6 +435,9 @@ impl Delivery {
     }
 }
 
+/// The Mark complete button's payload and its wire codec live in
+/// [`workflows::deadline_action`], shared with the portal's interactivity
+/// door so the action id and value shape cannot drift between them.
 pub(crate) async fn post_review_notice(
     slack: &dyn SlackBot,
     channel: &str,
@@ -434,17 +445,22 @@ pub(crate) async fn post_review_notice(
     text: &str,
     origin: Option<&str>,
     code: &str,
+    complete: Option<&CompleteAction>,
 ) -> Result<(), workflows::SlackBotError> {
-    let Some(url) = review_url(origin, code) else {
+    let url = review_url(origin, code);
+    if url.is_none() && complete.is_none() {
         return post_once(slack, channel, correlation, text).await;
-    };
+    }
     if slack
         .message_receipt_by_correlation(channel, correlation)
         .await?
         .is_none()
     {
-        let blocks = review_blocks(text, &url);
-        let fallback = format!("{text}\n<{url}|Review in Navigator>");
+        let blocks = review_blocks(text, url.as_deref(), complete);
+        let fallback = url.map_or_else(
+            || text.to_owned(),
+            |url| format!("{text}\n<{url}|Review in Navigator>"),
+        );
         slack
             .post_blocks_with_receipt(channel, &fallback, &blocks, correlation)
             .await?;
@@ -452,7 +468,7 @@ pub(crate) async fn post_review_notice(
     Ok(())
 }
 
-fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
+pub(crate) fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
     let mut url = url::Url::parse(origin?).ok()?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return None;
@@ -466,7 +482,11 @@ fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
     Some(url.into())
 }
 
-fn review_blocks(mut text: &str, url: &str) -> Vec<serde_json::Value> {
+fn review_blocks(
+    mut text: &str,
+    url: Option<&str>,
+    complete: Option<&CompleteAction>,
+) -> Vec<serde_json::Value> {
     use serde_json::json;
 
     // Prefer digest line boundaries and respect Slack's section limit.
@@ -484,10 +504,28 @@ fn review_blocks(mut text: &str, url: &str) -> Vec<serde_json::Value> {
         }
         text = &text[end..];
     }
-    blocks.push(json!({"type":"actions","elements":[{
-        "type":"button","action_id":"review_court_dates",
-        "text":{"type":"plain_text","text":"Review in Navigator"},"url":url
-    }]}));
+    let mut elements = Vec::new();
+    if let Some(url) = url {
+        elements.push(json!({
+            "type":"button","action_id":"review_court_dates",
+            "text":{"type":"plain_text","text":"Review in Navigator"},"url":url
+        }));
+    }
+    if let Some(action) = complete {
+        elements.push(json!({
+            "type":"button","action_id":COMPLETE_ACTION_ID,
+            "text":{"type":"plain_text","text":"Mark complete"},
+            "value": complete_action_value(action),
+            "confirm": {
+                "title": {"type":"plain_text","text":"Complete this Deadline?"},
+                "text": {"type":"plain_text",
+                    "text":"Navigator records the Deadline as completed and stops its reminders."},
+                "confirm": {"type":"plain_text","text":"Mark complete"},
+                "deny": {"type":"plain_text","text":"Keep open"}
+            }
+        }));
+    }
+    blocks.push(json!({"type":"actions","elements":elements}));
     blocks
 }
 
@@ -789,7 +827,7 @@ mod tests {
         );
         assert!(review_url(None, "example").is_none());
         assert!(review_url(Some("invalid-origin"), "example").is_none());
-        let blocks = review_blocks(&text, &url);
+        let blocks = review_blocks(&text, Some(&url), None);
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[2]["elements"][0]["type"], "button");
         assert_eq!(blocks[2]["elements"][0]["url"], url);
@@ -881,29 +919,32 @@ mod tests {
             Some("http://example.test/app/projects/matter/deadlines?review=court-dates")
         );
         assert!(review_url(Some("file:///tmp/packet"), "matter").is_none());
-        assert_eq!(review_blocks("", "https://example.test/review").len(), 1);
         assert_eq!(
-            review_blocks("\n\n", "https://example.test/review").len(),
+            review_blocks("", Some("https://example.test/review"), None).len(),
+            1
+        );
+        assert_eq!(
+            review_blocks("\n\n", Some("https://example.test/review"), None).len(),
             1
         );
         let exact = "a".repeat(3_000);
         assert_eq!(
-            review_blocks(&exact, "https://example.test/review").len(),
+            review_blocks(&exact, Some("https://example.test/review"), None).len(),
             2
         );
         let overflow = "b".repeat(3_001);
         assert_eq!(
-            review_blocks(&overflow, "https://example.test/review").len(),
+            review_blocks(&overflow, Some("https://example.test/review"), None).len(),
             3
         );
         let split = format!("{}\n{}", "a".repeat(2_990), "b".repeat(20));
-        let blocks = review_blocks(&split, "https://example.test/review");
+        let blocks = review_blocks(&split, Some("https://example.test/review"), None);
         assert_eq!(blocks.len(), 3);
         assert!(blocks[0]["text"]["text"].as_str().unwrap().ends_with('a'));
         assert!(blocks[1]["text"]["text"].as_str().unwrap().starts_with('b'));
         let boundary = format!("{}é{}", "c".repeat(2_999), "d".repeat(10));
         assert_eq!(
-            review_blocks(&boundary, "https://example.test/review").len(),
+            review_blocks(&boundary, Some("https://example.test/review"), None).len(),
             3
         );
     }
@@ -918,6 +959,7 @@ mod tests {
             "File the motion",
             None,
             "example",
+            None,
         )
         .await
         .unwrap();
@@ -926,8 +968,9 @@ mod tests {
             "CPRIVATE",
             "corr-1",
             "File the motion",
-            Some("https://example.test"),
+            None,
             "example",
+            None,
         )
         .await
         .unwrap();

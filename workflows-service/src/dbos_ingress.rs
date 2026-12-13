@@ -50,6 +50,7 @@ pub struct WorkerIngress {
     pub youtube_comments: Option<YoutubeIngress>,
     pub inbound_triage: Option<TriageIngress>,
     pub sandbox_credit_reset: Option<SandboxResetIngress>,
+    pub deadline_slack_action: Option<DeadlineSlackActionIngress>,
 }
 
 /// Authenticated manual starts for schedules already owned by this executor.
@@ -157,6 +158,106 @@ pub struct SocialReconcilerIngress {
 pub struct SandboxResetIngress {
     pub token: Arc<str>,
     pub workflow: crate::dbos_sandbox_reset::SandboxResetWorkflow,
+}
+
+/// The door that completes a Deadline from its Slack reminder (LAW-714).
+/// The portal's Slack interactivity handler dispatches here after verifying
+/// the callback's signature and authorizing the clicker; the workflow id is
+/// the idempotency key, so a Slack redelivery joins the first run.
+#[derive(Clone)]
+pub struct DeadlineSlackActionIngress {
+    token: Arc<str>,
+    workflow: crate::deadline_slack_action::Workflow,
+}
+
+impl DeadlineSlackActionIngress {
+    #[must_use]
+    pub(crate) fn new(token: &str, workflow: crate::deadline_slack_action::Workflow) -> Self {
+        Self {
+            token: Arc::from(token),
+            workflow,
+        }
+    }
+}
+
+fn parse_deadline_slack_action(body: &[u8]) -> Option<crate::deadline_slack_action::Request> {
+    let mut fields = std::collections::HashMap::new();
+    for (name, value) in url::form_urlencoded::parse(body) {
+        if fields.insert(name, value.into_owned()).is_some() {
+            return None;
+        }
+    }
+    let action = crate::deadline_slack_action::Request {
+        project_id: fields.remove("project_id")?.parse().ok()?,
+        deadline_id: fields.remove("deadline_id")?.parse().ok()?,
+        actor_person_id: fields.remove("actor_person_id")?.parse().ok()?,
+        actor_name: fields.remove("actor_name")?,
+        channel_id: fields.remove("channel_id")?,
+        message_ts: fields.remove("message_ts")?,
+        revision: fields.remove("revision")?,
+        portal_origin: fields.remove("portal_origin"),
+        project_code: fields.remove("project_code")?,
+    };
+    let (seconds, micros) = action.message_ts.split_once('.')?;
+    (fields.is_empty()
+        && store::projects::is_valid_code(&action.project_code)
+        && matches!(action.channel_id.as_bytes().first(), Some(b'C' | b'G'))
+        && action.channel_id.len() <= 32
+        && action
+            .channel_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+        && seconds.parse::<u64>().is_ok()
+        && micros.len() == 6
+        && micros.bytes().all(|byte| byte.is_ascii_digit())
+        && chrono::DateTime::parse_from_rfc3339(&action.revision).is_ok())
+    .then_some(action)
+}
+
+async fn start_deadline_slack_action(
+    State(ingress): State<DeadlineSlackActionIngress>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Accepted>), StatusCode> {
+    if !authorized(&headers, &ingress.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let request = parse_deadline_slack_action(&body).ok_or(StatusCode::BAD_REQUEST)?;
+    let workflow_id = crate::deadline_slack_action::workflow_id(&request);
+    ingress
+        .workflow
+        .start_with(
+            request,
+            dbos::StartOptions {
+                workflow_id: Some(&workflow_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((StatusCode::ACCEPTED, Json(Accepted { workflow_id })))
+}
+
+#[cfg(test)]
+#[test]
+fn slack_completion_ingress_accepts_only_valid_reminder_coordinates() {
+    let body = b"project_id=00000000-0000-0000-0000-000000000001&deadline_id=00000000-0000-0000-0000-000000000002&actor_person_id=00000000-0000-0000-0000-000000000003&actor_name=Example+Lawyer&channel_id=CEXAMPLE&message_ts=1700000000.000100&revision=2026-12-12T18%3A00%3A00%2B00%3A00&project_code=example";
+    assert!(parse_deadline_slack_action(body).is_some());
+    let body = std::str::from_utf8(body).unwrap();
+    for (original, invalid) in [
+        ("CEXAMPLE", "DMESSAGE"),
+        ("1700000000.000100", "1700000000"),
+        ("2026-12-12T18%3A00%3A00%2B00%3A00", "current"),
+        (
+            "project_code=example",
+            "project_code=example&project_code=other",
+        ),
+    ] {
+        assert!(parse_deadline_slack_action(body.replace(original, invalid).as_bytes()).is_none());
+    }
 }
 
 async fn start_sandbox_credit_reset(
@@ -670,6 +771,14 @@ pub fn add_routes(router: Router, ingress: WorkerIngress) -> Router {
         router.route(
             "/internal/dbos/sandbox-credit-reset",
             post(start_sandbox_credit_reset).with_state(sandbox_reset),
+        )
+    } else {
+        router
+    };
+    let router = if let Some(action) = ingress.deadline_slack_action {
+        router.route(
+            "/internal/dbos/deadline-slack-action",
+            post(start_deadline_slack_action).with_state(action),
         )
     } else {
         router

@@ -53,7 +53,7 @@ impl IntegrationProvider {
 /// view builds its "create a secret" choices from this rather than a
 /// hand-kept second list, so a new kind cannot be added to the enum without
 /// also appearing there.
-pub const ALL_KINDS: [IntegrationSecretKind; 14] = [
+pub const ALL_KINDS: [IntegrationSecretKind; 15] = [
     IntegrationSecretKind::MercuryReadToken,
     IntegrationSecretKind::SlackBotToken,
     IntegrationSecretKind::NotionToken,
@@ -68,6 +68,7 @@ pub const ALL_KINDS: [IntegrationSecretKind; 14] = [
     IntegrationSecretKind::StripeOperatingPublishableKey,
     IntegrationSecretKind::StripeNevadaWebhookSecret,
     IntegrationSecretKind::StripeOperatingWebhookSecret,
+    IntegrationSecretKind::SlackSigningSecret,
 ];
 
 /// Typed Firm API credentials and provider webhook verification keys.
@@ -94,6 +95,9 @@ pub enum IntegrationSecretKind {
     StripeOperatingPublishableKey,
     StripeNevadaWebhookSecret,
     StripeOperatingWebhookSecret,
+    /// The Slack app signing secret that verifies an inbound interactivity
+    /// callback came from the Firm's own Slack app (LAW-714).
+    SlackSigningSecret,
 }
 
 pub fn stripe_mode() -> Result<Mode, SecretStoreError> {
@@ -169,6 +173,7 @@ impl IntegrationSecretKind {
             Self::StripeOperatingPublishableKey => "stripe_operating_publishable_key",
             Self::StripeNevadaWebhookSecret => "stripe_nevada_webhook_secret",
             Self::StripeOperatingWebhookSecret => "stripe_operating_webhook_secret",
+            Self::SlackSigningSecret => "slack_signing_secret",
         }
     }
 
@@ -176,7 +181,7 @@ impl IntegrationSecretKind {
     pub const fn provider(self) -> IntegrationProvider {
         match self {
             Self::MercuryReadToken => IntegrationProvider::Mercury,
-            Self::SlackBotToken => IntegrationProvider::Slack,
+            Self::SlackBotToken | Self::SlackSigningSecret => IntegrationProvider::Slack,
             Self::NotionToken => IntegrationProvider::Notion,
             Self::GitHubAppPrivateKey => IntegrationProvider::GitHub,
             Self::ForgejoAccessToken => IntegrationProvider::Forgejo,

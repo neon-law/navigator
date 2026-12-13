@@ -102,9 +102,11 @@ Visibility itself is never written. A live visibility that differs from the poli
 flipping it would either publish a client matter or unpublish the product.
 
 `neon-law/navigator` adds a release-tag ruleset and requires GitHub Actions to complete the `codeql` job on each pull
-request alongside `ci`. A live `production` ruleset missing the analysis job is drift. Run `ops github setup` to
-reconcile it. The `actions/unpinned-tag` query is excluded in `.github/codeql/codeql-config.yml` because the release cut
-pins this repository's own action to a tag that does not exist yet; `cli/tests/workflow_action_pins.rs` requires every
+request alongside `ci`. The `production` ruleset requires CodeQL scan results and blocks merging on errors and high or
+critical security alerts. Run `ops github setup` to reconcile either rule.
+
+The `actions/unpinned-tag` query is excluded in `.github/codeql/codeql-config.yml` because the release cut pins this
+repository's own action to a tag that does not exist yet. The test in `cli/tests/workflow_action_pins.rs` requires every
 other third-party action to be pinned to a commit SHA.
 
 There is one lighter tier and one repository in it. A repository the Firm administers on someone else's behalf still
