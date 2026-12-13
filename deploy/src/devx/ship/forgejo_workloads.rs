@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use anyhow::{ensure, Context, Result};
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+use cloud::forgejo_operator::OPERATOR_DUTY;
 use cloud::forgejo_organization::{FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS};
 use cloud::forgejo_projection::{Binding, RulesBinding, RULES_IDENTITY_DIR};
 use serde::Deserialize;
@@ -199,7 +200,10 @@ fn render_workload_identities(
         let is_firm =
             Uuid::parse_str(&duty).is_ok_and(|firm| !firm.is_nil() && firm.to_string() == duty);
         ensure!(
-            matches!(duty.as_str(), "provisioner" | "release-publisher") || is_firm,
+            matches!(
+                duty.as_str(),
+                "provisioner" | "release-publisher" | OPERATOR_DUTY
+            ) || is_firm,
             "invalid Forgejo workload identity directory"
         );
         ensure!(
@@ -331,13 +335,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn web_workload_projects_the_firm_and_provisioner_to_distinct_paths() {
+    fn web_workload_projects_each_forgejo_duty_to_a_distinct_path() {
         let rendered = super::super::render_manifests_with(&[]).unwrap();
         let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
         let firm = "6e608601-5fd5-4486-8ef1-02484a475d34";
         let identities = json!({
             "issuer": "https://issuer.example.test/cluster",
-            "audiences": { firm: "u:1:firm", "provisioner": "u:2:provisioner", "release-publisher": "u:3:release" }
+            "audiences": { firm: "u:1:firm", "provisioner": "u:2:provisioner", "release-publisher": "u:3:release", "operator-git": "u:4:operator" }
         });
         let coordinates = BTreeMap::from([
             (
@@ -365,6 +369,7 @@ mod tests {
             .unwrap();
         for (index, (duty, audience)) in [
             (firm, "u:1:firm"),
+            (OPERATOR_DUTY, "u:4:operator"),
             ("provisioner", "u:2:provisioner"),
             ("release-publisher", "u:3:release"),
         ]
@@ -383,7 +388,7 @@ mod tests {
                 json!({"audience": audience, "expirationSeconds": 600, "path": format!("{duty}/token")})
             );
             assert_eq!(
-                sources[3]["configMap"]["items"][index]["path"],
+                sources[4]["configMap"]["items"][index]["path"],
                 format!("{duty}/binding.json")
             );
         }
