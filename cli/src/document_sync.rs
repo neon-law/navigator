@@ -895,7 +895,10 @@ fn folder_reconcile(plan: &ProjectSyncPlan) -> Option<FolderChange> {
     {
         return None;
     }
-    let target = committed.folder.as_ref().map(model::document_pointers::Folder::as_str);
+    let target = committed
+        .folder
+        .as_ref()
+        .map(model::document_pointers::Folder::as_str);
     if target == plan.live_folder.as_deref() {
         return None;
     }
@@ -2737,7 +2740,10 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
                         committed.current_version.asset_id == plan.pointer.current_version.asset_id
                             && committed.current_version.sha256
                                 == plan.pointer.current_version.sha256
-                            && committed.folder.as_ref().map(model::document_pointers::Folder::as_str)
+                            && committed
+                                .folder
+                                .as_ref()
+                                .map(model::document_pointers::Folder::as_str)
                                 == plan.live_folder.as_deref()
                     })
                 {
