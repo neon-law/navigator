@@ -42,8 +42,7 @@ pub(crate) struct InboxImportRequest {
     /// Optional Firm id for the ingest-only doors when the caller belongs to
     /// more than one. The caller must hold a membership in it — naming a
     /// Firm is not an authorization grant, exactly as a matter code is not
-    /// one. Rejected on the Gmail path, whose Firm comes from the canonical
-    /// intake mailbox.
+    /// one.
     pub firm: Option<Uuid>,
     /// Parse and preview without writing. The CLI's local `--dry-run`
     /// prints the request instead of contacting this endpoint.
@@ -180,32 +179,29 @@ fn decode_payload(encoded: &str) -> Result<Vec<u8>, Response> {
         .map_err(|_| bad_request("invalid_base64", "payload_base64 is not valid base64."))
 }
 
-/// The Gmail adapter may import only the actor's verified mailbox and must use
-/// the Firm's canonical lawyer-intake account so re-delivery keeps its identity.
+/// Select the actor's own confirmed Gmail address and a current Firm membership.
 async fn gmail_import_firm(
     state: &ApiState,
     actor_id: Uuid,
     mailbox: &str,
-) -> Result<(Uuid, String), ApiError> {
-    let config = crate::lawyer_mailbox::Config::from_env().ok_or(ApiError::Forbidden)?;
-    let person = store::persons::find_by_any_email(&state.application_store, mailbox)
+    selected_firm: Option<Uuid>,
+) -> Result<Uuid, Response> {
+    store::persons::find_by_any_email(&state.application_store, mailbox)
         .await
-        .map_err(ApiError::Person)?
+        .map_err(|error| ApiError::Person(error).into_response())?
         .filter(|person| {
             person.id == actor_id && person.email_confirmed && person.role.is_lawyer_tier()
         })
-        .ok_or(ApiError::Forbidden)?;
-    let memberships = store::firms::memberships_for_person(&state.application_store, person.id)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?;
-    if !config.provider_account().eq_ignore_ascii_case(mailbox)
-        || !memberships
-            .iter()
-            .any(|membership| membership.firm_id == config.firm_id)
-    {
-        return Err(ApiError::Forbidden);
+        .ok_or_else(|| ApiError::Forbidden.into_response())?;
+    if let Some(firm_id) = selected_firm {
+        return resolve_named_firm(state, actor_id, firm_id).await;
     }
-    Ok((config.firm_id, config.provider_account().to_owned()))
+    if let Some(config) = crate::lawyer_mailbox::Config::from_env()
+        .filter(|config| config.provider_account().eq_ignore_ascii_case(mailbox))
+    {
+        return resolve_named_firm(state, actor_id, config.firm_id).await;
+    }
+    resolve_firm(state, actor_id).await
 }
 
 /// The Firm the import lands in — the named matter's Firm when `project`
@@ -262,22 +258,15 @@ pub(crate) async fn resolve_import_target(
     mailbox: String,
 ) -> Result<(Uuid, Option<Uuid>, String), Response> {
     if input.source.trim() == "gmail" {
-        if input.firm.is_some() {
-            return Err(bad_request(
-                "firm_not_supported",
-                "The Gmail import resolves its Firm from the canonical intake mailbox; the ingest-only doors name a Firm.",
-            ));
-        }
         if input.project.is_some() {
             return Err(bad_request(
                 "project_confirmation_required",
                 "Import Gmail into the Inbox and confirm proposed Project filings individually.",
             ));
         }
-        return gmail_import_firm(state, person_id, &mailbox)
+        return gmail_import_firm(state, person_id, &mailbox, input.firm)
             .await
-            .map(|(firm, canonical)| (firm, None, canonical))
-            .map_err(IntoResponse::into_response);
+            .map(|firm| (firm, None, mailbox.to_ascii_lowercase()));
     }
     // No matter named: the landing Firm is the caller's named membership, or
     // their sole practice Firm by default (run 43930109007's ambiguity).
@@ -335,51 +324,7 @@ async fn archive_payload(
 
 struct ImportMailbox<'a> {
     account: &'a str,
-    gmail: bool,
-}
-
-/// Stage each imported Gmail Message for individual lawyer review.
-async fn ensure_gmail_review(
-    state: &ApiState,
-    firm_id: Uuid,
-    message_id: Uuid,
-) -> Result<(), ApiError> {
-    use store::inbox_triage::{self, NewInboxTriage, PrivilegeLabel, TriageDisposition};
-
-    let existing = || inbox_triage::find_for_message(&state.application_store, message_id);
-    if existing()
-        .await
-        .map_err(|error| inbox_error(&error))?
-        .is_some()
-    {
-        return Ok(());
-    }
-    let review = NewInboxTriage {
-        message_id,
-        firm_id,
-        suggested_project_id: None,
-        project_confidence: None,
-        privilege: PrivilegeLabel::Uncertain,
-        privilege_confidence: None,
-        rationale: None,
-        model_id: None,
-        prompt_version: inbox_triage::RULES_ONLY_PROMPT.into(),
-        raw_output: None,
-        disposition: TriageDisposition::NeedsHuman,
-        labeled_example: false,
-    };
-    if let Err(error) = inbox_triage::record(&state.application_store, &review).await {
-        // The Message index settles concurrent imports. Only a committed
-        // review makes a failed create equivalent to success.
-        if existing()
-            .await
-            .map_err(|error| inbox_error(&error))?
-            .is_none()
-        {
-            return Err(inbox_error(&error));
-        }
-    }
-    Ok(())
+    personal: Option<Uuid>,
 }
 
 fn gmail_thread_ref(gmail: bool, id: Option<&str>) -> Result<Option<String>, Response> {
@@ -418,25 +363,35 @@ async fn import_all(
     let mut imported = Vec::with_capacity(messages.len());
     for message in messages.iter_mut() {
         message.raw_storage_key = Some(archived_key.to_string());
-        let (direction, author) = match message.direction {
-            store::inbox_import::Direction::Outbound => {
-                (store::inbox::direction::OUTBOUND, Some(person_id))
-            }
-            store::inbox_import::Direction::Inbound => (store::inbox::direction::INBOUND, None),
+        let outgoing = message.direction == store::inbox_import::Direction::Outbound;
+        let author = outgoing.then_some(person_id);
+        let direction = if outgoing {
+            store::inbox::direction::OUTBOUND
+        } else {
+            store::inbox::direction::INBOUND
         };
         let mut ingest =
             store::inbox_import::import_message_to_ingest(message, firm_id, mailbox.account);
-        if mailbox.gmail {
+        let ingested = if let Some(mailbox_id) = mailbox.personal {
             ingest.source_channel = Some(store::inbox::channel::EMAIL);
-        }
-        let ingested = store::inbox::ingest_imported(direction, author, &ingest)
+            let references = message.parent_provider_message_id.as_slice();
+            store::inbox::ingest_mailbox(
+                &state.application_store,
+                &ingest,
+                mailbox_id,
+                author,
+                references,
+            )
             .await
-            .map_err(|error| inbox_error(&error))?;
+        } else {
+            store::inbox::ingest_imported(direction, author, &ingest).await
+        }
+        .map_err(|error| inbox_error(&error))?;
 
         let mut attachments = Vec::new();
         let mut links = Vec::new();
         for (index, attachment) in message.attachments.iter().enumerate() {
-            let link = if mailbox.gmail {
+            let link = if mailbox.personal.is_some() {
                 store::inbox::ingest_attachment(
                     &state.application_store,
                     &state.storage,
@@ -483,8 +438,15 @@ async fn import_all(
         .await
         .map_err(|error| inbox_error(&error))?;
 
-        if mailbox.gmail {
-            ensure_gmail_review(state, firm_id, ingested.message_id).await?;
+        if mailbox.personal.is_some() {
+            store::inbox_triage::stage_mailbox_review(
+                &state.application_store,
+                firm_id,
+                ingested.message_id,
+                &message.counterparty_address,
+            )
+            .await
+            .map_err(|error| inbox_error(&error))?;
         }
 
         imported.push(ImportedMessage {
@@ -615,6 +577,8 @@ pub(crate) async fn inbox_import_door(
         }
     }
 
+    let personal = personal_import_mailbox(&state, gmail, person_id, firm_id, &mailbox).await?;
+
     // Archive the verbatim payload before ingesting the Message (AC6).
     let archived_key =
         archive_payload(&state, adapter.channel(), firm_id, &mailbox, &bytes).await?;
@@ -628,7 +592,7 @@ pub(crate) async fn inbox_import_door(
         &mut messages,
         &ImportMailbox {
             account: &mailbox,
-            gmail,
+            personal,
         },
         &archived_key,
     )
@@ -646,6 +610,27 @@ pub(crate) async fn inbox_import_door(
         imported,
     };
     Ok((StatusCode::CREATED, Json(response)).into_response())
+}
+
+async fn personal_import_mailbox(
+    state: &ApiState,
+    gmail: bool,
+    person_id: Uuid,
+    firm_id: Uuid,
+    address: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    if !gmail {
+        return Ok(None);
+    }
+    let mailbox = store::inbox::mailboxes::ensure_personal_mailbox(
+        &state.application_store,
+        person_id,
+        firm_id,
+        address,
+    )
+    .await
+    .map_err(|error| inbox_error(&error))?;
+    Ok(Some(mailbox.id))
 }
 
 /// Attribution rides last, once per conversation: `assign` projects (or

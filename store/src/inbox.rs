@@ -25,6 +25,10 @@ use crate::external_identities;
 use crate::persons::{self, Role};
 use crate::projects::{self, ProjectStoreError};
 
+pub mod filing;
+pub mod mailboxes;
+pub mod work;
+
 pub mod channel {
     pub const EMAIL: &str = "email";
     pub const SMS: &str = "sms";
@@ -519,6 +523,8 @@ pub mod assign_match {
 pub struct Conversation {
     pub id: Uuid,
     pub firm_id: Uuid,
+    pub mailbox_id: Option<Uuid>,
+    pub work: work::InboxWork,
     pub brand_key: Option<String>,
     pub interaction_type: String,
     pub provider_post_id: Option<String>,
@@ -550,6 +556,7 @@ pub struct Conversation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub id: Uuid,
+    pub gmail_archived_at: Option<DateTime<Utc>>,
     pub conversation_id: Uuid,
     pub parent_message_id: Option<Uuid>,
     pub visibility: Option<String>,
@@ -677,6 +684,8 @@ pub struct DispatchReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent list facts: unread, attachments, sent, trashed.
 pub struct IntakeRow {
+    pub mailbox_address: Option<String>,
+    pub work: work::InboxWork,
     /// The Person whose recorded phone is this text's number, when known.
     pub contact: Option<ContactLink>,
     pub id: Uuid,
@@ -726,6 +735,10 @@ pub struct IntakeRow {
 #[derive(Debug, Clone, Copy, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent filters from the Inbox rail.
 pub struct IntakeFilters<'a> {
+    pub mailbox: Option<Uuid>,
+    pub firm_inbox_only: bool,
+    pub work_queue: Option<&'a str>,
+    pub search: Option<&'a str>,
     pub brand: Option<&'a str>,
     pub channel: Option<&'a str>,
     pub direction: Option<&'a str>,
@@ -1094,6 +1107,26 @@ pub async fn ingest_imported(
     let pg = inbox_authority().await?;
     crate::postgres::inbox::ingest_message_on(&pg, direction_value, author_person_id, None, inbound)
         .await
+}
+
+/// Ingest into a mailbox selected by an authorized provider admission path.
+pub async fn ingest_mailbox(
+    db: &ApplicationStore,
+    inbound: &IngestInbound<'_>,
+    mailbox_id: Uuid,
+    author_person_id: Option<Uuid>,
+    references: &[String],
+) -> Result<IngestedInbound, InboxError> {
+    let pg = inbox_authority().await?;
+    crate::postgres::inbox::ingest_mailbox_on(
+        &pg,
+        db,
+        inbound,
+        mailbox_id,
+        author_person_id,
+        references,
+    )
+    .await
 }
 
 /// Point an imported Message at its first filed attachment Asset (LAW-238
@@ -1846,6 +1879,15 @@ pub async fn record_promotional_opt_out(
     .await
 }
 
+/// Require access to the receiving mailbox for an Inbox conversation.
+pub async fn require_mailbox_access(
+    actor_id: Uuid,
+    conversation_id: Uuid,
+) -> Result<(), InboxError> {
+    let pg = inbox_authority().await?;
+    crate::postgres::inbox::require_mailbox_access_on(&pg, actor_id, conversation_id).await
+}
+
 /// Move a conversation to the Inbox trash, or restore it. Trash hides the
 /// conversation from the Inbox lists and the Project unread count; it removes
 /// nothing, and a new inbound message restores the conversation.
@@ -1861,6 +1903,7 @@ pub async fn set_trashed(
     conversation_id: Uuid,
     trashed: bool,
 ) -> Result<(), InboxError> {
+    require_mailbox_access(actor_id, conversation_id).await?;
     let actor = load_person(db, actor_id).await?;
     let conversation = conversation_by_id(db, conversation_id)
         .await?
@@ -1868,9 +1911,10 @@ pub async fn set_trashed(
     let allowed = match actor.role {
         Role::Owner => true,
         Role::Lawyer | Role::Clerk => {
-            crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
-                .await
-                .map_err(|error| InboxError::Db(error.to_string()))?
+            conversation.mailbox_id.is_some()
+                || crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
+                    .await
+                    .map_err(|error| InboxError::Db(error.to_string()))?
         }
         Role::Admin | Role::Client => false,
     };
@@ -2029,7 +2073,8 @@ impl MailboxPreviewScope {
             includes_unbranded_intake: self.includes_unbranded_intake,
             page: crate::postgres::inbox::AssignmentPreviewPage { after, limit },
         };
-        crate::postgres::inbox::unprocessed_inbox_scoped_on(&pg, None, Some(page), None).await
+        crate::postgres::inbox::unprocessed_inbox_scoped_on(&pg, actor_id, None, Some(page), None)
+            .await
     }
 }
 
@@ -2083,7 +2128,12 @@ async fn read_unprocessed_inbox(
 
     let pg = inbox_authority().await?;
     let Some((after, limit)) = preview else {
-        return crate::postgres::inbox::unprocessed_inbox_on(&pg, visible_firms.as_deref()).await;
+        return crate::postgres::inbox::unprocessed_inbox_on(
+            &pg,
+            actor_id,
+            visible_firms.as_deref(),
+        )
+        .await;
     };
     let page = crate::postgres::inbox::AssignmentPreviewPage {
         after,
@@ -2091,6 +2141,7 @@ async fn read_unprocessed_inbox(
     };
     crate::postgres::inbox::unprocessed_inbox_scoped_on(
         &pg,
+        actor_id,
         visible_firms.as_deref(),
         None,
         Some(page),
@@ -2193,10 +2244,11 @@ pub async fn process_context(
     let message = message_by_id(db, message_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    require_mailbox_access(actor_id, message.conversation_id).await?;
     let conversation = conversation_by_id(db, message.conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
-    if actor.role != Role::Owner {
+    if conversation.mailbox_id.is_none() && actor.role != Role::Owner {
         if !matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin) {
             return Err(InboxError::Denied);
         }
@@ -4312,7 +4364,7 @@ let world = world(&db).await;
                 channel: Some(channel::EMAIL),
                 direction: Some(direction::INBOUND),
                 unread_only: true,
-                ..Default::default()
+                ..IntakeFilters::default()
             };
             for (index, expected_id) in tied.into_iter().enumerate() {
                 let page = intake_page(&db, world.lawyer, filters, index as u64, 1)

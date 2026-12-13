@@ -912,7 +912,7 @@ fn add_inbox_import_operation(document: &mut Value) {
     });
     document["paths"]["/app/api/inbox/import"] = json!({"post": {
         "operationId": "importInboxMessages", "tags": ["Inbox"], "summary": "Import historical Messages without sending",
-        "description": "Requires lawyer-tier access; writing imports also requires the PostgreSQL Inbox authority. Imports RFC 5322 email or a LinkedIn messages.csv export. The mailbox identifies the importing account. Gmail imports require the caller’s verified canonical mailbox and current Firm membership. They scan attachments and stage clean files in the Firm Inbox for individual filing approval. Other imports may name a Project if the caller has access. Filed content is internal by default. Retries reuse Messages and finish missing attachment filings. A dry run parses and previews without archiving or writing records.",
+        "description": "Requires lawyer-tier access; writing imports also requires the PostgreSQL Inbox authority. Imports RFC 5322 email or a LinkedIn messages.csv export. The mailbox identifies the importing account. Gmail imports require the caller’s verified mailbox and current Firm membership. They scan attachments and stage clean files in My Inbox for individual filing approval. Other imports may name a Project if the caller has access. Filed content is internal by default. Retries reuse Messages and finish missing attachment filings. A dry run parses and previews without archiving or writing records.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
             "type": "object", "additionalProperties": false, "required": ["source", "mailbox", "payload_base64"],
             "properties": {

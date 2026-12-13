@@ -953,6 +953,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "inbox_mailbox",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "inbox_mailbox_grant",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "inbox_message_asset",
         "kind": "table",
         "accessible": true

@@ -148,6 +148,63 @@ pub struct NewInboxTriage {
     pub labeled_example: bool,
 }
 
+/// Create the review proposal for an accepted email in a scoped Inbox.
+pub async fn stage_mailbox_review(
+    db: &ApplicationStore,
+    firm: Uuid,
+    message: Uuid,
+    counterparty: &str,
+) -> Result<(), InboxError> {
+    use crate::inbox::assign_match::{decide, LeftReason, MatchOutcome};
+    if find_for_message(db, message).await?.is_some() {
+        return Ok(());
+    }
+    let matches =
+        crate::inbox::assignment_candidates(db, vec![(firm, counterparty.trim().to_owned())], None)
+            .await?
+            .into_values()
+            .collect::<Vec<_>>();
+    let (suggested_project_id, reason) = match decide(counterparty, &matches) {
+        MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id } => (
+            Some(project_id),
+            "The correspondent matches one open Project in this Firm.",
+        ),
+        MatchOutcome::LeftInInbox {
+            reason: LeftReason::Ambiguous,
+        } => (
+            None,
+            "The correspondent matches several open Projects. Choose the correct Project.",
+        ),
+        MatchOutcome::LeftInInbox { .. } => {
+            (None, "No unique open Project matches this correspondent.")
+        }
+    };
+    let proposal = NewInboxTriage {
+        message_id: message,
+        firm_id: firm,
+        suggested_project_id,
+        project_confidence: None,
+        privilege: PrivilegeLabel::Uncertain,
+        privilege_confidence: None,
+        rationale: Some(reason.into()),
+        model_id: None,
+        prompt_version: RULES_ONLY_PROMPT.into(),
+        raw_output: None,
+        disposition: TriageDisposition::NeedsHuman,
+        labeled_example: false,
+    };
+    match record(db, &proposal).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if find_for_message(db, message).await?.is_some() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 /// Write the triage row for one Message. One Message has one triage row: a
 /// second write for the same Message is refused, so a replayed workflow step
 /// cannot overwrite the first decision. A suggested Project must belong to
@@ -363,8 +420,20 @@ pub async fn list_for_review(
         let pg = crate::postgres::matter::authority_for(TABLE)
             .await
             .map_err(triage_pg_error)?;
-        let rows: Vec<serde_json::Value> = sqlx::query_scalar("SELECT to_jsonb(r) FROM inbox_triage r WHERE disposition IN ('needs_human','suggested') ORDER BY updated_at DESC,id DESC")
-            .fetch_all(pg.pool()).await.map_err(crate::postgres::matter::MatterAuthorityError::from).map_err(triage_pg_error)?;
+        let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(r) FROM inbox_triage r
+            JOIN message m ON m.id = r.message_id
+            JOIN inbox_conversation c ON c.id = m.conversation_id
+            WHERE disposition IN ('needs_human','suggested') AND inbox_mailbox_visible(c, $1)
+              AND ($2::uuid[] IS NULL OR c.firm_id = ANY($2) OR c.mailbox_id IS NOT NULL)
+            ORDER BY r.updated_at DESC, r.id DESC",
+        )
+        .bind(actor_id)
+        .bind(visible_firms)
+        .fetch_all(pg.pool())
+        .await
+        .map_err(crate::postgres::matter::MatterAuthorityError::from)
+        .map_err(triage_pg_error)?;
         rows.into_iter()
             .map(|row| {
                 serde_json::from_value(row)
@@ -375,11 +444,6 @@ pub async fn list_for_review(
     };
     let mut review_rows = Vec::new();
     for triage in rows {
-        if let Some(firms) = &visible_firms {
-            if !firms.contains(&triage.firm_id) {
-                continue;
-            }
-        }
         let Some(row) = review_row(db, &actor, triage).await? else {
             continue;
         };
@@ -542,6 +606,7 @@ async fn approved_filing_context(
     let message = crate::inbox::message_by_id(db, approval.message_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(approval.approved_by, message.conversation_id).await?;
     let conversation = crate::inbox::conversation_by_id(db, message.conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -907,6 +972,7 @@ pub async fn review_queue_project(
     let row = find_by_id(db, triage_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(actor_id, row_conversation_id(db, &row).await?).await?;
     let conversation = crate::inbox::conversation_by_id(db, row_conversation_id(db, &row).await?)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1000,6 +1066,7 @@ pub async fn confirm_project(
     let row = find_by_id(db, triage_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(actor_id, row_conversation_id(db, &row).await?).await?;
     require_open(&row)?;
     // Authorize before reading any suggestion state: an unauthorized actor
     // is denied outright and learns nothing about the row.
@@ -1073,6 +1140,7 @@ pub async fn override_project(
     let row = find_by_id(db, triage_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(actor_id, row_conversation_id(db, &row).await?).await?;
     require_open(&row)?;
     let project = crate::projects::find_by_id(db, project_id)
         .await?
@@ -1139,6 +1207,7 @@ pub async fn resolve_privilege(
     let row = find_by_id(db, triage_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(actor_id, row_conversation_id(db, &row).await?).await?;
     require_open(&row)?;
     let actor = crate::persons::find_by_id(db, actor_id)
         .await?
@@ -1222,6 +1291,7 @@ pub async fn rerun(
     let row = find_by_id(db, triage_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    crate::inbox::require_mailbox_access(actor_id, row_conversation_id(db, &row).await?).await?;
     let actor = crate::persons::find_by_id(db, actor_id)
         .await?
         .ok_or(InboxError::NotFound)?;

@@ -1,0 +1,1013 @@
+//! Provider-confirmed archive for a verified personal Gmail delivery.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Extension;
+use base64::{engine::general_purpose, Engine as _};
+use cloud::forge::ForgeService;
+use serde::{Deserialize, Serialize};
+use store::inbox::filing::{self, FilingEvidence, GmailArchiveTarget};
+use tower_cookies::{Cookie, Cookies};
+use uuid::Uuid;
+
+use crate::admin::AdminState;
+use crate::session::{now_unix_secs, random_token_32, SessionData};
+
+const COOKIE: &str = "navigator_inbox_gmail_archive";
+const CALLBACK: &str = "/app/inbox/gmail/archive/callback";
+const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+
+struct Config {
+    client_id: String,
+    client_secret: String,
+    redirect_uri: url::Url,
+}
+
+impl Config {
+    fn from_env() -> Option<Self> {
+        let client_id = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID").ok()?;
+        let client_secret = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET").ok()?;
+        let redirect_uri = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI")
+            .ok()?
+            .parse::<url::Url>()
+            .ok()?;
+        if client_id.trim().is_empty()
+            || client_secret.trim().is_empty()
+            || redirect_uri.scheme() != "https"
+            || redirect_uri.path() != CALLBACK
+            || redirect_uri.query().is_some()
+            || redirect_uri.fragment().is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            client_id,
+            client_secret,
+            redirect_uri,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Consent {
+    actor: Uuid,
+    conversation: Uuid,
+    nonce: String,
+    verifier: String,
+    expires: i64,
+    authenticated_at_micros: i64,
+}
+
+fn consent_cookie(value: String) -> Cookie<'static> {
+    Cookie::build((COOKIE, value))
+        .path(CALLBACK)
+        .http_only(true)
+        .same_site(tower_cookies::cookie::SameSite::Lax)
+        .secure(true)
+        .max_age(tower_cookies::cookie::time::Duration::minutes(10))
+        .build()
+}
+
+pub async fn start(
+    State(state): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    cookies: Cookies,
+    Path(conversation): Path<Uuid>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(actor) = session.person_id else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let back = format!("/app/inbox/{conversation}");
+    let Some(config) = Config::from_env() else {
+        return crate::inbox::redirect_error(&back, "Gmail archive authorization is unavailable.");
+    };
+    authorize_browser_archive(&state, actor, &session, &cookies, conversation, &config).await
+}
+
+async fn authorize_browser_archive(
+    state: &AdminState,
+    actor: Uuid,
+    session: &SessionData,
+    cookies: &Cookies,
+    conversation: Uuid,
+    config: &Config,
+) -> Response {
+    let Ok(target) =
+        filing::gmail_archive_target(&state.application_store, actor, conversation).await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let consent = Consent {
+        actor,
+        conversation,
+        nonce: random_token_32(),
+        verifier: crate::oauth::pkce_verifier(),
+        expires: now_unix_secs() + 600,
+        authenticated_at_micros: session.authenticated_at_micros,
+    };
+    let Ok(bytes) = serde_json::to_vec(&consent) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(mut authorize) = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth") else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    authorize
+        .query_pairs_mut()
+        .append_pair("client_id", &config.client_id)
+        .append_pair("redirect_uri", config.redirect_uri.as_str())
+        .append_pair("response_type", "code")
+        .append_pair("scope", GMAIL_SCOPE)
+        .append_pair("access_type", "online")
+        .append_pair("login_hint", &target.mailbox)
+        .append_pair("state", &consent.nonce)
+        .append_pair(
+            "code_challenge",
+            &crate::oauth::pkce_challenge(&consent.verifier),
+        )
+        .append_pair("code_challenge_method", "S256");
+    cookies.add(consent_cookie(state.sessions.encode_signed_bytes(&bytes)));
+    Redirect::to(authorize.as_str()).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct Callback {
+    code: Option<String>,
+    state: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ArchiveError {
+    #[error("The selected Gmail account or Navigator mailbox access has changed.")]
+    Account,
+    #[error("Gmail authorization or label readback failed. Retry the archive.")]
+    Provider,
+    #[error("File every current Gmail message and attachment before archiving.")]
+    Incomplete,
+    #[error("The original Gmail message differs from the filed copy.")]
+    Original,
+    #[error("The filing pointers could not be verified on the Project repository’s main branch.")]
+    Main,
+    #[error("Gmail confirmed the archive but Navigator could not record it. Retry to reconcile the result.")]
+    Record,
+}
+
+pub async fn callback(
+    State(state): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    cookies: Cookies,
+    Query(query): Query<Callback>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let consent = cookies
+        .get(COOKIE)
+        .and_then(|cookie| state.sessions.decode_signed_bytes(cookie.value()))
+        .and_then(|bytes| serde_json::from_slice::<Consent>(&bytes).ok());
+    let Some(consent) = consent.filter(|consent| {
+        consent.expires >= now_unix_secs()
+            && consent.authenticated_at_micros == session.authenticated_at_micros
+            && Some(consent.actor) == session.person_id
+            && crate::oauth::constant_time_eq(consent.nonce.as_bytes(), query.state.as_bytes())
+    }) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    cookies.remove(consent_cookie(String::new()));
+    let back = format!("/app/inbox/{}", consent.conversation);
+    let (Some(config), Some(code)) = (Config::from_env(), query.code) else {
+        return crate::inbox::redirect_error(&back, "Gmail authorization was not completed.");
+    };
+    match archive(&state, &config, &consent, &code).await {
+        Ok(()) => Redirect::to(&back).into_response(),
+        Err(error) => crate::inbox::redirect_error(&back, &error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AccessToken {
+    access_token: String,
+    scope: String,
+}
+
+#[derive(Deserialize)]
+struct GmailProfile {
+    #[serde(rename = "emailAddress")]
+    email_address: String,
+}
+
+#[derive(Deserialize)]
+struct Thread {
+    id: String,
+    messages: Vec<GmailMessage>,
+}
+
+#[derive(Deserialize)]
+struct GmailMessage {
+    id: String,
+    #[serde(rename = "labelIds", default)]
+    labels: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawMessage {
+    id: String,
+    raw: String,
+}
+
+struct Gmail {
+    http: reqwest::Client,
+    root: String,
+    token: String,
+}
+
+impl Gmail {
+    async fn authorized(
+        config: &Config,
+        consent: &Consent,
+        code: &str,
+    ) -> Result<Self, ArchiveError> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| ArchiveError::Provider)?;
+        let token: AccessToken = http
+            .post("https://oauth2.googleapis.com/token")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", &config.client_id),
+                ("client_secret", &config.client_secret),
+                ("redirect_uri", config.redirect_uri.as_str()),
+                ("code_verifier", &consent.verifier),
+            ])
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| ArchiveError::Provider)?
+            .json()
+            .await
+            .map_err(|_| ArchiveError::Provider)?;
+        let scopes: HashSet<_> = token.scope.split_ascii_whitespace().collect();
+        if scopes != HashSet::from([GMAIL_SCOPE]) || token.access_token.is_empty() {
+            return Err(ArchiveError::Provider);
+        }
+        Ok(Self {
+            http,
+            root: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
+            token: token.access_token,
+        })
+    }
+
+    async fn read<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[(&str, &str)],
+    ) -> Result<T, ArchiveError> {
+        self.http
+            .get(format!("{}/{path}", self.root))
+            .query(params)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| ArchiveError::Provider)?
+            .json()
+            .await
+            .map_err(|_| ArchiveError::Provider)
+    }
+
+    async fn thread(&self, id: &str) -> Result<Thread, ArchiveError> {
+        if !valid_id(id) {
+            return Err(ArchiveError::Provider);
+        }
+        let thread: Thread = self
+            .read(&format!("threads/{id}"), &[("format", "minimal")])
+            .await?;
+        if thread.id != id || thread.messages.iter().any(|message| !valid_id(&message.id)) {
+            return Err(ArchiveError::Provider);
+        }
+        Ok(thread)
+    }
+
+    async fn raw(&self, id: &str) -> Result<Vec<u8>, ArchiveError> {
+        if !valid_id(id) {
+            return Err(ArchiveError::Provider);
+        }
+        let message: RawMessage = self
+            .read(&format!("messages/{id}"), &[("format", "raw")])
+            .await?;
+        if message.id != id {
+            return Err(ArchiveError::Provider);
+        }
+        general_purpose::URL_SAFE_NO_PAD
+            .decode(&message.raw)
+            .or_else(|_| general_purpose::URL_SAFE.decode(&message.raw))
+            .map_err(|_| ArchiveError::Original)
+    }
+
+    async fn remove_inbox(&self, ids: &[String]) -> Result<(), ArchiveError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.http
+            .post(format!("{}/messages/batchModify", self.root))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({"ids": ids, "removeLabelIds": ["INBOX"]}))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| ArchiveError::Provider)?;
+        Ok(())
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn verified_ids(thread: &Thread, verified: &HashSet<String>) -> Result<Vec<String>, ArchiveError> {
+    let current: Vec<_> = thread
+        .messages
+        .iter()
+        .filter(|message| !message.labels.iter().any(|label| label == "DRAFT"))
+        .collect();
+    if current.is_empty()
+        || current.len() != verified.len()
+        || !current.iter().all(|message| verified.contains(&message.id))
+    {
+        return Err(ArchiveError::Incomplete);
+    }
+    Ok(current
+        .into_iter()
+        .filter(|message| message.labels.iter().any(|label| label == "INBOX"))
+        .map(|message| message.id.clone())
+        .collect())
+}
+
+async fn archive(
+    state: &AdminState,
+    config: &Config,
+    consent: &Consent,
+    code: &str,
+) -> Result<(), ArchiveError> {
+    let actor = consent.actor;
+    let db = &state.application_store;
+    let target = filing::gmail_archive_target(db, actor, consent.conversation)
+        .await
+        .map_err(|_| ArchiveError::Account)?;
+    let user = store::persons::find_by_id(db, actor)
+        .await
+        .map_err(|_| ArchiveError::Account)?
+        .ok_or(ArchiveError::Account)?;
+    let gmail = Gmail::authorized(config, consent, code).await?;
+    archive_verified(state, actor, user.role, &target, &gmail).await
+}
+
+async fn archive_verified(
+    state: &AdminState,
+    actor: Uuid,
+    role: store::persons::Role,
+    target: &GmailArchiveTarget,
+    gmail: &Gmail,
+) -> Result<(), ArchiveError> {
+    let db = &state.application_store;
+    let profile: GmailProfile = gmail.read("profile", &[]).await?;
+    if !profile.email_address.eq_ignore_ascii_case(&target.mailbox) {
+        return Err(ArchiveError::Account);
+    }
+    let thread = gmail.thread(&target.thread_id).await?;
+    let mut provider_ids = HashSet::new();
+    let mut navigator_ids = HashSet::new();
+    for provider in thread
+        .messages
+        .iter()
+        .filter(|message| !message.labels.iter().any(|label| label == "DRAFT"))
+    {
+        let raw = gmail.raw(&provider.id).await?;
+        let message_id = verified_message(state, target, actor, role, &raw).await?;
+        if !navigator_ids.insert(message_id) || !provider_ids.insert(provider.id.clone()) {
+            return Err(ArchiveError::Incomplete);
+        }
+    }
+    let current_target = filing::gmail_archive_target(db, actor, target.conversation.id)
+        .await
+        .map_err(|_| ArchiveError::Account)?;
+    if current_target.mailbox != target.mailbox
+        || current_target.thread_id != target.thread_id
+        || current_target.conversation.project_id != target.conversation.project_id
+    {
+        return Err(ArchiveError::Account);
+    }
+    let current = gmail.thread(&target.thread_id).await?;
+    let changes = verified_ids(&current, &provider_ids)?;
+    for chunk in changes.chunks(1_000) {
+        gmail.remove_inbox(chunk).await?;
+    }
+    let confirmed = gmail.thread(&target.thread_id).await?;
+    let confirmed_ids: HashSet<_> = confirmed
+        .messages
+        .into_iter()
+        .filter(|message| {
+            !message
+                .labels
+                .iter()
+                .any(|label| label == "INBOX" || label == "DRAFT")
+        })
+        .map(|message| message.id)
+        .collect();
+    if !provider_ids.is_subset(&confirmed_ids) {
+        return Err(ArchiveError::Provider);
+    }
+    let ids: Vec<_> = navigator_ids.into_iter().collect();
+    filing::record_gmail_archive(actor, target.conversation.id, &ids)
+        .await
+        .map_err(|_| ArchiveError::Record)
+}
+
+async fn verified_message(
+    state: &AdminState,
+    target: &GmailArchiveTarget,
+    actor: Uuid,
+    role: store::persons::Role,
+    raw: &[u8],
+) -> Result<Uuid, ArchiveError> {
+    let parsed = crate::eml_filing::parse_eml(raw, Some(&target.mailbox))
+        .map_err(|_| ArchiveError::Original)?;
+    let mut candidates = target.messages.iter().filter(|message| {
+        message.provider_message_id.as_deref() == Some(parsed.message_ref.as_str())
+    });
+    let message = candidates.next().ok_or(ArchiveError::Incomplete)?;
+    if candidates.next().is_some() {
+        return Err(ArchiveError::Incomplete);
+    }
+    let digest = store::assets::sha256_hex(raw);
+    let key = message
+        .raw_storage_key
+        .as_deref()
+        .ok_or(ArchiveError::Original)?;
+    let archived = state
+        .storage
+        .get(key)
+        .await
+        .map_err(|_| ArchiveError::Original)?;
+    if store::assets::sha256_hex(&archived.bytes) != digest {
+        return Err(ArchiveError::Original);
+    }
+    let receipt = filing::message_filing(
+        &state.application_store,
+        actor,
+        role,
+        &target.conversation,
+        message,
+    )
+    .await
+    .map_err(|_| ArchiveError::Incomplete)?
+    .evidence
+    .ok_or(ArchiveError::Incomplete)?;
+    if parsed.attachments.iter().any(|part| {
+        let sha = store::assets::sha256_hex(&part.bytes);
+        !receipt
+            .attachments
+            .iter()
+            .any(|asset| asset.sha256_hex == sha)
+    }) {
+        return Err(ArchiveError::Incomplete);
+    }
+    if let Some(asset) = &receipt.original {
+        if asset.sha256_hex != digest {
+            return Err(ArchiveError::Original);
+        }
+        verify_main(state, &receipt, asset).await?;
+    }
+    Ok(message.id)
+}
+
+async fn verify_main(
+    state: &AdminState,
+    evidence: &FilingEvidence,
+    original: &store::assets::Asset,
+) -> Result<(), ArchiveError> {
+    let project = &evidence.project;
+    let recorded = project
+        .repository_url
+        .as_deref()
+        .ok_or(ArchiveError::Main)?;
+    let private_github = recorded.starts_with("https://github.com/")
+        || recorded.starts_with("ssh://git@github.com/")
+        || recorded.starts_with("git@github.com:");
+    if private_github {
+        let provider = cloud::forge::GitHubForge::from_env().map_err(|_| ArchiveError::Main)?;
+        let main = provider
+            .private_main_sha(&project.code, recorded)
+            .await
+            .map_err(|_| ArchiveError::Main)?
+            .ok_or(ArchiveError::Main)?;
+        for asset in std::iter::once(original).chain(&evidence.attachments) {
+            let path = pointer_path(asset)?;
+            let raw = provider
+                .read_file_at(&project.code, &path, Some(&main))
+                .await
+                .map_err(|_| ArchiveError::Main)?;
+            check_pointer(raw.as_deref(), asset)?;
+        }
+    } else {
+        let provider = store::project_surfaces::forgejo_for_project(
+            &state.application_store,
+            project.id,
+            state.runtime_kms.as_ref(),
+            |key| std::env::var(key).ok(),
+        )
+        .await
+        .map_err(|_| ArchiveError::Main)?;
+        if !provider.verify_repository_url(&project.code, recorded) {
+            return Err(ArchiveError::Main);
+        }
+        let main = provider
+            .head_commit_sha(&project.code)
+            .await
+            .map_err(|_| ArchiveError::Main)?
+            .ok_or(ArchiveError::Main)?;
+        for asset in std::iter::once(original).chain(&evidence.attachments) {
+            let path = pointer_path(asset)?;
+            let raw = provider
+                .read_file_at(&project.code, &path, Some(&main))
+                .await
+                .map_err(|_| ArchiveError::Main)?;
+            check_pointer(raw.as_deref(), asset)?;
+        }
+    }
+    Ok(())
+}
+
+fn pointer_path(asset: &store::assets::Asset) -> Result<String, ArchiveError> {
+    let slug = asset
+        .slug
+        .as_deref()
+        .filter(|slug| {
+            !slug.is_empty()
+                && slug.split('/').all(|part| {
+                    !part.is_empty()
+                        && part != "."
+                        && part != ".."
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                })
+        })
+        .ok_or(ArchiveError::Main)?;
+    Ok(format!("blobs/{slug}.yaml"))
+}
+
+fn check_pointer(content: Option<&str>, asset: &store::assets::Asset) -> Result<(), ArchiveError> {
+    let pointer = content
+        .and_then(|raw| store::document_pointers::DocumentPointer::from_yaml(raw).ok())
+        .ok_or(ArchiveError::Main)?;
+    let version = pointer.current_version;
+    if version.asset_id != asset.id
+        || version.sha256 != asset.sha256_hex
+        || version.size_bytes != asset.byte_size
+    {
+        return Err(ArchiveError::Main);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_reply_blocks_archiving_and_a_draft_does_not() {
+        let provider = |id: &str, label: &str| GmailMessage {
+            id: id.into(),
+            labels: vec![label.into()],
+        };
+        let verified = HashSet::from(["first".to_string()]);
+        let mut thread = Thread {
+            id: "thread".into(),
+            messages: vec![provider("first", "INBOX"), provider("draft", "DRAFT")],
+        };
+        assert_eq!(verified_ids(&thread, &verified).unwrap(), ["first"]);
+        thread.messages.push(provider("later", "INBOX"));
+        assert!(matches!(
+            verified_ids(&thread, &verified),
+            Err(ArchiveError::Incomplete)
+        ));
+        thread.messages.pop();
+        thread.messages[0].labels.clear();
+        assert!(verified_ids(&thread, &verified).unwrap().is_empty());
+    }
+
+    const SYNTHETIC_EMAIL: &[u8] = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\nMessage-ID: <verified@example.test>\r\nSubject: Synthetic receipt\r\nDate: Wed, 30 Sep 2026 11:00:00 +0000\r\n\r\nSynthetic receipt.\r\n";
+    const SYNTHETIC_DATE: &str = "2026-09-30T11:00:00Z";
+
+    struct ArchiveFixture {
+        state: AdminState,
+        owner: Uuid,
+        project: Uuid,
+        target: GmailArchiveTarget,
+    }
+
+    async fn archive_fixture(db: store::application_store::ApplicationStore) -> ArchiveFixture {
+        use store::persons::{self, NewPerson, Role};
+
+        let actor = persons::create(
+            &db,
+            &NewPerson::with_role("Synthetic Owner", "owner@example.test", Role::Owner),
+        )
+        .await
+        .unwrap();
+        persons::set_email_confirmed(&db, actor.id, true)
+            .await
+            .unwrap();
+        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "gmail-test").await;
+        store::firms::ensure_membership(
+            &db,
+            &store::firms::NewPersonFirmRole {
+                person_id: actor.id,
+                firm_id: firm,
+                membership: store::firms::FirmMembership::Lawyer,
+                is_dri: false,
+            },
+        )
+        .await
+        .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Archive").await;
+        store::projects::add_participation(
+            &db,
+            project.id,
+            actor.id,
+            store::projects::participation_for_role(Role::Owner),
+        )
+        .await
+        .unwrap();
+        let mailbox =
+            store::inbox::mailboxes::ensure_personal_mailbox(&db, actor.id, firm, &actor.email)
+                .await
+                .unwrap();
+        let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+        let key = "mail/synthetic-archive.eml";
+        state
+            .storage
+            .put(key, SYNTHETIC_EMAIL, "message/rfc822")
+            .await
+            .unwrap();
+        let incoming = store::inbox::IngestInbound {
+            firm_id: firm,
+            project_id: None,
+            brand_key: None,
+            interaction_type: None,
+            provider_post_id: None,
+            parent_provider_message_id: None,
+            visibility: None,
+            channel: store::inbox::channel::EMAIL,
+            provider_account: &actor.email,
+            provider_message_id: "verified@example.test",
+            provider_thread_ref: Some("gmail:thread"),
+            external_address: "sender@example.test",
+            external_name: None,
+            subject: Some("Synthetic receipt"),
+            body: "Synthetic receipt.",
+            source_page: None,
+            source_channel: None,
+            matter_consent: false,
+            promotional_opt_in: false,
+            email_conversation_id: None,
+            attachments: Vec::new(),
+            occurred_at: SYNTHETIC_DATE,
+            raw_storage_key: Some(key),
+        };
+        let imported = store::inbox::ingest_mailbox(&db, &incoming, mailbox.id, None, &[])
+            .await
+            .unwrap();
+        let target = filing::gmail_archive_target(&db, actor.id, imported.conversation_id)
+            .await
+            .unwrap();
+        ArchiveFixture {
+            state,
+            owner: actor.id,
+            project: project.id,
+            target,
+        }
+    }
+
+    async fn file_synthetic_message(fixture: &ArchiveFixture) {
+        use store::communications::{self, IngestArgs};
+
+        let source = format!("inbox:{}", fixture.target.messages[0].id);
+        communications::ingest(
+            &fixture.state.application_store,
+            &IngestArgs {
+                project_id: fixture.project,
+                channel: communications::channel::EMAIL_INBOUND,
+                direction: communications::direction::INTERNAL,
+                author_person_id: None,
+                counterparty: Some("sender@example.test"),
+                subject: Some("Synthetic receipt"),
+                body: "Synthetic receipt.",
+                source_ref: Some(&source),
+                asset_id: None,
+                occurred_at: SYNTHETIC_DATE,
+            },
+        )
+        .await
+        .unwrap();
+        let proof = filing::message_filing(
+            &fixture.state.application_store,
+            fixture.owner,
+            store::persons::Role::Owner,
+            &fixture.target.conversation,
+            &fixture.target.messages[0],
+        )
+        .await
+        .unwrap();
+        assert_eq!(proof.status, filing::FilingStatus::OnFile);
+    }
+
+    async fn synthetic_gmail() -> (wiremock::MockServer, Gmail) {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "emailAddress": "owner@example.test",
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/verified"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "verified", "raw": general_purpose::URL_SAFE_NO_PAD.encode(SYNTHETIC_EMAIL),
+            })))
+            .mount(&server)
+            .await;
+        let gmail = Gmail {
+            http: reqwest::Client::new(),
+            root: format!("{}/users/me", server.uri()),
+            token: "synthetic".into(),
+        };
+        (server, gmail)
+    }
+
+    async fn archive_synthetic(
+        fixture: &ArchiveFixture,
+        gmail: &Gmail,
+    ) -> Result<(), ArchiveError> {
+        archive_verified(
+            &fixture.state,
+            fixture.owner,
+            store::persons::Role::Owner,
+            &fixture.target,
+            gmail,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn archive_rechecks_filing_then_records_provider_readback_and_replays() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, ResponseTemplate,
+        };
+
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            let (server, gmail) = synthetic_gmail().await;
+            let reads = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads/thread"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let count = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let labels = if count < 3 { vec!["INBOX"] } else { vec![] };
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id": "thread", "messages": [{"id": "verified", "labelIds": labels}],
+                    }))
+                })
+                .expect(7)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/users/me/messages/batchModify"))
+                .and(body_json(
+                    serde_json::json!({"ids":["verified"],"removeLabelIds":["INBOX"]}),
+                ))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Incomplete)
+            ));
+            file_synthetic_message(&fixture).await;
+            archive_synthetic(&fixture, &gmail).await.unwrap();
+            archive_synthetic(&fixture, &gmail).await.unwrap();
+            let recorded = filing::gmail_archive_target(
+                &fixture.state.application_store,
+                fixture.owner,
+                fixture.target.conversation.id,
+            )
+            .await
+            .unwrap();
+            assert!(recorded.messages[0].gmail_archived_at.is_some());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn archive_keeps_a_late_reply_in_gmail_and_handles_provider_failure() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, ResponseTemplate,
+        };
+
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            file_synthetic_message(&fixture).await;
+            let (server, gmail) = synthetic_gmail().await;
+            let reads = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads/thread"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let count = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if count > 1 {
+                        return ResponseTemplate::new(503);
+                    }
+                    let mut messages =
+                        vec![serde_json::json!({"id": "verified", "labelIds": ["INBOX"]})];
+                    if count == 1 {
+                        messages.push(serde_json::json!({"id": "late", "labelIds": ["INBOX"]}));
+                    }
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id": "thread", "messages": messages,
+                    }))
+                })
+                .expect(3)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/users/me/messages/batchModify"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(0)
+                .mount(&server)
+                .await;
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Incomplete)
+            ));
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Provider)
+            ));
+            let current = filing::gmail_archive_target(
+                &fixture.state.application_store,
+                fixture.owner,
+                fixture.target.conversation.id,
+            )
+            .await
+            .unwrap();
+            assert!(current.messages[0].gmail_archived_at.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn archive_consent_is_bound_to_the_mailbox_owner_and_browser_session() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            let config = Config {
+                client_id: "test-client".into(),
+                client_secret: "test-only".into(),
+                redirect_uri: url::Url::parse(
+                    "https://example.test/app/inbox/gmail/archive/callback",
+                )
+                .unwrap(),
+            };
+            let mut session = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
+            session.person_id = Some(fixture.owner);
+            let cookie_jar = Cookies::default();
+            let conversation = fixture.target.conversation.id;
+            let redirected = authorize_browser_archive(
+                &fixture.state,
+                fixture.owner,
+                &session,
+                &cookie_jar,
+                conversation,
+                &config,
+            )
+            .await;
+            assert_eq!(redirected.status(), StatusCode::SEE_OTHER);
+            let redirect =
+                url::Url::parse(redirected.headers()["location"].to_str().unwrap()).unwrap();
+            let state = redirect
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .map(|(_, nonce)| nonce.into_owned())
+                .unwrap();
+            let cookie = cookie_jar.get(COOKIE).unwrap();
+            assert_eq!(cookie.path(), Some(CALLBACK));
+            assert_eq!(cookie.http_only(), Some(true));
+            assert_eq!(cookie.secure(), Some(true));
+            let different_actor = Uuid::now_v7();
+            let denied = authorize_browser_archive(
+                &fixture.state,
+                different_actor,
+                &session,
+                &Cookies::default(),
+                conversation,
+                &config,
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+            let mut reauthenticated = session.clone();
+            reauthenticated.authenticated_at_micros += 1;
+            let denial = callback(
+                State(fixture.state.clone()),
+                Some(Extension(reauthenticated)),
+                cookie_jar.clone(),
+                Query(Callback {
+                    code: None,
+                    state: state.clone(),
+                }),
+            )
+            .await;
+            assert_eq!(denial.status(), StatusCode::NOT_FOUND);
+            let canceled = callback(
+                State(fixture.state),
+                Some(Extension(session)),
+                cookie_jar.clone(),
+                Query(Callback { code: None, state }),
+            )
+            .await;
+            assert_eq!(canceled.status(), StatusCode::SEE_OTHER);
+            assert!(canceled.headers()["location"]
+                .to_str()
+                .unwrap()
+                .contains(conversation.to_string().as_str()));
+            assert!(cookie_jar.get(COOKIE).is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn filing_pointer_must_match_the_exact_asset_revision() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let id = store::test_support::seed_body_asset(&db, SYNTHETIC_EMAIL).await;
+            let mut asset = store::assets::find_by_id(&db, id).await.unwrap().unwrap();
+            let missing_path = pointer_path(&asset);
+            assert!(matches!(missing_path, Err(ArchiveError::Main)));
+            asset.slug = Some("email/synthetic-receipt.eml".into());
+            assert_eq!(pointer_path(&asset).unwrap(), "blobs/email/synthetic-receipt.eml.yaml");
+            let pointer = format!(
+                "kind: filing\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {}\n  created_at: {SYNTHETIC_DATE}\n  sha256: {}\n  size_bytes: {}\n",
+                asset.id, asset.sha256_hex, asset.byte_size,
+            );
+            check_pointer(Some(&pointer), &asset).unwrap();
+            assert!(matches!(check_pointer(None, &asset), Err(ArchiveError::Main)));
+            asset.byte_size += 1;
+            assert!(matches!(check_pointer(Some(&pointer), &asset), Err(ArchiveError::Main)));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn gmail_archive_mutation_removes_only_inbox_from_verified_ids() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/users/me/messages/batchModify"))
+            .and(body_json(
+                serde_json::json!({"ids":["verified"],"removeLabelIds":["INBOX"]}),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let gmail = Gmail {
+            http: reqwest::Client::new(),
+            root: format!("{}/users/me", server.uri()),
+            token: "synthetic".into(),
+        };
+        gmail.remove_inbox(&["verified".into()]).await.unwrap();
+        gmail.remove_inbox(&[]).await.unwrap();
+    }
+}

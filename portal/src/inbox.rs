@@ -63,6 +63,58 @@ pub(crate) async fn archive_inbound_inbox_mail(
     Ok(Some(key))
 }
 
+/// Admit the original from a dedicated endpoint before any general Firm routing.
+pub(crate) async fn ingest_shared_mailbox(
+    db: &store::application_store::ApplicationStore,
+    storage: &std::sync::Arc<dyn cloud::StorageService>,
+    email: &InboundEmail,
+    mailbox: &store::inbox::mailboxes::Mailbox,
+) -> Result<(), String> {
+    let raw_storage_key = archive_inbound_inbox_mail(storage, mailbox.firm_id, &email.raw).await?;
+    let attachments = ingest_attachments(db, storage, email, mailbox.firm_id, None).await?;
+    let keys = crate::inbound_email::thread_keys_from_raw(&email.raw);
+    let message_id = provider_message_id(email);
+    let occurred_at = crate::inbound_email::date_from_raw(&email.raw)
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let sender = extract_addr(&email.from);
+    let ingested = store::inbox::ingest_mailbox(
+        db,
+        &store::inbox::IngestInbound {
+            raw_storage_key: raw_storage_key.as_deref(),
+            project_id: None,
+            firm_id: mailbox.firm_id,
+            brand_key: None,
+            interaction_type: Some("message"),
+            provider_post_id: None,
+            parent_provider_message_id: keys.references.first().map(String::as_str),
+            visibility: None,
+            channel: store::inbox::channel::EMAIL,
+            provider_account: &mailbox.address,
+            provider_message_id: &message_id,
+            provider_thread_ref: None,
+            external_address: &sender,
+            external_name: None,
+            subject: Some(&email.subject),
+            body: &email.text,
+            source_page: Some(&mailbox.address),
+            source_channel: Some(store::inbox::channel::EMAIL),
+            matter_consent: false,
+            promotional_opt_in: false,
+            email_conversation_id: None,
+            attachments,
+            occurred_at: &occurred_at,
+        },
+        mailbox.id,
+        None,
+        &keys.references,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    store::inbox_triage::stage_mailbox_review(db, mailbox.firm_id, ingested.message_id, &sender)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Ingest a parsed inbound email's clean attachments as content-addressed
 /// Assets. Quarantined attachments never reach here: the scanner strips
 /// their bytes, and only their safe metadata survives on the email. The
@@ -473,9 +525,16 @@ pub async fn trash_post(
 
 async fn triage_path_matches(
     db: &store::application_store::ApplicationStore,
+    actor_id: Uuid,
     conversation_id: Uuid,
     triage_id: Uuid,
 ) -> bool {
+    if store::inbox::require_mailbox_access(actor_id, conversation_id)
+        .await
+        .is_err()
+    {
+        return false;
+    }
     let Ok(Some(triage)) = store::inbox_triage::find_by_id(db, triage_id).await else {
         return false;
     };
@@ -497,7 +556,7 @@ pub async fn triage_confirm_post(
     let Some(actor_id) = actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !triage_path_matches(&db, conversation_id, triage_id).await {
+    if !triage_path_matches(&db, actor_id, conversation_id, triage_id).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     match store::inbox_triage::review_queue_project(&db, actor_id, triage_id, project_id, None)
@@ -536,7 +595,7 @@ pub async fn triage_file_post(
     if store::inbox_triage::verify_filing_approval(&db, &approval)
         .await
         .is_err()
-        || !triage_path_matches(&db, conversation_id, triage_id).await
+        || !triage_path_matches(&db, actor_id, conversation_id, triage_id).await
     {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -567,7 +626,7 @@ pub async fn triage_file_attachment_post(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !workflows::trigger::inbox_attachment_filing_enabled()
-        || !triage_path_matches(&db, conversation_id, triage_id).await
+        || !triage_path_matches(&db, actor_id, conversation_id, triage_id).await
     {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -619,7 +678,7 @@ pub async fn triage_override_post(
     let Some(actor_id) = actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !triage_path_matches(&db, conversation_id, triage_id).await {
+    if !triage_path_matches(&db, actor_id, conversation_id, triage_id).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     match store::inbox_triage::review_queue_project(
@@ -658,7 +717,7 @@ pub async fn triage_resolve_post(
     let Some(actor_id) = actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !triage_path_matches(&db, conversation_id, triage_id).await {
+    if !triage_path_matches(&db, actor_id, conversation_id, triage_id).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(requested) = store::inbox_triage::PrivilegeLabel::from_form(&form.privilege) else {
@@ -691,7 +750,7 @@ pub async fn triage_rerun_post(
     let Some(actor_id) = actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !triage_path_matches(&db, conversation_id, triage_id).await {
+    if !triage_path_matches(&db, actor_id, conversation_id, triage_id).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     match store::inbox_triage::rerun(&db, actor_id, triage_id).await {

@@ -34,18 +34,20 @@ pub fn matches(message: &Message, mailbox: &str, rows: &[Communication]) -> Vec<
     rows.iter()
         .filter(|row| {
             row.retired_at.is_none()
-                && row.direction == message.direction
-                && (message.communication_id == Some(row.id)
-                    || row.source_ref.as_deref() == Some(inbox.as_str())
-                    || message
-                        .provider_message_id
-                        .as_deref()
-                        .is_some_and(|provider_id| {
-                            [row.source_ref.as_deref(), row.gmail_source_ref.as_deref()]
-                                .into_iter()
-                                .flatten()
-                                .any(|source| gmail_matches(source, mailbox, provider_id))
-                        }))
+                && (row.source_ref.as_deref() == Some(inbox.as_str())
+                    || (row.direction == message.direction
+                        && (message.communication_id == Some(row.id)
+                            || message.provider_message_id.as_deref().is_some_and(
+                                |provider_id| {
+                                    [row.source_ref.as_deref(), row.gmail_source_ref.as_deref()]
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|source| {
+                                            source.strip_prefix("eml:") == Some(provider_id)
+                                                || gmail_matches(source, mailbox, provider_id)
+                                        })
+                                },
+                            ))))
         })
         .map(|row| row.id)
         .collect()
