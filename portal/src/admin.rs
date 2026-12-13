@@ -5112,6 +5112,16 @@ async fn projects_update_brand(
     Ok(Redirect::to(&format!("/app/projects/{code}/edit")))
 }
 
+/// The server-fault response shared by the admin descriptive-update error
+/// arms — none of them can recover in-band.
+fn admin_server_fault() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        webapp::error_pages::server_error(),
+    )
+        .into_response()
+}
+
 async fn projects_update_lawyer_only(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
@@ -5220,30 +5230,18 @@ async fn projects_update_lawyer_only(
         // server-side fault rather than leaving the match non-exhaustive.
         Err(store::projects::ProjectCommandError::Db(e)) => {
             tracing::error!(error = %e, %project_id, "projects_update: failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response()
+            admin_server_fault()
         }
         Err(e @ store::projects::ProjectCommandError::Referenced(_)) => {
             tracing::error!(error = %e, %project_id, "projects_update: unexpected referenced");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response()
+            admin_server_fault()
         }
         // The admin descriptive-update form never closes a Project, so this
         // closeout outcome cannot be raised here; the enum is shared with
         // the lifecycle path, so treat it as the same defensive arm.
         Err(e @ store::projects::ProjectCommandError::CloseoutPlanRequired(_)) => {
             tracing::error!(error = %e, %project_id, "projects_update: unexpected closeout refusal");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response()
+            admin_server_fault()
         }
     }
 }

@@ -6034,6 +6034,37 @@ fn pitch_offboarding_typst(client_name: &str, letter_date: &str) -> String {
     )
 }
 
+/// Close a matter through the transactional closeout cascade when the request
+/// carries an explicit disposition plan. Split out of `transition_matter` so
+/// the handler stays under the function-size lint.
+async fn close_with_closeout_plan(
+    state: &ApiState,
+    id: Uuid,
+    closeout: CloseoutPlanBody,
+    reason: Option<store::projects::ClosureReason>,
+    person_id: Option<Uuid>,
+    effective_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<store::projects::Project, ApiError> {
+    let Some(reason) = reason else {
+        return Err(store::projects::ProjectCommandError::Invalid(
+            "A closeout plan requires the close reason it belongs to.",
+        )
+        .into());
+    };
+    let attesting = person_id.ok_or(ApiError::Unauthenticated)?;
+    let plan = closeout.into_plan(attesting);
+    let (updated, _) = store::projects::close_with_dispositions_attested(
+        &state.application_store,
+        id,
+        reason,
+        plan,
+        attesting,
+        effective_at,
+    )
+    .await?;
+    Ok(updated)
+}
+
 /// `POST /app/api/projects/{id}/lifecycle` — move a matter directly through
 /// its lifecycle (`close`, `reopen`, or `archive`), the REST door onto
 /// `store::projects::transition_project`. Distinct from `POST
@@ -6109,27 +6140,15 @@ async fn transition_matter(
     }
     let updated = match (input.transition, input.closeout) {
         (Transition::Close, Some(closeout)) => {
-            let Some(reason) = reason else {
-                return Err(store::projects::ProjectCommandError::Invalid(
-                    "A closeout plan requires the close reason it belongs to.",
-                )
-                .into());
-            };
-            let attesting = lawyer
-                .0
-                .person_id
-                .ok_or_else(|| ApiError::Unauthenticated)?;
-            let plan = closeout.into_plan(attesting);
-            let (updated, _) = store::projects::close_with_dispositions_attested(
-                &state.application_store,
+            close_with_closeout_plan(
+                &state,
                 id,
+                closeout,
                 reason,
-                plan,
-                attesting,
+                lawyer.0.person_id,
                 input.effective_at,
             )
-            .await?;
-            updated
+            .await?
         }
         (transition, _) => {
             store::projects::transition_project_attested(
@@ -6144,24 +6163,32 @@ async fn transition_matter(
             .await?
         }
     };
+    let updated = finish_lifecycle_move(&state, updated, lawyer.0.person_id).await?;
+    Ok(Json(updated).into_response())
+}
+
+/// The post-transition follow-through shared by every lifecycle move: close
+/// the Project calendar, settle workspace credit, converge the Slack
+/// channel, and redact the response. Split out of `transition_matter` so the
+/// handler stays under the function-size lint.
+async fn finish_lifecycle_move(
+    state: &ApiState,
+    updated: store::projects::Project,
+    person_id: Option<Uuid>,
+) -> Result<store::projects::Project, ApiError> {
     let updated = if updated.status == "open" {
         updated
     } else {
-        close_project_calendar(&state, updated).await
+        close_project_calendar(state, updated).await
     };
     if updated.status == "closed" {
-        settle_workspace_credit(&state, &updated).await?;
+        settle_workspace_credit(state, &updated).await?;
     }
     // The private Slack channel follows the matter's status right away; the
     // Nightly Project Update is the backstop. A provider fault is logged,
     // never a failed lifecycle move.
-    let channel = crate::integrations_api::converge_project_channel(
-        &state,
-        lawyer.0.person_id,
-        &updated,
-        false,
-    )
-    .await;
+    let channel =
+        crate::integrations_api::converge_project_channel(state, person_id, &updated, false).await;
     tracing::info!(
         project_id = %updated.id,
         outcome = channel.outcome,
@@ -6171,7 +6198,7 @@ async fn transition_matter(
     CollaborationConnections::for_firm(updated.firm_id)
         .await
         .redact(&mut updated);
-    Ok(Json(updated).into_response())
+    Ok(updated)
 }
 
 /// `GET /app/api/projects/{id}/closeout/preview` — the read-only closeout

@@ -1767,16 +1767,15 @@ async fn transition_on_postgres(
     // not at all. A plan-less close of a Project that still holds open
     // Tasks or Deadlines is refused with the preview table — retirement is
     // never silent.
-    let closeout_report = match closeout.as_ref() {
-        Some(plan) => apply_closeout_cascade(&mut tx, id, plan).await?,
-        None => {
-            if transition == Transition::Close && row.status != "closed" {
-                refuse_planless_close(application_store, id).await?;
-            }
-            CloseoutReport {
-                closeout_id: id,
-                ..CloseoutReport::default()
-            }
+    let closeout_report = if let Some(plan) = closeout.as_ref() {
+        apply_closeout_cascade(&mut tx, id, plan).await?
+    } else {
+        if transition == Transition::Close && row.status != "closed" {
+            refuse_planless_close(application_store, id).await?;
+        }
+        CloseoutReport {
+            closeout_id: id,
+            ..CloseoutReport::default()
         }
     };
     if row.status != target || row.closed_at != closed_at || row.closure_reason != closure_reason {
@@ -4190,8 +4189,7 @@ pub async fn apply_closeout_reconciliation(
     if row.status != "closed" {
         return Err(ProjectCommandError::Invalid(
             "Reconciliation applies dispositions to an already closed Project; \
-             closing Projects pass a closeout plan to the close itself."
-                .into(),
+             closing Projects pass a closeout plan to the close itself.",
         ));
     }
     let report = if plan.deadlines.is_empty() && plan.expected_open_task_ids.is_empty() {
@@ -4242,9 +4240,7 @@ async fn existing_closeout_receipts(
     .await
     .map_err(lifecycle_db_error)?;
     rows.into_iter()
-        .map(|(_, receipt)| {
-            serde_json::from_value(receipt).map_err(lifecycle_db_error)
-        })
+        .map(|(_, receipt)| serde_json::from_value(receipt).map_err(lifecycle_db_error))
         .collect()
 }
 
@@ -4253,9 +4249,8 @@ async fn existing_closeout_receipts(
 /// [`preview_closeout`] proposes.
 #[must_use]
 pub fn render_closeout_refusal(preview: &CloseoutPreview) -> String {
-    let mut lines = vec![
-        "Closing requires a closeout plan for this Project's open items:".to_owned(),
-    ];
+    let mut lines =
+        vec!["Closing requires a closeout plan for this Project's open items:".to_owned()];
     for task in &preview.tasks {
         lines.push(format!(
             "  Task {} \"{}\" (state {}) — proposed: {}",
@@ -5635,7 +5630,9 @@ mod closeout_tests {
     async fn planless_close_without_open_items_is_not_refused() {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
-            let project = test_support::seed_project_on_firm(&db, None, "Bare close").await.id;
+            let project = test_support::seed_project_on_firm(&db, None, "Bare close")
+                .await
+                .id;
             let pg = PostgresDb::application().await.unwrap();
             make_closeable(&pg, project).await;
 
@@ -5700,11 +5697,11 @@ mod closeout_tests {
             .await
             .unwrap();
             assert_eq!(receipts.len(), 2);
-            assert!(receipts.iter().all(
-                |(decision, row_closeout, reason)| decision == "retired"
+            assert!(receipts
+                .iter()
+                .all(|(decision, row_closeout, reason)| decision == "retired"
                     && *row_closeout == closeout_id
-                    && reason.as_deref() == Some("reconciling a legacy close")
-            ));
+                    && reason.as_deref() == Some("reconciling a legacy close")));
 
             // A keep leaves the Deadline open with its authority, source,
             // and dates untouched, holding its keep receipt.
@@ -5742,7 +5739,9 @@ mod closeout_tests {
     async fn reconciliation_refuses_a_project_that_is_not_closed() {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
-            let project = test_support::seed_project_on_firm(&db, None, "Open reconcile").await.id;
+            let project = test_support::seed_project_on_firm(&db, None, "Open reconcile")
+                .await
+                .id;
             let pg = PostgresDb::application().await.unwrap();
             let actor = lawyer(&pg, Some(project)).await;
 

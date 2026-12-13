@@ -23,11 +23,16 @@ struct Fixture {
 async fn fixture(name: &str) -> Fixture {
     let application_store = store::application_store::ApplicationStore::uninitialized();
     store::test_support::seed_compiled_brands_postgres(&application_store).await;
-    let project_id =
-        store::test_support::seed_project_on_firm(&application_store, None, name).await.id;
+    let project_id = store::test_support::seed_project_on_firm(&application_store, None, name)
+        .await
+        .id;
     let lawyer = store::persons::create(
         &application_store,
-        &NewPerson::with_role("Closeout Lawyer", "closeout-lawyer@example.com", Role::Lawyer),
+        &NewPerson::with_role(
+            "Closeout Lawyer",
+            "closeout-lawyer@example.com",
+            Role::Lawyer,
+        ),
     )
     .await
     .unwrap();
@@ -269,22 +274,20 @@ async fn close_with_a_plan_commits_the_dispositions_and_the_close_together() {
         assert_eq!(body["status"], "closed");
 
         let pg = store::postgres::PostgresDb::application().await.unwrap();
-        let (deleted, state): (Option<chrono::DateTime<chrono::Utc>>, String) = sqlx::query_as(
-            "SELECT deleted_at, state FROM project_task WHERE id=$1",
-        )
-        .bind(task)
-        .fetch_one(pg.pool())
-        .await
-        .unwrap();
+        let (deleted, state): (Option<chrono::DateTime<chrono::Utc>>, String) =
+            sqlx::query_as("SELECT deleted_at, state FROM project_task WHERE id=$1")
+                .bind(task)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
         assert!(deleted.is_some(), "the retired Task leaves active lists");
         assert_eq!(state, "todo", "retired work keeps its state");
-        let (deadline_status, receipt): (String, Option<Value>) = sqlx::query_as(
-            "SELECT status, task_disposition FROM project_deadlines WHERE id=$1",
-        )
-        .bind(deadline)
-        .fetch_one(pg.pool())
-        .await
-        .unwrap();
+        let (deadline_status, receipt): (String, Option<Value>) =
+            sqlx::query_as("SELECT status, task_disposition FROM project_deadlines WHERE id=$1")
+                .bind(deadline)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
         assert_eq!(deadline_status, "cancelled");
         assert_eq!(receipt.as_ref().unwrap()["decision"], "retire");
         assert_eq!(

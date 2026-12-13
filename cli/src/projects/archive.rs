@@ -263,14 +263,17 @@ async fn filed_commit(client: &DocumentClient) -> Result<Option<String>> {
     Ok(filed_archive(client).await?.map(|archive| archive.commit))
 }
 
+// The flags mirror the CLI's close flags one-for-one; bundling them is the
+// point of the struct.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct CloseOptions {
     pub reason: ClosureReason,
     pub effective_at: Option<DateTime<Utc>>,
-    pub no_archive: bool,
-    pub dry_run: bool,
     /// Print the closeout plan and exit without closing or committing.
     pub plan_only: bool,
     pub deadlines: Option<super::deadline::DeadlineChoice>,
+    pub no_archive: bool,
+    pub dry_run: bool,
     /// Close the live Project with no checkout and file no repository snapshot.
     pub no_repository: bool,
 }
@@ -318,18 +321,18 @@ pub(crate) async fn prepare_close_plan(
     let preview = crate::remote::closeout_preview(host, code).await?;
     let open_tasks: Vec<Uuid> = preview["tasks"]
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+        .map_or(&[][..], |tasks| tasks.as_slice())
         .iter()
         .filter_map(|task| task["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()))
         .collect();
     let open_deadlines: Vec<super::deadline::OpenDeadline> = preview["deadlines"]
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+        .map_or(&[][..], |deadlines| deadlines.as_slice())
         .iter()
         .filter_map(|deadline| {
-            let id = deadline["id"].as_str().and_then(|id| Uuid::parse_str(id).ok())?;
+            let id = deadline["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())?;
             let title = deadline["title"]
                 .as_str()
                 .filter(|title| !title.is_empty())
@@ -398,20 +401,29 @@ fn preview_table_rows(
     choice: Option<super::deadline::DeadlineChoice>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    for task in preview["tasks"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for task in preview["tasks"]
+        .as_array()
+        .map_or(&[][..], |tasks| tasks.as_slice())
+    {
         let id = task["id"].as_str().unwrap_or("?");
         let title = task["title"].as_str().unwrap_or("Task");
         let state = task["state"].as_str().unwrap_or("?");
         lines.push(format!("  Task {id} \"{title}\" (state {state}) — retire"));
     }
-    for deadline in preview["deadlines"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for deadline in preview["deadlines"]
+        .as_array()
+        .map_or(&[][..], |deadlines| deadlines.as_slice())
+    {
         let id = deadline["id"].as_str().unwrap_or("?");
         let title = deadline["title"].as_str().unwrap_or("Deadline");
         let due = deadline["due_at"].as_str().unwrap_or("?");
-        let decision = choice
-            .map(|choice| choice.as_str())
-            .unwrap_or_else(|| deadline["proposed_decision"].as_str().unwrap_or("retire"));
-        lines.push(format!("  Deadline {id} \"{title}\" (due {due}) — {decision}"));
+        let decision = match choice {
+            Some(choice) => choice.as_str(),
+            None => deadline["proposed_decision"].as_str().unwrap_or("retire"),
+        };
+        lines.push(format!(
+            "  Deadline {id} \"{title}\" (due {due}) — {decision}"
+        ));
     }
     lines
 }
@@ -450,8 +462,7 @@ async fn close_without_repository(
         );
         return Ok(());
     }
-    let closed =
-        remote::matter_close(host, code, options.reason, options.effective_at, plan).await;
+    let closed = remote::matter_close(host, code, options.reason, options.effective_at, plan).await;
     ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
     let client = DocumentClient::connect(host, code).await?;
     client
@@ -523,8 +534,7 @@ pub(crate) async fn close(
                 "the Project already has a filed repository archive"
             );
             let closed =
-                remote::matter_close(host, code, options.reason, options.effective_at, plan)
-                    .await;
+                remote::matter_close(host, code, options.reason, options.effective_at, plan).await;
             ensure!(closed == ExitCode::SUCCESS, "could not close the Project");
         }
         let same_commit = filed

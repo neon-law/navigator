@@ -4233,15 +4233,7 @@ pub async fn matter_reopen(
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> ExitCode {
     run(async {
-        post_project_transition(
-            host,
-            project_code,
-            "reopen",
-            reason,
-            effective_at,
-            None,
-        )
-        .await?;
+        post_project_transition(host, project_code, "reopen", reason, effective_at, None).await?;
         println!(
             "Project reopened. If its source repository is archived, unarchive it in the forge."
         );
@@ -4323,7 +4315,13 @@ pub async fn closeout_reconcile_report(
     let id = resolve_project_id(&client, &base, &token, project_code).await?;
     let url = format!("{base}/app/api/projects/{id}/closeout/reconcile");
     let request = client.get(&url).bearer_auth(&token);
-    send_for_json(request, &token, &format!("GET {url}"), "closeout reconcile report").await
+    send_for_json(
+        request,
+        &token,
+        &format!("GET {url}"),
+        "closeout reconcile report",
+    )
+    .await
 }
 
 /// `POST /app/api/projects/{id}/closeout/reconcile` — apply the receipted
@@ -4342,7 +4340,13 @@ pub async fn closeout_reconcile_apply(
         body["closeout_reason"] = serde_json::json!(reason);
     }
     let request = client.post(&url).json(&body);
-    send_for_json(request, &token, &format!("POST {url}"), "closeout reconcile apply").await
+    send_for_json(
+        request,
+        &token,
+        &format!("POST {url}"),
+        "closeout reconcile apply",
+    )
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -7437,15 +7441,16 @@ mod tests {
     use super::reslug_with_local;
     use super::retire_document;
     use super::{
-        archive_repository, create_notation_draft, document_reclassify, document_repair,
-        document_slug, document_transcribe_from, document_upload, document_upload_from,
-        document_visibility, fetch_status, find_visible_person, mail_file, matter_close,
-        notation_answers, notation_approve, notation_create, notation_document, notation_list,
+        archive_repository, closeout_reconcile_apply, closeout_reconcile_report,
+        create_notation_draft, document_reclassify, document_repair, document_slug,
+        document_transcribe_from, document_upload, document_upload_from, document_visibility,
+        fetch_status, find_visible_person, mail_file, matter_close, notation_answers,
+        notation_approve, notation_create, notation_document, notation_list,
         notation_request_changes, notation_send, notation_status, notation_update,
         picker_selection_fields, project_code_exists, projects_create, projects_create_named,
         read_reviewed_transcript, seed, seed_directory, select_candidate, source_revision,
-        closeout_reconcile_apply, closeout_reconcile_report, DocumentClient, DocumentExecution,
-        PublishedDraft, RevisionSummary, SeedCredential, SeedOptions, StepResponse,
+        DocumentClient, DocumentExecution, PublishedDraft, RevisionSummary, SeedCredential,
+        SeedOptions, StepResponse,
     };
     use super::{
         exit_code_for, fetch_step, first_line, integrity_failure, mint_refusal_annotation,
@@ -10591,11 +10596,13 @@ mod tests {
         assert!(planned.is_none(), "plan-only plans nothing");
 
         let requests = server.received_requests().await.unwrap();
-        assert!(requests
-            .iter()
-            .all(|request| request.method == "GET"),
+        assert!(
+            requests.iter().all(|request| request.method == "GET"),
             "plan-only must never POST: {:?}",
-            requests.iter().map(|request| request.url.path()).collect::<Vec<_>>()
+            requests
+                .iter()
+                .map(|request| request.url.path())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -10675,7 +10682,9 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path(format!("/app/api/projects/{project_id}/closeout/reconcile")))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/closeout/reconcile"
+            )))
             .and(body_json(serde_json::json!({"apply": true})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "closeout_id": Uuid::now_v7(),
@@ -10699,7 +10708,10 @@ mod tests {
         let applied = closeout_reconcile_apply(Some(server_uri.as_str()), "acme", None)
             .await
             .expect("the apply posts");
-        assert_eq!(applied["retired_task_ids"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            applied["retired_task_ids"].as_array().map(Vec::len),
+            Some(1)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

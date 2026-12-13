@@ -107,9 +107,7 @@ pub async fn call(
             store::projects::ProjectCommandError::Invalid(message) => {
                 ToolError::InvalidArguments(message.into())
             }
-            store::projects::ProjectCommandError::Referenced(detail) => {
-                ToolError::Internal(detail)
-            }
+            store::projects::ProjectCommandError::Referenced(detail) => ToolError::Internal(detail),
             store::projects::ProjectCommandError::CloseoutPlanRequired(preview) => {
                 ToolError::Internal(store::projects::render_closeout_refusal(&preview))
             }
@@ -135,6 +133,17 @@ pub async fn call(
             }
         }));
     }
+    confirm_close(application_store, args, preview, has_open_items).await
+}
+
+/// Confirm a reviewed close: validate decisions and attestation, then apply
+/// the dispositions the decisions name and close the Project.
+async fn confirm_close(
+    application_store: &store::application_store::ApplicationStore,
+    args: Args,
+    preview: store::projects::CloseoutPreview,
+    has_open_items: bool,
+) -> Result<Value, ToolError> {
     let decisions = args.deadline_decisions.unwrap_or_default();
 
     if !args.attestation.unwrap_or(false) {
@@ -163,26 +172,27 @@ pub async fn call(
     } else {
         // No dispositions are written; the close alone needs no actor and
         // keeps its pre-closeout shape.
-        return close_without_dispositions(application_store, args.project_id, args.reason, args.effective_at)
-            .await
-            .map(|closed| closed_summary(&closed))
-            .map_err(|error| match error {
-                store::projects::ProjectCommandError::NotFound => {
-                    ToolError::NotFound(format!("project_id={}", args.project_id))
-                }
-                store::projects::ProjectCommandError::Invalid(message) => {
-                    ToolError::InvalidArguments(message.into())
-                }
-                store::projects::ProjectCommandError::Db(message) => ToolError::Database(message),
-                store::projects::ProjectCommandError::Referenced(detail) => {
-                    ToolError::Internal(detail)
-                }
-                store::projects::ProjectCommandError::CloseoutPlanRequired(preview) => {
-                    ToolError::InvalidArguments(
-                        store::projects::render_closeout_refusal(&preview).into(),
-                    )
-                }
-            });
+        return close_without_dispositions(
+            application_store,
+            args.project_id,
+            args.reason,
+            args.effective_at,
+        )
+        .await
+        .map(|closed| closed_summary(&closed))
+        .map_err(|error| match error {
+            store::projects::ProjectCommandError::NotFound => {
+                ToolError::NotFound(format!("project_id={}", args.project_id))
+            }
+            store::projects::ProjectCommandError::Invalid(message) => {
+                ToolError::InvalidArguments(message.into())
+            }
+            store::projects::ProjectCommandError::Db(message) => ToolError::Database(message),
+            store::projects::ProjectCommandError::Referenced(detail) => ToolError::Internal(detail),
+            store::projects::ProjectCommandError::CloseoutPlanRequired(preview) => {
+                ToolError::InvalidArguments(store::projects::render_closeout_refusal(&preview))
+            }
+        });
     };
 
     let plan = store::projects::CloseoutPlan {
@@ -242,7 +252,7 @@ fn close_store_error(error: store::projects::ProjectCommandError) -> ToolError {
         store::projects::ProjectCommandError::Db(message) => ToolError::Database(message),
         store::projects::ProjectCommandError::Referenced(detail) => ToolError::Internal(detail),
         store::projects::ProjectCommandError::CloseoutPlanRequired(preview) => {
-            ToolError::InvalidArguments(store::projects::render_closeout_refusal(&preview).into())
+            ToolError::InvalidArguments(store::projects::render_closeout_refusal(&preview))
         }
     }
 }
@@ -379,7 +389,7 @@ mod tests {
     /// Seed one open Task and one open Deadline with their FK evidence, the
     /// same shapes the store's closeout fixtures use.
     async fn seed_open_items(
-        application_store: &store::application_store::ApplicationStore,
+        _application_store: &store::application_store::ApplicationStore,
         project_id: Uuid,
     ) -> (Uuid, Uuid) {
         let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -464,7 +474,9 @@ mod tests {
 
             assert_eq!(result["structuredContent"]["requires_confirmation"], true);
             assert_eq!(
-                result["structuredContent"]["preview"]["tasks"].as_array().map(Vec::len),
+                result["structuredContent"]["preview"]["tasks"]
+                    .as_array()
+                    .map(Vec::len),
                 Some(1)
             );
             assert_eq!(

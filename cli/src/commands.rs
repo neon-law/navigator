@@ -5054,7 +5054,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::closeout::reconcile(host.host.as_deref(), &project_code, dry_run, apply)
                     .await
             }
-        }
+        },
         ProjectsCmd::Reopen {
             project_code,
             reason,
