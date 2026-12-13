@@ -175,7 +175,8 @@ const FIRM_FOOTER_NAV: &[NavLink] = &[
     NavLink::leaf("Navigator", "/"),
     NavLink::leaf("Notations", "/notations"),
     NavLink::leaf("Presentations", "/presentations"),
-    NavLink::leaf("Team", "/team"),
+    // The firm's attorneys, on Guieb & Shook's home page (its `/team` redirects there).
+    NavLink::leaf("Team", "/attorneys"),
 ];
 
 /// One bar license a named attorney holds: the jurisdiction, the number that
@@ -2024,12 +2025,12 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
         nav.extend(FIRM_FOOTER_NAV.iter().map(|link| match link.href {
             // Every Brand publishes its own content and design reference.
             "/blog" | "/design" => NavLink::leaf(link.label, link.href),
-            // The directory publishes on Guieb & Shook. That host links it
+            // The attorneys publish on Guieb & Shook. That host links them
             // locally; every other brand leaves for the same page.
-            "/team" if branding.brand_key == BrandKey::GuiebShook => {
+            "/attorneys" if branding.brand_key == BrandKey::GuiebShook => {
                 NavLink::leaf(link.label, link.href)
             }
-            "/team" => NavLink::leaf(link.label, shared.guieb_path(link.href)),
+            "/attorneys" => NavLink::leaf(link.label, shared.guieb_path(link.href)),
             // Neon's own pages stay on its own host: only another brand,
             // borrowing the shared row, leaves the site for them.
             path if path.starts_with('/') && branding.brand_key == BrandKey::Neon => {
@@ -2900,9 +2901,9 @@ mod tests {
                     .unwrap_or_else(|| panic!("{} footer links Design", key.as_str()));
                 assert_eq!(design.href, "/design", "{}", key.as_str());
                 let team_href = if *key == super::BrandKey::GuiebShook {
-                    "/team"
+                    "/attorneys"
                 } else {
-                    "https://www.guiebshook.com/team"
+                    "https://www.guiebshook.com/attorneys"
                 };
                 assert_eq!(
                     nav.iter().find(|link| link.label == "Team").unwrap().href,
@@ -2972,7 +2973,7 @@ mod tests {
                 "Testimonials" | "Blog" => assert!(link.href.starts_with('/')),
                 "Privacy" => assert_eq!(link.href, "/privacy"),
                 "Terms" => assert_eq!(link.href, "/terms"),
-                "Team" => assert_eq!(link.href, "https://www.guiebshook.com/team"),
+                "Team" => assert_eq!(link.href, "https://www.guiebshook.com/attorneys"),
                 _ => assert!(
                     link.href.starts_with('/'),
                     "{} links {} — Neon's own footer keeps its pages on its own host",
@@ -2984,7 +2985,7 @@ mod tests {
         scope(&super::ABHAYA_BRANDING, async {
             for link in super::firm_footer_nav() {
                 if link.label == "Team" {
-                    assert_eq!(link.href, "https://www.guiebshook.com/team");
+                    assert_eq!(link.href, "https://www.guiebshook.com/attorneys");
                 } else if !matches!(
                     link.label,
                     "Contact" | "Testimonials" | "Blog" | "Design" | "Privacy" | "Terms"

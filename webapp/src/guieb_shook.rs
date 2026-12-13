@@ -328,7 +328,7 @@ fn FirmTestimonialGallery(cards: Vec<TestimonialCard>, previous: String, next: S
 fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Element {
     let about = vec![
         (STORY, "Our Story"),
-        ("/our-story#name", "Our Name"),
+        ("/our-name", "Our Name"),
         ("/testimonials", site.testimonials_heading.as_str()),
     ];
     let practice = site
@@ -353,10 +353,10 @@ fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Elemen
                     span {} span {} span {}
                 }
                 nav { class: "nav", id: "primary-nav", aria_label: "Primary",
-                    {navigation_group("/#about", "About", about)}
-                    {navigation_group("/#practice", "Practice Areas", practice)}
-                    {navigation_group("/#attorneys", "Attorneys", attorneys)}
-                    {navigation_group(CONTACT, "Contact", vec![(CONTACT, "Contact Us")])}
+                    {navigation_group("/about", "About", about)}
+                    {navigation_group("/practice", "Practice Areas", practice)}
+                    {navigation_group("/attorneys", "Attorneys", attorneys)}
+                    {navigation_group("/start-a-conversation", "Contact", vec![(CONTACT, "Contact Us")])}
                     div { class: "nav-item",
                         if let Some(link) = utility.first() {
                             a { href: "{link.href}", "{link.label}" }

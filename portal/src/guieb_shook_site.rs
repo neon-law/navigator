@@ -6,7 +6,9 @@
 //! pages. The staging host displays a banner above the site navigation.
 //!
 //! A page's address has no `.html`: `/attorneys/waleed-amer` answers with `attorneys/waleed-amer.html`, and a
-//! request that names the file redirects to that address.
+//! request that names the file redirects to that address. The menu's section addresses answer with the page that
+//! holds the section ([`SECTIONS`]): `/attorneys` is the home page, whose own script scrolls to the section, so
+//! the address bar never shows a `#`.
 //!
 //! A path with no file in the folder falls through to Navigator, so `/auth`, `/app` and every other route of its
 //! own keep working. Two exceptions sit between: the site's videos stay out of Git and the image and live in the
@@ -39,6 +41,15 @@ const VIDEO_PREFIX: &str = "/assets/video/";
 
 /// Where the site's videos live in the public assets bucket, as the bucket route addresses them.
 pub const VIDEO_BUCKET_PREFIX: &str = "/assets/img/guieb-shook/site/video/";
+
+/// The menu's section addresses and the page each one opens; the page's script scrolls to the section.
+const SECTIONS: &[(&str, &str)] = &[
+    ("about", "index.html"),
+    ("practice", "index.html"),
+    ("attorneys", "index.html"),
+    ("start-a-conversation", "index.html"),
+    ("our-name", "our-story.html"),
+];
 
 const SIGN_IN: &str = r#"<a href="/auth/login">Sign in</a>"#;
 const PROJECTS: &str = r#"<a href="/app/projects">Projects</a>"#;
@@ -82,13 +93,17 @@ impl GuiebShookSite {
     }
 
     /// The file a request path names, if the folder holds it: `/` is `index.html`, `/our-story` is
-    /// `our-story.html`, any other file answers at its own name except a page, and a path with an empty, hidden,
-    /// `.` or `..` segment names nothing.
+    /// `our-story.html`, a section address is the page that holds the section, any other file answers at its own
+    /// name except a page, and a path with an empty, hidden, `.` or `..` segment names nothing.
     fn file_for(&self, path: &str) -> Option<PathBuf> {
         let relative = path.strip_prefix('/')?;
         if relative.is_empty() {
             let index = self.root.join("index.html");
             return index.is_file().then_some(index);
+        }
+        if let Some((_, page)) = SECTIONS.iter().find(|(section, _)| *section == relative) {
+            let page = self.root.join(page);
+            return page.is_file().then_some(page);
         }
         let safe = relative.split('/').all(|segment| {
             !segment.is_empty() && !segment.starts_with('.') && !segment.contains('\\')
@@ -135,7 +150,7 @@ impl GuiebShookSite {
             "/privacy" => "/legal/privacy-policy",
             "/terms" => "/legal/disclaimer",
             "/services" | "/llms.txt" => "/",
-            _ if under("/team") => "/#attorneys",
+            _ if under("/team") => "/attorneys",
             _ if under("/blog") || under("/design") || under("/templates") => "/",
             _ => return None,
         })
@@ -443,6 +458,29 @@ mod tests {
         }
     }
 
+    /// The menu's section addresses answer with the page holding the section, at their own address: no redirect,
+    /// so the address bar keeps `/attorneys` rather than `/#attorneys`.
+    #[tokio::test]
+    async fn section_addresses_answer_with_the_page_that_holds_the_section() {
+        let dir = site_dir();
+        std::fs::write(dir.path().join("our-story.html"), "our story").unwrap();
+        let app = app(dir.path(), BrandKey::GuiebShook);
+        for (path, body) in [
+            ("/about", HOME),
+            ("/practice", HOME),
+            ("/attorneys", HOME),
+            ("/start-a-conversation", HOME),
+            ("/our-name", "our story"),
+        ] {
+            let (status, headers, text) = get_text(&app, path, None).await;
+            assert_eq!((status, text.as_str()), (StatusCode::OK, body), "{path}");
+            assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY), "{path}");
+        }
+        // A page beneath a section's folder is still its own page.
+        let (status, _, text) = get_text(&app, "/practice/real-estate", None).await;
+        assert_eq!((status, text.as_str()), (StatusCode::OK, HOME));
+    }
+
     #[tokio::test]
     async fn a_signed_in_visitor_sees_projects_in_place_of_sign_in() {
         let dir = site_dir();
@@ -484,7 +522,7 @@ mod tests {
         );
         for (from, to) in [
             ("/contact/sent", "/contact"),
-            ("/team", "/#attorneys"),
+            ("/team", "/attorneys"),
             ("/team/nick", "/attorneys/nicholas-shook"),
             ("/privacy", "/legal/privacy-policy"),
             ("/blog/a-post", "/"),
