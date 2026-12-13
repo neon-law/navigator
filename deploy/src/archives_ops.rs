@@ -734,8 +734,8 @@ mod tests {
                     "bucket": "example-sealed-archive",
                     "prefix": "synthetic/source",
                     "authentication": "gke_metadata",
-                    "max_generation_bytes": 1000000,
-                    "max_object_bytes": 100000,
+                    "max_generation_bytes": 1_000_000,
+                    "max_object_bytes": 100_000,
                     "max_objects": 2048,
                     "max_rows_per_table": 100
                 })
