@@ -221,6 +221,9 @@ a.ev, a.more { text-decoration: none; }
 #shell .nav-pagination__item--disabled .nav-pagination__link { opacity: .45; }
 
 /* ---------- Inbox ---------- */
+.inbox-search { display: flex; align-items: center; gap: 8px; max-width: 28rem; margin: 8px 0; }
+.inbox-search .field { flex: 1; width: auto; }
+.inbox-search .btn { height: 36px; }
 .inbox-filters .seg { margin: 0; }
 .inbox-more { position: relative; }
 .inbox-more summary { list-style: none; cursor: pointer; }

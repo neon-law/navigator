@@ -54,14 +54,34 @@ fn db_error(error: sqlx::Error) -> InboxError {
 const CONVERSATION_COLUMNS: &str = "id, firm_id, brand_key, interaction_type, provider_post_id, \
     project_id, channel, external_address, external_name, subject, unread, provider_account, \
     provider_thread_ref, source_page, source_channel, matter_consent, promotional_opt_in, \
-    promotional_opt_out, email_conversation_id, person_id, trashed_at, inserted_at, updated_at";
+    promotional_opt_out, email_conversation_id, person_id, trashed_at, inserted_at, updated_at, mailbox_id, work_owner_person_id, receipt_tags, needs_review, review_revision";
 
 /// The read image of a Message: the columns `store::inbox`'s Surreal reads
 /// select. The alert trio stays delivery-alert surface, outside the reads
 /// this slice serves; the mirror's whole-row parity still compares it.
 const MESSAGE_COLUMNS: &str = "id, conversation_id, parent_message_id, visibility, direction, \
     body, author_person_id, provider_message_id, provider_ref, delivery_state, purpose, \
-    attachment_asset_id, raw_storage_key, communication_id, occurred_at, inserted_at, updated_at";
+    attachment_asset_id, raw_storage_key, communication_id, occurred_at, inserted_at, updated_at, gmail_archived_at";
+
+pub(crate) async fn require_mailbox_access_on(
+    pg: &PostgresDb,
+    actor_id: Uuid,
+    conversation_id: Uuid,
+) -> Result<(), InboxError> {
+    let visible: Option<bool> = sqlx::query_scalar(
+        "SELECT inbox_mailbox_visible(c, $2) FROM inbox_conversation c WHERE c.id = $1",
+    )
+    .bind(conversation_id)
+    .bind(actor_id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(db_error)?;
+    if visible == Some(true) {
+        Ok(())
+    } else {
+        Err(InboxError::NotFound)
+    }
+}
 
 const ASSIGNMENT_COLUMNS: &str = "id, conversation_id, firm_id, from_project_id, to_project_id, \
     actor_person_id, inserted_at";
@@ -102,6 +122,14 @@ fn conversation(row: &sqlx::postgres::PgRow) -> Result<Conversation, sqlx::Error
     Ok(Conversation {
         id: row.try_get("id")?,
         firm_id: row.try_get("firm_id")?,
+        mailbox_id: row.try_get("mailbox_id")?,
+        work: inbox::work::InboxWork {
+            owner: row.try_get("work_owner_person_id")?,
+            owner_name: None,
+            receipt_tags: row.try_get("receipt_tags")?,
+            needs_review: row.try_get("needs_review")?,
+            review_revision: row.try_get("review_revision")?,
+        },
         brand_key: row.try_get("brand_key")?,
         interaction_type: row.try_get("interaction_type")?,
         provider_post_id: row.try_get("provider_post_id")?,
@@ -130,6 +158,7 @@ fn message(row: &sqlx::postgres::PgRow) -> Result<Message, sqlx::Error> {
     use sqlx::Row;
     Ok(Message {
         id: row.try_get("id")?,
+        gmail_archived_at: row.try_get("gmail_archived_at")?,
         conversation_id: row.try_get("conversation_id")?,
         parent_message_id: row.try_get("parent_message_id")?,
         visibility: row.try_get("visibility")?,
@@ -351,6 +380,7 @@ pub(crate) async fn ingest_threaded_on(
         sender_person_id,
         inbound,
         thread,
+        None,
     )
     .await
 }
@@ -375,6 +405,35 @@ pub(crate) async fn ingest_message_on(
         sender_person_id,
         inbound,
         None,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn ingest_mailbox_on(
+    pg: &PostgresDb,
+    db: &ApplicationStore,
+    inbound: &IngestInbound<'_>,
+    mailbox_id: Uuid,
+    author_person_id: Option<Uuid>,
+    references: &[String],
+) -> Result<IngestedInbound, InboxError> {
+    let (direction, sender_id) = if author_person_id.is_some() {
+        (direction::OUTBOUND, None)
+    } else {
+        (
+            direction::INBOUND,
+            inbound_counterparty_on(pg, db, inbound).await?,
+        )
+    };
+    ingest_on(
+        pg,
+        direction,
+        author_person_id,
+        sender_id,
+        inbound,
+        Some(references),
+        Some(mailbox_id),
     )
     .await
 }
@@ -390,6 +449,7 @@ async fn ingest_on(
     sender_person_id: Option<Uuid>,
     inbound: &IngestInbound<'_>,
     thread: Option<&[String]>,
+    mailbox_id: Option<Uuid>,
 ) -> Result<IngestedInbound, InboxError> {
     let channel_supported = matches!(
         inbound.channel,
@@ -412,6 +472,7 @@ async fn ingest_on(
         inbound.channel,
         inbound.provider_account,
         inbound.provider_message_id,
+        mailbox_id,
     )
     .await?
     {
@@ -419,15 +480,35 @@ async fn ingest_on(
     }
 
     let mut tx = pg.0.begin().await.map_err(db_error)?;
+    if let Some(mailbox) = mailbox_id {
+        // Serialize conversation selection for this receiving mailbox. Simultaneous
+        // messages with the same provider thread must choose the same conversation.
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM inbox_mailbox WHERE id = $1 AND firm_id = $2 FOR UPDATE",
+        )
+        .bind(mailbox)
+        .bind(inbound.firm_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if exists.is_none() {
+            return Err(InboxError::NotFound);
+        }
+    }
     let threaded = match thread {
-        Some(references) => find_referenced_thread_on(&mut tx, inbound, references).await?,
+        Some(references) => {
+            find_referenced_thread_on(&mut tx, inbound, references, mailbox_id).await?
+        }
         None => None,
     };
     let conversation = match threaded {
         Some(existing) => existing,
+        None if mailbox_id.is_some() => {
+            create_conversation_on(&mut *tx, inbound, None, mailbox_id).await?
+        }
         None => match find_open_thread_on(&mut *tx, inbound).await? {
             Some(existing) => existing,
-            None => create_conversation_on(&mut *tx, inbound, None).await?,
+            None => create_conversation_on(&mut *tx, inbound, None, None).await?,
         },
     };
     let person_linked =
@@ -506,8 +587,8 @@ async fn ingest_on(
     }
     let recorded = sqlx::query(
         "INSERT INTO inbox_ingress (id, firm_id, channel, provider_account, provider_message_id, \
-         message_id, inserted_at) VALUES ($1, $2, $3, $4, $5, $6, now()) \
-         ON CONFLICT ON CONSTRAINT inbox_ingress_key DO NOTHING",
+         message_id, mailbox_id, inserted_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+         ON CONFLICT (firm_id, channel, provider_account, provider_message_id, mailbox_id) DO NOTHING",
     )
     .bind(Uuid::now_v7())
     .bind(inbound.firm_id)
@@ -515,6 +596,7 @@ async fn ingest_on(
     .bind(inbound.provider_account)
     .bind(inbound.provider_message_id)
     .bind(message_id)
+    .bind(mailbox_id)
     .execute(&mut *tx)
     .await
     .map_err(db_error)?;
@@ -530,6 +612,7 @@ async fn ingest_on(
             inbound.channel,
             inbound.provider_account,
             inbound.provider_message_id,
+            mailbox_id,
         )
         .await?
         {
@@ -550,21 +633,23 @@ async fn ingest_on(
             .await
             .map_err(db_error)?;
     }
-    tx.commit().await.map_err(db_error)?;
-
-    // A new delivery on an existing thread re-flags it unread. The Surreal
-    // ingest treats this update as best effort — a stale flag is cosmetic —
-    // so a failure here is logged, not fatal.
-    if let Err(error) = sqlx::query(
-        "UPDATE inbox_conversation SET unread = true, trashed_at = NULL, updated_at = now() \
-             WHERE id = $1",
+    sqlx::query(
+        "UPDATE inbox_conversation SET unread = true, trashed_at = NULL, updated_at = now(),
+             needs_review = needs_review OR $2,
+             review_revision = review_revision + CASE WHEN $2 THEN 1 ELSE 0 END,
+             receipt_tags = CASE WHEN receipt_tags_overridden THEN receipt_tags ELSE ARRAY(
+                 SELECT DISTINCT tag FROM unnest(receipt_tags || $3::text[]) tag ORDER BY tag
+             ) END
+         WHERE id = $1",
     )
     .bind(conversation.id)
-    .execute(&pg.0)
+    .bind(direction_value == direction::INBOUND)
+    .bind(inbox::work::recognize_receipt(inbound.subject))
+    .execute(&mut *tx)
     .await
-    {
-        tracing::warn!(error = %error, "inbox unread re-flag failed");
-    }
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+
     Ok(IngestedInbound {
         conversation_id: conversation.id,
         message_id,
@@ -684,9 +769,11 @@ async fn fi_conversation_id_in(
         Some(conversation) => Ok(conversation.id),
         // Start unassigned so pin_fi_project_in records the initial None-to-Project audit.
         // Historical imports never auto-create a counterparty.
-        None => Ok(create_conversation_on(&mut *connection, inbound, None)
-            .await?
-            .id),
+        None => Ok(
+            create_conversation_on(&mut *connection, inbound, None, None)
+                .await?
+                .id,
+        ),
     }
 }
 
@@ -769,15 +856,22 @@ async fn find_ingress_on(
     channel_name: &str,
     provider_account: &str,
     provider_message_id: &str,
+    mailbox_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, InboxError> {
     let message_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT message_id FROM inbox_ingress WHERE firm_id = $1 AND channel = $2 \
-         AND provider_account = $3 AND provider_message_id = $4 LIMIT 1",
+        "SELECT i.message_id FROM inbox_ingress i
+         JOIN message m ON m.id = i.message_id
+         JOIN inbox_conversation c ON c.id = m.conversation_id
+         WHERE i.firm_id = $1 AND i.channel = $2 AND i.provider_account = $3
+           AND i.provider_message_id = $4 AND c.mailbox_id IS NOT DISTINCT FROM $5
+           AND ($5::uuid IS NOT NULL OR inbox_mailbox_visible(c, NULL))
+         LIMIT 1",
     )
     .bind(firm_id)
     .bind(channel_name)
     .bind(provider_account)
     .bind(provider_message_id)
+    .bind(mailbox_id)
     .fetch_optional(&pg.0)
     .await
     .map_err(db_error)?;
@@ -791,18 +885,22 @@ async fn find_referenced_thread_on(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     inbound: &IngestInbound<'_>,
     references: &[String],
+    mailbox_id: Option<Uuid>,
 ) -> Result<Option<crate::inbox::Conversation>, InboxError> {
     let mut conversation_id: Option<Uuid> = None;
     if let Some(thread) = inbound.provider_thread_ref {
         conversation_id = sqlx::query_scalar(
-            "SELECT id FROM inbox_conversation WHERE firm_id = $1 AND channel = $2 \
-             AND project_id IS NOT DISTINCT FROM $3 AND provider_thread_ref = $4 \
+            "SELECT id FROM inbox_conversation c WHERE firm_id = $1 AND channel = $2 \
+             AND ($5::uuid IS NOT NULL OR project_id IS NOT DISTINCT FROM $3) AND provider_thread_ref = $4
+               AND mailbox_id IS NOT DISTINCT FROM $5
+               AND ($5::uuid IS NOT NULL OR inbox_mailbox_visible(c, NULL)) \
              ORDER BY inserted_at DESC LIMIT 1",
         )
         .bind(inbound.firm_id)
         .bind(inbound.channel)
         .bind(inbound.project_id)
         .bind(thread)
+        .bind(mailbox_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -812,12 +910,15 @@ async fn find_referenced_thread_on(
             "SELECT m.provider_message_id, m.conversation_id FROM message m \
              JOIN inbox_conversation c ON c.id = m.conversation_id \
              WHERE m.provider_message_id = ANY($1) AND c.firm_id = $2 AND c.channel = $3 \
-             AND c.project_id IS NOT DISTINCT FROM $4",
+             AND ($5::uuid IS NOT NULL OR c.project_id IS NOT DISTINCT FROM $4)
+               AND c.mailbox_id IS NOT DISTINCT FROM $5
+               AND ($5::uuid IS NOT NULL OR inbox_mailbox_visible(c, NULL))",
         )
         .bind(references)
         .bind(inbound.firm_id)
         .bind(inbound.channel)
         .bind(inbound.project_id)
+        .bind(mailbox_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -846,7 +947,8 @@ async fn find_open_thread_on(
         "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation WHERE firm_id = $1 \
          AND channel = $2 AND brand_key IS NOT DISTINCT FROM $3 AND provider_account = $4 \
          AND interaction_type = $5 AND ($6::text IS NULL OR provider_thread_ref = $6) \
-         AND external_address = $7 AND project_id IS NOT DISTINCT FROM $8 ORDER BY inserted_at DESC LIMIT 1"
+         AND external_address = $7 AND project_id IS NOT DISTINCT FROM $8 \
+         AND inbox_mailbox_visible(inbox_conversation, NULL) ORDER BY inserted_at DESC LIMIT 1"
     )))
     .bind(inbound.firm_id)
     .bind(inbound.channel)
@@ -868,15 +970,16 @@ async fn create_conversation_on(
     executor: impl sqlx::PgExecutor<'_>,
     inbound: &IngestInbound<'_>,
     person_id: Option<Uuid>,
+    mailbox_id: Option<Uuid>,
 ) -> Result<crate::inbox::Conversation, InboxError> {
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO inbox_conversation (id, firm_id, brand_key, interaction_type, provider_post_id, \
          project_id, channel, external_address, external_name, subject, unread, provider_account, \
          provider_thread_ref, source_page, source_channel, matter_consent, promotional_opt_in, \
-         promotional_opt_out, email_conversation_id, person_id, inserted_at, updated_at) \
+         promotional_opt_out, email_conversation_id, person_id, mailbox_id, inserted_at, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $17, $6, $7, $8, $9, TRUE, $10, $11, $12, $13, $14, $15, \
-         FALSE, $16, $18, now(), now())",
+         FALSE, $16, $18, $19, now(), now())",
     )
     .bind(id)
     .bind(inbound.firm_id)
@@ -896,12 +999,15 @@ async fn create_conversation_on(
     .bind(inbound.email_conversation_id)
     .bind(inbound.project_id)
     .bind(person_id)
+    .bind(mailbox_id)
     .execute(executor)
     .await
     .map_err(db_error)?;
     Ok(crate::inbox::Conversation {
         id,
         firm_id: inbound.firm_id,
+        mailbox_id,
+        work: inbox::work::InboxWork::default(),
         brand_key: inbound.brand_key.map(str::to_string),
         interaction_type: inbound.interaction_type.unwrap_or("message").to_string(),
         provider_post_id: inbound.provider_post_id.map(str::to_string),
@@ -1001,6 +1107,10 @@ async fn project_all_messages_on(
     db: &ApplicationStore,
     conversation: &crate::inbox::Conversation,
 ) -> Result<(), InboxError> {
+    if conversation.mailbox_id.is_some() {
+        // Mailbox conversations are filed through approval for each Message.
+        return Ok(());
+    }
     for message in messages_for_on(pg, conversation.id).await? {
         project_message_on(pg, db, conversation, &message).await?;
     }
@@ -1018,6 +1128,7 @@ pub(crate) async fn assign_on(
     project_id: Uuid,
 ) -> Result<Assignment, InboxError> {
     let _fi_guard = fi_assignment_guard_on(pg, conversation_id).await?;
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1036,6 +1147,7 @@ pub(crate) async fn assign_for_triage_review_on(
 ) -> Result<Assignment, InboxError> {
     let actor = inbox::load_person(db, actor_id).await?;
     let _fi_guard = fi_assignment_guard_on(pg, conversation_id).await?;
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1202,6 +1314,7 @@ pub(crate) async fn post_note_on(
     if !matches!(actor.role, Role::Lawyer | Role::Clerk) {
         return Err(InboxError::Denied);
     }
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1249,6 +1362,7 @@ pub(crate) async fn queue_reply_on(
     if !matches!(actor.role, Role::Lawyer | Role::Clerk) {
         return Err(InboxError::Denied);
     }
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1289,6 +1403,7 @@ pub(crate) async fn queue_social_reply_on(
     body: &str,
     visibility: &str,
 ) -> Result<Uuid, InboxError> {
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1355,6 +1470,7 @@ pub(crate) async fn link_contact_phone_on(
     conversation_id: Uuid,
     email: &str,
 ) -> Result<ContactLink, InboxError> {
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1440,6 +1556,7 @@ pub(crate) async fn queue_sms_reply_on(
     if body.is_empty() || body.chars().count() > inbox::SMS_BODY_LIMIT {
         return Err(InboxError::Empty);
     }
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -1502,7 +1619,7 @@ pub(crate) async fn open_sms_conversation_on(
     };
     let conversation = match find_open_thread_on(&pg.0, &thread).await? {
         Some(existing) => existing,
-        None => create_conversation_on(&pg.0, &thread, None).await?,
+        None => create_conversation_on(&pg.0, &thread, None, None).await?,
     };
     let message_id = queue_sms_message_on(pg, db, &conversation, actor_id, body).await?;
     Ok((conversation.id, message_id))
@@ -2013,10 +2130,12 @@ pub(crate) async fn intake_brands_on(
 ) -> Result<Vec<String>, InboxError> {
     let (_, firms) = intake_scope(db, actor_id).await?;
     let mut brands = sqlx::query_scalar(
-        "SELECT DISTINCT brand_key FROM inbox_conversation
-         WHERE brand_key IS NOT NULL AND ($1::uuid[] IS NULL OR firm_id = ANY($1))",
+        "SELECT DISTINCT brand_key FROM inbox_conversation c
+         WHERE brand_key IS NOT NULL AND ($1::uuid[] IS NULL OR firm_id = ANY($1) OR c.mailbox_id IS NOT NULL)
+           AND inbox_mailbox_visible(c, $2)",
     )
     .bind(firms)
+    .bind(actor_id)
     .fetch_all(&pg.0)
     .await
     .map_err(db_error)?;
@@ -2031,10 +2150,11 @@ pub(crate) async fn list_intake_on(
 ) -> Result<Vec<IntakeRow>, InboxError> {
     let (role, firms) = intake_scope(db, actor_id).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation \
-         WHERE ($1::uuid[] IS NULL OR firm_id = ANY($1)) ORDER BY updated_at DESC"
+        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation c \
+         WHERE ($1::uuid[] IS NULL OR firm_id = ANY($1) OR c.mailbox_id IS NOT NULL) AND inbox_mailbox_visible(c, $2) ORDER BY updated_at DESC"
     )))
     .bind(firms)
+    .bind(actor_id)
     .fetch_all(&pg.0)
     .await
     .map_err(db_error)?;
@@ -2063,7 +2183,20 @@ WITH ranked AS (
               AND (m.direction = 'inbound' OR (m.direction = 'outbound' AND m.author_person_id IS NOT NULL))
         ) END, extract(epoch FROM c.updated_at)) AS activity_at
     FROM inbox_conversation c
-    WHERE ($1::uuid[] IS NULL OR c.firm_id = ANY($1))
+    WHERE ($1::uuid[] IS NULL OR c.firm_id = ANY($1) OR c.mailbox_id IS NOT NULL)
+      AND inbox_mailbox_visible(c, $11)
+      AND ($12::uuid IS NULL OR c.mailbox_id = $12)
+      AND (NOT $13 OR c.mailbox_id IS NULL)
+      AND ($15::text IS NULL
+        OR strpos(lower(COALESCE(c.subject, '')), lower($15)) > 0
+        OR strpos(lower(c.external_address), lower($15)) > 0
+        OR strpos(lower(COALESCE(c.external_name, '')), lower($15)) > 0)
+      AND CASE $14::text
+          WHEN 'mine' THEN c.work_owner_person_id = $11
+          WHEN 'unassigned' THEN c.work_owner_person_id IS NULL
+          WHEN 'review' THEN c.needs_review
+          ELSE true
+      END
       AND (c.trashed_at IS NOT NULL) = $2
       AND ($3::text IS NULL OR c.brand_key = $3)
       AND ($4::text IS NULL OR c.channel = $4)
@@ -2115,6 +2248,11 @@ pub(crate) async fn intake_page_on(
         .bind(filters.sent_only)
         .bind(i64::from(limit))
         .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .bind(actor_id)
+        .bind(filters.mailbox)
+        .bind(filters.firm_inbox_only)
+        .bind(filters.work_queue)
+        .bind(filters.search)
         .fetch_all(&pg.0)
         .await
         .map_err(db_error)?;
@@ -2143,10 +2281,12 @@ pub(crate) async fn intake_detail_on(
     conversation_id: Uuid,
 ) -> Result<IntakeDetail, InboxError> {
     let actor = inbox::load_person(db, actor_id).await?;
-    let conversation = conversation_by_id_on(pg, conversation_id)
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
+    let mut conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
-    if actor.role != Role::Owner
+    if conversation.mailbox_id.is_none()
+        && actor.role != Role::Owner
         && (!matches!(actor.role, Role::Lawyer | Role::Clerk | Role::Admin)
             || !crate::firm_membership_records::reaches_intake(actor_id, conversation.firm_id)
                 .await
@@ -2163,8 +2303,11 @@ pub(crate) async fn intake_detail_on(
     let can_sms_reply = conversation.channel == channel::SMS
         && !crate::fi_import::is_account(&conversation.provider_account)
         && inbox::social_reply_actor_still_authorized(db, actor_id, &conversation).await?;
-    let bodies_visible =
-        conversation.project_id.is_none() || participates || can_social_reply || can_sms_reply;
+    let bodies_visible = conversation.mailbox_id.is_some()
+        || conversation.project_id.is_none()
+        || participates
+        || can_social_reply
+        || can_sms_reply;
     let messages = if bodies_visible {
         messages_for_on(pg, conversation.id).await?
     } else {
@@ -2172,6 +2315,11 @@ pub(crate) async fn intake_detail_on(
     };
     if bodies_visible {
         mark_read_on(pg, conversation.id).await?;
+    }
+    if let Some(owner) = conversation.work.owner {
+        conversation.work.owner_name = crate::persons::find_by_id(db, owner)
+            .await?
+            .map(|person| person.name);
     }
     let delivery_state = latest_outbound_state_on(pg, conversation.id).await?;
     let contact = inbox::sender_identity(db, &conversation).await?;
@@ -2209,6 +2357,15 @@ async fn intake_rows(
 ) -> Result<Vec<IntakeRow>, InboxError> {
     let can_send_default = matches!(role, Role::Lawyer | Role::Clerk);
     let people = inbox::person_badges(db, &conversations).await?;
+    let owner_ids: Vec<_> = conversations
+        .iter()
+        .filter_map(|row| row.work.owner)
+        .collect();
+    let owner_names: HashMap<_, _> = crate::persons::find_by_ids(db, &owner_ids)
+        .await?
+        .into_iter()
+        .map(|owner| (owner.id, owner.name))
+        .collect();
     let mut facts = intake_facts(pg, &conversations).await?;
     let mut listed = Vec::with_capacity(conversations.len());
     for conversation in conversations {
@@ -2220,7 +2377,13 @@ async fn intake_rows(
         let person = conversation
             .person_id
             .and_then(|person_id| people.get(&person_id).cloned());
+        let mut work = conversation.work.clone();
+        work.owner_name = work.owner.and_then(|id| owner_names.get(&id).cloned());
         listed.push(IntakeRow {
+            mailbox_address: conversation
+                .mailbox_id
+                .map(|_| conversation.provider_account.clone()),
+            work,
             contact: inbox::sender_identity(db, &conversation).await?,
             id: conversation.id,
             firm_id: conversation.firm_id,
@@ -2336,10 +2499,11 @@ pub(crate) async fn list_project_on(
         return Err(InboxError::Denied);
     }
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation WHERE project_id = $1 \
+        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation c WHERE project_id = $1 AND inbox_mailbox_visible(c, $2) \
          ORDER BY updated_at DESC"
     )))
     .bind(project_id)
+    .bind(actor_id)
     .fetch_all(&pg.0)
     .await
     .map_err(db_error)?;
@@ -2359,7 +2523,7 @@ pub(crate) async fn unread_count_for_projects_on(
     pg: &PostgresDb,
     projects: &[Uuid],
 ) -> Result<i64, InboxError> {
-    sqlx::query_scalar("SELECT count(*) FROM inbox_conversation WHERE project_id = ANY($1) AND unread AND trashed_at IS NULL")
+    sqlx::query_scalar("SELECT count(*) FROM inbox_conversation WHERE project_id = ANY($1) AND inbox_mailbox_visible(inbox_conversation, NULL) AND unread AND trashed_at IS NULL")
         .bind(projects)
         .fetch_one(&pg.0)
         .await
@@ -2373,7 +2537,7 @@ pub(crate) async fn for_person_on_projects_on(
 ) -> Result<Vec<Conversation>, InboxError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation \
-         WHERE person_id = $1 AND project_id = ANY($2) AND trashed_at IS NULL \
+         WHERE person_id = $1 AND project_id = ANY($2) AND inbox_mailbox_visible(inbox_conversation, NULL) AND trashed_at IS NULL \
          ORDER BY updated_at DESC"
     )))
     .bind(person)
@@ -2400,6 +2564,7 @@ pub(crate) async fn project_thread_on(
     {
         return Err(InboxError::Denied);
     }
+    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
     let conversation = conversation_by_id_on(pg, conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
@@ -2469,11 +2634,13 @@ pub(crate) async fn readable_attachment_on(
     let found = message_by_id_on(pg, message_id)
         .await?
         .ok_or(InboxError::NotFound)?;
+    require_mailbox_access_on(pg, actor_id, found.conversation_id).await?;
     let conversation = conversation_by_id_on(pg, found.conversation_id)
         .await?
         .ok_or(InboxError::NotFound)?;
     let actor = inbox::load_person(db, actor_id).await?;
     let allowed = match (actor.role, conversation.project_id) {
+        (_, None) if conversation.mailbox_id.is_some() => true,
         (Role::Owner, None) => true,
         (Role::Owner, Some(project_id)) => {
             inbox::sees_project(db, actor_id, Role::Owner, project_id).await?
@@ -2755,9 +2922,10 @@ pub(crate) async fn mark_processed_on(
 
 pub(crate) async fn unprocessed_inbox_on(
     pg: &PostgresDb,
+    actor_id: Uuid,
     visible_firms: Option<&[Uuid]>,
 ) -> Result<Vec<inbox::UnprocessedRow>, InboxError> {
-    unprocessed_inbox_scoped_on(pg, visible_firms, None, None).await
+    unprocessed_inbox_scoped_on(pg, actor_id, visible_firms, None, None).await
 }
 
 pub(crate) struct AssignmentPreviewPage {
@@ -2780,6 +2948,7 @@ pub(crate) struct MailboxPreviewPage<'a> {
 /// Message body is returned for review.
 pub(crate) async fn unprocessed_inbox_scoped_on(
     pg: &PostgresDb,
+    actor_id: Uuid,
     visible_firms: Option<&[Uuid]>,
     mailbox: Option<MailboxPreviewPage<'_>>,
     interactive: Option<AssignmentPreviewPage>,
@@ -2797,7 +2966,8 @@ pub(crate) async fn unprocessed_inbox_scoped_on(
          m.occurred_at, m.inserted_at FROM message m JOIN inbox_conversation c \
          ON c.id = m.conversation_id WHERE m.direction = 'inbound' \
          AND (m.processed_at IS NULL OR m.nef_outcome IN ('no_project', 'not_a_notice', 'no_case_number')) \
-         AND ($1::uuid[] IS NULL OR c.firm_id = ANY($1)) \
+         AND ($1::uuid[] IS NULL OR c.firm_id = ANY($1) OR ($2::uuid IS NULL AND c.mailbox_id IS NOT NULL)) \
+         AND inbox_mailbox_visible(c, $10) \
          AND ($7::bigint IS NULL OR (c.channel = 'email' AND c.project_id IS NULL)) \
          AND ($2::uuid IS NULL OR (c.firm_id = $2
              AND (c.brand_key = $3 OR ($9 AND c.brand_key IS NULL AND c.source_channel = 'email'))
@@ -2820,6 +2990,7 @@ pub(crate) async fn unprocessed_inbox_scoped_on(
     .bind(page.map(|page| page.limit))
     .bind(mailbox.as_ref().map(|page| page.actor_id))
     .bind(mailbox.is_some_and(|page| page.includes_unbranded_intake))
+    .bind(actor_id)
     .fetch_all(&pg.0)
     .await
     .map_err(db_error)?;

@@ -325,6 +325,17 @@ pub fn routes(
             "/app/inbox/{conversation_id}/replies",
             post(crate::inbox::intake_reply_post),
         )
+        .route("/app/inbox/mailboxes", post(crate::inbox_workspace_actions::create_mailbox))
+        .route("/app/inbox/mailboxes/{mailbox}/access", post(crate::inbox_workspace_actions::set_grant))
+        .route("/app/inbox/{conversation_id}/work", post(crate::inbox_workspace_actions::update_work))
+        .route(
+            "/app/inbox/{conversation_id}/gmail/archive",
+            post(crate::gmail_inbox_archive::start),
+        )
+        .route(
+            "/app/inbox/gmail/archive/callback",
+            get(crate::gmail_inbox_archive::callback),
+        )
         .route("/app/inbox/texts", post(crate::inbox::new_text_post))
         .route(
             "/app/inbox/{conversation_id}/messages/{message_id}/attachments/{asset_id}",

@@ -1016,7 +1016,9 @@ erDiagram
         uuid id
         datetime inserted_at
         string interaction_type
+        uuid mailbox_id
         boolean matter_consent
+        boolean needs_review
         uuid person_id
         uuid project_id
         boolean promotional_opt_in
@@ -1024,12 +1026,19 @@ erDiagram
         string provider_account
         string provider_post_id
         string provider_thread_ref
+        string receipt_tags
+        boolean receipt_tags_overridden
+        boolean requires_mailbox
+        int review_revision
         string source_channel
         string source_page
         string subject
         datetime trashed_at
         boolean unread
         datetime updated_at
+        uuid work_owner_person_id
+        datetime work_updated_at
+        uuid work_updated_by
     }
     inbox_delivery_attempt {
         string detail
@@ -1044,9 +1053,28 @@ erDiagram
         uuid firm_id
         uuid id
         datetime inserted_at
+        uuid mailbox_id
         uuid message_id
         string provider_account
         string provider_message_id
+    }
+    inbox_mailbox {
+        string address
+        uuid firm_id
+        uuid id
+        datetime inserted_at
+        uuid owner_person_id
+        string receiving_route
+    }
+    inbox_mailbox_grant {
+        uuid conversation_id
+        datetime granted_at
+        uuid granted_by
+        uuid id
+        uuid mailbox_id
+        uuid person_id
+        datetime revoked_at
+        uuid revoked_by
     }
     inbox_message_asset {
         uuid asset_id
@@ -1487,6 +1515,7 @@ erDiagram
         uuid conversation_id
         string delivery_state
         string direction
+        datetime gmail_archived_at
         uuid id
         datetime inserted_at
         string nef_outcome
@@ -2888,11 +2917,18 @@ erDiagram
     firm }o--|| inbox_attachment_receipt : references
     email_conversation }o--|| inbox_conversation : references
     firm }o--|| inbox_conversation : references
+    inbox_mailbox }o--|| inbox_conversation : references
     person }o--|| inbox_conversation : references
     project }o--|| inbox_conversation : references
     message }o--|| inbox_delivery_attempt : references
     firm }o--|| inbox_ingress : references
+    inbox_mailbox }o--|| inbox_ingress : references
     message }o--|| inbox_ingress : references
+    firm }o--|| inbox_mailbox : references
+    person }o--|| inbox_mailbox : references
+    inbox_conversation }o--|| inbox_mailbox_grant : references
+    inbox_mailbox }o--|| inbox_mailbox_grant : references
+    person }o--|| inbox_mailbox_grant : references
     asset }o--|| inbox_message_asset : references
     firm }o--|| inbox_message_asset : references
     message }o--|| inbox_message_asset : references

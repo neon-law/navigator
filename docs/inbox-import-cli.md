@@ -64,11 +64,22 @@ Save each Gmail Message with `navigator mail save`. Import its RFC 5322 file thr
 navigator inbox import --source gmail --mailbox lawyer@example.test --file mail/example.eml
 ```
 
-Sign in as the lawyer with the verified mailbox. The server checks Firm membership and the canonical mailbox setting.
-Replay reuses the provider Message-ID. The server scans Gmail attachments and stages clean files in the Firm Inbox. Both
-received and historically sent Gmail Messages enter the review queue. Open Navigator's Inbox triage queue to select a
-Project and confirm each filing. The Gmail adapter rejects `--project`. Its dry run reports the operation and skips
-payload output and network access.
+Sign in as the lawyer with the verified mailbox. The server checks mailbox ownership and current Firm membership. Replay
+reuses the provider Message-ID. The server scans Gmail attachments and stages clean files in the verified owner's My
+Inbox. Both received and historically sent Gmail Messages enter the review queue. Open Navigator's Inbox triage queue to
+select a Project and confirm each filing. The Gmail adapter rejects `--project`. Its dry run reports the operation and
+skips payload output and network access.
+
+## Shared Inbox and Gmail archive
+
+A Firm Admin DRI sets up a Shared Inbox with the Group address and dedicated SMTP receiving address. Navigator routes
+only the authenticated provider envelope to that Shared Inbox. The roster controls access to its Conversations.
+
+The web archive action uses a separate Google OAuth client configured with `NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID`,
+`NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET`, and `NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI`. Register an HTTPS redirect URI
+under the serving origin ending in `/app/inbox/gmail/archive/callback`. The action uses one online consent, verifies the
+mailbox and current filing, and records success after Gmail confirms the labels. It can be retried after a missing
+filing or failed readback.
 
 ## Server requirements
 
