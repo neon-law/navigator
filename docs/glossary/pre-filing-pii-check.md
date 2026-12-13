@@ -11,6 +11,10 @@ and client and referenced Entities' names, phones, URLs, contact IDs and standar
 stays out of the response. Generic patterns also refuse contact details, case numbers and long identifiers. Add `--term`
 for private names the store does not know. Show the checked text to the lawyer before filing.
 
+On registered house sites, the check treats an exact published site operator or law firm name as public when it is the
+entire Project title or identifier. Titles with additional text, Project codes, participant names, other identifiers,
+and explicitly supplied private terms still receive the usual checks.
+
 The terms come from `GET /app/api/projects/{id}/private-terms` with the caller's `site login` session. Only a firm-side
 participant reads that door; others receive the same 404 an unknown Project receives. `--host`, or the checkout's host,
 picks the deployment. A refused per-Project read names that Project's code. With `--all-projects`, the check continues

@@ -86,13 +86,14 @@ pub async fn private_terms(
         }
         selected
     };
+    let house_site = uses_published_house_identities(base);
     let mut outcomes = Vec::new();
     for project in selected {
         let read = read_private_terms(&client, base, token, project.id)
             .await
             .and_then(|read| {
                 if read.code == project.code {
-                    Ok(resolved_terms(read))
+                    Ok(resolved_terms(read, house_site))
                 } else {
                     Err("private terms do not match the selected Project".to_string())
                 }
@@ -123,14 +124,43 @@ pub async fn private_terms(
     Ok(outcomes)
 }
 
-/// The terms a clean resolution contributes to the scan: the identifiers,
-/// then the Project's own code and name, then each participant's name,
-/// mailbox, and phone.
-fn resolved_terms(read: PrivateTerms) -> Vec<String> {
+fn uses_published_house_identities(base: &str) -> bool {
+    use views::brand::{admitted_brand_key, admitted_brand_key_for_apex, BrandKey};
+
+    url::Url::parse(base).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url
+                .host_str()
+                .and_then(|host| {
+                    admitted_brand_key(host).or_else(|| admitted_brand_key_for_apex(host))
+                })
+                .is_some_and(BrandKey::is_guieb_shook)
+    })
+}
+
+/// A bare published organization name carries no Project details. Keep codes,
+/// participant names, and titles that add any other text to an organization name.
+fn resolved_terms(read: PrivateTerms, house_site: bool) -> Vec<String> {
+    let public_names = [
+        views::brand::DEFAULT_BRANDING.firm.site_operator,
+        views::brand::GUIEB_SHOOK_BRANDING.firm.legal_entity,
+    ];
+    let is_private_name = |value: &str| {
+        !house_site
+            || !public_names
+                .iter()
+                .any(|name| value.trim().eq_ignore_ascii_case(name))
+    };
     let mut terms = Vec::new();
-    terms.extend(read.identifiers);
+    terms.extend(
+        read.identifiers
+            .into_iter()
+            .filter(|identifier| is_private_name(identifier)),
+    );
     terms.push(read.code);
-    terms.push(read.name);
+    if is_private_name(&read.name) {
+        terms.push(read.name);
+    }
     for person in read.participants {
         terms.push(person.name);
         terms.push(person.email);
@@ -551,6 +581,75 @@ mod tests {
     #[test]
     fn an_unresolvable_range_is_an_error_not_a_clean_scan() {
         assert!(range_sections(Path::new("."), "no-such-ref-xyz..HEAD", false).is_err());
+    }
+
+    #[test]
+    fn only_published_house_sites_recognize_their_public_organizations() {
+        use views::brand::BrandKey;
+
+        let host = BrandKey::Neon.canonical_host();
+        assert!(uses_published_house_identities(&format!("https://{host}")));
+        assert!(!uses_published_house_identities(&format!("http://{host}")));
+        assert!(!uses_published_house_identities(&format!(
+            "https://{host}.example"
+        )));
+        assert!(!uses_published_house_identities(&format!(
+            "https://{host}@other.example"
+        )));
+        assert!(!uses_published_house_identities("http://127.0.0.1:3000"));
+    }
+
+    #[test]
+    fn public_org_names_keep_private_project_and_participant_context() {
+        let operator = views::brand::DEFAULT_BRANDING.firm.site_operator;
+        let firm = views::brand::GUIEB_SHOOK_BRANDING.firm.legal_entity;
+        let draft = format!("{operator} and {firm}");
+        let read = |name: &str, participant: &str| PrivateTerms {
+            code: "synthetic-estate".into(),
+            name: name.into(),
+            participants: vec![Participant {
+                name: participant.into(),
+                email: "synthetic@firm.example".into(),
+                phone: None,
+            }],
+            identifiers: vec![
+                operator.to_ascii_uppercase(),
+                format!(" {firm} "),
+                format!("{firm} synthetic reference"),
+                "ZZ-000000".into(),
+            ],
+        };
+
+        let private = super::resolved_terms(read("Synthetic Estate", "Synthetic Person"), true);
+        assert!(crate::feedback_scan::scan(&draft, &private).is_empty());
+        for term in [
+            "synthetic-estate",
+            "Synthetic Estate",
+            "Synthetic Person",
+            "synthetic@firm.example",
+            "ZZ-000000",
+            &format!("{firm} synthetic reference"),
+        ] {
+            assert!(!crate::feedback_scan::scan(term, &private).is_empty());
+        }
+
+        let other_site = super::resolved_terms(read("Synthetic Estate", "Synthetic Person"), false);
+        assert!(!crate::feedback_scan::scan(&draft, &other_site).is_empty());
+        let bare_title = super::resolved_terms(read(operator, "Synthetic Person"), true);
+        assert!(crate::feedback_scan::scan(operator, &bare_title).is_empty());
+
+        let full_title = format!("{operator} synthetic estate");
+        let matter_context = super::resolved_terms(read(&full_title, firm), true);
+        assert!(!crate::feedback_scan::scan(&full_title, &matter_context).is_empty());
+        assert!(!crate::feedback_scan::scan(firm, &matter_context).is_empty());
+
+        let mut code_match = read("Synthetic Estate", "Synthetic Person");
+        code_match.code = operator.into();
+        let code_context = super::resolved_terms(code_match, true);
+        assert!(!crate::feedback_scan::scan(operator, &code_context).is_empty());
+
+        let explicit = crate::pii_audit::merge_terms(&private, &[operator.into()]);
+        assert!(!crate::feedback_scan::scan(operator, &explicit).is_empty());
     }
 
     #[test]
