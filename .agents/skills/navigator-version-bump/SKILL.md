@@ -5,29 +5,29 @@ description: Open release update PRs for a Navigator workspace or land a publish
 
 # Navigator version bump
 
-Run `/navigator-version-bump <release>` from the workspace holding the Project checkouts. Use the workspace named in the
-request, or use the configured root. Navigator defaults to `~/Projects`; set `NAVIGATOR_WORKSPACE_ROOT` to use another
-directory. An explicit workspace `--dir` overrides the setting. Check the installed CLI's help for each verb.
+1. Identify the requested scope and the authoritative remote. Verify the published tag and check that `navigator
+   --version` matches it. Sign in to only the Navigator hosts in scope.
+2. Start one Project on its current authoritative main in an isolated checkout. Update the manifest pin and run
+   `navigator project repository sync-skills --dir .`. Set `NAVIGATOR_FORGE_BACKEND=forgejo` for a Forgejo-primary
+   Project. Align any retained workflow pins with the manifest and run `navigator format --dir .`. When a Firm binding
+   is missing, read the live Project and declare the verified Firm and Brand together. Preserve document pointers and
+   visibility.
+3. Run `CI=true navigator project gate --ci --offline` for source validation and `navigator project gate --check` for
+   live documents. Run `navigator project repository push --dry-run --title "<title>"`. A dry run can print a valid plan
+   and exit nonzero. On Forgejo, confirm the exact release archive and checksum are available. Run the push without
+   `--dry-run` after the checks pass. Verify the signed head, required check, protected squash merge, and deployment on
+   the exact merge commit.
+4. For a fleet request, use the fleet-bump skill for the preview and delivery. Always set `--dir` to the approved
+   workspace. `--staging-project` selects the canary for that rollout. For a staging-only request, use the single
+   Project workflow above.
 
-1. Read the published release notes and verify the exact tag and `navigator --version`. Obtain explicit authorization
-   before promoting a release candidate to production.
-2. Run `navigator sync --bump <release> --dry-run`. Use `--staging-project <checkout>` if the workspace contains several
-   staging checkouts or the synthetic staging checkout lives outside it. Repeat `--exclude <checkout-name>` for
-   repositories the operator excludes. The preview reports known host sessions, live repository identity and base refs,
-   required branch rules, missing pointer findings, staging archive verification, and existing Archive Receipts. Preview
-   reads the macOS Git keychain without invoking the OAuth helper or requesting new receipts.
-3. Run the same command without `--dry-run`. An interactive terminal renews required Navigator sessions one host at a
-   time before checking Forgejo. In unattended runs, complete the reported site logins first. The command verifies the
-   staging archive, lands the staging review, prepares and lands protected fleet reviews, follows exact-commit
-   deployment, and reads back mirror refs. A request for drafts uses `--draft` and requires a verified staging review
-   for that release.
-4. Use the report to address the repositories still held, then run the same command with the same exclusions. The
-   private release ledger retains signed heads, reviews, merge commits, deployment runs, and mirror results. Preserve
-   operator changes in local checkouts. Review live document pointer findings and their visibility before publishing any
-   pointer repair. To advance an existing review after an internal filing, check its pointer delta and create a signed
-   commit whose sole parent is the saved review head. Pass its full SHA with `--approve-review-head` after approval.
-   Navigator checks the exact live additions and updates the same review by fast-forward. Release preparation uses
-   owner-only temporary scratch, and the private ledger preserves the approved rollout scope and review checkpoints.
+An unreadable organization runner queue can mean the operator credential lacks queue access. Check the standing
+controller or the Project’s own Actions run before diagnosing a runner failure. Keep the repository’s branch protection
+in effect.
+
+For a saved fleet review held by a document repair, follow the release ledger. After the lawyer approves a pointer-only
+advance, create a signed commit whose sole parent is the saved review head and pass its full SHA as
+`--approve-review-head`. Navigator verifies the live additions before moving the same review forward.
 
 When the operator requests ongoing issue triage, capture reproducible automation gaps during each run. Search the
 configured issue tracker for the same behavior first. File a new gap in the designated intake queue with a synthetic
