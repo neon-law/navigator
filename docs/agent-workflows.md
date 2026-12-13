@@ -47,8 +47,8 @@ If the decision is architectural, legal-copy, or client-facing, use the relevant
 [`agent-decision-councils.md`](agent-decision-councils.md) after reading the facts.
 
 Run [the confidentiality check](public-contributor-safety.md#check-before-sharing) before committing, every push, and
-every PR text, comment, or attachment publication. Use both the deterministic check and the local LLM review. Keep issue
-and PR drafts local until both checks pass.
+every PR text, comment, or attachment publication. Run the authenticated check and review the exact material before
+sharing it. Keep issue and PR drafts local until the check passes and reviewers resolve any findings.
 
 When a dirty tree is ready to land:
 
