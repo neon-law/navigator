@@ -1991,7 +1991,7 @@ fn triage_tone(next_action: &str) -> &'static str {
     }
 }
 
-/// Page X of Y and the row offset, in `page[offset]`, keeping the active filters.
+/// Page X of Y with `page[offset]` links that keep the active filters.
 fn inbox_pagination(page: &InboxPage) -> Element {
     let mut extra = Vec::new();
     if let Some(channel) = page.channel_filter.clone() {

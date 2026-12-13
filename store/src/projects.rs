@@ -1764,13 +1764,19 @@ async fn transition_on_postgres(
     let target = transition.target_status();
     // The closeout cascade runs inside this one transaction, before the
     // lifecycle ledger append: dispositions and the close commit together or
-    // not at all.
-    let closeout_report = match closeout.as_ref() {
-        Some(plan) => apply_closeout_cascade(&mut tx, id, plan).await?,
-        None => CloseoutReport {
+    // not at all. A plan-less close of a Project that still holds open
+    // Tasks or Deadlines is refused with the preview table — retirement is
+    // never silent.
+    let closeout_report = if let Some(plan) = closeout.as_ref() {
+        apply_closeout_cascade(&mut tx, id, plan).await?
+    } else {
+        if transition == Transition::Close && row.status != "closed" {
+            refuse_planless_close(application_store, id).await?;
+        }
+        CloseoutReport {
             closeout_id: id,
             ..CloseoutReport::default()
-        },
+        }
     };
     if row.status != target || row.closed_at != closed_at || row.closure_reason != closure_reason {
         if !ledger::has_history(&mut tx, id)
@@ -2692,6 +2698,12 @@ pub enum ProjectCommandError {
     Referenced(String),
     #[error("database: {0}")]
     Db(String),
+    /// A plan-less close was refused because the Project still holds open
+    /// Tasks or Deadlines. Carries the read-only preview naming each open
+    /// item and its proposed disposition, so the caller can turn it into a
+    /// plan without a second round trip.
+    #[error("closing requires a closeout plan for this Project's open items")]
+    CloseoutPlanRequired(Box<CloseoutPreview>),
 }
 
 /// Refuse any collaboration resource link that would not navigate.
@@ -4029,7 +4041,7 @@ pub struct DeadlineDispositionReceipt {
 
 /// A planned decision a concurrent edit already outran. The closeout names it
 /// and leaves the row exactly as the other actor left it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloseoutConflict {
     pub deadline_id: Uuid,
     pub decision: DeadlineCloseoutDecision,
@@ -4038,7 +4050,7 @@ pub struct CloseoutConflict {
 
 /// What one closeout applied, replayed, or found already decided. Returned by
 /// [`close_with_dispositions`]; the receipts it carries are the audit trail.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct CloseoutReport {
     pub closeout_id: Uuid,
     /// True when the same closeout had already been applied and this call
@@ -4116,6 +4128,159 @@ pub async fn close_with_dispositions(
         },
     ))
     .await
+}
+
+/// [`close_with_dispositions`] with the closing person's attestation, the
+/// door the portal's lawyer-tier lifecycle handler walks: the attestation
+/// rides the same lifecycle ledger event as the close.
+///
+/// # Errors
+/// Invalid plans, refused decisions, and database failures; a failure leaves
+/// the Project open with zero dispositions applied.
+pub async fn close_with_dispositions_attested(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    reason: ClosureReason,
+    plan: CloseoutPlan,
+    attesting_person_id: Uuid,
+    effective_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(Project, CloseoutReport), ProjectCommandError> {
+    Box::pin(transition_on_postgres(
+        application_store,
+        id,
+        Transition::Close,
+        TransitionRequest {
+            reason: Some(reason),
+            closeout: Some(plan),
+            attesting_person_id: Some(attesting_person_id),
+            effective_at,
+            ..TransitionRequest::default()
+        },
+    ))
+    .await
+}
+
+/// Apply receipted dispositions to a Project that already closed under the
+/// pre-cascade behavior: the same receipt shapes and audit events a
+/// close-with-plan writes, committed in one transaction against the locked
+/// row. The Project itself does not move — it is already closed. Replaying
+/// the same [`CloseoutPlan`] `closeout_id` applies nothing twice.
+///
+/// # Errors
+/// A Project that is not closed, an invalid plan, or a database failure.
+pub async fn apply_closeout_reconciliation(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    plan: CloseoutPlan,
+) -> Result<(Project, CloseoutReport), ProjectCommandError> {
+    let pg = PostgresDb::application()
+        .await
+        .map_err(lifecycle_db_error)?;
+    find_by_id(application_store, id)
+        .await
+        .map_err(lifecycle_db_error)?
+        .ok_or(ProjectCommandError::NotFound)?;
+
+    let mut tx = pg.pool().begin().await.map_err(lifecycle_db_error)?;
+    let row = crate::postgres::project_lifecycle::lock(&mut tx, id)
+        .await
+        .map_err(lifecycle_db_error)?
+        .ok_or(ProjectCommandError::NotFound)?;
+    if row.status != "closed" {
+        return Err(ProjectCommandError::Invalid(
+            "Reconciliation applies dispositions to an already closed Project; \
+             closing Projects pass a closeout plan to the close itself.",
+        ));
+    }
+    let report = if plan.deadlines.is_empty() && plan.expected_open_task_ids.is_empty() {
+        // An empty plan proposes nothing to apply. On a Project that
+        // already carries closeout receipts, this is a reconciliation
+        // replay: return the original receipts and change nothing, so
+        // re-running a reconcile after a first apply is a no-op that
+        // still names what the first apply did.
+        let existing = existing_closeout_receipts(&mut tx, id).await?;
+        if existing.is_empty() {
+            CloseoutReport {
+                closeout_id: plan.closeout_id,
+                ..CloseoutReport::default()
+            }
+        } else {
+            CloseoutReport {
+                closeout_id: plan.closeout_id,
+                replayed: true,
+                replayed_deadline_receipts: existing,
+                ..CloseoutReport::default()
+            }
+        }
+    } else {
+        apply_closeout_cascade(&mut tx, id, &plan).await?
+    };
+    tx.commit().await.map_err(lifecycle_db_error)?;
+
+    let project = crate::postgres::projects::find_by_id_on(&pg, id)
+        .await
+        .map_err(lifecycle_db_error)?
+        .ok_or(ProjectCommandError::NotFound)?;
+    Ok((project, report))
+}
+
+/// The closeout receipts a Project already carries: every deadline receipt
+/// in the receipt store, ordered for stable output. An empty result means
+/// no reconciliation or close with dispositions has touched this Project.
+async fn existing_closeout_receipts(
+    tx: &mut sqlx::PgConnection,
+    project_id: Uuid,
+) -> Result<Vec<DeadlineDispositionReceipt>, ProjectCommandError> {
+    let rows: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, task_disposition FROM project_deadlines \
+         WHERE project_id=$1 AND task_disposition IS NOT NULL ORDER BY id",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(lifecycle_db_error)?;
+    rows.into_iter()
+        .map(|(_, receipt)| serde_json::from_value(receipt).map_err(lifecycle_db_error))
+        .collect()
+}
+
+/// Human-readable refusal table for a plan-less close: every open Task and
+/// open Deadline with its proposed disposition, the same rows a
+/// [`preview_closeout`] proposes.
+#[must_use]
+pub fn render_closeout_refusal(preview: &CloseoutPreview) -> String {
+    let mut lines =
+        vec!["Closing requires a closeout plan for this Project's open items:".to_owned()];
+    for task in &preview.tasks {
+        lines.push(format!(
+            "  Task {} \"{}\" (state {}) — proposed: {}",
+            task.id, task.title, task.state, task.proposed_decision
+        ));
+    }
+    for deadline in &preview.deadlines {
+        lines.push(format!(
+            "  Deadline {} \"{}\" (due {}) — proposed: {}",
+            deadline.id,
+            deadline.title.as_deref().unwrap_or("Deadline"),
+            deadline.due_at,
+            deadline.proposed_decision
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Refuse a plan-less close of a Project that still holds open Tasks or
+/// open Deadlines, naming each with its proposed disposition. Read-only:
+/// nothing is locked or written beyond the preview's own reads.
+async fn refuse_planless_close(
+    application_store: &ApplicationStore,
+    id: Uuid,
+) -> Result<(), ProjectCommandError> {
+    let preview = preview_closeout(application_store, id).await?;
+    if preview.tasks.is_empty() && preview.deadlines.is_empty() {
+        return Ok(());
+    }
+    Err(ProjectCommandError::CloseoutPlanRequired(Box::new(preview)))
 }
 
 /// Read-only closeout preview for a Project: every open Task and open
@@ -5405,6 +5570,189 @@ mod closeout_tests {
             .await
             .unwrap();
             assert_eq!(receipts, 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn planless_close_is_refused_with_the_preview_table() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let f = seed_mixed_project(&db, "Planless close refusal").await;
+
+            let error = super::transition_project_attested(
+                &db,
+                f.project,
+                super::Transition::Close,
+                Some(crate::projects::ClosureReason::EngagementCompleted),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("a plan-less close with open items must be refused");
+            let super::ProjectCommandError::CloseoutPlanRequired(preview) = error else {
+                panic!("expected CloseoutPlanRequired, got {error:?}");
+            };
+            // Two open Tasks (the done one is unproposed) and two open
+            // Deadlines; the completed and cancelled ones are unproposed.
+            assert_eq!(preview.tasks.len(), 2);
+            assert_eq!(preview.deadlines.len(), 2);
+            assert!(preview
+                .unproposed
+                .iter()
+                .any(|item| item.id == f.done_task && item.kind == "task"));
+
+            let table = super::render_closeout_refusal(&preview);
+            assert!(table.contains("Draft the file"));
+            assert!(table.contains("retire"));
+
+            // The refusal mutates nothing: the Project stays open with its
+            // open items exactly as they were.
+            let pg = PostgresDb::application().await.unwrap();
+            let (deleted, state, receipts) = task_row(&pg, f.todo_task).await;
+            assert!(!deleted);
+            assert_eq!(state, "todo");
+            assert_eq!(receipts, 0);
+            let (status, ..) = deadline_row(&pg, f.retiring).await;
+            assert_eq!(status, "open");
+            let status: String = sqlx::query_scalar("SELECT status FROM project WHERE id=$1")
+                .bind(f.project)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(status, "open");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn planless_close_without_open_items_is_not_refused() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Bare close")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            make_closeable(&pg, project).await;
+
+            let closed = super::transition_project_attested(
+                &db,
+                project,
+                super::Transition::Close,
+                Some(crate::projects::ClosureReason::EngagementCompleted),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("a Project with no open items closes without a plan");
+            assert_eq!(closed.status, "closed");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reconciliation_applies_closeout_receipts_to_a_legacy_closed_project() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let f = seed_mixed_project(&db, "Reconcile legacy close").await;
+            let pg = PostgresDb::application().await.unwrap();
+            // Simulate the pre-cascade behavior: the Project row closed and
+            // left its Tasks and Deadlines exactly as they were.
+            sqlx::query("UPDATE project SET status='closed', closed_at=now() WHERE id=$1")
+                .bind(f.project)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
+            let closeout_id = Uuid::now_v7();
+            let the_plan = plan(
+                closeout_id,
+                f.actor,
+                Some("reconciling a legacy close"),
+                &[
+                    (f.retiring, DeadlineCloseoutDecision::Retire),
+                    (f.keeping, DeadlineCloseoutDecision::Keep),
+                ],
+                vec![f.todo_task, f.in_progress_task],
+            );
+            let (_, report) =
+                super::apply_closeout_reconciliation(&db, f.project, the_plan.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(report.retired_task_ids.len(), 2);
+            assert_eq!(report.applied_deadline_receipts.len(), 2);
+            assert_eq!(report.skipped_completed_task_ids.len(), 0);
+            assert!(report.conflicts.is_empty());
+
+            // Task receipts carry the same shape a closeout writes: the
+            // closeout id, the reason, the retired decision.
+            let receipts: Vec<(String, Uuid, Option<String>)> = sqlx::query_as(
+                "SELECT decision, closeout_id, closeout_reason \
+                 FROM project_task_dispositions WHERE project_id=$1",
+            )
+            .bind(f.project)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(receipts.len(), 2);
+            assert!(receipts
+                .iter()
+                .all(|(decision, row_closeout, reason)| decision == "retired"
+                    && *row_closeout == closeout_id
+                    && reason.as_deref() == Some("reconciling a legacy close")));
+
+            // A keep leaves the Deadline open with its authority, source,
+            // and dates untouched, holding its keep receipt.
+            let (status, sequence, authority, source, source_document, due, receipt) =
+                deadline_row(&pg, f.keeping).await;
+            assert_eq!(status, "open");
+            // A keep changes nothing, so the calendar revision never bumps.
+            assert_eq!(sequence, Some(5));
+            assert_eq!(authority, f.keep_authority);
+            assert_eq!(source, f.keep_source);
+            assert_eq!(source_document, f.keep_source_document);
+            assert_eq!(due, f.keep_due);
+            assert_eq!(receipt.as_ref().unwrap()["decision"], "keep");
+
+            // The retired Deadline cancels with its receipt and one bump.
+            let (status, ..) = deadline_row(&pg, f.retiring).await;
+            assert_eq!(status, "cancelled");
+
+            // Replaying the same closeout id applies nothing twice.
+            let (_, replay) = super::apply_closeout_reconciliation(&db, f.project, the_plan)
+                .await
+                .unwrap();
+            assert!(replay.replayed);
+            assert!(replay.retired_task_ids.is_empty());
+            assert!(replay.applied_deadline_receipts.is_empty());
+            assert_eq!(
+                replay.replayed_deadline_receipts,
+                report.applied_deadline_receipts
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reconciliation_refuses_a_project_that_is_not_closed() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Open reconcile")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+
+            let error = super::apply_closeout_reconciliation(
+                &db,
+                project,
+                plan(Uuid::now_v7(), actor, None, &[], Vec::new()),
+            )
+            .await
+            .expect_err("reconciliation applies to an already closed Project");
+            assert!(matches!(error, super::ProjectCommandError::Invalid(_)));
         })
         .await;
     }

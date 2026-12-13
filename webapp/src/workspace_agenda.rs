@@ -149,7 +149,7 @@ struct Filters {
     category: Option<String>,
     task_project: Option<String>,
     kind: Option<String>,
-    /// The Deadlines list's `page[offset]`.
+    /// The Tasks and Deadlines lists' `page[offset]`.
     #[serde(rename = "page[offset]")]
     offset: Option<u64>,
     range: Option<u64>,
@@ -1829,6 +1829,61 @@ pub(super) mod tests {
             html.contains(r#"<option value="Lena Lawyer" selected"#),
             "the Owner filter names me rather than falling back to Everyone: {html}"
         );
+    }
+
+    #[test]
+    fn tasks_page_paginates_open_and_completed_separately() {
+        let mut view = sample_agenda();
+        let template = Entry {
+            kind: "Task".into(),
+            ..view.entries[0].clone()
+        };
+        view.entries = ["todo", "done"]
+            .into_iter()
+            .flat_map(|state| {
+                let template = template.clone();
+                (1..=51).map(move |index| Entry {
+                    title: format!("{state} task {index:02}"),
+                    state: state.into(),
+                    ..template.clone()
+                })
+            })
+            .collect();
+        view.filters.assignee = Some("everyone".into());
+        view.firm = Some(Uuid::nil());
+        let render = |view: &Agenda| dioxus_ssr::render_element(agenda_body(view, Surface::Tasks));
+        let html = render(&view);
+        assert_eq!(html.matches("class=\"item\"").count(), 50);
+        assert!(html.contains("todo task 50"));
+        assert!(!html.contains("todo task 51"));
+        assert!(!html.contains("done task 01"));
+        assert!(html.contains("Page 1 of 2"));
+        assert!(html.contains("page%5Boffset%5D=50"));
+
+        view.filters.offset = Some(50);
+        let html = render(&view);
+        assert_eq!(html.matches("class=\"item\"").count(), 1);
+        assert!(html.contains("todo task 51"));
+        assert!(html.contains("Page 2 of 2"));
+        assert!(html.contains(&format!(
+            "/app/tasks?assignee=everyone&#38;firm={}&#38;status=complete\"",
+            Uuid::nil()
+        )));
+
+        view.filters.status = Some("complete".into());
+        view.filters.offset = None;
+        let html = render(&view);
+        assert_eq!(html.matches("class=\"item done\"").count(), 50);
+        assert!(html.contains("Page 1 of 2"));
+        assert!(html.contains("status=complete&#38;page%5Boffset%5D=50"));
+        assert!(!html.contains("todo task 01"));
+
+        view.filters.offset = Some(u64::MAX);
+        let html = render(&view);
+        assert_eq!(html.matches("class=\"item done\"").count(), 1);
+        assert!(html.contains("done task 51"));
+        assert!(html.contains("Page 2 of 2"));
+        assert!(!html.contains("Offset"));
     }
 
     #[test]

@@ -880,7 +880,7 @@ fn desired_branch_ruleset(
         "integration_id": actions_app_id
     })];
     required_checks.extend(extra_required_checks.iter().cloned());
-    RulesetPayload {
+    let mut payload = RulesetPayload {
         name: BRANCH_RULESET_NAME.to_string(),
         target: "branch".to_string(),
         enforcement: "active".to_string(),
@@ -930,7 +930,23 @@ fn desired_branch_ruleset(
                 })),
             ),
         ],
+    };
+    if extra_required_checks
+        .iter()
+        .any(|check| check["context"] == CODEQL_CHECK)
+    {
+        payload.rules.push(rule(
+            "code_scanning",
+            Some(serde_json::json!({
+                "code_scanning_tools": [{
+                    "tool": "CodeQL",
+                    "alerts_threshold": "errors",
+                    "security_alerts_threshold": "high_or_higher"
+                }]
+            })),
+        ));
     }
+    payload
 }
 
 /// Release tags are write-once. Nothing may move or delete one.
@@ -3883,7 +3899,7 @@ mod tests {
             ]
         );
         assert!(
-            workflow_job_check_names(include_str!("../../.github/workflows/ci.yml"))
+            workflow_job_check_names(include_str!("../../.github/workflows/codeql.yml"))
                 .unwrap()
                 .iter()
                 .any(|name| name == CODEQL_CHECK)
@@ -3906,6 +3922,24 @@ mod tests {
             .unwrap()
             .clone();
         assert!(ruleset_matches(&branch, &branch));
+        let mut scan_job_only = branch.clone();
+        scan_job_only
+            .rules
+            .retain(|rule| rule.kind != "code_scanning");
+        let scanner = branch
+            .rules
+            .iter()
+            .find(|rule| rule.kind == "code_scanning")
+            .unwrap();
+        assert_eq!(
+            scanner.parameters.as_ref().unwrap()["code_scanning_tools"][0],
+            serde_json::json!({
+                "tool": "CodeQL",
+                "alerts_threshold": "errors",
+                "security_alerts_threshold": "high_or_higher"
+            })
+        );
+        assert!(!ruleset_matches(&branch, &scan_job_only));
         let ci_only = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         assert!(!ruleset_matches(&branch, &ci_only));
         let tag = desired_tag_ruleset();
@@ -3982,7 +4016,10 @@ mod tests {
             .iter()
             .find(|s| s["name"] == "gate the content tree with navigator")
             .unwrap();
-        assert!(content.get("if").is_none());
+        assert_eq!(
+            content["if"].as_str(),
+            Some("github.event_name == 'pull_request'")
+        );
         assert!(!workflow.contains("ops github check-signatures"));
     }
 

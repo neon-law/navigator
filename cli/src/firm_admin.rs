@@ -117,6 +117,30 @@ struct Site {
     token: String,
 }
 
+/// The lifecycle close body for a matter close: the close reason plus, when
+/// the interactive deadline prompts produced one, the closeout plan applied
+/// with it. Split out of `retire` so the retire loop stays under the
+/// function-size lint.
+async fn close_body(
+    base: &str,
+    code: &str,
+    deadlines: Option<crate::commands::DeadlineCloseArg>,
+    reason: model::projects::ClosureReason,
+) -> Result<serde_json::Value> {
+    let closeout = crate::projects::archive::prepare_close_plan(
+        Some(base),
+        code,
+        deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
+        false,
+    )
+    .await?;
+    let mut body = serde_json::json!({ "transition": "close", "reason": reason });
+    if let Some(closeout) = closeout {
+        body["closeout"] = closeout;
+    }
+    Ok(body)
+}
+
 impl Site {
     async fn hearing_policy(
         &self,
@@ -352,14 +376,7 @@ impl Site {
                         .await?;
                 }
                 (None, RetireMode::Close { reason, deadlines }) if !closed => {
-                    crate::projects::archive::plan_deadlines(
-                        Some(&self.base),
-                        &project.code,
-                        deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
-                        false,
-                    )
-                    .await?;
-                    let body = serde_json::json!({ "transition": "close", "reason": reason });
+                    let body = close_body(&self.base, &project.code, *deadlines, *reason).await?;
                     let path = format!("/app/api/projects/{}/lifecycle", project.id);
                     self.send(Method::POST, &path, &body, "close Project")
                         .await?;

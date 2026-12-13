@@ -1741,6 +1741,10 @@ pub enum ProjectsCmd {
         /// Verify the repositories and main commits without closing, filing, or archiving.
         #[arg(long)]
         dry_run: bool,
+        /// Print every open Task and open Deadline with its proposed
+        /// disposition and exit without closing or committing anything.
+        #[arg(long)]
+        plan_only: bool,
         /// Close and file the repository snapshot while leaving the forges writable.
         #[arg(long)]
         no_archive: bool,
@@ -1765,6 +1769,11 @@ pub enum ProjectsCmd {
         effective_at: Option<chrono::DateTime<chrono::Utc>>,
         #[command(flatten)]
         host: HostOpt,
+    },
+    /// Preview or reconcile the closeout dispositions of a Project.
+    Closeout {
+        #[command(subcommand)]
+        command: CloseoutCmd,
     },
     /// Verify this machine and a Project workspace before Navigator creates
     /// anything: the active deployment, its Google Workspace, Shared Drive
@@ -3651,6 +3660,26 @@ impl DeadlineCloseArg {
     }
 }
 
+/// The `project closeout` subcommands.
+#[derive(clap::Subcommand)]
+pub enum CloseoutCmd {
+    /// Report the open Tasks and open Deadlines a Project closed with, and
+    /// their proposed dispositions. `--apply` applies them — receipted,
+    /// replay-safe, through the same store path a close-with-plan uses.
+    Reconcile {
+        /// Project code, resolved only against Projects visible to the login.
+        project_code: String,
+        /// Report only; change nothing. The default when `--apply` is absent.
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Apply the proposed dispositions to the already closed Project.
+        #[arg(long)]
+        apply: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum ClosureReasonArg {
@@ -4993,6 +5022,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             effective_at,
             dir,
             dry_run,
+            plan_only,
             no_archive,
             no_repository,
             deadlines,
@@ -5007,12 +5037,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     effective_at,
                     no_archive,
                     dry_run,
+                    plan_only,
                     deadlines: deadlines.map(DeadlineCloseArg::into_choice),
                     no_repository,
                 },
             )
             .await
         }
+        ProjectsCmd::Closeout { command } => match command {
+            CloseoutCmd::Reconcile {
+                project_code,
+                dry_run,
+                apply,
+                host,
+            } => {
+                projects::closeout::reconcile(host.host.as_deref(), &project_code, dry_run, apply)
+                    .await
+            }
+        },
         ProjectsCmd::Reopen {
             project_code,
             reason,

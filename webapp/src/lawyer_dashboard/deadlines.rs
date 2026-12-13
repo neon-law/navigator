@@ -220,7 +220,6 @@ mod tests {
             "Upcoming deadlines",
             "href=\"/app/projects/synthetic-matter/deadlines#deadline-a\"",
             "Page 1 of 3",
-            "Offset 0",
             "href=\"/app/lawyer?dir=asc&#38;page%5Boffset%5D=10&#38;sort=project&#38;status=open&#38;page%5Bdeadline_offset%5D=10\"",
             "Synthetic scheduling order",
             "Moves to May 6 if the order is entered.",

@@ -117,6 +117,36 @@ pub async fn start_dbos_project_slack<B: Serialize + ?Sized>(
     start_dbos_at(ingress, token, "/internal/dbos/project-slack", body).await
 }
 
+/// Start (or join) a Deadline Slack completion (LAW-714) through the
+/// worker's authenticated DBOS ingress. The workflow id binds the Deadline
+/// to the reminder revision the click arrived on.
+#[tracing::instrument(
+    level = "info",
+    skip(ingress, token, body),
+    fields(service = "DeadlineSlackAction", operation = "DBOS ingress")
+)]
+pub async fn start_dbos_deadline_slack_action<B: Serialize + ?Sized>(
+    ingress: &str,
+    token: &str,
+    body: &B,
+) -> Result<(), TriggerError> {
+    send_dbos_start(
+        ingress,
+        token,
+        "/internal/dbos/deadline-slack-action",
+        |request| request.form(body),
+    )
+    .await
+}
+
+/// The idempotency key of a Deadline Slack completion (LAW-714): one
+/// workflow per Deadline per reminder revision, shared by the portal door
+/// that composes it and the worker door that re-derives it.
+#[must_use]
+pub fn deadline_slack_action_workflow_id(deadline_id: uuid::Uuid, revision: &str) -> String {
+    format!("DeadlineSlackAction:{deadline_id}:{revision}")
+}
+
 /// Start a `SocialPublisher` run through the worker's authenticated DBOS
 /// ingress, keyed by the `(post, scheduled time)` pair the Restate ingress
 /// used as the invocation key.
@@ -363,6 +393,15 @@ async fn start_dbos_at<B: Serialize + ?Sized>(
     route: &str,
     body: &B,
 ) -> Result<(), TriggerError> {
+    send_dbos_start(ingress, token, route, |request| request.json(body)).await
+}
+
+async fn send_dbos_start(
+    ingress: &str,
+    token: &str,
+    route: &str,
+    encode: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<(), TriggerError> {
     if matches!(
         route,
         "/internal/dbos/reconcile-invoices" | "/internal/dbos/sandbox-credit-reset"
@@ -378,12 +417,14 @@ async fn start_dbos_at<B: Serialize + ?Sized>(
     let mut request = reqwest::Client::new()
         .post(url)
         .bearer_auth(token)
-        .json(body)
         .timeout(std::time::Duration::from_secs(30));
     for (name, value) in telemetry::current_trace_context_headers() {
         request = request.header(name, value);
     }
-    let response = request.send().await.map_err(|_| TriggerError::Transport)?;
+    let response = encode(request)
+        .send()
+        .await
+        .map_err(|_| TriggerError::Transport)?;
     let status = response.status();
     if !status.is_success() {
         return Err(TriggerError::Rejected { status });

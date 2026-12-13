@@ -1251,14 +1251,6 @@ pub(crate) enum DeadlineChoice {
 }
 
 impl DeadlineChoice {
-    fn verb(self) -> Option<&'static str> {
-        match self {
-            Self::Complete => Some("complete"),
-            Self::Cancel => Some("cancel"),
-            Self::Keep => None,
-        }
-    }
-
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Complete => "complete",
@@ -1266,83 +1258,6 @@ impl DeadlineChoice {
             Self::Keep => "keep",
         }
     }
-}
-
-/// Open rows from a Project deadline list. Other statuses are already resolved.
-pub(crate) fn open_deadlines_from(rows: &[Value]) -> Vec<OpenDeadline> {
-    rows.iter()
-        .filter(|row| row.get("status").and_then(Value::as_str) == Some("open"))
-        .filter_map(|row| {
-            let id = row
-                .get("id")
-                .and_then(Value::as_str)
-                .and_then(|value| Uuid::parse_str(value).ok())?;
-            let title = row
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|title| !title.is_empty())
-                .unwrap_or("Deadline")
-                .to_string();
-            Some(OpenDeadline { id, title })
-        })
-        .collect()
-}
-
-/// A non-interactive close applies one choice to every open Deadline. With no
-/// choice, the close is refused and the open rows are named.
-pub(crate) fn scripted_deadline_plan(
-    open: &[OpenDeadline],
-    choice: Option<DeadlineChoice>,
-) -> Result<Vec<(Uuid, DeadlineChoice)>> {
-    if open.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(choice) = choice else {
-        let listed = open
-            .iter()
-            .map(|row| format!("  {} {}", row.id, row.title))
-            .collect::<Vec<_>>()
-            .join("\n");
-        anyhow::bail!(
-            "open Deadlines need a choice before this Project can close. Pass --deadlines complete, --deadlines cancel, or --deadlines keep.\n{listed}"
-        );
-    };
-    Ok(open.iter().map(|row| (row.id, choice)).collect())
-}
-
-pub(crate) async fn fetch_open_deadlines(
-    host: Option<&str>,
-    code: &str,
-) -> Result<Vec<OpenDeadline>> {
-    let (base, token, id, _) = coordinates_with_code(host, Some(code)).await?;
-    let rows = call(
-        reqwest::Client::new()
-            .get(format!("{base}/app/api/projects/{id}/deadlines"))
-            .bearer_auth(token),
-        "list",
-    )
-    .await?;
-    let rows = rows
-        .as_array()
-        .ok_or_else(|| anyhow!("deadline list is not an array"))?;
-    Ok(open_deadlines_from(rows))
-}
-
-pub(crate) async fn apply_deadline_plan(
-    host: Option<&str>,
-    code: &str,
-    plan: &[(Uuid, DeadlineChoice)],
-) -> Result<()> {
-    if plan.iter().all(|(_, choice)| choice.verb().is_none()) {
-        return Ok(());
-    }
-    let (base, token, project_id, _) = coordinates_with_code(host, Some(code)).await?;
-    for (id, choice) in plan {
-        if let Some(verb) = choice.verb() {
-            post_transition(&base, &token, project_id, *id, verb).await?;
-        }
-    }
-    Ok(())
 }
 
 /// Ask for complete, cancel, or keep on each open Deadline.
@@ -1422,28 +1337,6 @@ mod tests {
     use uuid::Uuid;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    #[test]
-    fn a_scripted_close_names_open_deadlines_until_a_choice_is_given() {
-        let id = Uuid::now_v7();
-        let rows = vec![
-            serde_json::json!({"id": id, "status": "open", "title": "Answer"}),
-            serde_json::json!({"id": Uuid::now_v7(), "status": "complete", "title": "Done"}),
-        ];
-        let open = super::open_deadlines_from(&rows);
-        assert_eq!(open.len(), 1);
-        let error = super::scripted_deadline_plan(&open, None).unwrap_err();
-        let message = error.to_string();
-        assert!(
-            message.contains(&id.to_string())
-                && message.contains("Answer")
-                && message.contains("--deadlines"),
-            "{message}"
-        );
-        let plan = super::scripted_deadline_plan(&open, Some(super::DeadlineChoice::Keep)).unwrap();
-        assert_eq!(plan, vec![(id, super::DeadlineChoice::Keep)]);
-        assert!(super::scripted_deadline_plan(&[], None).unwrap().is_empty());
-    }
 
     /// A front end that refuses a POST without `Content-Length`, the way the
     /// production load balancer does, must still let every transition through.

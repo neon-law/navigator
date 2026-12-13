@@ -102,9 +102,11 @@ Visibility itself is never written. A live visibility that differs from the poli
 flipping it would either publish a client matter or unpublish the product.
 
 `neon-law/navigator` adds a release-tag ruleset and requires GitHub Actions to complete the `codeql` job on each pull
-request alongside `ci`. A live `production` ruleset missing the analysis job is drift. Run `ops github setup` to
-reconcile it. The `actions/unpinned-tag` query is excluded in `.github/codeql/codeql-config.yml` because the release cut
-pins this repository's own action to a tag that does not exist yet; `cli/tests/workflow_action_pins.rs` requires every
+request alongside `ci`. The `production` ruleset requires CodeQL scan results and blocks merging on errors and high or
+critical security alerts. Run `ops github setup` to reconcile either rule.
+
+The `actions/unpinned-tag` query is excluded in `.github/codeql/codeql-config.yml` because the release cut pins this
+repository's own action to a tag that does not exist yet. The test in `cli/tests/workflow_action_pins.rs` requires every
 other third-party action to be pinned to a commit SHA.
 
 There is one lighter tier and one repository in it. A repository the Firm administers on someone else's behalf still
@@ -335,15 +337,18 @@ rather than half-reconciled.
 
 Add jobs to the workflow that owns their trigger; do not create a redundant workflow.
 
-The Rust dependency cache is written and read by the merge gate itself, on the branch being tested. Actions caches are
-scoped per ref, so the first push of a new branch compiles the third-party graph from zero and every later push of that
-branch restores it. One workflow owns the entry it reads, so there is no second file to keep in agreement.
+The Rust CI job seeds its dependency cache on main when Cargo inputs or the workflow change. It compiles on a cache miss
+without running the test suite. New pull requests can restore the main cache. A pull request that changes its dependency
+graph can save its own cache for later pushes to the same pull request. Dispatch the CI workflow on main to reseed after
+eviction.
 
 The Actions cache is a single 10 GB budget shared by every cache in the repository, and an entry evicted before the next
 push reads it is indistinguishable from one never written. That budget is why `deploy.yml`'s `build` job exports a
 `type=gha` cache only on the legs carrying a `ci_cache_scope` — the scopes `publish-service` reads back. A `mode=max`
 export of a Rust builder stage carries the whole `target` directory, so one leg nobody reads is enough to starve the
-gate. Before adding a `cache-to` anywhere, name the reader.
+gate. The Neon image's native dependency layer reads the Cargo Chef recipe ahead of the workspace sources and writes to
+its existing registry cache. Changes to application code can reuse this layer on the next release. Before adding a
+`cache-to` anywhere, name the reader.
 
 Read cache health from a job log, not from the API. Every Blacksmith job logs `Enabling Blacksmith transparent cache`
 and Blacksmith serves the Actions cache protocol from its own store, so `/actions/cache/usage` and `/actions/caches` can
@@ -357,6 +362,7 @@ Obvious autobuild pushes unsigned commits, so the check blocked every armed auto
 | Workflow | Trigger | Job |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | `pull_request` → `main` | Rust quality gate |
+| `.github/workflows/ci.yml` | Cargo input changes or manual run on `main` | Seed Rust dependency cache |
 | `.github/workflows/deploy.yml` | `main` or `kind-ci/**` push | KIND and release verification |
 | `.github/workflows/release-cut.yml` | 09:00 UTC daily | open the scheduled version-bump PR (disabled) |
 | `.github/workflows/release-deploy.yml` | `workflow_dispatch` with a `tag` | ship staging, then production |
