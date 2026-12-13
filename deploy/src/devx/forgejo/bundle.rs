@@ -11,49 +11,20 @@ pub(in crate::devx) use coverage::verify_backups;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 
 use crate::atomic_directory::publish_no_clobber as publish_mirror_no_clobber;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 static CREDENTIALS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const BUNDLE_CONTENT_TYPE: &str = "application/x-git-bundle";
-
-/// Private, durable facts needed to fetch and verify one exact archived object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct BundleReceipt {
-    format: u32,
-    object: String,
-    generation: u64,
-    size_bytes: u64,
-    sha256: String,
-    head: String,
-    refs: String,
-}
-
-fn git(repository: &Path, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .context("run Git recovery check")?;
-    // Git diagnostics can contain remote credentials or source paths.
-    ensure!(output.status.success(), "Git recovery check failed");
-    Ok(output.stdout)
-}
-
-fn text(repository: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    git(
-        repository,
-        &args.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
-    )
-}
+use cloud::git_bundle::{
+    archive_clients, archive_storage, create, publish, sha256_hex, text, verify_bundle_bytes,
+    verify_receipt, BundleReceipt, BUNDLE_CONTENT_TYPE,
+};
+#[cfg(test)]
+use cloud::git_bundle::{git, verify_object_permissions};
 
 pub(in crate::devx) fn run(mirror: &Path, output: &Path) -> Result<()> {
     create(mirror, output)?;
@@ -90,7 +61,7 @@ pub(in crate::devx) fn archive(
             archive_with_storage(mirror, object, receipt_path, &writer, &reader).await?
         };
         if publish_receipt {
-            coverage::publish(&writer, &reader, &receipt).await?;
+            publish(&writer, &reader, &receipt).await?;
         }
         Ok(())
     })
@@ -428,86 +399,6 @@ async fn restore_with_storage(
     Ok(())
 }
 
-async fn verify_receipt(
-    receipt: &BundleReceipt,
-    reader: &dyn cloud::StorageService,
-    scratch: &Path,
-) -> Result<std::path::PathBuf> {
-    ensure!(receipt.format == 1, "unsupported bundle receipt format");
-    let expected_generation = receipt.generation;
-    let read = reader
-        .get_generation(&receipt.object, expected_generation)
-        .await
-        .context("read the receipt's exact archive generation")?;
-    ensure!(
-        read.generation == expected_generation,
-        "archive generation does not match receipt"
-    );
-    ensure!(
-        read.object.bytes.len() as u64 == receipt.size_bytes,
-        "archive size does not match receipt"
-    );
-    ensure!(
-        sha256_hex(&read.object.bytes) == receipt.sha256,
-        "archive digest does not match receipt"
-    );
-    let refs = format!("{}\n", receipt.refs).into_bytes();
-    let head = format!("{}\n", receipt.head).into_bytes();
-    verify_bundle_bytes(&read.object.bytes, scratch, &refs, &head)
-}
-
-async fn archive_storage() -> Result<cloud::GcsStorage> {
-    let config = bundle_bucket()?;
-    let path = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS")
-        .context("configure the dedicated Git archive verifier credential")?;
-    let reader = cloud::GcsStorage::archive_from_credentials(config, Path::new(&path)).await?;
-    verify_object_permissions(&reader.archive_object_permissions().await?, false)?;
-    Ok(reader)
-}
-
-fn bundle_bucket() -> Result<String> {
-    let config = cloud::GcsStorageConfig::forgejo_archives_from_env()
-        .context("configure the explicit private Git archive bucket")?;
-    ensure!(
-        config.endpoint.is_none(),
-        "Git bundle archive requires the real storage endpoint"
-    );
-    Ok(config.bucket)
-}
-
-async fn archive_clients() -> Result<(cloud::GcsStorage, cloud::GcsStorage)> {
-    use cloud::StorageService as _;
-    let bucket = bundle_bucket()?;
-    let writer =
-        if let Some(path) = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS") {
-            cloud::GcsStorage::archive_from_credentials(bucket, Path::new(&path)).await?
-        } else {
-            cloud::GcsStorage::archive_from_gke_metadata(bucket).await?
-        };
-    let reader = archive_storage().await?;
-    verify_object_permissions(&writer.archive_object_permissions().await?, true)?;
-    ensure!(
-        reader.retention_locked().await?,
-        "Git bundle archive bucket must have locked retention"
-    );
-    Ok((writer, reader))
-}
-
-fn verify_object_permissions(permissions: &[String], uploader: bool) -> Result<()> {
-    let actual: std::collections::BTreeSet<_> = permissions.iter().map(String::as_str).collect();
-    let allowed = if uploader {
-        std::collections::BTreeSet::from(["storage.objects.create"])
-    } else {
-        std::collections::BTreeSet::from(["storage.objects.get", "storage.objects.list"])
-    };
-    ensure!(
-        actual == allowed,
-        "effective Git archive {} permissions differ: expected {allowed:?}, found {actual:?}",
-        if uploader { "uploader" } else { "verifier" }
-    );
-    Ok(())
-}
-
 #[cfg(test)]
 #[test]
 fn archive_iam_refuses_each_excess_permission() {
@@ -525,17 +416,6 @@ fn archive_iam_refuses_each_excess_permission() {
     assert!(
         verify_object_permissions(&[reader[0].clone(), reader[1].clone(), creator], false).is_err()
     );
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut encoded = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
 }
 
 fn write_receipt(path: &Path, receipt: &BundleReceipt) -> Result<()> {
@@ -557,135 +437,6 @@ fn write_receipt(path: &Path, receipt: &BundleReceipt) -> Result<()> {
     temp.as_file().sync_all()?;
     temp.persist_noclobber(path)
         .context("publish private archive receipt without overwrite")?;
-    Ok(())
-}
-
-fn verify_bundle_bytes(
-    bytes: &[u8],
-    workspace: &Path,
-    expected_refs: &[u8],
-    expected_head: &[u8],
-) -> Result<std::path::PathBuf> {
-    let bundle = workspace.join("readback.bundle");
-    std::fs::write(&bundle, bytes).context("write private bundle read-back")?;
-    let verifier = workspace.join("verifier.git");
-    git(
-        workspace,
-        &["init".as_ref(), "--bare".as_ref(), verifier.as_os_str()],
-    )?;
-    git(
-        &verifier,
-        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
-    )?;
-    let restored = workspace.join("restored.git");
-    git(
-        workspace,
-        &[
-            "clone".as_ref(),
-            "--mirror".as_ref(),
-            bundle.as_os_str(),
-            restored.as_os_str(),
-        ],
-    )?;
-    text(&restored, &["fsck", "--full", "--strict"])?;
-    ensure!(
-        text(&restored, &["rev-parse", "--symbolic-full-name", "HEAD"])? == expected_head,
-        "restored default branch does not match receipt"
-    );
-    ensure!(
-        text(
-            &restored,
-            &["for-each-ref", "--format=%(refname) %(objectname)"]
-        )? == expected_refs,
-        "restored refs do not match receipt"
-    );
-    Ok(restored)
-}
-
-fn create(mirror: &Path, output: &Path) -> Result<()> {
-    let mirror = mirror.canonicalize().context("open local mirror")?;
-    ensure!(!output.exists(), "bundle destination already exists");
-    ensure!(
-        text(&mirror, &["rev-parse", "--is-bare-repository"])? == b"true\n",
-        "backup source must be a bare mirror"
-    );
-    ensure!(
-        text(&mirror, &["config", "--bool", "remote.origin.mirror"])? == b"true\n",
-        "backup source must be made with git clone --mirror"
-    );
-    ensure!(
-        text(&mirror, &["rev-parse", "--is-shallow-repository"])? == b"false\n",
-        "shallow repositories cannot provide a complete backup"
-    );
-    text(&mirror, &["fsck", "--full", "--strict"])?;
-    let refs = text(
-        &mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
-    let head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
-    ensure!(!refs.is_empty(), "cannot back up a repository without refs");
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()
-        .context("open backup destination directory")?;
-    let work = tempfile::tempdir_in(parent).context("create private backup workspace")?;
-    let bundle = work.path().join("repository.bundle");
-    git(
-        &mirror,
-        &[
-            "bundle".as_ref(),
-            "create".as_ref(),
-            bundle.as_os_str(),
-            "--all".as_ref(),
-        ],
-    )?;
-    git(
-        &mirror,
-        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
-    )?;
-    let restored = work.path().join("restored.git");
-    git(
-        work.path(),
-        &[
-            "clone".as_ref(),
-            "--mirror".as_ref(),
-            bundle.as_os_str(),
-            restored.as_os_str(),
-        ],
-    )?;
-    text(&restored, &["fsck", "--full", "--strict"])?;
-    ensure!(
-        text(&restored, &["rev-parse", "--symbolic-full-name", "HEAD"])? == head,
-        "restored default branch does not match the backup source"
-    );
-    ensure!(
-        text(
-            &restored,
-            &["for-each-ref", "--format=%(refname) %(objectname)"]
-        )? == refs,
-        "restored refs do not match the backup source"
-    );
-    ensure!(
-        text(
-            &mirror,
-            &["for-each-ref", "--format=%(refname) %(objectname)"]
-        )? == refs,
-        "source refs changed during backup; retry from a stable mirror"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o600))?;
-    }
-    // Flush through a writable handle before publishing the file.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&bundle)?
-        .sync_all()?;
-    // A hard link publishes the verified file atomically without replacing any destination.
-    std::fs::hard_link(&bundle, output).context("publish verified bundle without overwrite")?;
     Ok(())
 }
 
@@ -942,8 +693,8 @@ mod tests {
             let receipt_path = work.path().join(project.to_string());
             let receipt =
                 archive_with_storage(&mirror, &key, &receipt_path, &storage, &storage).await?;
-            coverage::publish(&storage, &storage, &receipt).await?;
-            coverage::publish(&storage, &storage, &receipt).await?;
+            publish(&storage, &storage, &receipt).await?;
+            publish(&storage, &storage, &receipt).await?;
             assert!(storage
                 .put_immutable(&key, b"replacement", BUNDLE_CONTENT_TYPE)
                 .await

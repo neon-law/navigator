@@ -10,6 +10,7 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [features]
+git-bundle = ["dep:tempfile"]
 forge-sync = ["dep:git2", "dep:tempfile", "reqwest/blocking"]
 
 [dependencies]

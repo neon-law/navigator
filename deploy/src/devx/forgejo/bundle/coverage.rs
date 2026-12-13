@@ -56,29 +56,6 @@ pub(super) fn project_key(key: &str) -> Option<(Uuid, Uuid)> {
     Some((firm, project))
 }
 
-pub(super) async fn publish(
-    writer: &dyn StorageService,
-    reader: &dyn StorageService,
-    receipt: &BundleReceipt,
-) -> Result<()> {
-    let key = format!("{}{RECEIPT_SUFFIX}", receipt.object);
-    let bytes = serde_json::to_vec(receipt)?;
-    if writer
-        .put_immutable(&key, &bytes, "application/json")
-        .await
-        .is_err()
-    {
-        ensure!(
-            reader
-                .get(&key)
-                .await
-                .is_ok_and(|stored| stored.bytes == bytes),
-            "publish immutable bundle receipt"
-        );
-    }
-    Ok(())
-}
-
 pub(in crate::devx) fn verify_backups(host: &str, firm: Uuid) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -251,6 +228,7 @@ mod tests {
     use super::*;
     use chrono::{TimeDelta, Utc};
     use cloud::gcs::ArchiveObject;
+    use cloud::git_bundle::publish;
     use cloud::StorageService;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -484,9 +462,20 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("publish immutable bundle receipt"),
+                .contains("immutable bundle receipt does not match"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_receipt_refuses_the_wrong_readback_generation() {
+        let mut storage = Mem::new();
+        storage.reported_generation = Some(8);
+        let saved = receipt("forgejo/firm/project/object.bundle");
+        let error = publish(&storage, &storage, &saved).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("receipt generation does not match"));
     }
 
     #[tokio::test]

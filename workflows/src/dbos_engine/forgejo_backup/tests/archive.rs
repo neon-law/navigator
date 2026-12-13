@@ -1,0 +1,529 @@
+use super::*;
+use std::sync::Mutex;
+use wiremock::{
+    matchers::{method, path, path_regex},
+    Mock, MockServer, Request, ResponseTemplate,
+};
+
+#[derive(Default)]
+struct Archive {
+    objects: Mutex<BTreeMap<String, (u64, Vec<u8>)>>,
+}
+
+impl Archive {
+    fn write(&self, request: &Request) -> ResponseTemplate {
+        let query: BTreeMap<_, _> = request.url.query_pairs().collect();
+        assert_eq!(query["ifGenerationMatch"], "0");
+        let key = &query["name"];
+        let mut objects = self.objects.lock().unwrap();
+        if objects.contains_key(key.as_ref()) {
+            return ResponseTemplate::new(412);
+        }
+        let generation = objects.len() as u64 + 1;
+        objects.insert(key.to_string(), (generation, request.body.clone()));
+        Self::metadata(key, generation, request.body.len())
+    }
+
+    fn read(&self, request: &Request) -> ResponseTemplate {
+        let key = request
+            .url
+            .path()
+            .split_once("/o/")
+            .unwrap()
+            .1
+            .replace("%2F", "/");
+        let query: BTreeMap<_, _> = request.url.query_pairs().collect();
+        let objects = self.objects.lock().unwrap();
+        let Some((generation, bytes)) = objects.get(&key) else {
+            return ResponseTemplate::new(404);
+        };
+        let requested = query.get("generation").and_then(|value| value.parse().ok());
+        if requested.is_some_and(|requested: u64| requested != *generation) {
+            return ResponseTemplate::new(404);
+        }
+        if query.get("alt").is_some_and(|value| value == "media") {
+            ResponseTemplate::new(200).set_body_bytes(bytes.clone())
+        } else {
+            Self::metadata(&key, *generation, bytes.len())
+        }
+    }
+
+    fn metadata(key: &str, generation: u64, size: usize) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "selfLink": "http://localhost/",
+            "mediaLink": "http://localhost/",
+            "name": key,
+            "id": key,
+            "bucket": "fixture",
+            "generation": generation.to_string(),
+            "metageneration": "1",
+            "size": size.to_string(),
+        }))
+    }
+}
+
+async fn archive_fixture() -> (MockServer, Arc<Archive>, GcsStorage) {
+    let server = MockServer::start().await;
+    let archive = Arc::new(Archive::default());
+    let writer = Arc::clone(&archive);
+    Mock::given(method("POST"))
+        .and(path("/upload/storage/v1/b/fixture/o"))
+        .respond_with(move |request: &Request| writer.write(request))
+        .mount(&server)
+        .await;
+    let reader = Arc::clone(&archive);
+    Mock::given(method("GET"))
+        .and(path_regex("/storage/v1/b/fixture/o/.+"))
+        .respond_with(move |request: &Request| reader.read(request))
+        .mount(&server)
+        .await;
+    let storage = GcsStorage::new_from_config(cloud::GcsStorageConfig {
+        bucket: "fixture".into(),
+        endpoint: Some(server.uri()),
+    })
+    .await
+    .unwrap();
+    (server, archive, storage)
+}
+
+async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
+    let directory = tempfile::tempdir()?;
+    let scratch = directory.path();
+    let source = scratch.join("source");
+    git_bundle::text(scratch, &["init", "-b", "main", "source"])?;
+    std::fs::write(source.join("README.md"), "Synthetic backup fixture.\n")?;
+    git_bundle::text(&source, &["add", "README.md"])?;
+    git_bundle::text(
+        &source,
+        &[
+            "-c",
+            "user.name=Synthetic Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Fixture",
+        ],
+    )?;
+    git_bundle::text(&source, &["tag", "v1"])?;
+    git_bundle::text(&source, &["update-ref", "refs/pull/1/head", "HEAD"])?;
+    git_bundle::text(&source, &["update-server-info"])?;
+    let server = MockServer::start().await;
+    let git = source.join(".git");
+    Mock::given(method("GET"))
+        .and(path_regex(
+            "^/fixture/project.git/(HEAD|info/refs|objects/[-a-z0-9/]+)$",
+        ))
+        .respond_with(move |request: &Request| {
+            let filename = request
+                .url
+                .path()
+                .strip_prefix("/fixture/project.git/")
+                .unwrap();
+            match std::fs::read(git.join(filename)) {
+                Ok(bytes) => ResponseTemplate::new(200).set_body_bytes(bytes),
+                Err(_) => ResponseTemplate::new(404),
+            }
+        })
+        .mount(&server)
+        .await;
+    let repository = serde_json::json!({
+        "name": "project",
+        "id": 42,
+        "empty": false,
+        "private": true,
+        "html_url": format!("{}/fixture/project", server.uri()),
+        "owner": { "login": "fixture" },
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v1/repos/fixture/project"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&repository))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/orgs/fixture/repos"))
+        .respond_with(ResponseTemplate::new(200).set_body_json([repository]))
+        .mount(&server)
+        .await;
+    let forge = ForgejoForge::new(&server.uri(), "fixture", "synthetic")?;
+    assert_eq!(forge.backup_inventory().await?["project"].id, 42);
+    assert!(prepare_repository(&forge, "project", 41).await.is_err());
+    prepare_repository(&forge, "project", 42).await
+}
+
+#[tokio::test]
+async fn inventory_reconciles_closed_projects_across_pages_and_reports_unavailable_firms(
+) -> anyhow::Result<()> {
+    use cloud::forgejo_forge::BackupRepository;
+    use store::postgres::projects::FirmProjectSource;
+
+    let firm = Uuid::new_v4();
+    let unavailable_firm = Uuid::new_v4();
+    let repositories = Repositories::from([
+        (
+            "eligible".into(),
+            BackupRepository {
+                id: 1,
+                empty: false,
+            },
+        ),
+        ("empty".into(), BackupRepository { id: 2, empty: true }),
+        (
+            store::firm_library::REPOSITORY.into(),
+            BackupRepository {
+                id: 3,
+                empty: false,
+            },
+        ),
+        (
+            "unexpected".into(),
+            BackupRepository {
+                id: 4,
+                empty: false,
+            },
+        ),
+    ]);
+    let initial = Uuid::from_u128(1);
+    let last = Uuid::from_u128(5);
+    let row = |id, code: &str, remote: Option<&str>| FirmProjectSource {
+        id,
+        code: code.into(),
+        status: "closed".into(),
+        repository_url: remote.map(str::to_owned),
+    };
+    let inventory = reconcile_inventory(
+        [firm, unavailable_firm],
+        |selected| {
+            std::future::ready(if selected == firm {
+                Ok(repositories.clone())
+            } else {
+                Err(anyhow::anyhow!("synthetic Firm credential unavailable"))
+            })
+        },
+        |selected, after, limit| {
+            assert_eq!(limit, 100);
+            let rows = match (selected == firm, after) {
+                (true, None) => vec![row(initial, "eligible", None)],
+                (true, Some(cursor)) if cursor == initial => vec![
+                    row(Uuid::from_u128(2), "empty", None),
+                    row(Uuid::from_u128(3), "unprovisioned", None),
+                    row(
+                        Uuid::from_u128(4),
+                        "snapshot",
+                        Some("git@github.com:fixture/snapshot"),
+                    ),
+                    row(last, "other", Some("https://example.test/fixture/other")),
+                ],
+                (true, Some(cursor)) if cursor == last => Vec::new(),
+                (false, None) => vec![row(initial, "unknown", None)],
+                (false, Some(cursor)) if cursor == initial => Vec::new(),
+                _ => panic!("unexpected inventory cursor"),
+            };
+            std::future::ready(Ok(rows))
+        },
+    )
+    .await?;
+    assert_eq!(inventory.eligible.len(), 1);
+    assert_eq!(inventory.eligible[0].repository, 1);
+    assert_eq!(inventory.eligible[0].firm, firm);
+    assert_eq!(inventory.eligible[0].project, initial);
+    assert_eq!(inventory.empty, 1);
+    assert_eq!(inventory.unprovisioned, 1);
+    assert_eq!(inventory.github_source, 1);
+    assert_eq!(inventory.unavailable, 3);
+    assert_eq!(inventory.firm_library, 1);
+    assert_eq!(inventory.unexpected, 1);
+    assert!(github_source("https://github.com/fixture/snapshot"));
+    assert!(github_source("ssh://git@ssh.github.com/fixture/snapshot"));
+    assert!(!github_source(
+        "https://github.com.example.test/fixture/snapshot"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn immutable_capture_is_reconciled_and_included_in_daily_coverage() -> anyhow::Result<()> {
+    let (_server, stored, storage) = archive_fixture().await;
+    let date = Utc.with_ymd_and_hms(2026, 12, 12, 3, 0, 0).unwrap();
+    let source = Source {
+        firm: Uuid::new_v4(),
+        project: Uuid::new_v4(),
+        repository: 42,
+    };
+    let (mut prepared, bytes) = git_fixture().await?;
+    prepared.cutoff = date;
+    let plan = prepared.clone();
+    let mut changed = prepared.clone();
+    changed.intent.sha256 = git_bundle::sha256_hex(b"different Git snapshot");
+    assert!(matches!(
+        publish_capture(&storage, &storage, source, &prepared, None, async {
+            Ok((changed, Vec::new()))
+        })
+        .await?,
+        Publication::Reprepare,
+    ));
+
+    let (executor, schema, url) = test_executor("forgejo-daily-archive");
+    let backend = storage.clone();
+    let capture = executor.register_workflow("DailyArchiveFixture", move |()| {
+        let storage = backend.clone();
+        let plan = plan.clone();
+        let bytes = bytes.clone();
+        async move {
+            let inventory = Inventory {
+                eligible: vec![source],
+                ..Inventory::default()
+            };
+            let manifest = capture_inventory(inventory, date, &storage, &storage, |_| {
+                std::future::ready(Ok((plan.clone(), bytes.clone())))
+            })
+            .await?;
+            Ok::<_, dbos::Error<BackupError>>(manifest.verified.len())
+        }
+    })?;
+    let slack = crate::notify::CapturingSlackBot::new();
+    let monitor = register_monitor_fixture(&executor, source, storage.clone(), slack.clone())?;
+    executor.launch().await?;
+    let handle = capture.start(()).await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(30), handle.result()).await??,
+        1
+    );
+
+    let inventory = Inventory {
+        eligible: vec![source],
+        ..Inventory::default()
+    };
+    let day = load_manifest(&storage, date)
+        .await?
+        .expect("published manifest");
+    assert_eq!(day.verified[0].attempt, prepared.attempt);
+    let bundle = bundle_key(source, prepared.attempt);
+    assert_eq!(
+        day.verified[0].generation,
+        storage.archive_generation_for_verifier(&bundle).await?
+    );
+    let replay = publish_capture(&storage, &storage, source, &prepared, None, async {
+        anyhow::bail!("existing capture should not be rebuilt")
+    })
+    .await?;
+    assert!(matches!(replay, Publication::Verified(_)));
+    store_manifest(&storage, &storage, &day).await?;
+    assert_eq!(stored.objects.lock().unwrap().len(), 3);
+    assert!(
+        verify_coverage(&inventory, &storage, date + TimeDelta::hours(3))
+            .await?
+            .is_none()
+    );
+
+    let check_at = date + TimeDelta::hours(3);
+    monitor.start(check_at).await?.result().await?;
+    assert!(slack.posted_messages().is_empty());
+
+    stored
+        .objects
+        .lock()
+        .unwrap()
+        .remove(&format!("{bundle}.receipt.json"));
+    let alert = verify_coverage(&inventory, &storage, date + TimeDelta::hours(3))
+        .await?
+        .unwrap();
+    assert!(alert.contains("Missing or stale: 1"));
+    assert!(alert.contains("Overdue daily run: false"));
+    monitor
+        .start(check_at + TimeDelta::hours(1))
+        .await?
+        .result()
+        .await?;
+    assert_eq!(
+        slack.posted_messages(),
+        vec![("C000FIXTURE".to_owned(), alert)]
+    );
+    let alert = verify_coverage(&inventory, &storage, date + TimeDelta::hours(27))
+        .await?
+        .unwrap();
+    assert!(alert.contains("Overdue daily run: true"));
+    executor.shutdown().await;
+    drop_test_schema(&schema, &url).await?;
+    Ok(())
+}
+
+fn register_monitor_fixture(
+    executor: &DBOS,
+    source: Source,
+    storage: GcsStorage,
+    slack: crate::notify::CapturingSlackBot,
+) -> dbos::Result<Scheduled> {
+    executor.register_workflow("DailyArchiveMonitorFixture", move |checked_at| {
+        let slack = slack.clone();
+        let storage = storage.clone();
+        async move {
+            monitor_coverage(&slack, "C000FIXTURE", checked_at, || async {
+                let inventory = Inventory {
+                    eligible: vec![source],
+                    ..Inventory::default()
+                };
+                verify_coverage(&inventory, &storage, checked_at).await
+            })
+            .await
+        }
+    })
+}
+
+#[tokio::test]
+async fn only_configured_staging_registers_the_backup_workflows() -> anyhow::Result<()> {
+    let (executor, _, url) = test_executor("forgejo-startup");
+    let postgres = PostgresDb::connect(url.parse()?).await?;
+    let slack = Arc::new(crate::notify::CapturingSlackBot::new());
+    let settings = BTreeMap::from([
+        (ENABLED_ENV, "true"),
+        ("NAVIGATOR_STAGING", "true"),
+        (OPS_CHANNEL_ENV, "C000FIXTURE"),
+        ("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", "fixture"),
+        (
+            "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS",
+            "/fixture/verifier.json",
+        ),
+        (
+            cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+            "https://forge.example.test",
+        ),
+        (
+            cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+            "/fixture/identity",
+        ),
+    ]);
+    let lookup = |excluded, key: &str| {
+        settings
+            .get(key)
+            .filter(|_| key != excluded)
+            .map(ToString::to_string)
+    };
+    assert!(
+        Context::from_lookup(postgres.clone(), slack.clone(), true, |key| {
+            lookup("NAVIGATOR_STAGING", key)
+        })?
+        .is_none()
+    );
+    for missing in [
+        OPS_CHANNEL_ENV,
+        "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET",
+        "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS",
+        cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+        cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+    ] {
+        assert!(
+            Context::from_lookup(postgres.clone(), slack.clone(), true, |key| lookup(
+                missing, key
+            ))
+            .is_err()
+        );
+    }
+    assert!(
+        Context::from_lookup(postgres.clone(), slack.clone(), false, |key| lookup(
+            "", key
+        ))
+        .is_err()
+    );
+    let context = Context::from_lookup(postgres, slack, true, |key| lookup("", key))?.unwrap();
+    let _starter = register(&executor, context)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduler_admits_only_one_capture_and_monitor_for_the_current_slots() -> anyhow::Result<()>
+{
+    let (executor, schema, url) = test_executor("forgejo-schedule");
+    let (capture_times, mut captures) = tokio::sync::mpsc::unbounded_channel();
+    let (monitor_times, mut monitors) = tokio::sync::mpsc::unbounded_channel();
+    let capture = executor.register_workflow(WORKFLOW, move |at| {
+        let sender = capture_times.clone();
+        async move {
+            sender.send(at).unwrap();
+            Ok::<_, dbos::Error<BackupError>>(())
+        }
+    })?;
+    let monitor = executor.register_workflow(MONITOR, move |at| {
+        let sender = monitor_times.clone();
+        async move {
+            sender.send(at).unwrap();
+            Ok::<_, dbos::Error<BackupError>>(())
+        }
+    })?;
+    executor.launch().await?;
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(schedule(
+        executor.clone(),
+        capture.clone(),
+        monitor.clone(),
+        stop.clone(),
+    ));
+    let capture_at = tokio::time::timeout(Duration::from_secs(30), captures.recv())
+        .await?
+        .unwrap();
+    let monitor_at = tokio::time::timeout(Duration::from_secs(30), monitors.recv())
+        .await?
+        .unwrap();
+    assert_eq!(capture_at, slot(monitor_at));
+    assert_eq!(
+        monitor_at,
+        DateTime::from_timestamp(monitor_at.timestamp().div_euclid(3600) * 3600, 0).unwrap()
+    );
+    stop.cancel();
+    task.await?;
+
+    // Wait for the exact workflows admitted by the scheduler. Reusing their
+    // IDs must resolve their recorded results without another invocation.
+    let capture_id = format!("{WORKFLOW}:staging:{}", capture_at.timestamp());
+    let monitor_id = format!("{MONITOR}:staging:{}", monitor_at.timestamp());
+    capture
+        .start_with(
+            capture_at,
+            StartOptions {
+                workflow_id: Some(&capture_id),
+                ..StartOptions::default()
+            },
+        )
+        .await?
+        .result()
+        .await?;
+    monitor
+        .start_with(
+            monitor_at,
+            StartOptions {
+                workflow_id: Some(&monitor_id),
+                ..StartOptions::default()
+            },
+        )
+        .await?
+        .result()
+        .await?;
+    assert!(captures.try_recv().is_err());
+    assert!(monitors.try_recv().is_err());
+    executor.shutdown().await;
+    drop_test_schema(&schema, &url).await
+}
+
+fn test_executor(label: &str) -> (DBOS, String, String) {
+    let port = store::test_support::postgres_test_port();
+    let database =
+        std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE").unwrap_or_else(|_| "smoke".into());
+    let url =
+        format!("postgresql://postgres:synthetic@127.0.0.1:{port}/{database}?sslmode=disable");
+    let mut config = crate::dbos_engine::config(&url, label);
+    config.schema = format!("forgejo_backup_{}", Uuid::new_v4().simple());
+    let schema = config.schema.clone();
+    (DBOS::new(config), schema, url)
+}
+
+async fn drop_test_schema(schema: &str, url: &str) -> anyhow::Result<()> {
+    let pool = sqlx::PgPool::connect(url).await?;
+    // Only the synthetic UUID-derived schema minted by the fixture is supplied.
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    Ok(())
+}

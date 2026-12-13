@@ -35,6 +35,7 @@ serde_yaml.workspace = true
 sha2.workspace = true
 store.workspace = true
 telemetry.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 tracing.workspace = true
@@ -43,7 +44,7 @@ uuid.workspace = true
 views.workspace = true
 
 [features]
-dbos = ["cloud/forge-sync", "dep:chrono-tz", "dep:dbos", "dep:tokio", "dep:url"]
+dbos = ["cloud/forge-sync", "cloud/git-bundle", "dep:tempfile", "dep:chrono-tz", "dep:dbos", "dep:tokio", "dep:url"]
 
 [dev-dependencies]
 sqlx.workspace = true
