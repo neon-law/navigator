@@ -110,3 +110,26 @@ if CALLS="$scratch/conflict-calls" MODE=conflict bash scripts/postgres-image-rol
 fi
 grep -q 'Another PostgreSQL image rollout has active Jobs' "$scratch/conflict"
 [[ ! -e "$scratch/conflict-calls" ]]
+
+# The release identity can only create new objects under ship/.
+cat > "$scratch/bin/gcloud" <<'CLOUD'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == 'auth print-access-token' ]]
+printf 'synthetic-token\n'
+CLOUD
+cat > "$scratch/bin/curl" <<'UPLOAD'
+#!/usr/bin/env bash
+set -euo pipefail
+IFS= read -r header
+[[ "$header" == 'Authorization: Bearer synthetic-token' ]]
+for endpoint; do :; done
+[[ "$endpoint" == "https://storage.googleapis.com/upload/storage/v1/b/example-logs/o?uploadType=media&name=$EXPECTED_OBJECT&ifGenerationMatch=0" ]]
+UPLOAD
+chmod +x "$scratch/bin/gcloud" "$scratch/bin/curl"
+EXPECTED_OBJECT=ship%2Fpostgres-rollout%2F123-1-staging.log \
+  LOG_SINK=gs://example-logs LOG_FILE="$scratch/result" GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 \
+  bash scripts/postgres-image-rollout-evidence.sh staging
+EXPECTED_OBJECT=ship%2Fci%2Fpostgres-rollout%2F123-2-production.log \
+  LOG_SINK=gs://example-logs/ci/ LOG_FILE="$scratch/result" GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 \
+  bash scripts/postgres-image-rollout-evidence.sh production
