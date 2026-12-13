@@ -306,8 +306,60 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn health_reports_the_blocker_without_exposing_query_text() {
+        store::test_support::with_postgres(async {
+            let db = PostgresDb::from_env().await.unwrap();
+            let mut blocker = db.pool().begin().await.unwrap();
+            let blocker_pid: i64 = sqlx::query_scalar("SELECT pg_backend_pid()::bigint")
+                .fetch_one(&mut *blocker)
+                .await
+                .unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(1)")
+                .execute(&mut *blocker)
+                .await
+                .unwrap();
+
+            let mut waiting = db.pool().acquire().await.unwrap();
+            let waiting_pid: i64 = sqlx::query_scalar("SELECT pg_backend_pid()::bigint")
+                .fetch_one(&mut *waiting)
+                .await
+                .unwrap();
+            let waiter = tokio::spawn(async move {
+                sqlx::query("SELECT pg_advisory_xact_lock(1) /* synthetic health query */")
+                    .execute(&mut *waiting)
+                    .await
+            });
+            let report = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let snapshot = health_snapshot().await?;
+                    let waits = snapshot["waiting_on_locks"].as_array().unwrap();
+                    if waits.iter().any(|wait| wait["pid"] == waiting_pid) {
+                        return Ok::<_, anyhow::Error>(snapshot);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            blocker.rollback().await.unwrap();
+            waiter.await.unwrap().unwrap();
+
+            let report = report.expect("observe the PostgreSQL lock wait").unwrap();
+            let wait = report["waiting_on_locks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|wait| wait["pid"] == waiting_pid)
+                .unwrap();
+            assert_eq!(wait["blocking_pids"], json!([blocker_pid]));
+            assert!(report["client_connections"].as_u64().unwrap() >= 2);
+            assert!(!report.to_string().contains("synthetic health query"));
+        })
+        .await;
+    }
+
     #[test]
-    fn ready_graph_and_activation_fail_closed_when_postgres_is_unconfigured() {
+    fn postgres_commands_fail_closed_when_postgres_is_unconfigured() {
         if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {
             return;
         }
@@ -319,6 +371,7 @@ mod tests {
             run(PostgresCmd::Ready { json: true }),
             ExitCode::from(UNAVAILABLE)
         );
+        assert_eq!(run(PostgresCmd::Health), ExitCode::from(UNAVAILABLE));
         assert_eq!(
             run(PostgresCmd::ActivateDbos {
                 environment: String::new(),
