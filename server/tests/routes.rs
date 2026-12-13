@@ -86,6 +86,33 @@ async fn former_firm_sites_and_redirects_are_not_published() {
     }
 }
 
+#[tokio::test]
+async fn portal_root_separates_client_entry_from_preview_sign_in() {
+    let state = AppState {
+        canonical_host: CanonicalHost::new(Some("www.neonlaw.com".to_string())),
+        ..portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await
+    };
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let host = "www.neonlaw.com";
+
+    let entry = get_on_host(&app, "/portal", host).await;
+    assert_eq!(entry.status(), StatusCode::SEE_OTHER);
+    assert_eq!(entry.headers()[header::LOCATION], "/portal/projects");
+
+    let preview = get_on_host(&app, "/portal?as=client&of=synthetic", host).await;
+    assert_eq!(preview.status(), StatusCode::SEE_OTHER);
+    assert!(preview.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .starts_with("/auth/portal-session?return_to="));
+
+    let incomplete_preview = get_on_host(&app, "/portal?as=client", host).await;
+    assert_eq!(incomplete_preview.status(), StatusCode::NOT_FOUND);
+}
+
 /// Issue `GET path` against `app` with the given `Host:` header.
 async fn get_on_host(app: &axum::Router, path: &str, host: &str) -> axum::http::Response<Body> {
     app.clone()

@@ -679,8 +679,8 @@ of the body; a `###` inside that run is flagged, because the level is the rule's
 Between two numbered sections an unnumbered heading is still a section that lost its marker — the tail can only run to
 the end, which is also why a final section keeps its own lettered subsections.
 
-A notation on a matter — the letter given to a client — narrates at `/app/projects/{code}/{notation_id}/outline`; step
-with Arrow keys, `N`/`P`, or Space, and press `H` to hide the hint.
+A client can open the notation outline at `/portal/projects/{code}/{notation_id}/outline`. Use the arrow keys, `N`/`P`,
+or Space to step through it. Press `H` to hide the hint.
 
 **Canonical Word import.** A DOCX import resolves OOXML numbering definitions and paragraph properties into the shared
 `word::CanonicalDocument` model before it becomes Notation Markdown. `word::MARKER_GROUPS` is the one marker vocabulary

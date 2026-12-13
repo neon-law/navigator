@@ -541,7 +541,7 @@ pub fn Profile() -> Element {
 /// The avatar preview and self-service upload form, a sibling `FormCard` to
 /// the read-only contact card below it — the two need different `enctype`s,
 /// and `FormCard` only supports one per `<form>`.
-fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool) -> Element {
+fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool, role: ViewerRole) -> Element {
     let help = if avatar_is_public {
         "PNG or JPEG, up to 5 MB and 1024 × 1024 pixels. Replaces any existing avatar."
     } else {
@@ -552,7 +552,7 @@ fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool) -> Element {
             h2 { "Avatar" }
             img {
                 class: "person-avatar__preview",
-                src: "/app/me/avatar",
+                src: if role == ViewerRole::Client { "/portal/me/avatar" } else { "/app/me/avatar" },
                 alt: "Your profile photo",
                 width: "96",
                 height: "96",
@@ -566,7 +566,7 @@ fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool) -> Element {
             }
             FormCard {
                 title: "Upload avatar".to_string(),
-                action: PROFILE_AVATAR_PATH.to_string(),
+                action: if role == ViewerRole::Client { "/portal/avatar".to_string() } else { PROFILE_AVATAR_PATH.to_string() },
                 submit_label: "Upload".to_string(),
                 heading: Heading::H2,
                 multipart: true,
@@ -762,7 +762,7 @@ fn calendar_invites_card(card: &CalendarInvitesCard, csrf_token: &str) -> Elemen
     }
 }
 
-fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str) -> Element {
+fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str, role: ViewerRole) -> Element {
     rsx! {
         section { id: "birth-details",
             h2 { "Birth details" }
@@ -776,7 +776,7 @@ fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str) -> Element {
                 _ => rsx! {},
             }
             if card.available && !csrf_token.is_empty() {
-                form { class: "nav-form", method: "post", action: BIRTH_DETAILS_PATH, autocomplete: "off", "aria-label": "Birth details",
+                form { class: "nav-form", method: "post", action: if role == ViewerRole::Client { "/portal/profile/birth-details" } else { BIRTH_DETAILS_PATH }, autocomplete: "off", "aria-label": "Birth details",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
                     label { class: "nav-field",
                         span { class: "nav-label", "Birth date" }
@@ -799,7 +799,7 @@ fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str) -> Element {
                     button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save and view chart" }
                 }
                 if card.saved {
-                    form { class: "nav-form", method: "post", action: REMOVE_BIRTH_DETAILS_PATH,
+                    form { class: "nav-form", method: "post", action: if role == ViewerRole::Client { "/portal/profile/birth-details/remove" } else { REMOVE_BIRTH_DETAILS_PATH },
                         input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
                         button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Remove birth details" }
                     }
@@ -833,7 +833,7 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "", path: crate::app_chrome::APP_PROFILE_HREF,
+        crate::redesign::AppShell { active: "", path: if view.role == ViewerRole::Client { "/portal/profile" } else { crate::app_chrome::APP_PROFILE_HREF },
         div { id: "profile", class: "nav-theme", tabindex: "-1",
             header { class: "page-header",
                 h1 { "Your profile" }
@@ -848,9 +848,9 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
             match &view.fields {
                 Some(fields) => rsx! {
                     if let Some(card) = fields.birth_details.as_ref() {
-                        {birth_details_card(card, &fields.csrf_token)}
+                        {birth_details_card(card, &fields.csrf_token, view.role)}
                     }
-                    {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public)}
+                    {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public, view.role)}
                     {contact_card(fields)}
                     if let Some(card) = &fields.workspace_credit {
                         {workspace_credit_card(card, &fields.csrf_token)}
@@ -1018,11 +1018,11 @@ mod tests {
     }
 
     fn avatar_app() -> Element {
-        avatar_upload_card("csrf-token", true)
+        avatar_upload_card("csrf-token", true, ViewerRole::Lawyer)
     }
 
     fn private_avatar_app() -> Element {
-        avatar_upload_card("csrf-token", false)
+        avatar_upload_card("csrf-token", false, ViewerRole::Lawyer)
     }
 
     fn contact_app() -> Element {

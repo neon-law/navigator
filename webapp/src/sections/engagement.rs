@@ -408,7 +408,15 @@ pub fn filed_letters(
                     title,
                     detail,
                     status: letter_status(asset, run),
-                    href: format!("/app/projects/{code}/documents/{}", asset.id),
+                    href: format!(
+                        "{}/projects/{code}/documents/{}",
+                        if lens == super::PageLens::Client {
+                            "/portal"
+                        } else {
+                            "/app"
+                        },
+                        asset.id
+                    ),
                 },
             )
         })

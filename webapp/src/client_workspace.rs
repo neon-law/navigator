@@ -69,15 +69,15 @@ impl ClientPage {
     #[must_use]
     pub fn path(self) -> &'static str {
         match self {
-            Self::Home => "/app/client/home",
-            Self::Calendar => "/app/client/calendar",
-            Self::Deadlines => "/app/client/deadlines",
-            Self::Tasks => "/app/client/tasks",
-            Self::Matters => "/app/client/matters",
-            Self::Chat => "/app/client/chat",
-            Self::Inbox => "/app/client/inbox",
-            Self::Contacts => "/app/client/contacts",
-            Self::Documents => "/app/client/documents",
+            Self::Home => "/portal/client/home",
+            Self::Calendar => "/portal/client/calendar",
+            Self::Deadlines => "/portal/client/deadlines",
+            Self::Tasks => "/portal/client/tasks",
+            Self::Matters => "/portal/client/matters",
+            Self::Chat => "/portal/client/chat",
+            Self::Inbox => "/portal/client/inbox",
+            Self::Contacts => "/portal/client/contacts",
+            Self::Documents => "/portal/client/documents",
         }
     }
 
@@ -95,10 +95,18 @@ impl ClientPage {
         }
     }
 
+    /// The staff-side address for previewing the client workspace.
+    #[must_use]
+    pub fn preview_path(self) -> String {
+        self.path().replacen("/portal/", "/app/", 1)
+    }
+
     /// The page an address names.
     #[must_use]
     pub fn from_path(path: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|page| page.path() == path)
+        Self::ALL
+            .into_iter()
+            .find(|page| page.path() == path || page.preview_path() == path)
     }
 }
 
@@ -108,7 +116,7 @@ impl ClientPage {
 pub fn page_href(page: ClientPage, preview: Option<ClientPreview>, of: &str) -> String {
     preview.map_or_else(
         || page.path().to_string(),
-        |preview| preview.href_of(page.path(), of),
+        |preview| preview.href_of(&page.preview_path(), of),
     )
 }
 
@@ -116,7 +124,10 @@ pub fn page_href(page: ClientPage, preview: Option<ClientPreview>, of: &str) -> 
 #[must_use]
 pub fn matter_href(code: &str, preview: Option<ClientPreview>) -> String {
     let path = format!("/app/projects/{code}");
-    preview.map_or_else(|| path.clone(), |preview| preview.href_of(&path, code))
+    preview.map_or_else(
+        || path.replacen("/app/", "/portal/", 1),
+        |preview| preview.href_of(&path, code),
+    )
 }
 
 /// The client's frame. `active` is the sidebar entry to mark; `here` is the
@@ -171,7 +182,7 @@ pub fn ClientShell(
                 }
                 if preview.is_none() {
                     nav { class: "client-account", "aria-label": "Account",
-                        a { href: crate::app_chrome::APP_PROFILE_HREF, "Profile" }
+                        a { href: "/portal/profile", "Profile" }
                         a { href: crate::app_chrome::APP_SIGN_OUT_HREF, "Sign out" }
                     }
                 }
@@ -711,7 +722,7 @@ pub fn workspace(view: &ClientWorkspace) -> Element {
         ClientShell {
             preview: view.preview,
             of: view.of.clone(),
-            here: view.page.path().to_string(),
+            here: if view.preview.is_some() { view.page.preview_path() } else { view.page.path().to_string() },
             active: view.page,
             logo: view.logo.clone(),
             firm_name: view.firm_name.clone(),
@@ -905,7 +916,7 @@ fn documents(view: &ClientWorkspace) -> Element {
             ul { class: "client-rows",
                 for doc in &view.documents {
                     li {
-                        a { href: "/app/projects/{doc.code}/documents/{doc.id}/download", "{doc.path}" }
+                        a { href: "/portal/projects/{doc.code}/documents/{doc.id}/download", "{doc.path}" }
                         span { class: "meta", " {doc.matter}" }
                     }
                 }
@@ -1017,7 +1028,7 @@ mod tests {
         assert!(html.contains("Welcome, Sample."), "{html}");
         assert!(html.contains(r#"id="shell""#), "{html}");
         assert!(
-            html.contains(r#"<a class="active" href="/app/client/home" aria-current="page">"#),
+            html.contains(r#"<a class="active" href="/portal/client/home" aria-current="page">"#),
             "{html}"
         );
     }
@@ -1029,7 +1040,10 @@ mod tests {
         let html = render(&sample(ClientPage::Chat, Some(ClientPreview::ClientDri)));
         for page in ClientPage::ALL {
             assert!(
-                html.contains(&format!(r#"href="{}?as=client-dri&#38;of=m""#, page.path())),
+                html.contains(&format!(
+                    r#"href="{}?as=client-dri&#38;of=m""#,
+                    page.preview_path()
+                )),
                 "{page:?}: {html}"
             );
         }
@@ -1149,7 +1163,7 @@ mod tests {
             "{html}"
         );
         let own = render(&sample(ClientPage::Matters, None));
-        assert!(own.contains(r#"href="/app/projects/m""#), "{own}");
+        assert!(own.contains(r#"href="/portal/projects/m""#), "{own}");
     }
 
     #[test]

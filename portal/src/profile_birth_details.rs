@@ -64,16 +64,16 @@ async fn save(
         return StatusCode::FORBIDDEN.into_response();
     };
     let Some(birth) = form.ok().and_then(|Form(form)| form.validate()) else {
-        return profile_outcome("invalid");
+        return profile_outcome(session.role, "invalid");
     };
     let Ok(db) = state.application_store.postgres().await else {
-        return profile_outcome("unavailable");
+        return profile_outcome(session.role, "unavailable");
     };
     if person_birth_details::save(&db, person_id, &birth)
         .await
         .is_err()
     {
-        return profile_outcome("unavailable");
+        return profile_outcome(session.role, "unavailable");
     }
     Redirect::to(VESTA_CHART_PATH).into_response()
 }
@@ -86,19 +86,21 @@ async fn remove(
         return StatusCode::FORBIDDEN.into_response();
     };
     let Ok(db) = state.application_store.postgres().await else {
-        return profile_outcome("unavailable");
+        return profile_outcome(session.role, "unavailable");
     };
     if person_birth_details::remove(&db, person_id).await.is_err() {
-        return profile_outcome("unavailable");
+        return profile_outcome(session.role, "unavailable");
     }
-    profile_outcome("removed")
+    profile_outcome(session.role, "removed")
 }
 
-fn profile_outcome(code: &str) -> Response {
-    Redirect::to(&format!(
-        "{PROFILE_PATH}?birth_details={code}#birth-details"
-    ))
-    .into_response()
+fn profile_outcome(role: store::persons::Role, code: &str) -> Response {
+    let profile = if role == store::persons::Role::Client {
+        "/portal/profile"
+    } else {
+        PROFILE_PATH
+    };
+    Redirect::to(&format!("{profile}?birth_details={code}#birth-details")).into_response()
 }
 
 pub(crate) fn routes() -> axum::Router<AdminState> {
@@ -108,6 +110,11 @@ pub(crate) fn routes() -> axum::Router<AdminState> {
             post(save).layer(DefaultBodyLimit::max(8192)),
         )
         .route(webapp::profile::REMOVE_BIRTH_DETAILS_PATH, post(remove))
+        .route(
+            "/portal/profile/birth-details",
+            post(save).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route("/portal/profile/birth-details/remove", post(remove))
 }
 
 #[cfg(test)]

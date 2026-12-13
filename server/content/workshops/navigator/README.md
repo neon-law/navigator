@@ -116,7 +116,7 @@ The local Rauthy fixture supplies five role-named accounts, all using the passwo
 | `client@neonlaw.com` | client | client matter view and Matter Pages |
 
 Open `$NAV_BASE_URL/auth/login`. Owners, Admins, and Lawyers land on `/app/home`, Clerks land on `/app/team`, and
-Clients land on `/app/projects`. Open the sample litigation Project at the following URL.
+Clients land on `/portal/projects`. For the staff walkthrough, open the sample litigation Project at the following URL.
 
 ```text
 $NAV_BASE_URL/app/projects/sample-litigation
@@ -301,7 +301,7 @@ self-serve intake shares: a step list naming the whole chain, a progress bar, an
 closed choice — the engagement's governing law, or a yes/no — renders as cards to choose between, not a bare checkbox or
 a compact radio list. Completed steps show as plain markers; there is no revisit route today.
 
-The client-facing half of the same chain is `/app/projects/{code}/intake/{notation_id}` — the client confirms or
+The client-facing half of the same chain is `/portal/projects/{code}/intake/{notation_id}` — the client confirms or
 corrects whatever the lawyer already entered, through the identical chrome.
 
 ---
@@ -336,13 +336,9 @@ one of several. Do not treat `letter` as offboarding.
 
 ### Inspect the matter page and its Matter Pages
 
-Sign in to Neon as `client@neonlaw.com`, open `/app/projects`, and select **Cruller v. Prine**. The fixture client
+Sign in as the fixture client, open `/portal/projects`, and select the litigation matter. The fixture client
 participates in every sample matter. Each Brand lists only its own matter. The detail page keeps the Project code in the
-address bar:
-
-```text
-/app/projects/sample-litigation
-```
+address bar at `/portal/projects/<code>`.
 
 The show page renders the Matter Pages the sample repository declares under `pages:` in `navigator.yaml`. Each page sits
 under the Project's code, which gives the sample a complete path from repository to matter-specific browser surface.

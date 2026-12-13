@@ -538,7 +538,9 @@ pub async fn login_as_admin(c: &Client) {
 /// client's post-login landing. This person is the client participant on the
 /// seeded `sample-litigation` matter.
 pub async fn login_as_client(c: &Client) {
-    login_as_bundled_fixture(c, "client@neonlaw.com", "/app/projects").await;
+    let fixture = crate::portfolio_acceptance::scenario("client.participation-list")
+        .expect("the bundled client matter-list scenario");
+    login_as_bundled_fixture(c, fixture.actor_email, fixture.route).await;
 }
 
 /// Drive the bundled `owner@neonlaw.com` Rauthy account to the firm team

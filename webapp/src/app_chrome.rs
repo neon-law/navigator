@@ -84,7 +84,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             };
             AppNavLink::new(label, page.path())
         }));
-        destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
+        destinations.push(AppNavLink::new("Profile", "/portal/profile"));
         destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
         return destinations;
     }
@@ -592,8 +592,11 @@ mod tests {
 
         let client = render(ViewerRole::Client);
         assert!(!client.contains(r#"href="/app/team""#), "{client}");
-        assert!(client.contains(r#"href="/app/client/matters""#), "{client}");
-        assert!(client.contains(r#"href="/app/profile""#), "{client}");
+        assert!(
+            client.contains(r#"href="/portal/client/matters""#),
+            "{client}"
+        );
+        assert!(client.contains(r#"href="/portal/profile""#), "{client}");
     }
 
     /// Nothing under `/app/admin` is advertised to a tier that cannot enter it,
@@ -658,7 +661,7 @@ mod tests {
             crate::client_workspace::ClientPage::ALL
                 .map(crate::client_workspace::ClientPage::path)
                 .into_iter()
-                .chain(["/purchases", APP_PROFILE_HREF])
+                .chain(["/purchases", "/portal/profile"])
                 .collect::<Vec<_>>()
         );
     }

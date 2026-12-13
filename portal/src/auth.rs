@@ -463,7 +463,7 @@ async fn attach_bearer_person(req: &mut Request, bearer: VerifiedBearer) -> Resu
 }
 
 /// The `Authorization: Bearer <token>` value, if the request carries one.
-fn bearer_token(req: &Request) -> Option<&str> {
+pub(crate) fn bearer_token(req: &Request) -> Option<&str> {
     req.headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -496,6 +496,14 @@ pub async fn require_session(
     mut req: Request,
     next: Next,
 ) -> Response {
+    if req.uri().path() == webapp::client_preview::PORTAL_PATH
+        && req.uri().query().is_none_or(str::is_empty)
+        && matches!(req.method().as_str(), "GET" | "HEAD")
+    {
+        return axum::response::Redirect::to(crate::dioxus_app::CLIENT_PROJECTS_PATH)
+            .into_response();
+    }
+
     let session = req
         .extensions()
         .get::<SessionData>()

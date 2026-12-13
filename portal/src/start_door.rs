@@ -689,7 +689,7 @@ async fn post_start(
                 )
                 .await;
             Redirect::to(&format!(
-                "/app/projects/{}/intake/{}?started=1",
+                "/portal/projects/{}/intake/{}?started=1",
                 opened.project.code, opened.rows.notation_id
             ))
             .into_response()

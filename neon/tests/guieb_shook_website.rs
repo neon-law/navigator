@@ -265,7 +265,7 @@ async fn assert_daybridge_home_and_testimonials(app: axum::Router) {
         .unwrap();
     let html = std::str::from_utf8(&bytes).unwrap();
     let invitation = html
-        .split_once(r#"href="/app/projects""#)
+        .split_once(r#"href="/portal""#)
         .and_then(|(_, rest)| rest.split_once("</a>"))
         .map(|(link, _)| link)
         .expect("link to the client's matters");

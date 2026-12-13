@@ -586,7 +586,7 @@ fn completed_intake(
 ) -> webapp::client_intake::IntakeState {
     if personal {
         webapp::client_intake::IntakeState::SelfServeComplete {
-            draft_url: format!("/app/projects/{project_code}/intake/{notation_id}/draft.pdf"),
+            draft_url: format!("/portal/projects/{project_code}/intake/{notation_id}/draft.pdf"),
         }
     } else {
         webapp::client_intake::IntakeState::Complete {
@@ -738,7 +738,7 @@ pub async fn intake_save(
     let Some(person_id) = session.person_id else {
         return not_found();
     };
-    let back = format!("/app/projects/{project_code}/intake/{notation_id}");
+    let back = format!("/portal/projects/{project_code}/intake/{notation_id}");
     // Frozen: bounce back to GET, which renders the completion landing.
     if is_past_intake(&notation.state) {
         return Redirect::to(&back).into_response();

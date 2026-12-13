@@ -51,12 +51,12 @@ use webapp::sandbox::SandboxView;
 use crate::{gated, AppState, AuthClaims, SessionData};
 
 /// The Legal Sandbox page.
-pub const SANDBOX_PATH: &str = "/app/sandbox";
+pub const SANDBOX_PATH: &str = "/portal/sandbox";
 
 /// The message route the sandbox composer's native POST lands on. The page's
 /// form posts here; the handler redirects back to [`SANDBOX_PATH`] (PRG), so
 /// a reload never re-submits an exchange.
-pub const MESSAGES_PATH: &str = "/app/sandbox/messages";
+pub const MESSAGES_PATH: &str = "/portal/sandbox/messages";
 
 /// The offerings whose active Purchase is a Delete Your Data subscription. Neon sells
 /// the one subscription under two names — DeleteYourData.com and Delete Your Data —
@@ -177,6 +177,8 @@ pub fn routes_with(state: &AppState, pg: Option<PostgresDb>, backends: SandboxBa
         Router::new()
             .route(SANDBOX_PATH, get(sandbox_page))
             .route(MESSAGES_PATH, post(sandbox_message))
+            .route("/app/sandbox", get(sandbox_page))
+            .route("/app/sandbox/messages", post(sandbox_message))
             // Listed first, so it runs last: by the time the token check
             // reads the cookie, the subscription layer has already resolved
             // the caller.

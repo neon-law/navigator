@@ -1877,6 +1877,33 @@ pub fn routes() -> Router<ApiState> {
         .merge(crate::calendar_items::routes())
 }
 
+/// Only Project CI operations are mounted at the public integration boundary.
+pub(crate) fn ci_routes() -> Router<ApiState> {
+    api_operation_table()
+        .into_iter()
+        .filter(|(method, path, _)| {
+            matches!(
+                (*method, *path),
+                (
+                    "POST",
+                    SEED_ENDPOINT
+                        | "/app/api/projects/{id}/events/main-push"
+                        | "/app/api/projects/{id}/events/pull-request"
+                ) | (
+                    "GET",
+                    "/app/api/projects"
+                        | "/app/api/projects/{id}/documents/revisions"
+                        | "/app/api/projects/{id}/documents/integrity"
+                        | "/app/api/projects/{id}/section-counts"
+                        | "/app/api/project-surfaces/{id}"
+                )
+            )
+        })
+        .fold(Router::new(), |router, (_, path, handler)| {
+            router.route(path, handler)
+        })
+}
+
 /// The API-documentation surfaces — the Swagger UI shell at the
 /// `/app/api` root (and its short, publicly-linkable alias `/api`, which is
 /// what the site footer's "API" entry names) and the OpenAPI document at

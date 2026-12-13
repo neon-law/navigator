@@ -1228,10 +1228,8 @@ pub(crate) fn safe_return_to(value: &str) -> &str {
     }
 }
 
-/// Where a freshly authenticated person lands. A firm tier (owner/admin/lawyer/
-/// clerk) goes to the billing dashboard. A client goes to their matter list. The neutral
-/// default, bare `/portal`, and unsafe destinations use that tier landing.
-/// Safe local `return_to` paths preserve the page and query the visitor sought.
+/// Select the caller's default workspace and preserve local deep links.
+/// Existing client matter links under the firm prefix resolve to the portal.
 ///
 /// Public because it is the landing contract the Using workshop teaches in
 /// print, and `workshop_claims_grounding` asserts the deck against this
@@ -1240,12 +1238,30 @@ pub(crate) fn safe_return_to(value: &str) -> &str {
 #[must_use]
 pub fn post_login_landing(role: Role, return_to: &str) -> String {
     let return_to = safe_return_to(return_to);
+    if role == Role::Client {
+        if let Some(suffix) = return_to.strip_prefix("/app/") {
+            if let Some(code) = portal_project_code(return_to) {
+                return format!("/portal/projects/{code}");
+            }
+            if ["projects/", "notations/", "client/", "profile/", "chat/"]
+                .iter()
+                .any(|prefix| suffix.starts_with(prefix))
+                || matches!(
+                    suffix.split('?').next(),
+                    Some("projects" | "profile" | "chat" | "sandbox")
+                )
+            {
+                return format!("/portal/{suffix}");
+            }
+        }
+        if return_to.is_empty() || return_to == "/portal" || is_firm_side_return(return_to) {
+            return crate::dioxus_app::CLIENT_PROJECTS_PATH.to_string();
+        }
+    }
     if !return_to.is_empty() && return_to != "/portal" {
         return return_to.to_string();
     }
-    if role == Role::Client {
-        crate::dioxus_app::PROJECTS_PATH.to_string()
-    } else if role == Role::Clerk {
+    if role == Role::Clerk {
         webapp::app_chrome::APP_TEAM_HREF.to_string()
     } else {
         webapp::workspace_agenda::Surface::Home.path().to_string()
@@ -1253,16 +1269,19 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
 }
 
 /// The Project code a `return_to` names when it points into a Project
-/// portal (`/app/projects/<code>/portal` or beneath), else `None`.
+/// portal (`/portal/projects/<code>` or a recognized older portal address), else `None`.
 ///
 /// Only the portal subtree qualifies on every host: the interstitial exists
 /// for a client who arrived cold from a portal link, and every other sign-in
 /// is one click shorter without it. Firm-side deep links earn the welcome
 /// too — but only on a brand host, where the sign-in is the firm's own door.
 fn portal_project_code(return_to: &str) -> Option<&str> {
-    let mut segments = return_path(return_to)
-        .strip_prefix("/app/projects/")?
-        .split('/');
+    let path = return_path(return_to);
+    if let Some(suffix) = path.strip_prefix("/portal/projects/") {
+        let code = suffix.split('/').next()?;
+        return (!code.is_empty()).then_some(code);
+    }
+    let mut segments = path.strip_prefix("/app/projects/")?.split('/');
     let code = segments.next().filter(|code| !code.is_empty())?;
     (segments.next() == Some(cloud::workspace::PORTAL_MOUNT_SEGMENT)).then_some(code)
 }
@@ -1325,7 +1344,14 @@ async fn login(
     let portal_code = portal_project_code(return_to);
     let firm_side_widened = portal_code.is_none() && brand_host && is_firm_side_return(return_to);
     if portal_code.is_some() || firm_side_widened {
-        let project_name = match portal_code.or_else(|| project_code(return_to)) {
+        // A portal address can be shared publicly. Resolve its Project only
+        // after the signed-in request has passed the participation checks.
+        let code = if return_to.starts_with("/portal/") {
+            None
+        } else {
+            portal_code.or_else(|| project_code(return_to))
+        };
+        let project_name = match code {
             Some(code) => match store::projects::find_by_code(&s.application_store, code).await {
                 Ok(project) => project.map(|project| project.name),
                 Err(error) => {
@@ -5711,7 +5737,16 @@ mod tests {
 
     #[test]
     fn post_login_landing_sends_a_client_to_their_matters() {
-        assert_eq!(post_login_landing(Role::Client, ""), "/app/projects");
+        for link in [
+            "/app/projects/synthetic/documents?folder=Example",
+            "/portal/projects/synthetic/documents?folder=Example",
+        ] {
+            assert_eq!(
+                post_login_landing(Role::Client, link),
+                "/portal/projects/synthetic/documents?folder=Example"
+            );
+        }
+        assert_eq!(post_login_landing(Role::Client, ""), "/portal/projects");
     }
 
     /// The preview landing requires a Project and lens. A bare landing uses
@@ -5725,14 +5760,17 @@ mod tests {
                 "{role:?}"
             );
         }
-        assert_eq!(post_login_landing(Role::Client, "/portal"), "/app/projects");
+        assert_eq!(
+            post_login_landing(Role::Client, "/portal"),
+            "/portal/projects"
+        );
     }
 
     #[test]
     fn post_login_landing_honors_an_explicit_deep_link() {
         // An anonymous bounce recorded the page the visitor was reaching for;
         // it is returned unchanged regardless of tier.
-        for role in [Role::Owner, Role::Lawyer, Role::Client] {
+        for role in [Role::Owner, Role::Lawyer] {
             assert_eq!(
                 post_login_landing(role, "/app/projects/atlas-llc"),
                 "/app/projects/atlas-llc",

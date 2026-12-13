@@ -225,6 +225,13 @@ pub fn routes(
         )
         .route("/app/contacts/{id}/avatar", get(contact_avatar))
         .route("/app/me/avatar", get(current_viewer_avatar))
+        .route("/portal/me/avatar", get(current_viewer_avatar))
+        .route(
+            "/portal/avatar",
+            post(profile_avatar_upload)
+                .delete(profile_avatar_clear)
+                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+        )
         .route(
             "/app/avatar",
             // The self-service twin of `/app/admin/people/{id}/avatar` above:
@@ -398,15 +405,25 @@ pub fn routes(
         get(crate::brand_fonts::download_get),
     );
     r = register_project_routes(r);
-    r = r.route(
-        "/app/notations/{id}/documents/{doc_id}",
-        get(crate::documents::download),
-    );
+    r = r
+        .route(
+            "/app/notations/{id}/documents/{doc_id}",
+            get(crate::documents::download),
+        )
+        .route(
+            "/portal/notations/{id}/documents/{doc_id}",
+            get(crate::documents::download),
+        );
     // The client lens on the signing ceremony — the same handler the
     // `/app/lawyer` prefix registers, which forks on the session's tier
     // rather than on the prefix. The client is a captive DocuSign recipient
     // and gets no signing email, so this route is the only door for them.
-    r = r.route("/app/notations/{id}/sign", get(crate::esign_view::sign_get));
+    r = r
+        .route("/app/notations/{id}/sign", get(crate::esign_view::sign_get))
+        .route(
+            "/portal/notations/{id}/sign",
+            get(crate::esign_view::sign_get),
+        );
     // Blank government forms — any authenticated person (embedded Rego policy's
     // `/app/forms` rule); the bytes are pulled from the public
     // assets bucket and verified against the repo's `.sha256` pins,
@@ -864,6 +881,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(project_testimonial_save),
         )
         .route(
+            "/portal/projects/{project_code}/testimonial",
+            post(project_testimonial_save),
+        )
+        .route(
             "/app/admin/projects/{project_code}/testimonial",
             post(admin_project_testimonial_save),
         )
@@ -960,12 +981,24 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             get(crate::project_documents::download),
         )
         .route(
+            "/portal/projects/{project_code}/documents/{doc_id}/download",
+            get(crate::project_documents::download),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/billing/invoices/{{invoice_id}}/pdf"),
+            get(crate::client_invoice_pdf::download),
+        )
+        .route(
+            "/portal/projects/{project_code}/billing/invoices/{invoice_id}/pdf",
             get(crate::client_invoice_pdf::download),
         )
         // The same PDF at its address from before the Billing tab was renamed, for links already sent.
         .route(
             &format!("{prefix}/{{project_code}}/finances/invoices/{{invoice_id}}/pdf"),
+            get(crate::client_invoice_pdf::download),
+        )
+        .route(
+            "/portal/projects/{project_code}/finances/invoices/{invoice_id}/pdf",
             get(crate::client_invoice_pdf::download),
         )
         // "Download all matter documents" — a ZIP of the matter's current
@@ -975,10 +1008,18 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/documents.zip"),
             get(crate::project_export::download_all),
         )
+        .route(
+            "/portal/projects/{project_code}/documents.zip",
+            get(crate::project_export::download_all),
+        )
         // Client-initiated "Delete this document" — records a pending
         // request a lawyer/admin later authorizes. Request-only.
         .route(
             &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/request-deletion"),
+            post(crate::expunge_request_route::client_request),
+        )
+        .route(
+            "/portal/projects/{project_code}/documents/{doc_id}/request-deletion",
             post(crate::expunge_request_route::client_request),
         )
         // Comment-only client review surface. The page
@@ -986,6 +1027,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // `GET`/`POST` (the custom element's data API) stay here.
         .route(
             &format!("{prefix}/{{project_code}}/review/{{doc_id}}/comments"),
+            get(crate::review::list_comments).post(crate::review::create_comment),
+        )
+        .route(
+            "/portal/projects/{project_code}/review/{doc_id}/comments",
             get(crate::review::list_comments).post(crate::review::create_comment),
         )
         // The matter's single privileged conversation log — document
@@ -998,6 +1043,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/conversation/messages"),
             post(crate::conversation::post_message),
         )
+        .route(
+            "/portal/projects/{project_code}/conversation/messages",
+            post(crate::conversation::post_message),
+        )
         // Client self-serve intake (the magic link): the demand-side
         // mirror of the admin walker. Row-scoped to the matter; the
         // client answers the client-facing questions, source `client`.
@@ -1005,6 +1054,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // (`dioxus_app::client_intake_router`); the save posts here.
         .route(
             &format!("{prefix}/{{project_code}}/intake/{{notation_id}}"),
+            post(crate::intake::intake_save),
+        )
+        .route(
+            "/portal/projects/{project_code}/intake/{notation_id}",
             post(crate::intake::intake_save),
         )
         // The matter dashboard's Tasks tab — native-form doors for the same
@@ -1184,7 +1237,7 @@ async fn project_testimonial_save(
         "private" => false,
         _ => {
             return Redirect::to(&format!(
-                "/app/projects/{code}/testimonial?error={}",
+                "/portal/projects/{code}/testimonial?error={}",
                 encode_query_value(
                     "Choose whether to keep the testimonial private or request public use."
                 )
@@ -1205,7 +1258,7 @@ async fn project_testimonial_save(
     )
     .await;
     match result {
-        Ok(_) => Redirect::to(&format!("/app/projects/{code}/testimonial")).into_response(),
+        Ok(_) => Redirect::to(&format!("/portal/projects/{code}/testimonial")).into_response(),
         Err(
             store::testimonials::TestimonialError::NotAuthorized
             | store::testimonials::TestimonialError::NotFound,
@@ -1213,7 +1266,7 @@ async fn project_testimonial_save(
         Err(error) => {
             tracing::error!(error = %error, "portal testimonial: save failed");
             Redirect::to(&format!(
-                "/app/projects/{code}/testimonial?error={}",
+                "/portal/projects/{code}/testimonial?error={}",
                 encode_query_value("Your testimonial could not be saved.")
             ))
             .into_response()
@@ -1778,6 +1831,10 @@ pub(crate) fn formation_routes(app: &crate::AppState, state: AdminState) -> Rout
     let routes = Router::new()
         .route(
             "/app/projects/{project_code}/intake/{notation_id}/draft.pdf",
+            get(crate::intake::formation_draft),
+        )
+        .route(
+            "/portal/projects/{project_code}/intake/{notation_id}/draft.pdf",
             get(crate::intake::formation_draft),
         )
         .route(
@@ -2395,7 +2452,7 @@ async fn profile_avatar_upload(
         }
     }
     match persist_person_avatar(&s, &person, &content_type, &bytes).await {
-        Ok(()) => profile_avatar_upload_accepted(&headers),
+        Ok(()) => profile_avatar_upload_accepted(&headers, session_data.role),
         Err(response) => response,
     }
 }
@@ -2423,14 +2480,14 @@ async fn profile_avatar_clear(
         }
     };
     match clear_person_avatar(&s, &person).await {
-        Ok(()) => profile_avatar_upload_accepted(&headers),
+        Ok(()) => profile_avatar_upload_accepted(&headers, session_data.role),
         Err(response) => response,
     }
 }
 
 /// `204` when the profile page's in-place script posted the upload, so the
 /// browser stays on `/app/profile`; `303` for a native form navigation.
-fn profile_avatar_upload_accepted(headers: &HeaderMap) -> Response {
+fn profile_avatar_upload_accepted(headers: &HeaderMap, role: store::persons::Role) -> Response {
     let inplace = headers
         .get("x-requested-with")
         .and_then(|value| value.to_str().ok())
@@ -2438,7 +2495,12 @@ fn profile_avatar_upload_accepted(headers: &HeaderMap) -> Response {
     if inplace {
         StatusCode::NO_CONTENT.into_response()
     } else {
-        Redirect::to(webapp::profile::PROFILE_PATH).into_response()
+        Redirect::to(if role == store::persons::Role::Client {
+            "/portal/profile"
+        } else {
+            webapp::profile::PROFILE_PATH
+        })
+        .into_response()
     }
 }
 

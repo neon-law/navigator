@@ -1,6 +1,6 @@
 //! One filed matter document's provenance page as a Dioxus component (#956
 //! Phase 4) — `/app/projects/{project_code}/documents/{doc_id}` and its client twin
-//! `/app/projects/{project_code}/documents/{doc_id}`.
+//! `/portal/projects/{project_code}/documents/{doc_id}`.
 //!
 //! The successor to the `views::pages::admin::projects::document_detail`.
 //! A read-only page: where the document came from, when it arrived, and what is
@@ -211,7 +211,11 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
         return Ok(missing);
     }
 
-    let base = PROJECTS_BASE;
+    let base = if role == ViewerRole::Client {
+        "/portal/projects"
+    } else {
+        PROJECTS_BASE
+    };
     let download_path = format!("{base}/{project_code}/documents/{doc_id}/download");
     let doc_id_text = doc_id.to_string();
     // A route that forgets to provide the signer still renders, with the plain

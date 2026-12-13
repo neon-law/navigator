@@ -231,7 +231,7 @@ pub fn WebsitePage(
                                 next: site.testimonials_next.clone(),
                             }
                             p { class: "firm-testimonials__invitation",
-                                a { href: "/app/projects", "{site.testimonials_invitation}" }
+                                a { href: "/portal", "{site.testimonials_invitation}" }
                             }
                         }
                     },

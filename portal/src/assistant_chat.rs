@@ -46,15 +46,20 @@ pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
     });
     crate::gated(
         state,
-        Router::new()
-            .route(PATH, post(create))
-            .route("/app/projects/{code}/workspace", get(matter_workspace))
-            .route("/app/chat/{id}/turns", post(prompt))
-            .route_layer(axum::middleware::from_fn_with_state(
-                (state.sessions.clone(), crate::csrf::CsrfMode::Form),
-                crate::csrf::require_csrf,
-            ))
-            .with_state(ChatState { router, mcp }),
+        crate::client_portal::shared_route(
+            Router::new(),
+            "/app/projects/{code}/workspace",
+            get(matter_workspace),
+        )
+        .route(PATH, post(create))
+        .route("/portal/chat", post(create))
+        .route("/portal/chat/{id}/turns", post(prompt))
+        .route("/app/chat/{id}/turns", post(prompt))
+        .route_layer(axum::middleware::from_fn_with_state(
+            (state.sessions.clone(), crate::csrf::CsrfMode::Form),
+            crate::csrf::require_csrf,
+        ))
+        .with_state(ChatState { router, mcp }),
     )
 }
 
@@ -151,7 +156,7 @@ async fn create(
     )
     .await
     .map_err(AssistantTurnError::from)?;
-    Ok(Redirect::to(&chat_url(chat.id)))
+    Ok(Redirect::to(&chat_url(chat.id, session.role)))
 }
 
 async fn matter_workspace(
@@ -175,7 +180,7 @@ async fn matter_workspace(
     let chat = assistant_chat::open_narrowed(&pg, person, firm, project.id)
         .await
         .map_err(AssistantTurnError::from)?;
-    Ok(Redirect::to(&chat_url(chat.id)))
+    Ok(Redirect::to(&chat_url(chat.id, session.role)))
 }
 
 async fn check_project(
@@ -212,7 +217,9 @@ async fn prompt(
     let text = input.prompt.trim();
     if text.is_empty() || text.chars().count() > MAX_PROMPT {
         // The page answers `422` with the message's error when it sees the flash.
-        return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
+        return Ok(
+            Redirect::to(&format!("{}?invalid=1", chat_url(id, session.role))).into_response(),
+        );
     }
 
     let db = &state.mcp.application_store;
@@ -296,7 +303,7 @@ async fn prompt(
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
-    Ok(Redirect::to(&chat_url(id)).into_response())
+    Ok(Redirect::to(&chat_url(id, session.role)).into_response())
 }
 
 fn project_system(project: &store::projects::Project) -> Result<String, ChatError> {
@@ -443,6 +450,11 @@ fn turn(
     }
 }
 
-fn chat_url(id: Uuid) -> String {
-    format!("{PATH}/{id}")
+fn chat_url(id: Uuid, role: Role) -> String {
+    let base = if role == Role::Client {
+        "/portal/chat"
+    } else {
+        PATH
+    };
+    format!("{base}/{id}")
 }

@@ -1291,7 +1291,15 @@ async fn check_two_brand_portal() {
     assert_eq!(invitation["recipient"], "client@example.com");
     let url = url::Url::parse(invitation["portal_url"].as_str().unwrap()).unwrap();
     assert_eq!(url.host_str(), Some("www.deleteyourdata.com"));
-    assert_eq!(url.path(), format!("/app/projects/{}", sibling.code));
+    assert_eq!(url.path(), format!("/portal/projects/{}", sibling.code));
+    let staff_path = format!("/app/projects/{}", sibling.code);
+    assert_eq!(
+        request("www.neonlaw.com", url.path(), &lawyer)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
     let invited_host = url.host_str().unwrap();
     for (project, brand) in [
         (&project, views::brand::BrandKey::Neon),
@@ -1362,9 +1370,9 @@ async fn check_two_brand_portal() {
             StatusCode::NOT_FOUND,
         );
     }
-    let preview_path = format!("{}?as=client-dri", url.path());
+    let preview_path = format!("{staff_path}?as=client-dri");
     let source = response_text(
-        request("www.neonlaw.com", url.path(), &lawyer)
+        request("www.neonlaw.com", &staff_path, &lawyer)
             .await
             .unwrap(),
     )
@@ -1474,7 +1482,7 @@ async fn check_two_brand_portal() {
         ("inbox", "(no subject)", "No messages"),
         ("chat", "Untitled chat", "You have no chats yet."),
     ] {
-        let response = request(invited_host, &format!("/app/client/{page}"), &client)
+        let response = request(invited_host, &format!("/portal/client/{page}"), &client)
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{page}");
@@ -1498,7 +1506,7 @@ async fn check_two_brand_portal() {
         .await
         .unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let own = request(invited_host, "/app/client/documents", &client)
+    let own = request(invited_host, "/portal/client/documents", &client)
         .await
         .unwrap();
     assert_eq!(own.status(), StatusCode::OK);
@@ -1506,7 +1514,7 @@ async fn check_two_brand_portal() {
     assert!(own.contains("released-welcome.pdf") && !own.contains("internal-review.pdf"));
     assert!(own.contains("Sign out") && !own.contains("Viewing as"));
     // A host with none of the client's matters still opens the client's frame, empty.
-    let elsewhere = request("www.neonlaw.com", "/app/client/documents", &client)
+    let elsewhere = request("www.neonlaw.com", "/portal/client/documents", &client)
         .await
         .unwrap();
     assert_eq!(elsewhere.status(), StatusCode::OK);
@@ -1547,8 +1555,8 @@ async fn check_two_brand_portal() {
     for (host, path, reader) in [
         (invited_host, folder_path.clone(), &client),
         (
-            "www.neonlaw.com",
-            format!("{folder_path}&as=client"),
+            invited_host,
+            format!("{staff_path}/documents?folder=Work%20Product&as=client"),
             &lawyer,
         ),
     ] {
@@ -1602,7 +1610,7 @@ async fn check_two_brand_portal() {
         ("www.neonlaw.com", &project, &sibling),
         ("www.deleteyourdata.com", &sibling, &project),
     ] {
-        for path in ["/app/projects?brand=all", "/app/api/projects"] {
+        for path in ["/portal/projects?brand=all", "/app/api/projects"] {
             let response = request(host, path, &client).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{host}{path}");
             let body = response_text(response).await;
@@ -1610,14 +1618,14 @@ async fn check_two_brand_portal() {
                 body.contains(&visible.code) && !body.contains(&hidden.code),
                 "{host}{path}"
             );
-            if path.starts_with("/app/projects") {
+            if path.starts_with("/portal/projects") {
                 assert!(body.contains(&format!("brand-{}-tokens.css", visible.brand)));
                 assert!(body.contains(r#"data-navigator-workspace="client""#));
             }
         }
         for path in [
-            format!("/app/projects/{}", hidden.code),
-            format!("/app/projects/{}/documents.zip", hidden.code),
+            format!("/portal/projects/{}", hidden.code),
+            format!("/portal/projects/{}/documents.zip", hidden.code),
             format!("/app/api/projects/{}", hidden.id),
         ] {
             assert_eq!(

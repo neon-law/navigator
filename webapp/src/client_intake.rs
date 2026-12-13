@@ -217,10 +217,10 @@ fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
     let prior = step.prior_value.as_str();
     let prompt = step.question_prompt.as_str();
     let action = format!(
-        "/app/projects/{}/intake/{}",
+        "/portal/projects/{}/intake/{}",
         step.project_code, step.notation_id
     );
-    let cancel = format!("/app/projects/{}", step.project_code);
+    let cancel = format!("/portal/projects/{}", step.project_code);
     let page_title = format!("Your {} — Neon Law Navigator", step.flow_label);
 
     let is_people_list = step.answer_type == "people_list";
@@ -273,7 +273,7 @@ fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
                 total: step.total,
                 can_go_back: step.position > 1,
                 back_href: (step.position > 1).then(|| format!(
-                    "/app/projects/{}/intake/{}?question={}",
+                    "/portal/projects/{}/intake/{}?question={}",
                     step.project_code,
                     step.notation_id,
                     step.steps
@@ -297,7 +297,7 @@ fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
 /// the answers are frozen.
 fn complete_body(project_code: &str, flow_label: &str, total: usize, tokens_href: &str) -> Element {
     let page_title = format!("Your {flow_label} — Neon Law Navigator");
-    let back = format!("/app/projects/{project_code}");
+    let back = format!("/portal/projects/{project_code}");
     let _ = total;
     rsx! {
         document::Title { "{page_title}" }
@@ -339,7 +339,7 @@ mod tests {
             tokens_href: String::new(),
             state: IntakeState::NeedsAnswer(Box::new(IntakeStepData {
                 project_id: "00000000-0000-0000-0000-000000000001".to_string(),
-                project_code: "sample-litigation".to_string(),
+                project_code: "example-intake".to_string(),
                 notation_id: "00000000-0000-0000-0000-000000000002".to_string(),
                 flow_label: "Application for Naturalization".to_string(),
                 question_code: "country__of_birth".to_string(),
@@ -433,7 +433,7 @@ mod tests {
         let html = render(&step("string", "", &[]));
         assert!(
             html.contains(
-                "action=\"/app/projects/sample-litigation\
+                "action=\"/portal/projects/example-intake\
                  /intake/00000000-0000-0000-0000-000000000002\""
             ),
             "{html}"
@@ -588,7 +588,7 @@ mod tests {
         let html = render(&ClientIntakeView {
             tokens_href: String::new(),
             state: IntakeState::Complete {
-                project_code: "sample-litigation".to_string(),
+                project_code: "example-intake".to_string(),
                 flow_label: "Retainer Agreement".to_string(),
                 total: 4,
             },
@@ -598,7 +598,7 @@ mod tests {
         });
         assert!(html.contains("Thank you — your part is done"), "{html}");
         assert!(
-            html.contains("href=\"/app/projects/sample-litigation\""),
+            html.contains("href=\"/portal/projects/example-intake\""),
             "{html}"
         );
         // Nothing on the finished page invites another answer.

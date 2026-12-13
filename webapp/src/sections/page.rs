@@ -285,7 +285,8 @@ impl MatterTab {
     #[must_use]
     pub fn from_path(path: &str) -> Option<Self> {
         let mut segments = path.split('/').filter(|segment| !segment.is_empty());
-        if segments.next() != Some("app") || segments.next() != Some("projects") {
+        if !matches!(segments.next(), Some("app" | "portal")) || segments.next() != Some("projects")
+        {
             return None;
         }
         segments.next()?;
@@ -382,6 +383,11 @@ pub fn matter_tabs(
     tabs.extend(priority);
     tabs.extend(page_links(code, pages, lens_for_viewer(viewer)));
     tabs.extend(remaining);
+    if lens_for_viewer(viewer) == PageLens::Client {
+        for tab in &mut tabs {
+            tab.href = tab.href.replacen("/app/", "/portal/", 1);
+        }
+    }
     tabs
 }
 
@@ -409,7 +415,11 @@ pub async fn stored_page_tabs(
     {
         tabs.push(PageTab {
             label: "Workspace".into(),
-            href: store::matter_workspace::path(code),
+            href: if lens_for_viewer(viewer) == PageLens::Client {
+                store::matter_workspace::path(code).replacen("/app/", "/portal/", 1)
+            } else {
+                store::matter_workspace::path(code)
+            },
         });
     }
     tabs
@@ -603,7 +613,10 @@ pub fn previewed(
 ) -> Vec<PageTab> {
     tabs.into_iter()
         .map(|tab| PageTab {
-            href: preview.map_or_else(|| tab.href.clone(), |preview| preview.href(&tab.href)),
+            href: preview.map_or_else(
+                || tab.href.clone(),
+                |preview| preview.href(&tab.href.replacen("/portal/", "/app/", 1)),
+            ),
             ..tab
         })
         .collect()
@@ -878,7 +891,12 @@ async fn load_context(
     address: PageAddress,
 ) -> Result<super::LoadContext, ServerFnError> {
     let mut cx = super::LoadContext::empty(lens);
-    cx.timeline.page_href = format!("/app/projects/{}/{}", project.code, address.slug);
+    let prefix = if lens == PageLens::Client {
+        "/portal"
+    } else {
+        "/app"
+    };
+    cx.timeline.page_href = format!("{prefix}/projects/{}/{}", project.code, address.slug);
     cx.timeline.filter = address.side;
     cx.discovery.page_href.clone_from(&cx.timeline.page_href);
     cx.discovery.filter = address.discovery;
@@ -1156,7 +1174,8 @@ pub(crate) async fn load_project_costs(
                                 ),
                                 status: format!("{} · {}", cost.amount_status, cost.billing_status),
                                 receipt_href: format!(
-                                    "/app/projects/{project_code}/documents/{}",
+                                    "{}/projects/{project_code}/documents/{}",
+                                    if client_lens { "/portal" } else { "/app" },
                                     cost.receipt_document_id
                                 ),
                             }
@@ -1263,7 +1282,12 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             }
         };
     }
-    let current = format!("/app/projects/{}/{}", view.code, view.slug);
+    let prefix = if view.lens == PageLens::Client && view.preview.is_none() {
+        "/portal"
+    } else {
+        "/app"
+    };
+    let current = format!("{prefix}/projects/{}/{}", view.code, view.slug);
     let heading_code = (view.lens != PageLens::Client).then(|| view.code.clone());
     rsx! {
         document::Title { "{view.matter_name} | {view.title}" }
@@ -1590,22 +1614,22 @@ mod tests {
             assert_eq!(
                 hrefs(MatterViewer::ClientDri),
                 [
-                    "/app/projects/m",
-                    "/app/projects/m/timeline",
-                    "/app/projects/m/matter-timeline",
-                    "/app/projects/m/documents",
-                    "/app/projects/m/billing",
-                    "/app/projects/m/testimonial"
+                    "/portal/projects/m",
+                    "/portal/projects/m/timeline",
+                    "/portal/projects/m/matter-timeline",
+                    "/portal/projects/m/documents",
+                    "/portal/projects/m/billing",
+                    "/portal/projects/m/testimonial"
                 ]
             );
             assert_eq!(
                 hrefs(MatterViewer::Client),
                 [
-                    "/app/projects/m",
-                    "/app/projects/m/timeline",
-                    "/app/projects/m/matter-timeline",
-                    "/app/projects/m/documents",
-                    "/app/projects/m/billing"
+                    "/portal/projects/m",
+                    "/portal/projects/m/timeline",
+                    "/portal/projects/m/matter-timeline",
+                    "/portal/projects/m/documents",
+                    "/portal/projects/m/billing"
                 ]
             );
         }

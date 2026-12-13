@@ -145,7 +145,9 @@ Forgejo 17.0.2 signs Actions ID tokens with RS256 by default (`[actions] ID_TOKE
 key at `<APP_DATA_PATH>/actions_id_token/private.pem`, which it creates on first use, separate from the `[oauth2]` JWT
 secret. forgejo-runner 13.3.0 exports the request URL and token to every step, empty when the job did not opt in. The
 KIND server and runner therefore need no extra setting. The runner must reach the Forgejo `ROOT_URL` and the Navigator
-host, and it needs `git`, `curl` or `wget`, `sha256sum` or `shasum`, and `tar`.
+host, and it needs `git`, `curl` or `wget`, `sha256sum` or `shasum`, and `tar`. Navigator advertises a scoped CI API
+path in the token response so the current runner CLI can keep using the same TLS host when the [staff access
+boundary](app-access-boundary.md) is enforced.
 
 The endpoint is disabled when these settings are absent or incomplete; invalid or partial opt-in fails closed and logs a
 deployment configuration error. Production issuers use HTTPS. Navigator fetches discovery metadata from

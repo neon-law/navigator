@@ -10,6 +10,25 @@ allow if {
     not ci_matter_content_denied
     not private_chat_session_denied
     not private_claim_session_denied
+    not portal_session_denied
+}
+
+# The router registers each client request explicitly. The handler retains its
+# participation and visibility checks.
+portal_session_denied if {
+    input.path[0] == "portal"
+    not client_portal_session
+    not portal_preview_read
+}
+
+client_portal_session if {
+    input.session.role == "client"
+    input.session.source == "browser"
+}
+
+route_allow if {
+    input.path[0] == "portal"
+    client_portal_session
 }
 
 ci_matter_content_denied if {
@@ -1487,7 +1506,9 @@ route_allow if {
 }
 
 # The Brand portal landing renders a matter preview after the participation check.
-route_allow if {
+route_allow if portal_preview_read
+
+portal_preview_read if {
     input.method == "GET"
     input.path == ["portal"]
     is_authenticated(input.session)

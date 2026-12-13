@@ -155,7 +155,7 @@ pub struct Formation {
 impl Formation {
     #[must_use]
     pub fn intake_path(&self) -> String {
-        format!("/app/projects/{}/intake/{}", self.project_code, self.id)
+        format!("/portal/projects/{}/intake/{}", self.project_code, self.id)
     }
 }
 
@@ -206,7 +206,7 @@ pub async fn moved_intake(
     .bind(brand)
     .fetch_optional(pg.pool())
     .await?;
-    Ok(code.map(|code| format!("/app/projects/{code}/intake/{notation}")))
+    Ok(code.map(|code| format!("/portal/projects/{code}/intake/{notation}")))
 }
 
 /// Find the founder's formations on the serving Brand, including the name saved in the questionnaire.
@@ -303,7 +303,7 @@ pub async fn start_formation(
     let notation = crate::postgres::notations::insert(&mut *tx, &new).await?;
     tx.commit().await?;
     Ok(Start::Intake(format!(
-        "/app/projects/{code}/intake/{}",
+        "/portal/projects/{code}/intake/{}",
         notation.id
     )))
 }
@@ -399,7 +399,7 @@ pub async fn separate_formation(
     sqlx::query("INSERT INTO notation_project_transfer (notation_id,source_project_id,destination_project_id,person_id)
                  VALUES ($1,$2,$3,$4)").bind(id).bind(source).bind(project).bind(owner).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Some(format!("/app/projects/{destination}/intake/{id}")))
+    Ok(Some(format!("/portal/projects/{destination}/intake/{id}")))
 }
 
 #[cfg(test)]

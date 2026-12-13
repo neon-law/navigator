@@ -259,7 +259,14 @@ async fn load() -> Result<NotationOutlineView, ServerFnError> {
         firm_name,
         title: doc.title.clone(),
         stage_html: Some(views::harvard_outline::stage_html(&doc)),
-        back_href: format!("/app/projects/{project_code}"),
+        back_href: format!(
+            "{}/{project_code}",
+            if role == ViewerRole::Client {
+                "/portal/projects"
+            } else {
+                "/app/projects"
+            }
+        ),
         failed: false,
         role,
         logo,

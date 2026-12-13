@@ -111,6 +111,11 @@ pub async fn get_conversation() -> Result<ConversationView, ServerFnError> {
     // One path serves both sides, so the tier is what says which thread this
     // is — not the prefix the caller typed.
     let is_lawyer = role.is_lawyer_tier();
+    let projects = if role == ViewerRole::Client {
+        "/portal/projects"
+    } else {
+        "/app/projects"
+    };
     // The matter arrives as its code; everything below keys on the row id, so
     // this one lookup is both the resolution and the existence check.
     let Some(project) = store::projects::find_by_code(&application_store, &project_code)
@@ -119,13 +124,13 @@ pub async fn get_conversation() -> Result<ConversationView, ServerFnError> {
     else {
         return Ok(not_found(
             project_code,
-            "/app/projects".to_string(),
+            projects.to_string(),
             is_lawyer,
             csrf_token,
         ));
     };
     let project_id = project.id;
-    let base = format!("/app/projects/{}", project.code);
+    let base = format!("{projects}/{}", project.code);
 
     let brand = crate::app_chrome::request_brand().await;
     let viewer = store::access::ClientPortal {

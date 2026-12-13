@@ -128,8 +128,40 @@ struct MintRequest {
 #[derive(Debug, Serialize)]
 struct MintResponse {
     token: String,
+    api_base_path: &'static str,
     exp: i64,
     project_code: String,
+}
+
+pub(crate) const API_BASE_PATH: &str = "/integrations/ci";
+
+/// The public CI origin accepts only a signed bearer carrying an explicit
+/// Project capability. Its nested API still enforces the normal authorization.
+pub(crate) async fn require_scoped_bearer(
+    State(sessions): State<crate::session::SessionStore>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(data) = crate::auth::bearer_token(&request).and_then(|token| sessions.decode(token))
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "ci_bearer_required"})),
+        )
+            .into_response();
+    };
+    if data.source != SessionSource::Ci
+        || !data.scope.as_ref().is_some_and(|scope| {
+            scope.allows_request(request.method().as_str(), request.uri().path())
+        })
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "scope_violation"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 /// Build the `/auth/ci/*` sub-router.
@@ -500,6 +532,7 @@ async fn mint_inner(
         "ci: minted a project-scoped session",
     );
     Ok(MintResponse {
+        api_base_path: API_BASE_PATH,
         token,
         exp,
         project_code: project.code,
@@ -580,6 +613,7 @@ async fn mint_forgejo_inner(
         "forgejo ci: minted a project-scoped session",
     );
     Ok(MintResponse {
+        api_base_path: API_BASE_PATH,
         token: state.sessions.encode(&session),
         exp,
         project_code: project.code,
@@ -801,6 +835,71 @@ pub fn github_repository_from_url(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{authorize_github_run, github_repository_from_url, routes, CiAuthState};
+
+    #[tokio::test]
+    async fn the_ci_api_requires_a_bearer_with_the_matching_project_and_operation() {
+        use axum::{body::Body, middleware, routing::get, Router};
+        use tower::ServiceExt as _;
+        let sessions = crate::SessionStore::new("synthetic-scoped-session");
+        let id = uuid::Uuid::new_v4();
+        let own = format!(
+            "{}/app/api/projects/{id}/documents/revisions",
+            super::API_BASE_PATH
+        );
+        let other = format!(
+            "{}/app/api/projects/{}/documents/revisions",
+            super::API_BASE_PATH,
+            uuid::Uuid::new_v4()
+        );
+        let cookie_only = crate::SessionData::fresh("synthetic-owner", store::persons::Role::Owner);
+        let mut ci = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
+        ci.source = crate::SessionSource::Ci;
+        ci.scope = Some(crate::session::SessionScope::Document(
+            crate::session::DocumentScope {
+                project_id: id,
+                project_code: "synthetic".to_owned(),
+            },
+        ));
+        let app = Router::new().nest(
+            super::API_BASE_PATH,
+            Router::new()
+                .route(
+                    "/app/api/projects/{id}/documents/revisions",
+                    get(|| async { StatusCode::OK }),
+                )
+                .route_layer(middleware::from_fn_with_state(
+                    sessions.clone(),
+                    super::require_scoped_bearer,
+                )),
+        );
+        for (uri, token, status) in [
+            (&own, None, StatusCode::UNAUTHORIZED),
+            (&own, Some(&cookie_only), StatusCode::FORBIDDEN),
+            (&other, Some(&ci), StatusCode::FORBIDDEN),
+            (&own, Some(&ci), StatusCode::OK),
+        ] {
+            let mut request = Request::get(uri.as_str()).header(
+                "cookie",
+                format!(
+                    "{}={}",
+                    crate::session::SESSION_COOKIE_NAME,
+                    sessions.encode(&cookie_only)
+                ),
+            );
+            if let Some(session) = token {
+                request = request.header(
+                    "authorization",
+                    format!("Bearer {}", sessions.encode(session)),
+                );
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{uri}");
+        }
+    }
     use crate::forgejo_oidc::ForgejoOidc;
     use crate::github_oidc::{GitHubActionsClaims, GitHubOidc};
     use crate::session::{now_unix_secs, SessionStore};

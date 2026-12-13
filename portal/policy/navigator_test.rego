@@ -3041,6 +3041,12 @@ test_brand_portal_preview_requires_an_interactive_session if {
     not authz.allow with input as {"path": ["portal"], "method": "GET", "session": {"role": "owner", "source": "ci"}}
 }
 
+test_portal_preview_admission_does_not_reach_client_pages if {
+    not authz.allow with input as {"path": ["portal", "projects"], "method": "GET", "session": lawyer_session}
+    authz.allow with input as {"path": ["portal", "projects"], "method": "GET", "session": {"role": "client", "source": "browser"}}
+    not authz.allow with input as {"path": ["portal", "projects"], "method": "GET", "session": {"role": "client", "source": "ci"}}
+}
+
 # ---------- /app/client/{page} ----------
 # The client workspace. Every authenticated tier reaches the GET route — the
 # handler scopes it to the client, or to a firm-side preview — and nothing

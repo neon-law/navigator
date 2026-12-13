@@ -36,8 +36,8 @@
   }
 
   function refreshPreview() {
-    var bust = "/app/me/avatar?v=" + Date.now();
-    document.querySelectorAll('img[src^="/app/me/avatar"]').forEach(function (img) {
+    document.querySelectorAll('img[src^="/app/me/avatar"], img[src^="/portal/me/avatar"]').forEach(function (img) {
+      var bust = img.getAttribute("src").split("?")[0] + "?v=" + Date.now();
       img.setAttribute("src", bust);
     });
   }

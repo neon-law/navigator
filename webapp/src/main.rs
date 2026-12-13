@@ -59,7 +59,9 @@ fn main() {
         let workspace = web_sys::window().and_then(|window| {
             let path = window.location().pathname().ok()?;
             let document = window.document()?;
-            if (path == webapp::client_preview::PORTAL_PATH || path.starts_with("/app/projects/"))
+            if (path == webapp::client_preview::PORTAL_PATH
+                || path.starts_with("/app/projects/")
+                || path.starts_with("/portal/projects/"))
                 && document
                     .query_selector(":is(main, div):is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
                     .ok()
@@ -68,7 +70,7 @@ fn main() {
             {
                 return Some(webapp::matter_surface::ProjectDetail as fn() -> dioxus::prelude::Element);
             }
-            let rendered = path == "/app/projects" || document.get_element_by_id("workspace-main").is_some();
+            let rendered = matches!(path.as_str(), "/app/projects" | "/portal/projects") || document.get_element_by_id("workspace-main").is_some();
             workspace_root(&path, rendered)
         });
         let root = if let Some(root) = workspace {
@@ -114,8 +116,10 @@ fn main() {
 /// Authenticated routes without a client entry keep their server-rendered document.
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
-    (path != webapp::client_preview::PORTAL_PATH && path != "/app" && !path.starts_with("/app/"))
-        .then_some(webapp::App)
+    (!matches!(path, "/app" | "/portal")
+        && !path.starts_with("/app/")
+        && !path.starts_with("/portal/"))
+    .then_some(webapp::App)
 }
 
 /// Resume the same Dioxus component that rendered the authenticated workspace.
@@ -126,7 +130,10 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         return None;
     }
     Some(match path {
-        "/app/projects" => webapp::matter_surface::Projects,
+        "/app/projects" | "/portal/projects" => webapp::matter_surface::Projects,
+        path if webapp::client_workspace::ClientPage::from_path(path).is_some() => {
+            webapp::client_workspace::ClientWorkspacePage
+        }
         "/app/home" => workspace_agenda::WorkspaceHome,
         "/app/calendar" => workspace_agenda::WorkspaceCalendar,
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
@@ -208,11 +215,14 @@ fn inbox_root(path: &str) -> Option<InboxRoot> {
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn private_matter_page_root(path: &str, has_root: bool) -> bool {
     has_root
-        && path.strip_prefix("/app/projects/").is_some_and(|tail| {
-            tail.split_once('/').is_some_and(|(code, slug)| {
-                !code.is_empty() && !slug.is_empty() && !slug.contains('/')
+        && path
+            .strip_prefix("/app/projects/")
+            .or_else(|| path.strip_prefix("/portal/projects/"))
+            .is_some_and(|tail| {
+                tail.split_once('/').is_some_and(|(code, slug)| {
+                    !code.is_empty() && !slug.is_empty() && !slug.contains('/')
+                })
             })
-        })
 }
 
 #[cfg(test)]
@@ -261,13 +271,16 @@ mod tests {
             "tasks",
             "contacts",
             "documents",
-            "portal",
         ] {
             let path = format!("/app/{page}");
             assert!(super::workspace_root(&path, true).is_some());
             assert!(super::workspace_root(&path, false).is_none());
         }
         assert!(super::workspace_root("/app/projects/sample-estate", true).is_none());
+        for path in ["/portal/projects", "/portal/client/documents"] {
+            assert!(super::workspace_root(path, true).is_some());
+            assert!(super::workspace_root(path, false).is_none());
+        }
     }
 
     #[test]

@@ -39,7 +39,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
+    # A protected staging origin requires an approved runner with private reachability.
+    runs-on: ${{ vars.STAGING_E2E_RUNNER_LABEL || 'ubuntu-24.04' }}
     environment: staging-deploy
     timeout-minutes: 60
     env:

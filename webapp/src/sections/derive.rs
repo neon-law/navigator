@@ -532,7 +532,15 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
                 label: asset(id)
                     .and_then(|asset| asset.filename.clone().or_else(|| asset.slug.clone()))
                     .unwrap_or_else(|| "Document on file".to_string()),
-                href: format!("/app/projects/{}/documents/{id}", inputs.code),
+                href: format!(
+                    "{}/projects/{}/documents/{id}",
+                    if inputs.client_lens {
+                        "/portal"
+                    } else {
+                        "/app"
+                    },
+                    inputs.code
+                ),
             });
             let mut chain = Vec::new();
             if let Some(next) = successor.get(&entry.id) {

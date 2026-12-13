@@ -1018,7 +1018,7 @@ impl BrandKey {
     /// The production URL where this Brand's clients sign in to their Projects.
     #[must_use]
     pub fn client_portal_href(self) -> String {
-        format!("{}/app/projects", self.public_home_href())
+        format!("{}/portal/projects", self.public_home_href())
     }
 
     /// This key's home in the deployment named by `deployment_host`.
@@ -1340,7 +1340,7 @@ pub fn project_origin_for_request(brand: &str, authority: Option<&str>) -> Optio
 #[must_use]
 pub fn project_portal_href(brand: &str, code: &str, authority: Option<&str>) -> Option<String> {
     let origin = project_origin_for_request(brand, authority)?;
-    Some(format!("{origin}/app/projects/{code}"))
+    Some(format!("{origin}/portal/projects/{code}"))
 }
 
 /// The key whose *apex* this host is, if any — **registry order, not launch

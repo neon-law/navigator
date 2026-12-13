@@ -2183,7 +2183,7 @@ async fn client_can_continue_pending_intake_from_the_matter_page() {
     .expect("seed the pending client intake");
 
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .expect("open the synthetic matter page");
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -3899,6 +3899,59 @@ async fn the_help_overlay_keeps_the_palette_shut_while_it_is_open() {
     c.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_client(&browser).await;
+    let matter = format!("/portal/projects/{}", store::seed::SAMPLE_LITIGATION_CODE);
+    let unshared = format!("/portal/projects/{}", store::seed::SAMPLE_ESTATE_CODE);
+    browser
+        .find(Locator::Css(&format!(
+            "#portal-projects a[href='{matter}']"
+        )))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    wait_url_ends(&browser, &matter).await;
+    browser
+        .find(Locator::Css("#portal-project a[href$='/conversation']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    wait_url_ends(&browser, &format!("{matter}/conversation")).await;
+    let denied = browser
+        .execute(
+            "return await fetch(arguments[0]).then(response => response.status);",
+            vec![serde_json::json!(unshared)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied, 404);
+    let staff = browser
+        .execute(
+            "return await fetch(arguments[0], {method:'POST'}).then(response => response.status);",
+            vec![serde_json::json!(format!("{matter}/documents/upload"))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(staff, 404);
+    let staff_resources = browser.execute(
+        "return performance.getEntriesByType('resource').filter(entry => {
+            const url = new URL(entry.name);
+            return url.origin === location.origin && (url.pathname === '/app' || url.pathname.startsWith('/app/'));
+        }).map(entry => entry.name);",
+        vec![],
+    ).await.unwrap();
+    assert_eq!(staff_resources, serde_json::json!([]));
+    browser.close().await.unwrap();
+}
+
 /// The Portal on a client's matter page renders the same palette the firm app does: `/` opens
 /// it, the rows are the client's own destinations (no firm or admin doors),
 /// filter + `Enter` navigate, and `Escape` restores focus — parity
@@ -3909,7 +3962,7 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
         return;
     };
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects", base_url()))
+    c.goto(&format!("{}/portal/projects", base_url()))
         .await
         .unwrap();
     c.wait()
@@ -3929,17 +3982,17 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(
         state["rows"],
         serde_json::json!([
-            "/app/client/home",
-            "/app/client/calendar",
-            "/app/client/deadlines",
-            "/app/client/tasks",
-            "/app/client/matters",
-            "/app/client/chat",
-            "/app/client/inbox",
-            "/app/client/contacts",
-            "/app/client/documents",
+            "/portal/client/home",
+            "/portal/client/calendar",
+            "/portal/client/deadlines",
+            "/portal/client/tasks",
+            "/portal/client/matters",
+            "/portal/client/chat",
+            "/portal/client/inbox",
+            "/portal/client/contacts",
+            "/portal/client/documents",
             "/purchases",
-            "/app/profile"
+            "/portal/profile"
         ]),
         "the client's palette is not the client's destination set: {state}"
     );
@@ -3950,15 +4003,15 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/client/documents"),
+        serde_json::json!("/portal/client/documents"),
         "the filter did not narrow on the portal page: {state}"
     );
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/client/documents").await;
+    wait_url_ends(&c, "/portal/client/documents").await;
     if c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(
-            "#shell.client-shell a[aria-current='page'][href='/app/client/documents']",
+            "#shell.client-shell a[aria-current='page'][href='/portal/client/documents']",
         ))
         .await
         .is_err()
@@ -4050,7 +4103,7 @@ async fn client_walks_the_whole_intake_with_the_keyboard_alone() {
 
     login_as_client(&c).await;
     open_questionnaire_tab(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .unwrap();
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -6110,7 +6163,7 @@ async fn notation_questionnaire_has_no_horizontal_overflow_at_any_checked_width(
     .expect("seed the pending client intake");
 
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .expect("open the synthetic matter page");
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -6123,6 +6176,7 @@ async fn notation_questionnaire_has_no_horizontal_overflow_at_any_checked_width(
         .await
         .unwrap()
         .expect("intake continuation link carries an href");
+    assert!(href.starts_with("/portal/projects/"), "{href}");
     c.goto(&format!("{}{href}", base_url()))
         .await
         .expect("open the questionnaire's first question");
@@ -6596,7 +6650,7 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         .wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(
-            "#shell .client-account a[href='/app/profile']",
+            "#shell .client-account a[href='/portal/profile']",
         ))
         .await
         .expect("a client also sees Profile in the client frame");

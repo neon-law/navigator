@@ -54,40 +54,7 @@ metadata:
     networking.gke.io/v1beta1.FrontendConfig: navigator-web
 spec:
   rules:
-    - host: NAVIGATOR_PUBLIC_HOST
-      http:
-        paths:
-          # /app/mcp is IAP-gated via the navigator-web-mcp Service +
-          # its BackendConfig under ../iap/. Listed FIRST so the
-          # GKE LB matches the more-specific path before falling
-          # through to the catch-all below.
-          - path: /app/mcp
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: navigator-web-mcp
-                port:
-                  number: 80
-          - path: /app/mcp/*
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: navigator-web-mcp
-                port:
-                  number: 80
-          - path: /*
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: navigator-web
-                port:
-                  number: 80
-    # `ops ship` replaces this comment with one `- host: <host>` rule per
-    # other brand host this deployment's environment serves (routed straight
-    # to navigator-web, no /app/mcp path — that surface stays off brand hosts),
-    # derived from `views::brand::BrandKey::ALL`. Renders to nothing when
-    # this environment serves no other brand.
-    # NAVIGATOR_BRAND_HOST_INGRESS_RULES
+    # NAVIGATOR_WEB_HOST_INGRESS_RULES
     - host: NAVIGATOR_FORGEJO_HOST
       http:
         paths:
