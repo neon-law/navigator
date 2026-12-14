@@ -225,19 +225,19 @@ fn deployment_workflow_has_no_private_visibility_gate_or_pull_request_target() {
     assert!(!text.contains("pull_request_target"));
 }
 
-/// The unattended on-switch is `deploy.yml`'s to read, at the dispatch. A
-/// manual dispatch is the rehearsal and recovery path, so this workflow reads
-/// no enable flag and no kill switch of its own.
 #[test]
-fn this_workflow_reads_no_enable_flag_or_kill_switch() {
+fn release_deploy_reads_only_its_repository_identity() {
     let text = workflow_text();
-    for variable in ["vars.DEPLOY_AUTOMATION_ENABLED", "DEPLOY_KILL_SWITCH"] {
-        assert!(
-            !text.contains(variable),
-            "release-deploy.yml must not read `{variable}`; `deploy.yml`'s `release-deploy` job \
-             is the one place the automation flag is evaluated"
-        );
-    }
+    let reads: std::collections::BTreeSet<_> = text
+        .split("vars.")
+        .skip(1)
+        .filter_map(|value| {
+            value
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .next()
+        })
+        .collect();
+    assert_eq!(reads, ["DEPLOY_EXPECTED_REPOSITORY"].into_iter().collect());
 }
 
 #[test]

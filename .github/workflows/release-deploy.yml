@@ -24,8 +24,8 @@ name: release-deploy
 #
 # THE GATE. `preflight` reports `proceed=true` only when this is the configured
 # repository and the run is on `main`.
-# `deploy.yml` dispatches only while its `DEPLOY_AUTOMATION_ENABLED` variable is
-# `true`; a manual dispatch is how an operator rehearses, re-rolls, or rolls
+# `deploy.yml` dispatches after publication. A manual dispatch is how an
+# operator rehearses, re-rolls, or rolls
 # back. `gh workflow disable release-deploy.yml` stops every run at once.
 #
 # Each ship job authenticates as the identity configured in its GitHub

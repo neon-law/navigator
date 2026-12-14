@@ -7,12 +7,6 @@ name: release-cut
 # workflow only proposes the bump and arranges its own merge. It creates no
 # tag, builds no image, and ships nothing.
 #
-# DISABLED BY DEFAULT, ON PURPOSE. Both jobs below refuse to do anything
-# unless `vars.RELEASE_TRAIN_ENABLED` is the literal string `true`, which
-# this repository does not set. Flipping it on is a deliberate, separate
-# operator act with its own prerequisites — see docs/release-automation.md —
-# and is out of scope for the change that introduced this file.
-#
 # The release App writes the branch and opens the PR so its required CI
 # starts unattended. The writer token adds Workflows permission for swept
 # action pins. The merge token omits that permission and the merge step
@@ -37,12 +31,12 @@ permissions:
 jobs:
   cut:
     name: open the daily version bump
-    # Standard runner. `cargo run -p cli` compiles the debug CLI cold, as it
-    # did on Blacksmith's four vCPU; `quickstart.yml` builds that binary cold
-    # on `ubuntu-24.04` in 8m33s (run 40247074498, debuginfo off).
+    # Allow the standard runner to build Hudson from a cold cache.
     runs-on: ubuntu-24.04
-    if: vars.RELEASE_TRAIN_ENABLED == 'true'
-    timeout-minutes: 15
+    if: github.repository == 'neon-law/navigator' && github.ref == 'refs/heads/main'
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     permissions:
       contents: read
       pull-requests: read
@@ -62,6 +56,10 @@ jobs:
           set -euo pipefail
           open="$(gh pr list --base main --search 'head:release-train/cut- is:open' --json number --jq 'length')"
           echo "count=${open}" >> "${GITHUB_OUTPUT}"
+
+      - name: build Hudson for the release cut
+        if: steps.existing.outputs.count == '0'
+        run: cargo build --locked -p hudson
 
       - name: probe today's candidate version
         id: candidate
@@ -131,7 +129,7 @@ jobs:
     name: merge the version bump once ci is green
     needs: cut
     runs-on: ubuntu-24.04
-    if: vars.RELEASE_TRAIN_ENABLED == 'true' && needs.cut.outputs.pr-number != ''
+    if: needs.cut.outputs.pr-number != ''
     timeout-minutes: 30
     permissions:
       contents: read

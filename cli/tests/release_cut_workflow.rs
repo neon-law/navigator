@@ -4,11 +4,6 @@
 //! contract lives in the file this repository ships, not in a description of
 //! it, so a test that only re-typed the prose would drift the moment either
 //! one changed alone.
-//!
-//! THIS WORKFLOW IS DISABLED BY DEFAULT. `vars.RELEASE_TRAIN_ENABLED` is not
-//! set anywhere in this repository, so every assertion here is about the
-//! SHAPE this pipeline will run in once an operator deliberately turns it on
-//! — see `docs/release-automation.md`.
 
 use std::path::PathBuf;
 
@@ -75,28 +70,21 @@ fn the_only_trigger_is_a_schedule() {
 }
 
 #[test]
-fn the_cut_job_is_disabled_until_an_operator_enables_the_release_train() {
+fn the_cut_job_runs_on_navigators_main_branch() {
     let cut = job("cut");
     assert_eq!(
         cut["if"].as_str(),
-        Some("vars.RELEASE_TRAIN_ENABLED == 'true'"),
-        "the `cut` job must refuse to run until `vars.RELEASE_TRAIN_ENABLED` is explicitly `true` \
-         — this repository sets no such variable, so the schedule above fires into a no-op"
+        Some("github.repository == 'neon-law/navigator' && github.ref == 'refs/heads/main'")
     );
 }
 
 #[test]
-fn the_merge_job_is_equally_disabled_and_needs_an_open_pr() {
+fn the_merge_job_needs_a_pr_opened_by_the_cut_job() {
     let merge = job("merge");
-    let condition = merge["if"].as_str().expect("merge must declare an if:");
-    assert!(
-        condition.contains("vars.RELEASE_TRAIN_ENABLED == 'true'"),
-        "the `merge` job must be gated on the same enable flag as `cut`, or disabling one leaves \
-         the other reachable: {condition}"
-    );
-    assert!(
-        condition.contains("needs.cut.outputs.pr-number != ''"),
-        "`merge` must not run when `cut` opened nothing: {condition}"
+    assert_eq!(merge["needs"].as_str(), Some("cut"));
+    assert_eq!(
+        merge["if"].as_str(),
+        Some("needs.cut.outputs.pr-number != ''")
     );
 }
 

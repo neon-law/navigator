@@ -364,13 +364,12 @@ Obvious autobuild pushes unsigned commits, so the check blocked every armed auto
 | `.github/workflows/ci.yml` | `pull_request` → `main` | Rust quality gate |
 | `.github/workflows/ci.yml` | Cargo input changes or manual run on `main` | Seed Rust dependency cache |
 | `.github/workflows/deploy.yml` | `main` or `kind-ci/**` push | KIND and release verification |
-| `.github/workflows/release-cut.yml` | 09:00 UTC daily | open the scheduled version-bump PR (disabled) |
+| `.github/workflows/release-cut.yml` | 09:00 UTC daily | open the scheduled version-bump PR |
 | `.github/workflows/release-deploy.yml` | `workflow_dispatch` with a `tag` | ship staging, then production |
 
-`deploy.yml`'s last job dispatches `release-deploy.yml` once every image and archive for the tag is published, while the
-`DEPLOY_AUTOMATION_ENABLED` variable is `true`. Every tag rolls to staging; a stable tag then rolls to production, and a
-prerelease stays on staging. `release-cut.yml` opens the version-bump PR once `RELEASE_TRAIN_ENABLED` is `true`. See
-[`release-automation.md`](release-automation.md) for the gate, the identities, and rollback.
+`deploy.yml`'s last job dispatches `release-deploy.yml` once every image and archive for the tag is published. Staging
+rolls first. A stable tag then rolls to production after staging passes. A prerelease ends at staging. See
+[`release-automation.md`](release-automation.md) for the scheduled cut, rollout gates, identities, and rollback.
 
 ### One protection system, not two
 
@@ -976,17 +975,16 @@ failure there is evidence about the version rather than about real people's matt
 ### The deploy pipeline
 
 1. `deploy.yml` publishes every image and attaches every CLI and LSP archive to this repository's Release.
-2. Its `release-deploy` job needs every one of those jobs. When `DEPLOY_AUTOMATION_ENABLED` is `true`, it runs
-   `gh workflow run release-deploy.yml --ref main -f tag=<tag> \
-   -f image-digests=<release-map-json>` with `actions: write`; otherwise it dispatches nothing.
+2. Its `release-deploy` job needs the publish jobs. It dispatches `release-deploy.yml` on `main` with the tag and
+   immutable image map, using `actions: write`.
 3. `release-deploy.yml` verifies the Release, rolls `<deployment>` with the full `ops ship`, and runs its health checks.
    Each check posts its result to `#navigator`.
 4. A prerelease stops there, and `#navigator` hears that the tag was held at staging. A stable tag posts that staging
    passed and rolls `<deployment>` the same way, recording a GitHub Deployment against `production`.
 
-`notify` posts what was published, the CLI installation instructions, and whether the rollout was dispatched, with the
-manual `ops ship` command beside it. Row names in that message are placeholders; every literal `--deployment <name>` in
-a workflow or document must name a real row, which `every_instructed_deployment_names_a_real_row` in
+`notify` posts what was published, CLI installation instructions, and the automatic rollout path with a manual `ops
+ship` command for recovery. Row names in that message are placeholders; every literal `--deployment <name>` in a
+workflow or document must name a real row, which `every_instructed_deployment_names_a_real_row` in
 `deploy/src/devx/deployments.rs` enforces.
 
 ### The manual deploy

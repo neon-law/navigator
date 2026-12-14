@@ -11,10 +11,10 @@ structural claim below is also a test. If this document and a workflow disagree,
 
 ## What `release-cut.yml` does
 
-Once enabled, the 09:00 UTC schedule prepares a version bump, updates `Cargo.lock`, and sweeps action pins with `ops
-cut-release`. The cut job mints a repository-scoped GitHub App token after preparing the commit. It uses that token to
-push the branch and open the PR so required CI starts unattended. The writer token has Contents, Pull requests, and
-Workflows write access because the pin sweep can update workflow files.
+The 09:00 UTC schedule prepares a version bump, updates `Cargo.lock`, and sweeps action pins with `ops cut-release`. The
+cut job mints a repository-scoped GitHub App token after preparing the commit. It uses that token to push the branch and
+open the PR so required CI starts unattended. The writer token has Contents, Pull requests, and Workflows write access
+because the pin sweep can update workflow files.
 
 The merge job checks that the PR touches only `Cargo.toml`, `Cargo.lock`, or workflow/action pin files before waiting on
 required CI. Its separate App token has Contents and Pull requests write access. The merge pushes to `main` and
@@ -23,11 +23,11 @@ required CI. Its separate App token has Contents and Pull requests write access.
 The release PR follows the same merge policy as every other PR. `production` requires the `ci` check, linear history,
 resolved threads, and squash-only merging, but no approving review.
 
-`release-cut.yml` runs only while `vars.RELEASE_TRAIN_ENABLED` is `true`, on both of its jobs.
+The scheduled cut runs on `main` in `neon-law/navigator`. Pause it by disabling the workflow in GitHub Actions.
 
 ## What `release-deploy.yml` does
 
-After image and CLI/LSP publishing succeeds, the final job dispatches `release-deploy.yml` when automation is enabled.
+After image and CLI/LSP publishing succeeds, the final job dispatches `release-deploy.yml`.
 
 ```bash
 gh release download <tag> --pattern navigator-image-digests.json --dir /tmp
@@ -122,9 +122,7 @@ production.
    `owner/name`; the workflow compares it with `GITHUB_REPOSITORY`.
 2. **The run is on `main`.** `GITHUB_REF` is `refs/heads/main`.
 
-The unattended on-switch is `vars.DEPLOY_AUTOMATION_ENABLED`, read in one place: `deploy.yml`'s `release-deploy` job.
-Unset, a release publishes and nothing is dispatched. A manual dispatch is the rehearsal, re-roll, and rollback path. To
-stop every run at once, including manual dispatches:
+A manual dispatch is the rehearsal, re-roll, and rollback path. To disable automatic and manual rollout dispatches:
 
 ```bash
 gh workflow disable release-deploy.yml --repo <owner>/<repository>
@@ -200,9 +198,8 @@ Each protected environment holds its own deployment credentials and log sink.
 
 At repository scope, set variable `DEPLOY_EXPECTED_REPOSITORY` and secrets `NAVIGATOR_IMAGE_REGISTRY`,
 `NAVIGATOR_REGISTRY_HOST`, `NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT`, and `NAVIGATOR_PUBLISHER_WIF_PROVIDER`.
-`SLACK_WEBHOOK_URL` is the repository secret every workflow already posts through. `DEPLOY_AUTOMATION_ENABLED` and
-`RELEASE_TRAIN_ENABLED` are repository variables. `release-cut.yml` also reads `vars.RELEASE_APP_ID` and
-`secrets.RELEASE_APP_PRIVATE_KEY`.
+`SLACK_WEBHOOK_URL` is the repository secret every workflow already posts through. `release-cut.yml` reads
+`vars.RELEASE_APP_ID` and `secrets.RELEASE_APP_PRIVATE_KEY`.
 
 An unset `DEPLOY_EXPECTED_REPOSITORY` or publisher secret is not a fork. Empty coordinates make `github.repository !=
 ''` true everywhere, so `deploy.yml` fails a publishable commit in `release-version` rather than running the KIND suite
@@ -265,13 +262,9 @@ retains the ten newest versions per image.
    which limits each to the `main` branch with no reviewer, then add the secrets and variables above. Set the repository
    variable `DEPLOY_EXPECTED_REPOSITORY`. `*_SHIP_WIF_PROVIDER` is
    `projects/<number>/locations/global/workloadIdentityPools/navigator-release/providers/github`.
-3. **Rehearse on staging.** With `DEPLOY_AUTOMATION_ENABLED` still unset, dispatch a published `-rc` tag by hand and
-   read the run: staging rolls and passes its health checks, and production is held with no production Deployment
-   recorded. Rehearse a failed staging roll and a rollback dispatch the same way.
-4. **Set `DEPLOY_AUTOMATION_ENABLED=true`.** The next stable tag `deploy.yml` publishes rolls to staging and then
-   production unattended.
-5. **Provision the release App.** Register a private organization-owned GitHub App with the webhook disabled and
+3. **Rehearse on staging.** Dispatch a published `-rc` tag by hand and verify that staging passes the health checks.
+   Verify that production is held and that the run records no production Deployment.
+4. **Provision the release App.** Register a private organization-owned GitHub App with the webhook disabled and
    repository permissions **Contents**, **Pull requests**, and **Workflows** set to **Read and write**. Install it only
    on the Navigator repository. In the repository's Actions settings, put the numeric App ID in the `RELEASE_APP_ID`
-   variable and the App's PEM private key in the `RELEASE_APP_PRIVATE_KEY` secret. After both are in place, set the
-   repository variable `RELEASE_TRAIN_ENABLED` to `true` to enable the next scheduled run.
+   variable and the App's PEM private key in the `RELEASE_APP_PRIVATE_KEY` secret.

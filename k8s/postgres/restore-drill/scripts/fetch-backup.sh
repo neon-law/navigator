@@ -15,8 +15,31 @@ fi
 gcloud storage cat "$root/base/$base/_COMPLETE" > /dev/null
 mkdir -p /restore/base /restore/wal
 gcloud storage cp --recursive --quiet "$root/base/$base/*" /restore/base/
-if gcloud storage ls "$root/wal/" > /dev/null 2>&1; then
-  gcloud storage rsync --quiet "$root/wal" /restore/wal
+if wal_objects="$(gcloud storage ls "$root/wal/" 2>/dev/null)"; then
+  # The receiver replaces .partial generations while it streams. Read completed
+  # objects in bulk, then fetch any missing tail by name so a refresh can retry.
+  CLOUDSDK_STORAGE_PROCESS_COUNT=1 CLOUDSDK_STORAGE_THREAD_COUNT=1 \
+    gcloud storage rsync --quiet --exclude='.*[.]partial$' "$root/wal" /restore/wal
+  while IFS= read -r object; do
+    case "$object" in
+      "$root"/wal/*.partial) ;;
+      *) continue ;;
+    esac
+    partial="${object##*/}"
+    segment="${partial%.partial}"
+    [ ! -f "/restore/wal/$segment" ] || continue
+    for attempt in 1 2 3; do
+      if gcloud storage cp --quiet "$object" "/restore/wal/$partial" ||
+         gcloud storage cp --quiet "${object%.partial}" "/restore/wal/$segment"; then
+        break
+      fi
+      if [ "$attempt" = 3 ]; then
+        echo "could not fetch archived WAL segment $segment" >&2
+        exit 1
+      fi
+      sleep 2
+    done
+  done <<< "$wal_objects"
 fi
 # The Cloud SDK and PostgreSQL images use different named UIDs. The pod's
 # shared fsGroup owns these directories; recovery must read the downloads

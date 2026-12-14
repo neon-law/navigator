@@ -86,7 +86,7 @@ row is imported, roll it with `--project-id` above; a tree edit no longer reache
 `.github/workflows/release-deploy.yml` rolls every publishable tag onto the staging row, and every stable tag onto the
 production row after it; see [`release-automation.md`](release-automation.md). This page is the procedure a Deployment
 Operator follows to roll a row from their own machine instead: a recovery, a re-roll, a secret-only restart, a hotfix
-headed for production, or any time `DEPLOY_AUTOMATION_ENABLED` is unset.
+headed for production.
 
 Every command runs from this checkout with `--deployments-dir "$NAVIGATOR_DEPLOYMENTS_DIR"`. Set that variable to the
 approved private root containing the `deployments/` directory. Set `STAGING_ROW` and `PRODUCTION_ROW` to the directory
