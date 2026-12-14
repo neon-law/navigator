@@ -3324,31 +3324,29 @@ async fn seed_simulated_firm(
     report: &mut SeedReport,
     active: Option<bool>,
 ) -> anyhow::Result<()> {
-    let entity =
-        match crate::entities::find_by_id(application_store, SIMULATED_FIRM_ENTITY_ID).await? {
-            Some(entity) => entity,
-            None => {
-                let entity_type =
-                    crate::entity_types::find_by_name(application_store, SIMULATED_ENTITY_TYPE)
-                        .await?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("canonical seed is missing {SIMULATED_ENTITY_TYPE}")
-                        })?;
-                let jurisdiction = jurisdictions::find_by_name(application_store, "Global")
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("canonical seed is missing the Global Jurisdiction")
-                    })?;
-                let entity = crate::entities::upsert_with_id(
-                    application_store,
-                    SIMULATED_FIRM_ENTITY_ID,
-                    &new_entity(SIMULATED_FIRM_NAME, entity_type.id, jurisdiction.id),
-                )
-                .await?;
-                report.entities_inserted += 1;
-                entity
-            }
-        };
+    let entity = if let Some(entity) =
+        crate::entities::find_by_id(application_store, SIMULATED_FIRM_ENTITY_ID).await?
+    {
+        entity
+    } else {
+        let entity_type =
+            crate::entity_types::find_by_name(application_store, SIMULATED_ENTITY_TYPE)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("canonical seed is missing {SIMULATED_ENTITY_TYPE}")
+                })?;
+        let jurisdiction = jurisdictions::find_by_name(application_store, "Global")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("canonical seed is missing the Global Jurisdiction"))?;
+        let entity = crate::entities::upsert_with_id(
+            application_store,
+            SIMULATED_FIRM_ENTITY_ID,
+            &new_entity(SIMULATED_FIRM_NAME, entity_type.id, jurisdiction.id),
+        )
+        .await?;
+        report.entities_inserted += 1;
+        entity
+    };
     anyhow::ensure!(
         entity.name == SIMULATED_FIRM_NAME && entity.firm_anchor_key.is_none(),
         "seeded simulated Firm Entity must remain separate from the Firm anchor"
