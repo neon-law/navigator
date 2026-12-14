@@ -74,11 +74,7 @@ fn render_block(
     firm_legal_name: Option<&str>,
     entity_signer_name: Option<&str>,
 ) -> String {
-    let width = match kind {
-        SignatureFieldKind::Initials => "1in",
-        SignatureFieldKind::Date => "2in",
-        SignatureFieldKind::Signature => "3in",
-    };
+    let width = kind.line_width();
     let default_label = block_label(signer, kind, firm_legal_name);
     let label = pdf::escape_typst_markup(if kind == SignatureFieldKind::Signature {
         entity_signer_name.unwrap_or(&default_label)
@@ -116,58 +112,71 @@ pub(crate) fn expand_signatures_for_firm(
     expand_signatures_for_recipients(body, firm_legal_name, &[])
 }
 
+/// Every recognized signature placeholder in `body`, in order, with its byte
+/// range and the field it places. The one scan both the render and the
+/// send read, so a manifest always names the anchors the PDF prints.
+fn placements(body: &str) -> Vec<(std::ops::Range<usize>, SignatureField)> {
+    let mut counters: BTreeMap<(String, String), usize> = BTreeMap::new();
+    rules::f107::signature_placeholders(body)
+        .into_iter()
+        .filter_map(|ph| {
+            let kind = parse_kind(&ph.field)?;
+            // Markdown-to-Typst escapes underscores; the manifest and
+            // anchor use the declared role's spelling.
+            let signer = ph.signer.replace("\\_", "_");
+            let n = counters
+                .entry((signer.clone(), ph.field.clone()))
+                .and_modify(|c| *c += 1)
+                .or_insert(1);
+            let anchor = anchor_string(&signer, &ph.field, *n);
+            Some((
+                ph.offset..ph.end,
+                SignatureField {
+                    recipient_role: signer,
+                    kind,
+                    anchor,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The fields `body` places, without rendering it: what an envelope's
+/// manifest declares for a PDF rendered from the same body.
+#[must_use]
+pub fn signature_fields(body: &str) -> Vec<SignatureField> {
+    placements(body)
+        .into_iter()
+        .map(|(_, field)| field)
+        .collect()
+}
+
 /// Render the exact display names that were bound when the Notation opened.
 pub(crate) fn expand_signatures_for_recipients(
     body: &str,
     firm_legal_name: Option<&str>,
     entity_signers: &[store::notations::EntityRoleSigner],
 ) -> (String, Vec<SignatureField>) {
-    let placeholders = rules::f107::signature_placeholders(body);
+    let placed = placements(body);
     let mut out = String::with_capacity(body.len());
-    let mut fields = Vec::new();
-    let mut counters: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut cursor = 0usize;
-
-    for ph in placeholders {
-        let Some(kind) = parse_kind(&ph.field) else {
-            continue; // leave unknown tokens in place
-        };
-
-        // Markdown-to-Typst escapes underscores; the manifest and anchor use
-        // the declared role's spelling.
-        let signer = ph.signer.replace("\\_", "_");
-
-        // Emit everything between the previous token and this one.
-        out.push_str(&body[cursor..ph.offset]);
-
-        let n = {
-            let c = counters
-                .entry((signer.clone(), ph.field.clone()))
-                .or_insert(0);
-            *c += 1;
-            *c
-        };
-        let anchor = anchor_string(&signer, &ph.field, n);
+    for (range, field) in &placed {
+        out.push_str(&body[cursor..range.start]);
         let entity_signer_name = entity_signers
             .iter()
-            .find(|entry| entry.role == signer)
+            .find(|entry| entry.role == field.recipient_role)
             .map(|entry| entry.name.as_str());
         out.push_str(&render_block(
-            &signer,
-            kind,
-            &anchor,
+            &field.recipient_role,
+            field.kind,
+            &field.anchor,
             firm_legal_name,
             entity_signer_name,
         ));
-        fields.push(SignatureField {
-            recipient_role: signer,
-            kind,
-            anchor,
-        });
-        cursor = ph.end;
+        cursor = range.end;
     }
     out.push_str(&body[cursor..]);
-    (out, fields)
+    (out, placed.into_iter().map(|(_, field)| field).collect())
 }
 
 #[cfg(test)]
@@ -214,6 +223,17 @@ mod tests {
         assert_eq!(fields[1].anchor, "nlsig-client-initials-2");
         assert!(out.contains("nlsig-client-initials-1"));
         assert!(out.contains("nlsig-client-initials-2"));
+    }
+
+    #[test]
+    fn the_send_reads_the_fields_the_render_places() {
+        let body = "{{client.signature}} {{former\\_attorney.date}} {{client.signature}} \
+                    {{client.fax}} {{firm.initials}}";
+        let (_, rendered) = expand_signatures(body);
+        assert_eq!(super::signature_fields(body), rendered);
+        assert_eq!(rendered[1].anchor, "nlsig-former_attorney-date-1");
+        assert_eq!(rendered[2].anchor, "nlsig-client-signature-2");
+        assert_eq!(rendered.len(), 4, "the unknown `fax` kind places nothing");
     }
 
     #[test]

@@ -411,8 +411,12 @@ pub const SIGNING_FIELDS: [&str; 3] = ["signature", "initials", "date"];
 /// built from either finds its anchors in both.
 #[must_use]
 pub fn signature_anchor(signer: &str, field: &str, n: usize) -> String {
-    format!("nlsig-{signer}-{field}-{n}")
+    format!("{SIGNATURE_ANCHOR_PREFIX}{signer}-{field}-{n}")
 }
+
+/// The prefix every [`signature_anchor`] starts with: a text-layer word that
+/// begins with it is a provider anchor.
+pub const SIGNATURE_ANCHOR_PREFIX: &str = "nlsig-";
 
 /// One place a signer signs, initials, or dates: a rule the renders draw
 /// with [`SigningLine::anchor`] printed invisibly on it.
