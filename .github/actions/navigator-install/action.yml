@@ -66,7 +66,7 @@ runs:
                 echo "::error::no 'version' input was given and this checkout has no navigator.yaml to read one from."
                 exit 1
             fi
-            version="$(ruby -e 'require "yaml"; m = YAML.safe_load(File.read("navigator.yaml"), aliases: false) || {}; v = m["version"]; puts (v.is_a?(String) ? v.strip : "")')"
+            version="$(ruby -e 'require "date"; require "yaml"; m = YAML.safe_load(File.read("navigator.yaml"), permitted_classes: [Date], aliases: false) || {}; v = m["version"]; puts (v.is_a?(String) ? v.strip : "")')"
         fi
         # Rolling pointers are rejected rather than resolved: a job that
         # cannot name the binary it ran cannot be reproduced.
