@@ -120,7 +120,7 @@ signature against that secret, resolves the clicking Slack member to a currently
 participation on the Project, and refuses everything else. Without the secret the button is inert: the door answers the
 click with `409 interactivity_not_configured` and the Deadline is untouched.
 
-When the staff workspace uses the Firm's private access policy, set `NAVIGATOR_SLACK_CALLBACK_HOST` to a separate public
+When the Firm applies a private access policy to `/app`, set `NAVIGATOR_SLACK_CALLBACK_HOST` to a separate public
 hostname in the deployment record. Point its DNS at the deployment gateway. Navigator provisions its TLS certificate and
 exposes only the signed callback on that hostname. After the certificate is active, save the new HTTPS Request URL in
 Slack and verify a synthetic Deadline click before enforcing private access. For a hostname change, prepare a separate

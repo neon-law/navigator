@@ -7845,7 +7845,7 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_slack_callback_bypasses_only_the_protected_staff_backend() {
+    fn dedicated_slack_callback_bypasses_only_the_protected_app_backend() {
         let host = "slack.example.test";
         let manifests = rendered_manifests(|key| match key {
             APP_ARMOR_POLICY => Some("synthetic-firm-egress".into()),
