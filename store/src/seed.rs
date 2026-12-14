@@ -128,6 +128,10 @@ pub const ENTITY_SEED_YAML: &str = canonical::ENTITY;
 /// The firm-anchor Entity shipped by the canonical seed.
 pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 
+const SIMULATED_FIRM_NAME: &str = "Neon Law";
+const SIMULATED_ENTITY_TYPE: &str = "Simulated Organization";
+const SIMULATED_FIRM_ENTITY_ID: Uuid = uuid::uuid!("e2926a11-65a6-4e94-802c-241df3f3d116");
+
 /// The seeded practice's first Admin DRI (ENG-499). `User.yaml` carries the
 /// canonical `role: admin` assignment for this email; [`seed_practice`]
 /// resolves the row by it, so the two agree on which person opens the
@@ -1855,6 +1859,7 @@ async fn seed_canonical_into(
     // (ENG-496), and every row it creates must already carry that Firm's id
     // (ENG-659).
     seed_practice(application_store).await?;
+    seed_simulated_firm(application_store, r).await?;
     seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
     seed_e2e_bot_intake_access(application_store).await?;
     seed_questions(application_store, r).await?;
@@ -3306,6 +3311,45 @@ async fn seed_brands(
     Ok(())
 }
 
+/// Seed the simulated practice under a stable Entity ID so concurrent boots
+/// cannot create two Entities or transfer the deployment's single Firm anchor.
+async fn seed_simulated_firm(
+    application_store: &ApplicationStore,
+    report: &mut SeedReport,
+) -> anyhow::Result<()> {
+    let entity =
+        match crate::entities::find_by_id(application_store, SIMULATED_FIRM_ENTITY_ID).await? {
+            Some(entity) => entity,
+            None => {
+                let entity_type =
+                    crate::entity_types::find_by_name(application_store, SIMULATED_ENTITY_TYPE)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("canonical seed is missing {SIMULATED_ENTITY_TYPE}")
+                        })?;
+                let jurisdiction = jurisdictions::find_by_name(application_store, "Global")
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("canonical seed is missing the Global Jurisdiction")
+                    })?;
+                let entity = crate::entities::upsert_with_id(
+                    application_store,
+                    SIMULATED_FIRM_ENTITY_ID,
+                    &new_entity(SIMULATED_FIRM_NAME, entity_type.id, jurisdiction.id),
+                )
+                .await?;
+                report.entities_inserted += 1;
+                entity
+            }
+        };
+    anyhow::ensure!(
+        entity.name == SIMULATED_FIRM_NAME && entity.firm_anchor_key.is_none(),
+        "seeded simulated Firm Entity must remain separate from the Firm anchor"
+    );
+    ensure_seeded_firm(application_store, &entity, "suspended").await?;
+    Ok(())
+}
+
 /// Find or create the canonical practice Firm with its initial Admin DRI.
 async fn ensure_practice_firm(
     application_store: &ApplicationStore,
@@ -3313,6 +3357,17 @@ async fn ensure_practice_firm(
     let entity = crate::entities::find_by_name(application_store, FIRM_ENTITY_NAME)
         .await?
         .ok_or_else(|| anyhow::anyhow!("canonical seed is missing {FIRM_ENTITY_NAME}"))?;
+    ensure_seeded_firm(application_store, &entity, "active").await
+}
+
+async fn ensure_seeded_firm(
+    application_store: &ApplicationStore,
+    entity: &crate::entities::Entity,
+    initial_status: &str,
+) -> anyhow::Result<crate::firms::Firm> {
+    if let Some(firm) = crate::firms::find_by_entity_id(application_store, entity.id).await? {
+        return Ok(firm);
+    }
     let admin_dri = crate::persons::find_by_email_ci(application_store, INITIAL_ADMIN_DRI_EMAIL)
         .await?
         .ok_or_else(|| {
@@ -3321,29 +3376,24 @@ async fn ensure_practice_firm(
             )
         })?
         .id;
-    match crate::firms::find_by_entity_id(application_store, entity.id).await? {
-        Some(firm) => Ok(firm),
-        None => match crate::firms::create(
-            application_store,
-            &crate::firms::NewFirm {
-                name: FIRM_ENTITY_NAME.to_string(),
-                status: "active".to_string(),
-                entity_id: entity.id,
-                admin_dri_person_id: admin_dri,
-            },
-        )
-        .await
-        {
-            Ok(firm) => Ok(firm),
-            Err(crate::firms::FirmError::DuplicateEntity) => {
-                crate::firms::find_by_entity_id(application_store, entity.id)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("firm for {FIRM_ENTITY_NAME} exists but did not read")
-                    })
-            }
-            Err(error) => Err(error.into()),
+    match crate::firms::create(
+        application_store,
+        &crate::firms::NewFirm {
+            name: entity.name.clone(),
+            status: initial_status.to_string(),
+            entity_id: entity.id,
+            admin_dri_person_id: admin_dri,
         },
+    )
+    .await
+    {
+        Ok(firm) => Ok(firm),
+        Err(crate::firms::FirmError::DuplicateEntity) => {
+            crate::firms::find_by_entity_id(application_store, entity.id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("Firm for {} exists but did not read", entity.name))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -7526,11 +7576,8 @@ records:
         .await;
     }
 
-    /// No entity beyond the firm anchor seeds in either layer. A
-    /// further corporation, a trust, or a personal entity has no verified public
-    /// source in this repository, so it is supplied to a deployment privately.
     #[tokio::test]
-    async fn only_the_firm_anchors_seed_as_entities() {
+    async fn canonical_seed_keeps_the_simulated_practice_separate_from_the_active_anchor() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
 
@@ -7552,12 +7599,38 @@ records:
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>();
+            expected.push(super::SIMULATED_FIRM_NAME.to_string());
             expected.sort();
             assert_eq!(names, expected);
+            let simulated =
+                crate::entities::find_by_name(&application_store, super::SIMULATED_FIRM_NAME)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(simulated.firm_anchor_key.is_none());
+            let simulated_firm = crate::firms::find_by_entity_id(&application_store, simulated.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(simulated_firm.status, "suspended");
+            assert!(
+                crate::firms::brand_keys_for_firm(&application_store, simulated_firm.id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             let firm = crate::entities::find_by_name(&application_store, super::FIRM_ENTITY_NAME)
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(
+                crate::firms::find_by_entity_id(&application_store, firm.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "active",
+            );
             assert_eq!(
                 firm.metadata
                     .as_ref()
