@@ -2624,6 +2624,8 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
+      # Match the Linux Hudson container build to limit peak compiler memory.
+      CARGO_BUILD_JOBS: "1"
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     permissions:
