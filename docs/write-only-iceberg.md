@@ -186,11 +186,12 @@ hudson ops archives receipt --verification verification.json
 
 ## Schedule and check delivery
 
-Deploy the Archive Receipts worker and its database migration before setting
-`NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED=true` in the web deployment. Set the reviewed worker settings and paired
-coverage before enabling the flag. The deployment Firm bot needs access to read the history of and post to
-`SLACK_OPS_CHANNEL_ID`. DBOS submits one request per environment at 05:55 and 17:55 UTC, including the most recent slot
-if startup missed it. The Archive Receipts worker claims the same durable queue for scheduled and rollout captures.
+Deploy the Archive Receipts worker and its database migration and supply the reviewed worker settings and paired
+coverage before enabling scheduled captures. Set `NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED=true` and
+`SLACK_OPS_CHANNEL_ID` in the deployment record. `hudson ops ship` renders these settings into the web deployment and
+rejects an enabled flag with a missing ops channel. The deployment Firm bot needs access to read the channel history and
+post to the channel. DBOS submits one request per environment at 05:55 and 17:55 UTC, including the most recent slot if
+startup missed it. The Archive Receipts worker claims the same durable queue for scheduled and rollout captures.
 
 Recording a verified receipt queues one operations notice per generation. DBOS records delivery independently of
 capture, checks for its correlation in Slack history before posting, and retries transient or ambiguous outcomes without
