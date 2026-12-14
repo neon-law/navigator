@@ -694,6 +694,17 @@ where
             "            - name: {contacts_key}\n              value: \"true\""
         )?;
     }
+    let iceberg_key = workflows::dbos_engine::iceberg_archive::ENABLED_ENV;
+    if let Some(value) = get(iceberg_key) {
+        let enabled = workflows::flags::flag_enabled(iceberg_key, Some(&value))?;
+        if enabled {
+            required_coordinate(deployment, workflows::notify::OPS_CHANNEL_ENV, get)?;
+        }
+        writeln!(
+            env,
+            "            - name: {iceberg_key}\n              value: \"{enabled}\""
+        )?;
+    }
     if let Some(channel) = non_empty_env(LINEAR_BACKLOG_CHANNEL, get) {
         let quoted = serde_json::to_string(&channel)?;
         writeln!(
@@ -750,7 +761,7 @@ where
         "NAVIGATOR_EXPORTS_BUCKET",
         "SLACK_FINANCE_CHANNEL_ID",
         "SLACK_FIRM_ID",
-        "SLACK_OPS_CHANNEL_ID",
+        workflows::notify::OPS_CHANNEL_ENV,
     ] {
         if let Some(value) = non_empty_env(key, get) {
             let quoted = serde_json::to_string(&value)?;
@@ -8162,6 +8173,50 @@ mod tests {
                 .contains("SLACK_STAGING_MESSAGES_CHANNEL_ID"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn iceberg_archive_opt_in_renders_its_ops_channel_in_web() {
+        use workflows::dbos_engine::iceberg_archive::ENABLED_ENV;
+        use workflows::notify::OPS_CHANNEL_ENV;
+
+        for (flag, channel) in [
+            (None, None),
+            (Some("false"), None),
+            (Some("true"), Some("C012OPS")),
+        ] {
+            let manifests = rendered_manifests(|key| match key {
+                ENABLED_ENV => flag.map(str::to_owned),
+                OPS_CHANNEL_ENV => channel.map(str::to_owned),
+                _ => env_getter(FULL_ENV)(key),
+            });
+            let web = manifest_doc(&manifests, "Deployment", WEB_DEPLOYMENT);
+            assert_eq!(web_env_value(&web, ENABLED_ENV).as_deref(), flag);
+            assert_eq!(web_env_value(&web, OPS_CHANNEL_ENV).as_deref(), channel);
+        }
+    }
+
+    #[test]
+    fn iceberg_archive_rejects_missing_ops_channel_and_invalid_flag() {
+        use workflows::dbos_engine::iceberg_archive::ENABLED_ENV;
+        use workflows::notify::OPS_CHANNEL_ENV;
+
+        for (flag, channel, expected_error) in [
+            ("true", None, OPS_CHANNEL_ENV),
+            ("true", Some("  "), OPS_CHANNEL_ENV),
+            ("yes", Some("C012OPS"), ENABLED_ENV),
+        ] {
+            let error =
+                resolve_substitutions_for_deployment("synthetic-deployment", "26.9.16", |key| {
+                    match key {
+                        ENABLED_ENV => Some(flag.to_owned()),
+                        OPS_CHANNEL_ENV => channel.map(str::to_owned),
+                        _ => env_getter(FULL_ENV)(key),
+                    }
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains(expected_error), "{error}");
+        }
     }
 
     #[test]
