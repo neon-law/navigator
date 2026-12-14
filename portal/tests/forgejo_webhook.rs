@@ -588,3 +588,59 @@ async fn a_verified_push_without_a_journal_store_is_refused() {
         "journal-first means no journal, no consumption"
     );
 }
+
+#[tokio::test]
+async fn only_bounded_authenticated_forgejo_bodies_reach_the_json_parser() {
+    use axum::{body::Bytes, extract::Path, extract::State, http::HeaderMap};
+
+    let mut state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    state.forgejo_webhook_secret = Some(PATH_SECRET.into());
+    let key = hmac_key();
+    state.forgejo_webhook_hmac_key = Some(key.clone());
+
+    let deliver = |body: Bytes, headers: HeaderMap| {
+        portal::forgejo_webhook::webhook(
+            State(state.clone()),
+            Path(PATH_SECRET.into()),
+            headers,
+            body,
+        )
+    };
+    let signed_headers = |body: &[u8]| {
+        let mut headers = HeaderMap::new();
+        let signature = portal::webhook_auth::sign_hmac_sha256_hex(key.as_bytes(), body);
+        headers.insert("x-forgejo-signature", signature.parse().unwrap());
+        headers
+    };
+
+    let malformed = Bytes::from_static(b"{");
+    assert!(matches!(
+        deliver(malformed.clone(), HeaderMap::new()).await,
+        Err(portal::forgejo_webhook::WebhookError::UnauthorizedSignature)
+    ));
+    assert!(matches!(
+        deliver(malformed.clone(), signed_headers(&malformed)).await,
+        Err(portal::forgejo_webhook::WebhookError::Malformed(_))
+    ));
+
+    // Call the handler directly to exercise its check independently of Axum's limit.
+    let mut ping = b"{}".to_vec();
+    ping.resize(2 * 1024 * 1024, b' ');
+    let at_limit = Bytes::copy_from_slice(&ping);
+    assert_eq!(
+        deliver(at_limit.clone(), signed_headers(&at_limit))
+            .await
+            .unwrap(),
+        StatusCode::OK
+    );
+
+    ping.push(b' ');
+    let oversized = Bytes::from(ping);
+    assert!(matches!(
+        deliver(oversized.clone(), signed_headers(&oversized)).await,
+        Err(portal::forgejo_webhook::WebhookError::PayloadTooLarge)
+    ));
+}

@@ -62,6 +62,9 @@ use crate::webhook_auth::verify_hmac_sha256_hex;
 /// over the raw body, hex-encoded.
 const SIGNATURE_HEADER: &str = "x-forgejo-signature";
 
+// Match Axum's default Bytes extractor limit at the deserialization boundary.
+const MAX_WEBHOOK_BYTES: usize = 2 * 1024 * 1024;
+
 /// The ref namespace a jj push creates: one bookmark per change,
 /// `push/<change-id>` (cli's `PUSH_BOOKMARK_TEMPLATE`), addressed by the
 /// Git backend as `refs/heads/push/<change-id>`.
@@ -85,6 +88,8 @@ pub enum WebhookError {
     UnauthorizedPath,
     #[error("unauthorized: missing or invalid signature")]
     UnauthorizedSignature,
+    #[error("Forgejo webhook payload exceeds the size limit")]
+    PayloadTooLarge,
     #[error("malformed push payload: {0}")]
     Malformed(String),
     /// The journal store is not configured. A verified delivery is
@@ -102,6 +107,7 @@ impl IntoResponse for WebhookError {
     fn into_response(self) -> axum::response::Response {
         let code = match &self {
             Self::UnauthorizedPath | Self::UnauthorizedSignature => StatusCode::UNAUTHORIZED,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Runtime(_) | Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -164,8 +170,12 @@ fn verify_webhook_request(
     state: &crate::AppState,
     provided: &str,
     headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<(), WebhookError> {
+    body: Bytes,
+) -> Result<Bytes, WebhookError> {
+    if body.len() > MAX_WEBHOOK_BYTES {
+        return Err(WebhookError::PayloadTooLarge);
+    }
+
     // 1. Path secret (coarse). Constant-time when configured.
     if let Some(configured) = state.forgejo_webhook_secret.as_deref() {
         if !constant_time_eq(provided, configured) {
@@ -189,11 +199,11 @@ fn verify_webhook_request(
             tracing::warn!("forgejo webhook: signature header absent");
             WebhookError::UnauthorizedSignature
         })?;
-    if !verify_hmac_sha256_hex(key.as_bytes(), body, provided_sig) {
+    if !verify_hmac_sha256_hex(key.as_bytes(), &body, provided_sig) {
         tracing::warn!("forgejo webhook: signature verification failed");
         return Err(WebhookError::UnauthorizedSignature);
     }
-    Ok(())
+    Ok(body)
 }
 
 /// What a verified push receipt flows into after the journal write: the
@@ -300,7 +310,7 @@ pub async fn webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, WebhookError> {
-    verify_webhook_request(&state, &provided, &headers, &body)?;
+    let body = verify_webhook_request(&state, &provided, &headers, body)?;
 
     // A verified but unparseable body is the forge misbehaving, not an
     // event: refuse with 400, having written nothing.
