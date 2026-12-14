@@ -387,9 +387,9 @@ fn navigation_group(href: &str, label: &str, pages: Vec<(&str, &str)>) -> Elemen
 const OFFICES: [(&str, [&str; 2]); 4] = [
     (
         "New York",
-        ["26 Broadway, 3rd Floor, Suite 073", "New York, NY 10004"],
+        ["26 Broadway, 3rd Floor, Ste 073", "New York, NY 10004"],
     ),
-    ("California", ["1515 20th Street", "Bakersfield, CA 93301"]),
+    ("California", ["1515 20th St", "Bakersfield, CA 93301"]),
     (
         "Nevada",
         ["5150 Mae Anne Ave, Ste 405-9002", "Reno, NV 89523"],
@@ -822,5 +822,43 @@ mod tests {
         assert!(spotlight.contains("Next testimonial"));
         assert!(grid.contains("Second synthetic quote"));
         assert!(grid.contains("Example Client"));
+    }
+
+    /// The menu links each home-page section by its own address, as the static site does: no `#` in the address
+    /// bar. Contact scrolls to the home page's contact section; Contact Us is the contact page.
+    #[test]
+    fn the_menu_links_sections_by_address_without_a_hash() {
+        #[derive(Deserialize)]
+        struct Catalog {
+            website: Website,
+        }
+        let Catalog { website } =
+            serde_yaml::from_str(include_str!("../../neon/locales/en/guieb-shook/home.yaml"))
+                .unwrap();
+        let mut dom = VirtualDom::new_with_props(
+            Header,
+            HeaderProps {
+                site: Arc::new(website),
+                home: true,
+                utility: Vec::new(),
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for (href, label) in [
+            ("/about", "About"),
+            ("/our-name", "Our Name"),
+            ("/practice", "Practice Areas"),
+            ("/attorneys", "Attorneys"),
+            ("/start-a-conversation", "Contact"),
+            ("/contact", "Contact Us"),
+        ] {
+            assert!(
+                html.contains(&format!(r#"href="{href}">{label}</a>"#)),
+                "{label} links {href}: {html}"
+            );
+        }
+        assert!(!html.contains("href=\"/#"), "{html}");
+        assert!(!html.contains("#name"), "{html}");
     }
 }
