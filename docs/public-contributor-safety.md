@@ -91,10 +91,10 @@ client configuration is runtime data supplied to a deployment, never a committed
 | Brand | `store/seeds/neon/` | every boot of that brand | the published postal box, public handles, Posts |
 | Sample | `store/seeds/sample/` | a `dev` profile only | synthetic matters' mail, answers, repository and roles |
 
-The profile is the whole predicate for the sample layer. An unset or empty `NAVIGATOR_ENVIRONMENT` resolves to
-`production`, and `NAVIGATOR_SIMULATED_MATTERS` only announces simulated matters; it writes nothing. A production boot
-therefore seeds no Project, Letter, Answer, sample Person, or sample repository row. A binary test fixture lives beside
-the test that uses it, never in `store/seeds/`.
+The profile controls the sample layer. An unset or empty `NAVIGATOR_ENVIRONMENT` resolves to `production`. A
+production-profile boot seeds no sample Project, Letter, Answer, Person, or repository row. The canonical seed registers
+a separate simulated Firm with no sample matters. Boot activates that Firm when the deployment declares both staging and
+simulated matters, and suspends it otherwise. Keep binary test fixtures beside the tests that use them.
 
 ### Public firm facts
 

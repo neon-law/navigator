@@ -28,18 +28,9 @@ pub enum DeploymentEnvironment {
 
 /// Whether this deployment announces that its matters are simulated.
 ///
-/// This selector renders a site-wide banner telling every visitor that nothing
-/// they are looking at is a real client's file. **That is all it does.** It
-/// seeds no row and writes no object; the seed keys its own fixture layer on
-/// [`DeploymentEnvironment`] alone.
-///
-/// The two are separate because they answer different questions. Whether to
-/// *write* fixture data is a question about authority, and the answer is that a
-/// production-profile deployment is never written to. Whether to *say* the
-/// matters are simulated is a question about disclosure, and a deployment can
-/// need the disclosure while holding a portfolio it was given once — which is
-/// exactly the persistent staging deployment, running the production runtime
-/// profile over data no boot re-asserts.
+/// This selector displays the simulated-matter banner. Together with the
+/// explicit staging flag, it also enables the separate simulated Firm. The
+/// application profile still governs creation of sample Project records.
 pub const NAVIGATOR_SIMULATED_MATTERS: &str = "NAVIGATOR_SIMULATED_MATTERS";
 
 /// Explicit staging identity, independent of the simulated-matter disclosure.
