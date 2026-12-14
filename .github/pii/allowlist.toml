@@ -301,6 +301,10 @@ values = ["clark", "wahkiakum", "walla"]
 reason = "Latin legal term of art in published court form titles (in forma pauperis fee-waiver applications) and a San Francisco street name in the court seeds' provenance comments — published court reference data, not people."
 values = ["pauperis", "forma", "mcallister"]
 
+[[non_name_words]]
+reason = "The Swift programming language (\"Swift Server\"), which Nicholas Shook taught, in his published bio on the Guieb & Shook website; not a person (approved by Waleed Amer, 2026-12-13)."
+values = ["swift"]
+
 [[names]]
 reason = "Corporate party in the published Nevada case citation used by the synthetic litigation fixture."
 values = ["D.R. Horton"]

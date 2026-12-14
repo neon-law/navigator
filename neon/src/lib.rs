@@ -53,9 +53,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/consultation",
     "/services",
     "/pricing",
-    // Vesta-only; answers a 301 to Guieb & Shook's probate page, like
-    // `/personal` above.
-    "/probate",
+    views::brand::VESTA_PROBATE_PATH,
     "/ppp",
     "/start/{service_id}",
     "/disputes",
@@ -161,12 +159,19 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Vesta => {
-            ["/", "/contact", "/testimonials"]
-                .iter()
-                .map(|path| (*path).to_string())
-                .collect()
-        }
+        BrandKey::DeleteYourData | BrandKey::Daybridge => ["/", "/contact", "/testimonials"]
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect(),
+        BrandKey::Vesta => [
+            "/",
+            "/contact",
+            "/testimonials",
+            views::brand::VESTA_PROBATE_PATH,
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
         BrandKey::Abhaya | BrandKey::DeleteYourDebt => {
             ["/", "/services", "/contact", "/testimonials"]
                 .iter()

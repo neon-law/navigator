@@ -150,10 +150,8 @@ async fn design_gallery_lists_all_four_brand_cards_on_the_firm_host() {
     }
 }
 
-/// Probate is Guieb & Shook's own work: its page does not hand off to Vesta,
-/// and Vesta's retired `/probate` lands on it.
 #[tokio::test]
-async fn probate_stays_with_guieb_shook_and_vesta_hands_off() {
+async fn practice_pages_link_to_vesta_and_abhaya() {
     let app = public_app().await;
     let get = |host, path| {
         app.clone().oneshot(
@@ -164,29 +162,82 @@ async fn probate_stays_with_guieb_shook_and_vesta_hands_off() {
                 .unwrap(),
         )
     };
-    let host = "staging.guiebshook.com";
-    let probate = get(host, "/practice/probate").await.unwrap();
-    assert_eq!(probate.status(), 200);
-    let bytes = axum::body::to_bytes(probate.into_body(), 300_000)
+    let firm = "www.guiebshook.com";
+    for (path, destination) in [
+        (
+            "/practice/probate",
+            "https://www.vestaestateplanning.com/probate",
+        ),
+        (
+            "/practice/immigration",
+            "https://www.abhayaimmigration.com/services#eligibility",
+        ),
+    ] {
+        let response = get(firm, path).await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let bytes = axum::body::to_bytes(response.into_body(), 300_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains(destination), "{path} links to {destination}");
+    }
+    for path in [
+        "/practice/estate-planning-trusts",
+        "/practice/estate-planning-trusts.html",
+    ] {
+        let response = get(firm, path).await.unwrap();
+        assert_eq!(response.status(), 308);
+        assert_eq!(response.headers()["location"], "/practice/probate");
+    }
+
+    let vesta_host = "www.vestaestateplanning.com";
+    let vesta = get(vesta_host, "/probate").await.unwrap();
+    assert_eq!(vesta.status(), 200);
+    let bytes = axum::body::to_bytes(vesta.into_body(), 300_000)
         .await
         .unwrap();
-    let main = std::str::from_utf8(&bytes)
-        .unwrap()
-        .split_once("<main")
-        .and_then(|(_, rest)| rest.split_once("</main>"))
-        .map(|(main, _)| main.to_owned())
-        .expect("probate page main");
-    assert!(!main.contains("vestaestateplanning.com"), "{main}");
-    let vesta = get("www.vestaestateplanning.com", "/probate")
-        .await
-        .unwrap();
-    assert_eq!(vesta.status(), 301);
+    let html = std::str::from_utf8(&bytes).unwrap();
+    for href in [
+        "/#estate-plan",
+        "/probate#probate",
+        "/probate#trust-administration",
+    ] {
+        assert!(
+            html.contains(&format!(r#"href="{href}""#)),
+            "missing Vesta practice link {href}"
+        );
+    }
+
+    for (anchor, copy) in [
+        ("probate", "creditor claims"),
+        ("trust-administration", "successor trustee"),
+    ] {
+        let section = html
+            .split_once(&format!(r#"id="{anchor}""#))
+            .and_then(|(_, after)| after.split_once("</section>"))
+            .expect("Vesta practice section")
+            .0;
+        assert!(
+            section.contains(copy),
+            "{anchor} is missing its service guidance"
+        );
+    }
+    assert!(neon::sitemap_for(&[], views::brand::BrandKey::Vesta).contains("/probate"));
     assert_eq!(
-        vesta.headers()["location"],
-        views::brand::GUIEB_SHOOK_PROBATE_URL
+        get("www.neonlaw.com", "/probate").await.unwrap().status(),
+        404
     );
-    let neon = get("www.neonlaw.com", "/probate").await.unwrap();
-    assert_eq!(neon.status(), 404);
+
+    let abhaya = get("www.abhayaimmigration.com", "/services").await.unwrap();
+    assert_eq!(abhaya.status(), 200);
+    let bytes = axum::body::to_bytes(abhaya.into_body(), 600_000)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    assert!(html.contains(r#"id="eligibility""#));
+    for marker in ["$3,040", "$1,200", "$2,399.20", "Government filing fees"] {
+        assert!(html.contains(marker), "Abhaya services missing {marker}");
+    }
 }
 
 #[tokio::test]
@@ -299,6 +350,13 @@ async fn assert_vesta_one_page(app: axum::Router) {
     let hero = html.find(r#"id="vesta-title""#).expect("home hero");
     assert!(byline < hero);
     assert!(!html.contains("Attorney responsible for this page"));
+    assert!(html.contains(r#"id="estate-plan""#));
+    let plan_title = html
+        .split_once(r#"id="vesta-plan-title""#)
+        .and_then(|(_, after)| after.split_once("</h2>"))
+        .expect("estate planning section title")
+        .0;
+    assert!(plan_title.contains("Estate Planning"), "{plan_title}");
     let pricing = html.find(r#"id="prices""#).expect("fee schedule");
     let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
     assert!(hero < pricing && pricing < reduced_fees);

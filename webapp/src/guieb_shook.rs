@@ -88,6 +88,7 @@ pub struct PracticeCopy {
 pub struct AttorneyCopy {
     pub path: String,
     title: String,
+    heading: Option<String>,
     description: String,
     role: String,
     email: String,
@@ -327,7 +328,7 @@ fn FirmTestimonialGallery(cards: Vec<TestimonialCard>, previous: String, next: S
 fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Element {
     let about = vec![
         (STORY, "Our Story"),
-        ("/our-story#name", "Our Name"),
+        ("/our-name", "Our Name"),
         ("/testimonials", site.testimonials_heading.as_str()),
     ];
     let practice = site
@@ -352,10 +353,10 @@ fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Elemen
                     span {} span {} span {}
                 }
                 nav { class: "nav", id: "primary-nav", aria_label: "Primary",
-                    {navigation_group("/#about", "About", about)}
-                    {navigation_group("/#practice", "Practice Areas", practice)}
-                    {navigation_group("/#attorneys", "Attorneys", attorneys)}
-                    {navigation_group(CONTACT, "Contact", vec![(CONTACT, "Contact Us")])}
+                    {navigation_group("/about", "About", about)}
+                    {navigation_group("/practice", "Practice Areas", practice)}
+                    {navigation_group("/attorneys", "Attorneys", attorneys)}
+                    {navigation_group("/start-a-conversation", "Contact", vec![(CONTACT, "Contact Us")])}
                     div { class: "nav-item",
                         if let Some(link) = utility.first() {
                             a { href: "{link.href}", "{link.label}" }
@@ -386,9 +387,9 @@ fn navigation_group(href: &str, label: &str, pages: Vec<(&str, &str)>) -> Elemen
 const OFFICES: [(&str, [&str; 2]); 4] = [
     (
         "New York",
-        ["26 Broadway, 3rd Floor, Suite 073", "New York, NY 10004"],
+        ["26 Broadway, 3rd Floor, Ste 073", "New York, NY 10004"],
     ),
-    ("California", ["1515 20th Street", "Bakersfield, CA 93301"]),
+    ("California", ["1515 20th St", "Bakersfield, CA 93301"]),
     (
         "Nevada",
         ["5150 Mae Anne Ave, Ste 405-9002", "Reno, NV 89523"],
@@ -667,11 +668,12 @@ fn sidebar(label: &str, current: &str, links: Vec<(&str, &str)>) -> Element {
 #[component]
 fn Attorney(site: Arc<Website>, index: usize) -> Element {
     let copy = &site.attorneys[index];
+    let heading = copy.heading.as_deref().unwrap_or(&copy.title);
     rsx! {
         section { class: "bio-hero",
             div { class: "wrap bio-hero-grid",
                 div { class: "bio-id",
-                    h1 { class: if copy.offset { "bio-title-offset" }, "{copy.title}" }
+                    h1 { class: if copy.offset { "bio-title-offset" }, "{heading}" }
                     p { class: "bio-role", "{copy.role}" }
                     dl { class: "bio-contact", div { dt { "Email" } dd { a { href: "mailto:{copy.email}", "{copy.email}" } } } }
                 }
@@ -820,5 +822,43 @@ mod tests {
         assert!(spotlight.contains("Next testimonial"));
         assert!(grid.contains("Second synthetic quote"));
         assert!(grid.contains("Example Client"));
+    }
+
+    /// The menu links each home-page section by its own address, as the static site does: no `#` in the address
+    /// bar. Contact scrolls to the home page's contact section; Contact Us is the contact page.
+    #[test]
+    fn the_menu_links_sections_by_address_without_a_hash() {
+        #[derive(Deserialize)]
+        struct Catalog {
+            website: Website,
+        }
+        let Catalog { website } =
+            serde_yaml::from_str(include_str!("../../neon/locales/en/guieb-shook/home.yaml"))
+                .unwrap();
+        let mut dom = VirtualDom::new_with_props(
+            Header,
+            HeaderProps {
+                site: Arc::new(website),
+                home: true,
+                utility: Vec::new(),
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for (href, label) in [
+            ("/about", "About"),
+            ("/our-name", "Our Name"),
+            ("/practice", "Practice Areas"),
+            ("/attorneys", "Attorneys"),
+            ("/start-a-conversation", "Contact"),
+            ("/contact", "Contact Us"),
+        ] {
+            assert!(
+                html.contains(&format!(r#"href="{href}">{label}</a>"#)),
+                "{label} links {href}: {html}"
+            );
+        }
+        assert!(!html.contains("href=\"/#"), "{html}");
+        assert!(!html.contains("#name"), "{html}");
     }
 }

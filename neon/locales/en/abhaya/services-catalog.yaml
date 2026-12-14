@@ -3,9 +3,9 @@
 # The same typed catalog Neon publishes (`views::locales::services`), so the
 # `/services` page renders these through the shared services band: one search,
 # one card per filing, and one "government fees cost extra" badge. Abhaya
-# publishes no prices (`priced: false`): every matter is quoted after a
-# consultation, and the catalog gate (Y002) refuses any fee on a row. Item
-# codes, service names, and `includes` scope lines are attorney-set.
+# displays quotes for selected routes in the eligibility guide on the same page.
+# This directory describes the wider set of filings. Item codes, service names,
+# and scope lines are attorney-set.
 catalog_version: 2
 priced: false
 categories:
