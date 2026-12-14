@@ -194,10 +194,11 @@ pub fn serves(kind: MatterViewerKind, tab: MatterTab) -> bool {
                 | MatterTab::Documents
                 | MatterTab::Billing
                 | MatterTab::Timeline
+                | MatterTab::Fields
         ),
         MatterViewerKind::Client => matches!(
             tab,
-            MatterTab::Documents | MatterTab::Billing | MatterTab::Timeline
+            MatterTab::Documents | MatterTab::Billing | MatterTab::Timeline | MatterTab::Fields
         ),
         MatterViewerKind::AdminUnassigned => tab == MatterTab::Participants,
         MatterViewerKind::None | MatterViewerKind::Clerk => false,
@@ -321,7 +322,8 @@ mod tests {
                 MatterTab::Billing,
                 MatterTab::Documents,
                 MatterTab::Testimonial,
-                MatterTab::Timeline
+                MatterTab::Timeline,
+                MatterTab::Fields
             ]
         );
         assert_eq!(
@@ -331,7 +333,8 @@ mod tests {
                 MatterTab::Onboarding,
                 MatterTab::Billing,
                 MatterTab::Documents,
-                MatterTab::Timeline
+                MatterTab::Timeline,
+                MatterTab::Fields
             ]
         );
         assert_eq!(

@@ -1481,6 +1481,7 @@ pub fn project_detail_router(
         webapp::sections::page::MatterTab::Documents,
         webapp::sections::page::MatterTab::Billing,
         webapp::sections::page::MatterTab::Testimonial,
+        webapp::sections::page::MatterTab::Fields,
     ] {
         router = router.route(
             &format!("/portal/projects/{{project_code}}/{}", tab.segment()),
