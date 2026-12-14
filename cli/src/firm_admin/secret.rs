@@ -25,6 +25,7 @@ pub enum Command {
 enum Provider {
     Stripe,
     Notion,
+    Slack,
 }
 
 #[derive(Args)]
@@ -82,13 +83,13 @@ fn read_key(input: impl Read, kind: KeyKind, mode: Mode) -> Result<String> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct NotionStatus {
+struct TokenStatus {
     runtime_kms_configured: bool,
-    active: Option<NotionVersion>,
+    active: Option<TokenVersion>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct NotionVersion {
+struct TokenVersion {
     version: i64,
     updated_at: String,
 }
@@ -99,9 +100,14 @@ impl Command {
             Self::Set(t) | Self::Delete(t) => (&t.firm, t.provider),
             Self::List(list) => (&list.firm, list.provider),
         };
-        if provider == Provider::Notion {
+        let token_provider = match provider {
+            Provider::Stripe => None,
+            Provider::Notion => Some(("notion", "Notion")),
+            Provider::Slack => Some(("slack", "Slack")),
+        };
+        if let Some((_, name)) = token_provider {
             if firm.host.host.is_none() {
-                bail!("pass --host to select the deployment for this Notion credential");
+                bail!("pass --host to select the deployment for this {name} credential");
             }
             if let Self::Set(target) | Self::Delete(target) = self {
                 if target.account.is_some() || target.kind.is_some() || target.mode.is_some() {
@@ -117,8 +123,8 @@ impl Command {
         };
         let id = site.firm(&firm.firm).await?.id;
         let path = format!("{}/app/api/firms/{id}/secrets", site.base);
-        if provider == Provider::Notion {
-            return self.notion(&site, format!("{path}/notion")).await;
+        if let Some((slug, name)) = token_provider {
+            return self.token(&site, format!("{path}/{slug}"), name).await;
         }
         let response = site.http.get(&path).bearer_auth(&site.token).send().await?;
         if !response.status().is_success() {
@@ -179,13 +185,16 @@ impl Command {
         Ok(())
     }
 
-    async fn notion(&self, site: &Site, path: String) -> Result<()> {
+    async fn token(&self, site: &Site, path: String, name: &str) -> Result<()> {
         let response = site.http.get(&path).bearer_auth(&site.token).send().await?;
         let status = response.status();
         if !status.is_success() {
-            bail!("read Firm Notion credential metadata refused ({status})");
+            bail!("read Firm {name} credential metadata refused ({status})");
         }
-        let metadata: NotionStatus = response.json().await.context("read Notion status")?;
+        let metadata: TokenStatus = response
+            .json()
+            .await
+            .with_context(|| format!("read {name} status"))?;
         let request = match self {
             Self::List(_) => {
                 println!("{}", serde_json::to_string_pretty(&metadata)?);
@@ -193,13 +202,13 @@ impl Command {
             }
             Self::Set(_) => {
                 if !metadata.runtime_kms_configured {
-                    bail!("configure the deployment runtime encryption key before setting a Notion token");
+                    bail!("configure the deployment runtime encryption key before setting a {name} token");
                 }
                 let stdin = io::stdin();
                 if stdin.is_terminal() {
-                    bail!("pipe the Notion token into standard input");
+                    bail!("pipe the {name} token into standard input");
                 }
-                let value = read_secret(stdin.lock(), "Notion token")?;
+                let value = read_secret(stdin.lock(), &format!("{name} token"))?;
                 site.http
                     .put(path)
                     .header("Content-Type", "application/octet-stream")
@@ -209,7 +218,7 @@ impl Command {
         };
         let status = request.bearer_auth(&site.token).send().await?.status();
         if status != reqwest::StatusCode::NO_CONTENT {
-            bail!("Firm Notion credential operation refused ({status})");
+            bail!("Firm {name} credential operation refused ({status})");
         }
         Ok(())
     }
@@ -236,6 +245,37 @@ mod tests {
         );
         assert!(read_secret(&b"\n"[..], "Notion token").is_err());
         assert!(read_secret(&[b'x'; 4097][..], "Notion token").is_err());
+    }
+
+    #[tokio::test]
+    async fn slack_requires_an_explicit_host_and_rejects_stripe_selectors() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct SecretCli {
+            #[command(subcommand)]
+            command: Command,
+        }
+
+        let args = ["secret", "set", "--firm", "example", "--provider", "slack"];
+        let command = SecretCli::try_parse_from(args).unwrap().command;
+        assert_eq!(
+            command.execute().await.unwrap_err().to_string(),
+            "pass --host to select the deployment for this Slack credential"
+        );
+
+        let command = SecretCli::try_parse_from(args.into_iter().chain([
+            "--host",
+            "staging.example.test",
+            "--account",
+            "operating",
+        ]))
+        .unwrap()
+        .command;
+        assert_eq!(
+            command.execute().await.unwrap_err().to_string(),
+            "--account, --kind and --mode are Stripe selectors"
+        );
     }
 
     #[test]

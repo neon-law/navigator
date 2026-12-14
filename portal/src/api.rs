@@ -184,7 +184,11 @@ impl FromRef<ApiState> for store::application_store::ApplicationStore {
 /// catches an entirely new undocumented path.)
 #[allow(clippy::too_many_lines)]
 fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiState>)> {
-    use axum::routing::{delete, get, patch, post, put};
+    use crate::firm_secret_api::{self, TokenProvider};
+    use axum::{
+        routing::{delete, get, patch, post, put},
+        Extension,
+    };
     vec![
         ("GET", "/app/api/counsel", get(crate::counsel_api::identity)),
         ("PUT", "/app/api/counsel/booking-link", put(crate::counsel_api::set_booking_link)),
@@ -251,9 +255,12 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
         ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
-        ("GET", "/app/api/firms/{id}/secrets/notion", get(crate::firm_secret_api::notion_status)),
-        ("PUT", "/app/api/firms/{id}/secrets/notion", put(crate::firm_secret_api::set_notion).layer(DefaultBodyLimit::max(4096))),
-        ("DELETE", "/app/api/firms/{id}/secrets/notion", delete(crate::firm_secret_api::delete_notion)),
+        ("GET", "/app/api/firms/{id}/secrets/notion", get(firm_secret_api::token_status).route_layer(Extension(TokenProvider::Notion))),
+        ("PUT", "/app/api/firms/{id}/secrets/notion", put(firm_secret_api::set_token).route_layer(Extension(TokenProvider::Notion)).layer(DefaultBodyLimit::max(4096))),
+        ("DELETE", "/app/api/firms/{id}/secrets/notion", delete(firm_secret_api::delete_token).route_layer(Extension(TokenProvider::Notion))),
+        ("GET", "/app/api/firms/{id}/secrets/slack", get(firm_secret_api::token_status).route_layer(Extension(TokenProvider::Slack))),
+        ("PUT", "/app/api/firms/{id}/secrets/slack", put(firm_secret_api::set_token).route_layer(Extension(TokenProvider::Slack)).layer(DefaultBodyLimit::max(4096))),
+        ("DELETE", "/app/api/firms/{id}/secrets/slack", delete(firm_secret_api::delete_token).route_layer(Extension(TokenProvider::Slack))),
         ("GET", "/app/api/firms/{id}/stripe/customers/reconcile", get(crate::stripe_customers_api::reconcile)),
         ("PUT", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", put(crate::firm_secret_api::set).layer(DefaultBodyLimit::max(4096))),
         ("DELETE", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", delete(crate::firm_secret_api::delete)),
