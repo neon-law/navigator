@@ -336,12 +336,11 @@ pub async fn lock_file_delivery(
     event_key: &str,
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error> {
     let mut lock = db.pool().begin().await?;
-    let acquired: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 244))",
-    )
-    .bind(event_key)
-    .fetch_one(&mut *lock)
-    .await?;
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 244))")
+            .bind(event_key)
+            .fetch_one(&mut *lock)
+            .await?;
     Ok(acquired.then_some(lock))
 }
 

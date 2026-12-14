@@ -284,7 +284,10 @@ async fn a_signed_main_push_reaches_the_consumer_once_after_a_concurrent_attempt
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(post_signed(&fixture, &body).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        post_signed(&fixture, &body).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
     assert!(fixture.consumer.calls().is_empty());
     lock.rollback().await.unwrap();
     assert_eq!(post_signed(&fixture, &body).await, StatusCode::OK);

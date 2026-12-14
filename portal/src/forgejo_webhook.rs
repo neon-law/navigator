@@ -251,14 +251,20 @@ async fn consume_receipt(
     // The advisory lock uses its own transaction so journal writes can proceed.
     let mut main_delivery = None;
     if main_landing(&receipt.ref_updates).is_some() {
-        let Some(lock) = forgejo_push_webhook_journal::lock_file_delivery(store, &receipt.event_key)
-            .await
-            .map_err(|error| ConsumeFailure(format!("locking File-Ready delivery: {error}")))?
+        let Some(lock) =
+            forgejo_push_webhook_journal::lock_file_delivery(store, &receipt.event_key)
+                .await
+                .map_err(|error| ConsumeFailure(format!("locking File-Ready delivery: {error}")))?
         else {
-            return Err(ConsumeFailure("File-Ready delivery is already in progress".into()));
+            return Err(ConsumeFailure(
+                "File-Ready delivery is already in progress".into(),
+            ));
         };
-        if forgejo_push_webhook_journal::by_event_key(store, &receipt.event_key).await
-            .map_err(|error| ConsumeFailure(format!("checking File-Ready delivery state: {error}")))?
+        if forgejo_push_webhook_journal::by_event_key(store, &receipt.event_key)
+            .await
+            .map_err(|error| {
+                ConsumeFailure(format!("checking File-Ready delivery state: {error}"))
+            })?
             .is_some_and(|current| current.status.is_terminal())
         {
             return Ok(());

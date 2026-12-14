@@ -713,8 +713,12 @@ impl SlackClient {
         method: &str,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, SlackError> {
-        self.send_post(self.http.post(format!("{}/{method}", self.base_url)).json(&body))
-            .await
+        self.send_post(
+            self.http
+                .post(format!("{}/{method}", self.base_url))
+                .json(&body),
+        )
+        .await
     }
 
     async fn send_post(
@@ -1861,7 +1865,9 @@ mod tests {
 
     #[tokio::test]
     async fn file_ready_delivery_shares_the_document_bytes_with_its_channel_update() {
-        use wiremock::matchers::{body_bytes, body_json, body_string, header, method, path, query_param};
+        use wiremock::matchers::{
+            body_bytes, body_json, body_string, header, method, path, query_param,
+        };
 
         let server = MockServer::start().await;
         let client = SlackClient::with_base_url("test-token", server.uri());
@@ -1889,7 +1895,10 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/files.getUploadURLExternal"))
             .and(header("content-type", "application/x-www-form-urlencoded"))
-            .and(body_string(format!("filename=motion.pdf&length={}", bytes.len())))
+            .and(body_string(format!(
+                "filename=motion.pdf&length={}",
+                bytes.len()
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "ok": true, "file_id": "F1", "upload_url": format!("{}/upload", server.uri())
             })))
