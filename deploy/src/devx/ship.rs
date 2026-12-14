@@ -468,6 +468,14 @@ where
     substitutions.extend(dbos_schedule_substitutions(deployment, &get)?);
     substitutions.extend(replica_substitutions(deployment, &get)?);
     substitutions.push(cohost_port_substitution(&get)?);
+    append_web_ingress_substitutions(&mut substitutions, &get)?;
+    Ok(substitutions)
+}
+
+fn append_web_ingress_substitutions(
+    substitutions: &mut Vec<Substitution>,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<()> {
     // Not in PLAINTEXT_SUBSTITUTIONS and not read from `get` at all: the additional brand
     // hosts this deployment's environment serves come from the compiled
     // `views::brand::BrandKey` registry, keyed off the `NAVIGATOR_PUBLIC_HOST`
@@ -487,8 +495,8 @@ where
         .expect("namespace substitution is required");
     let brand_bindings = additional_brand_bindings(&public_host);
     let brand_hosts = additional_brand_hosts(&public_host);
-    let slack_host = slack_callback_host(&get)?;
-    let slack_certificate = slack_callback_certificate(&get, slack_host.as_deref())?;
+    let slack_host = slack_callback_host(get)?;
+    let slack_certificate = slack_callback_certificate(get, slack_host.as_deref())?;
     if let Some(host) = slack_host.as_deref() {
         anyhow::ensure!(
             host != public_host
@@ -529,9 +537,9 @@ where
             slack_certificate.as_deref(),
         ),
     });
-    let armor_policy = app_armor_policy(&get)?;
+    let armor_policy = app_armor_policy(get)?;
     if armor_policy.is_some() {
-        app_egress_ips(&get)?;
+        app_egress_ips(get)?;
     }
     substitutions.push(Substitution {
         token: WEB_INGRESS_RULES_TOKEN,
@@ -549,7 +557,7 @@ where
         value: format!("\"{}\"", armor_policy.as_deref().unwrap_or_default()),
     });
     substitutions.push(cdn::substitution(&public_host));
-    Ok(substitutions)
+    Ok(())
 }
 
 /// Render the validated deployment capabilities into the web container so
