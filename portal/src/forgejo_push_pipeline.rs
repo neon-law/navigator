@@ -54,6 +54,8 @@ use workflows::notify_blocks::{push_blocks, ChangeNotice, PushNotice};
 
 use crate::forgejo_webhook::PushConsumer;
 
+mod file_ready;
+
 /// The per-Project credentials the pipeline's tail needs: the Firm's
 /// Forgejo token (to read the pushed commit) and Slack bot token (to
 /// deliver). Production resolves both from the Firm's encrypted
@@ -161,6 +163,7 @@ pub struct JjPushPipeline {
     /// receipt's durable state is read from.
     journal: Arc<PostgresDb>,
     application_store: ApplicationStore,
+    storage: Arc<dyn cloud::StorageService>,
     credentials: Arc<dyn PushCredentials>,
     /// `NAVIGATOR_FORGEJO_ROOT_URL`: the Forgejo origin the analysis
     /// reads and the commit links name. `None` fails analysis with the
@@ -177,6 +180,7 @@ impl JjPushPipeline {
     pub fn for_deployment(
         journal: Arc<PostgresDb>,
         application_store: ApplicationStore,
+        storage: Arc<dyn cloud::StorageService>,
         kms: Arc<dyn cloud::RuntimeKms>,
     ) -> Self {
         // Clone before the move: the struct literal consumes `surreal`.
@@ -184,6 +188,7 @@ impl JjPushPipeline {
         Self::with_credentials(
             journal,
             application_store,
+            storage,
             credentials,
             forgejo_root_url_from_env(),
             None,
@@ -194,6 +199,7 @@ impl JjPushPipeline {
     pub fn with_credentials(
         journal: Arc<PostgresDb>,
         application_store: ApplicationStore,
+        storage: Arc<dyn cloud::StorageService>,
         credentials: Arc<dyn PushCredentials>,
         forgejo_root_url: Option<String>,
         slack_api_base: Option<String>,
@@ -201,6 +207,7 @@ impl JjPushPipeline {
         Self {
             journal,
             application_store,
+            storage,
             credentials,
             forgejo_root_url,
             slack_api_base,
@@ -364,6 +371,9 @@ impl PushConsumer for JjPushPipeline {
     /// delivery. Errors are retryable reasons — the receiver records them
     /// on the receipt and answers 5xx so Forgejo redelivers.
     async fn consume(&self, receipt: &ForgejoPushReceipt) -> Result<(), String> {
+        if let Some(update) = crate::forgejo_webhook::main_landing(&receipt.ref_updates) {
+            return self.deliver_file_ready(receipt, update).await;
+        }
         let (_, project_code) = repo_coordinates(&receipt.repo_full_name)?;
         let project_id = self.project_id(project_code).await?;
 

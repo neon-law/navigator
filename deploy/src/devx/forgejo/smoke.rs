@@ -2238,6 +2238,7 @@ fn serve_receiver_mode(config_path: &std::path::Path) -> Result<()> {
                 portal::forgejo_push_pipeline::JjPushPipeline::with_credentials(
                     journal,
                     application_store,
+                    state.storage.clone(),
                     Arc::new(portal::forgejo_push_pipeline::FixedPushCredentials {
                         forgejo_token: config.forge_token.clone(),
                         slack_bot_token: Some("smoke-stub-token".to_owned()),

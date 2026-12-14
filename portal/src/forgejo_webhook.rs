@@ -39,9 +39,9 @@
 //! journaled: HMAC verification refuses an unverified delivery before any
 //! write, and a refusal is not an event.
 //!
-//! A delivery whose payload names no `push/*` ref update — Forgejo also
-//! fires pushes of ordinary branches, and the ping handshake — is
-//! journaled with status `skipped`: observable, never analyzed.
+//! The consumer also handles signed updates to `main` for File-Ready
+//! document delivery. Other verified events that name a repository
+//! are journaled as skipped.
 //! Deduplication is content-based (the journal's event key), because a
 //! Forgejo redelivery re-sends the same body under a new delivery id.
 
@@ -63,9 +63,20 @@ const SIGNATURE_HEADER: &str = "x-forgejo-signature";
 
 /// The ref namespace a jj push creates: one bookmark per change,
 /// `push/<change-id>` (cli's `PUSH_BOOKMARK_TEMPLATE`), addressed by the
-/// Git backend as `refs/heads/push/<change-id>`. Only updates on this
-/// namespace are analyzed and delivered; everything else is skipped.
+/// Git backend as `refs/heads/push/<change-id>`.
 const PUSH_REF_PREFIX: &str = "refs/heads/push/";
+pub(crate) const MAIN_REF: &str = "refs/heads/main";
+
+/// The signed ref update that can land File-Ready documents on a Project.
+pub(crate) fn main_landing(updates: &serde_json::Value) -> Option<&serde_json::Value> {
+    let update = updates.get(0)?;
+    let after = update["after"].as_str()?;
+    (update["ref"].as_str() == Some(MAIN_REF)
+        && after.len() == 40
+        && after.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && after.bytes().any(|byte| byte != b'0'))
+    .then_some(update)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -123,8 +134,6 @@ struct PushRepository {
 }
 
 impl PushPayload {
-    /// True when the delivery updates a ref in the `push/*` namespace —
-    /// the only deliveries the pipeline analyzes.
     fn names_a_push_ref(&self) -> bool {
         self.ref_name
             .as_deref()
@@ -238,6 +247,31 @@ async fn consume_receipt(
     store: &PostgresDb,
     receipt: &ForgejoPushReceipt,
 ) -> Result<(), ConsumeFailure> {
+    // Keep simultaneous webhook and sweep attempts from sharing the same files.
+    // The advisory lock uses its own transaction so journal writes can proceed.
+    let mut main_delivery = None;
+    if main_landing(&receipt.ref_updates).is_some() {
+        let Some(lock) =
+            forgejo_push_webhook_journal::lock_file_delivery(store, &receipt.event_key)
+                .await
+                .map_err(|error| ConsumeFailure(format!("locking File-Ready delivery: {error}")))?
+        else {
+            return Err(ConsumeFailure(
+                "File-Ready delivery is already in progress".into(),
+            ));
+        };
+        if forgejo_push_webhook_journal::by_event_key(store, &receipt.event_key)
+            .await
+            .map_err(|error| {
+                ConsumeFailure(format!("checking File-Ready delivery state: {error}"))
+            })?
+            .is_some_and(|current| current.status.is_terminal())
+        {
+            return Ok(());
+        }
+        main_delivery = Some(lock);
+    }
+
     state
         .forgejo_push_consumer
         .consume(receipt)
@@ -249,12 +283,13 @@ async fn consume_receipt(
     forgejo_push_webhook_journal::mark_delivered(store, receipt.id)
         .await
         .map_err(|e| ConsumeFailure(format!("marking the receipt delivered: {e}")))?;
+    drop(main_delivery);
     Ok(())
 }
 
 /// Webhook handler. Verifies the path secret, then the raw-body hex
 /// HMAC, then journals the verified delivery and consumes it — or
-/// records it `skipped` when it names no `push/*` ref update.
+/// records it `skipped` when it names neither a jj push ref nor a landing on main.
 pub async fn webhook(
     State(state): State<crate::AppState>,
     Path(provided): Path<String>,
@@ -267,6 +302,13 @@ pub async fn webhook(
     // event: refuse with 400, having written nothing.
     let payload: PushPayload =
         serde_json::from_slice(&body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
+
+    let ref_updates = payload.ref_updates();
+    let lands_on_main = main_landing(&ref_updates).is_some();
+    // File delivery always requires an authenticated Forgejo event.
+    if lands_on_main && state.forgejo_webhook_hmac_key.is_none() {
+        return Err(WebhookError::UnauthorizedSignature);
+    }
 
     // An event that names no repository cannot be keyed, journaled, or
     // replayed — Forgejo's `ping` handshake, for instance. Ack so the
@@ -302,7 +344,7 @@ pub async fn webhook(
         &NewPushReceipt {
             delivered_at: chrono::Utc::now(),
             repo_full_name: full_name,
-            ref_updates: payload.ref_updates(),
+            ref_updates,
             payload: String::from_utf8_lossy(&body).into_owned(),
         },
     )
@@ -321,15 +363,13 @@ pub async fn webhook(
         return Ok(StatusCode::OK);
     }
 
-    // A delivery that names no push/* ref update is observable, never
-    // analyzed. Marked skipped from the journal — a redelivery of it is
-    // terminal and re-runs nothing.
-    if !payload.names_a_push_ref() {
+    // Other events are observable and terminal in the journal.
+    if !payload.names_a_push_ref() && !lands_on_main {
         match forgejo_push_webhook_journal::mark_skipped(store, receipt.id).await {
             Ok(_) => tracing::info!(
                 receipt_id = %receipt.id,
                 repo = %receipt.repo_full_name,
-                "forgejo webhook: no push/* ref update; receipt skipped"
+                "forgejo webhook: no supported ref update; receipt skipped"
             ),
             Err(e) => {
                 tracing::error!(

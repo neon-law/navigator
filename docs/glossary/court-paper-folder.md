@@ -16,6 +16,11 @@ A Court Paper Folder holds one court filing as it is prepared: a directory direc
 - `Exhibits/` — each [Exhibit Set](exhibit-set.md).
 - `File-Ready/` — the PDFs to file, named `YYYY.MM.DD_<kebab-title>.pdf` with no `draft` and no version.
 
+When a Pointer moves a document into File-Ready or lands a new revision there on the Project's Forgejo main branch,
+Navigator posts an update with the document's Blob attached in the Project's private Slack channel. The Forgejo push
+webhook uses HMAC verification. The Firm's Slack bot needs the
+[files:write](https://docs.slack.dev/reference/scopes/files.write/) scope and access to the unshared private channel.
+
 The local `navigator project gate` holds each Court Paper Folder to rules `C005`–`C012`: the layout, the names, one
 current draft, PDFs only in `File-Ready/`, no drafting placeholder or highlight, and every exhibit cite resolved to one
 Exhibit Set and a page inside it. A `packet.yaml` beside the subfolders makes the folder a [Filing

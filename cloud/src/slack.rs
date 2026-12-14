@@ -604,6 +604,7 @@ struct ChannelResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Flags come directly from Slack's conversation object.
 struct SlackChannelBody {
     id: String,
     name: String,
@@ -611,6 +612,12 @@ struct SlackChannelBody {
     is_archived: bool,
     #[serde(default)]
     is_private: bool,
+    #[serde(default)]
+    is_shared: bool,
+    #[serde(default)]
+    is_ext_shared: bool,
+    #[serde(default)]
+    is_pending_ext_shared: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -706,11 +713,20 @@ impl SlackClient {
         method: &str,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, SlackError> {
-        let response = self
-            .http
-            .post(format!("{}/{method}", self.base_url))
+        self.send_post(
+            self.http
+                .post(format!("{}/{method}", self.base_url))
+                .json(&body),
+        )
+        .await
+    }
+
+    async fn send_post(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<serde_json::Value, SlackError> {
+        let response = request
             .bearer_auth(&self.token)
-            .json(&body)
             .send()
             .await
             .map_err(|_| SlackError::Transport)?;
@@ -762,12 +778,52 @@ impl SlackClient {
     /// `upload_url` (`application/octet-stream`), per Slack's documented
     /// v2 contract; no bearer header is sent to that pre-issued URL.
     pub async fn upload_file(&self, filename: &str, bytes: &[u8]) -> Result<String, SlackError> {
+        let file = self.stage_file(filename, bytes.to_vec()).await?;
+        let file_id = file.id.clone();
+        self.complete_upload(json!({ "files": [file] })).await?;
+        Ok(file_id)
+    }
+
+    /// Verify that the recorded Project conversation can receive confidential files.
+    ///
+    /// # Errors
+    /// Slack refuses the lookup or the channel is absent, archived, public, or shared.
+    pub async fn verify_private_file_channel(&self, channel_id: &str) -> Result<(), SlackError> {
         let body = self
-            .post(
-                "files.getUploadURLExternal",
-                json!({ "filename": filename, "length": bytes.len() }),
-            )
+            .get("conversations.info", &[("channel", channel_id.to_owned())])
             .await?;
+        let response: ChannelResponse =
+            serde_json::from_value(body).map_err(|_| SlackError::IncompleteResponse)?;
+        if response.ok
+            && response.channel.is_some_and(|channel| {
+                channel.id == channel_id
+                    && channel.is_private
+                    && !channel.is_archived
+                    && !channel.is_shared
+                    && !channel.is_ext_shared
+                    && !channel.is_pending_ext_shared
+            })
+        {
+            Ok(())
+        } else {
+            Err(SlackError::NotPrivate)
+        }
+    }
+
+    /// Upload bytes to Slack's temporary file store without posting to a conversation.
+    ///
+    /// # Errors
+    /// Slack refuses the upload or the transport fails.
+    pub async fn stage_file(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<StagedFile, SlackError> {
+        let request = self
+            .http
+            .post(format!("{}/files.getUploadURLExternal", self.base_url))
+            .form(&[("filename", filename), ("length", &bytes.len().to_string())]);
+        let body = self.send_post(request).await?;
         let requested: UploadUrlResponse =
             serde_json::from_value(body).map_err(|_| SlackError::IncompleteResponse)?;
         if !requested.ok {
@@ -780,7 +836,7 @@ impl SlackClient {
             .http
             .post(&upload_url)
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes.to_vec())
+            .body(bytes)
             .send()
             .await
             .map_err(|_| SlackError::Transport)?;
@@ -788,20 +844,47 @@ impl SlackClient {
             return Err(SlackError::HttpStatus(uploaded.status().as_u16()));
         }
 
-        let body = self
-            .post(
-                "files.completeUploadExternal",
-                json!({ "files": [{ "id": file_id, "title": filename }] }),
-            )
-            .await?;
+        Ok(StagedFile {
+            id: file_id,
+            title: filename.to_owned(),
+        })
+    }
+
+    /// Share staged files together in one channel message with its introductory text.
+    ///
+    /// # Errors
+    /// Slack refuses to share the files or the transport fails.
+    pub async fn share_files(
+        &self,
+        channel_id: &str,
+        comment: &str,
+        files: Vec<StagedFile>,
+    ) -> Result<(), SlackError> {
+        self.complete_upload(json!({
+            "channel_id": channel_id,
+            "initial_comment": outbound_slack_text(comment, self.from_staging),
+            "files": files,
+        }))
+        .await
+    }
+
+    async fn complete_upload(&self, body: serde_json::Value) -> Result<(), SlackError> {
+        let body = self.post("files.completeUploadExternal", body).await?;
         let response: BasicResponse =
             serde_json::from_value(body).map_err(|_| SlackError::IncompleteResponse)?;
         if response.ok {
-            Ok(file_id)
+            Ok(())
         } else {
             Err(SlackError::Api)
         }
     }
+}
+
+/// A temporary Slack upload that has not been shared.
+#[derive(serde::Serialize)]
+pub struct StagedFile {
+    id: String,
+    title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1735,14 +1818,13 @@ mod tests {
     /// references through `slack_file` — no publicly fetchable URL anywhere.
     #[tokio::test]
     async fn the_upload_flow_completes_and_yields_the_file_id() {
-        use wiremock::matchers::{body_partial_json, header, method, path};
+        use wiremock::matchers::{body_partial_json, body_string, header, method, path};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/files.getUploadURLExternal"))
-            .and(body_partial_json(
-                serde_json::json!({ "filename": "diff-chart.png", "length": 12 }),
-            ))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string("filename=diff-chart.png&length=12"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "ok": true,
                 "upload_url": format!("{}/files-upload/one-use", server.uri()),
@@ -1779,6 +1861,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(file_id, "F012AB3CDE4");
+    }
+
+    #[tokio::test]
+    async fn file_ready_delivery_shares_the_document_bytes_with_its_channel_update() {
+        use wiremock::matchers::{
+            body_bytes, body_json, body_string, header, method, path, query_param,
+        };
+
+        let server = MockServer::start().await;
+        let client = SlackClient::with_base_url("test-token", server.uri());
+        for (channel, shared) in [("G-good", false), ("G-shared", true)] {
+            Mock::given(method("GET"))
+                .and(path("/conversations.info"))
+                .and(query_param("channel", channel))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true, "channel": {
+                        "id": channel, "name": "synthetic-project", "is_private": true,
+                        "is_ext_shared": shared
+                    }
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert!(matches!(
+            client.verify_private_file_channel("G-shared").await,
+            Err(SlackError::NotPrivate)
+        ));
+        client.verify_private_file_channel("G-good").await.unwrap();
+
+        let bytes = b"%PDF-synthetic";
+        Mock::given(method("POST"))
+            .and(path("/files.getUploadURLExternal"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string(format!(
+                "filename=motion.pdf&length={}",
+                bytes.len()
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true, "file_id": "F1", "upload_url": format!("{}/upload", server.uri())
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .and(body_bytes(bytes.to_vec()))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/files.completeUploadExternal"))
+            .and(body_json(serde_json::json!({
+                "files": [{"id": "F1", "title": "motion.pdf"}],
+                "channel_id": "G-good", "initial_comment": "File-Ready documents from Forgejo"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let file = client
+            .stage_file("motion.pdf", bytes.to_vec())
+            .await
+            .unwrap();
+        client
+            .share_files("G-good", "File-Ready documents from Forgejo", vec![file])
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

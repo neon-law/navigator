@@ -326,6 +326,24 @@ pub async fn record_analysis(
     .await
 }
 
+/// Hold exclusive File-Ready delivery for one push until the returned guard drops.
+/// Empty means the webhook or replay sweep already holds the lock.
+///
+/// # Errors
+/// The PostgreSQL lock request fails.
+pub async fn lock_file_delivery(
+    db: &PostgresDb,
+    event_key: &str,
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error> {
+    let mut lock = db.pool().begin().await?;
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 244))")
+            .bind(event_key)
+            .fetch_one(&mut *lock)
+            .await?;
+    Ok(acquired.then_some(lock))
+}
+
 /// Mark a receipt delivered: Slack answered. A redelivery of the same event
 /// after this point is answered from the journal, not re-consumed.
 ///
