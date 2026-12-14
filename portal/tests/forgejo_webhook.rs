@@ -546,6 +546,25 @@ async fn post_signed_with_failures(fixture: &Fixture, body: &[u8]) {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+/// A receiver with no HMAC key cannot verify anything, so it refuses
+/// every delivery before parsing or journaling the body.
+#[tokio::test]
+async fn a_receiver_without_an_hmac_key_refuses_before_any_write() {
+    let Some(pg) = database().await else { return };
+    let mut state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    state.forgejo_webhook_secret = Some(PATH_SECRET.into());
+    state.forgejo_push_store = Some(std::sync::Arc::new(pg.clone()));
+    let app = portal::router(state);
+
+    let status = post_with(&app, &push_body("refs/heads/push/qvrpxyq"), None).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(journal_row_count(&pg).await, 0);
+}
+
 /// A verified push when no journal store is configured is refused —
 /// never consumed without its receipt, so Forgejo redelivers.
 #[tokio::test]

@@ -523,8 +523,9 @@ pub struct AppState {
     pub forgejo_webhook_secret: Option<String>,
     /// Shared HMAC-SHA256 key the Forgejo push webhook verifies over the
     /// raw request body (hex-encoded in `X-Forgejo-Signature`) before
-    /// journaling a push. `None` in dev/tests skips verification;
-    /// loaded from `FORGEJO_WEBHOOK_HMAC_KEY`. See [`forgejo_webhook`].
+    /// journaling a push. `None` refuses every delivery, since nothing
+    /// can be verified; loaded from `FORGEJO_WEBHOOK_HMAC_KEY`. See
+    /// [`forgejo_webhook`].
     pub forgejo_webhook_hmac_key: Option<String>,
     /// The PostgreSQL lane the push-webhook journal writes to — the
     /// same shared pool the Twilio registry uses. `None` when the
