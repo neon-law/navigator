@@ -290,14 +290,26 @@ PostgreSQL major differences fail the weekly rollout before the StatefulSet chan
 
 ### PostgreSQL 16 to 18 rehearsal
 
-The candidate is PostgreSQL 18.7 with Apache AGE 1.8.0, pgvector 0.8.7, and PostGIS 3.7.0. Build the candidate from the
-same Bookworm recipe with the reviewed PG18 base digest and AGE source checksum. Verify the exact candidate with [the
-image smoke test](../images/postgres/tests/run.sh) and the [copy-mode
-rehearsal](../images/postgres/tests/major-upgrade.sh). The rehearsal upgrades a disposable PostgreSQL 16 database,
-verifies that the database OID and comment survived, converges the extension versions, reads spatial and graph rows as
-the application login, and starts the untouched source to prove rollback. Run it for both architectures before rollout.
-PostgreSQL 18 enables data checksums by default, so the new cluster's initialization must match the source's checksum
-setting, locale and encoding.
+The [rehearsal build](../images/postgres/rehearsal.sh) uses the Bookworm recipe to build PostgreSQL 18.7 with Apache AGE
+1.8.0, pgvector 1.0.0, and the paired PostGIS 3.7.0 packages. It builds a bridge containing the exact PostgreSQL 16
+source and PostgreSQL 18 target binaries, and tests the pair with a disposable PostgreSQL 16 database. The image
+workflow runs the rehearsal on AMD64 and ARM64 against the shared PostgreSQL 16 pin and runs the upgrade against the
+older PostgreSQL 16 fixture as well.
+
+Read the running staging pod's image digest and the installed extension versions before building. Pass that immutable
+image reference to the rehearsal script. The synthetic test checks the target extension update paths before copying the
+source, preserves the database OID and comment, verifies spatial and graph access as the application login, and restarts
+the preserved source. Match the restored source's collation provider, locale, encoding, and data checksum setting when
+initializing the staging rehearsal target. PostgreSQL 18 enables data checksums by default.
+
+```bash
+DOCKER_DEFAULT_PLATFORM=linux/amd64 bash images/postgres/rehearsal.sh "$SOURCE_IMAGE"
+(cd images/postgres && bash tests/run.sh navigator-postgres:pg18-rehearsal)
+```
+
+Before publishing the tested AMD64 images to the approved staging registry, confirm the running source digest still
+matches the one used to build the bridge. Rebuild and retest if it changed. Sign and record the registry digests for
+both images. Keep the shared image pin on PostgreSQL 16 during the rehearsal.
 
 1. Rehearse against a disposable KIND database and then an isolated staging restore. Use the same candidate image,
    storage settings and database inventory planned for cutover. Take a complete source backup and restore it before
