@@ -38,9 +38,12 @@ reissuing links. Require completion of the live inventory and reissues before at
 - **GitHub project workflows**. Upgrade the reusable workflow and the CLI it installs. Check the document gate, seeds,
   and both notification events. The endpoints under `/integrations/ci` accept only signed, scoped CI bearers and reuse
   the firm API handlers and policy.
-- **External browser or API CI with a general staging session**. Run from an approved private runner network that can
-  reach the firm backend, preserving TLS, OIDC audience, and the existing staging identity checks. Set the trusted
-  runner label in the repository’s `STAGING_E2E_RUNNER_LABEL` variable and test the workflow itself.
+- **External staging CI**. Use an approved private runner network that reaches the firm backend. Preserve TLS, the OIDC
+  audience, and staging identity checks. Set `STAGING_E2E_RUNNER_LABEL` to the approved runner label. In the published
+  staging record, set `NAVIGATOR_E2E_EXPECTED_REPOSITORY` to the exact Actions repository and identify the synthetic
+  Lawyer bot with `NAVIGATOR_E2E_BOT_PERSON_ID` or `NAVIGATOR_E2E_BOT_EMAIL`. Reconcile staging on the same tag with
+  Armor unset, then dispatch `staging-jev-e2e.yml` on `main` with `require-trusted-runner=true` to exercise the E2E OIDC
+  exchange and staging API.
 - **Hosted MCP**. Inventory active ChatGPT, Claude and Gemini registrations with the integration owners. Verify an
   approved private path for each required caller before enforcing. The MCP Ingress route carries the same Cloud Armor
   policy and MCP still validates its own credentials and Person access.
