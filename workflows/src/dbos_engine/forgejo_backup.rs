@@ -96,6 +96,8 @@ pub enum BackupError {
     Archive,
     #[error("Forgejo backup source capture failed")]
     Capture,
+    #[error("Forgejo Git bundle exceeds the scheduled archive size limit")]
+    BundleTooLarge,
     #[error("Forgejo backup publication or verification failed")]
     Publish,
     #[error("Forgejo backup operations alert was not acknowledged")]
@@ -247,11 +249,37 @@ struct Verified {
     receipt_generation: u64,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FailureReason {
+    BundleTooLarge,
+    CaptureFailed,
+    PublicationFailed,
+    BundleChanged,
+    StepFailed,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FailedCapture {
+    source: Source,
+    reason: FailureReason,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     slot: DateTime<Utc>,
     inventory: Inventory,
     verified: Vec<Verified>,
+    #[serde(default)]
+    failed: Vec<FailedCapture>,
+}
+
+fn capture_step_error(error: &anyhow::Error, fallback: BackupError) -> dbos::Error<BackupError> {
+    dbos::Error::Application(if error.is::<git_bundle::BundleTooLarge>() {
+        BackupError::BundleTooLarge
+    } else {
+        fallback
+    })
 }
 
 async fn prepare(context: &Context, source: Source) -> anyhow::Result<(Prepared, Vec<u8>)> {
@@ -401,7 +429,7 @@ where
             async move {
                 let (plan, prepared) = prepare()
                     .await
-                    .map_err(|_| dbos::Error::Application(BackupError::Capture))?;
+                    .map_err(|error| capture_step_error(&error, BackupError::Capture))?;
                 *bytes.lock().await = Some(prepared);
                 Ok(plan)
             }
@@ -415,7 +443,7 @@ where
                 let bytes = bytes.lock().await.take();
                 publish(plan, bytes)
                     .await
-                    .map_err(|_| dbos::Error::Application(BackupError::Publish))
+                    .map_err(|error| capture_step_error(&error, BackupError::Publish))
             }
         })
         .await?;
@@ -473,6 +501,7 @@ async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Resul
     tracing::info!(
         eligible = manifest.inventory.eligible.len(),
         verified = manifest.verified.len(),
+        failed = manifest.failed.len(),
         empty = manifest.inventory.empty,
         github_source = manifest.inventory.github_source,
         unprovisioned = manifest.inventory.unprovisioned,
@@ -496,9 +525,10 @@ where
     PrepareResult: std::future::Future<Output = anyhow::Result<(Prepared, Vec<u8>)>> + Send,
 {
     let mut verified = Vec::new();
+    let mut failed = Vec::new();
     for source in inventory.eligible.iter().copied() {
         let prepare = &prepare;
-        match capture_project(
+        let reason = match capture_project(
             || prepare(source),
             |plan, bytes| async move {
                 publish_capture(writer, reader, source, &plan, bytes, prepare(source)).await
@@ -506,15 +536,32 @@ where
         )
         .await
         {
-            Ok(Some(result)) => verified.push(result),
-            Ok(None) | Err(dbos::Error::MaxStepRetriesExceeded { .. }) => {}
+            Ok(Some(result)) => {
+                verified.push(result);
+                continue;
+            }
+            Ok(None) => FailureReason::BundleChanged,
+            Err(dbos::Error::MaxStepRetriesExceeded { errors, .. }) => match errors.last() {
+                Some(dbos::Error::Application(BackupError::BundleTooLarge)) => {
+                    FailureReason::BundleTooLarge
+                }
+                Some(dbos::Error::Application(BackupError::Capture)) => {
+                    FailureReason::CaptureFailed
+                }
+                Some(dbos::Error::Application(BackupError::Publish)) => {
+                    FailureReason::PublicationFailed
+                }
+                _ => FailureReason::StepFailed,
+            },
             Err(error) => return Err(error),
-        }
+        };
+        failed.push(FailedCapture { source, reason });
     }
     let manifest = Manifest {
         slot: selected_slot,
         inventory,
         verified,
+        failed,
     };
     dbos::step_with("publish-daily-git-backup-manifest", retries(), || async {
         store_manifest(writer, reader, &manifest)

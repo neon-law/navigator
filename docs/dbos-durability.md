@@ -115,8 +115,9 @@ inventory. It records empty, GitHub-only, unprovisioned, unavailable and unexpec
 The job uses the deployment's locked Forgejo archives bucket and separate create-only writer and read-only verifier. It
 records fingerprints before upload, reads the exact stored generation, restores the captured Git refs and default branch
 and publishes a verified receipt. Its manifest records stable Project and capture IDs, observed capture times and object
-generations. Keep the manifest and receipts under the bucket's private access controls. Recovery uses `hudson ops
-forgejo restore` with the archived receipt.
+generations. Each unsuccessful eligible capture has a reason, including bundles that exceed 64 MiB, source capture
+failures, and publication or verification failures. Keep the manifest and receipts under the bucket's private access
+controls. Restore from the archived receipt with `hudson ops forgejo restore`.
 
 The hourly coverage workflow checks receipt and bundle generations and posts a private Operations alert for a missed
 daily run, inventory gaps or a verified capture older than 26 hours. After a scheduler outage, the newest slot takes a
