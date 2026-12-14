@@ -200,12 +200,12 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - name: install cargo-llvm-cov
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-llvm-cov@0.8.7
       - name: install cargo-nextest
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: nextest@0.9.140
       - name: cache the Rust dependencies
