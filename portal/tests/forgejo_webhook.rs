@@ -275,11 +275,29 @@ async fn a_path_secret_mismatch_is_refused() {
 }
 
 #[tokio::test]
-async fn a_push_outside_the_push_namespace_journals_as_skipped() {
+async fn a_signed_main_push_reaches_the_consumer_once_after_a_concurrent_attempt() {
     let Some(fixture) = fixture(0).await else {
         return;
     };
     let body = push_body("refs/heads/main");
+    let lock = forgejo_push_webhook_journal::lock_file_delivery(&fixture.pg, &event_key_for(&body))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(post_signed(&fixture, &body).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(fixture.consumer.calls().is_empty());
+    lock.rollback().await.unwrap();
+    assert_eq!(post_signed(&fixture, &body).await, StatusCode::OK);
+    assert_eq!(post_signed(&fixture, &body).await, StatusCode::OK);
+    assert_eq!(fixture.consumer.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_push_to_an_ordinary_topic_branch_journals_as_skipped() {
+    let Some(fixture) = fixture(0).await else {
+        return;
+    };
+    let body = push_body("refs/heads/topic");
 
     let status = post_signed(&fixture, &body).await;
 

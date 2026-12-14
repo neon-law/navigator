@@ -505,6 +505,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
                 crate::forgejo_push_pipeline::JjPushPipeline::for_deployment(
                     journal.clone(),
                     application_store.clone(),
+                    storage.clone(),
                     runtime_kms.clone(),
                 ),
             ),

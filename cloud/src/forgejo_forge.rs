@@ -156,6 +156,15 @@ struct CommitDetailBody {
     stats: Option<CommitStatsBody>,
 }
 
+/// A Forgejo contents entry and its Git object ID.
+#[derive(Debug, Deserialize)]
+pub struct PointerDirectoryEntry {
+    pub name: String,
+    pub sha: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 /// One pushed commit's analysis-relevant facts, as the forge's
 /// single-commit endpoint reports them.
 #[derive(Debug, Clone, PartialEq)]
@@ -334,11 +343,7 @@ impl ForgejoForge {
         revision: Option<&str>,
     ) -> Result<Option<String>, ForgeError> {
         let action = "reading repository file";
-        let url = format!(
-            "{}/raw/{}",
-            self.repo_url(project_code)?,
-            path.trim_start_matches('/')
-        );
+        let url = Self::file_endpoint(&self.repo_url(project_code)?, "raw", path)?;
         let response = self
             .request(
                 self.http
@@ -401,6 +406,43 @@ impl ForgejoForge {
             .into_iter()
             .map(|entry| (entry.name, entry.kind == "file"))
             .collect())
+    }
+
+    /// List the Pointer entries below one directory at an immutable commit.
+    ///
+    /// # Errors
+    /// The Forgejo contents read fails.
+    pub async fn pointer_directory_at(
+        &self,
+        project_code: &str,
+        directory: &str,
+        revision: &str,
+    ) -> Result<Vec<PointerDirectoryEntry>, ForgeError> {
+        let action = "listing a Pointer directory";
+        let url = Self::file_endpoint(&self.repo_url(project_code)?, "contents", directory)?;
+        let response = self
+            .request(self.http.get(url).query(&[("ref", revision)]))
+            .await?
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) if response.status().as_u16() == 404 => return Ok(Vec::new()),
+            other => Self::checked(other, action)?,
+        };
+        response
+            .json()
+            .await
+            .map_err(|source| ForgeError::Response { action, source })
+    }
+
+    fn file_endpoint(repo_url: &str, endpoint: &str, path: &str) -> Result<url::Url, ForgeError> {
+        let mut url = url::Url::parse(repo_url)
+            .map_err(|_| ForgeError::InvalidConfig("Forgejo repository URL"))?;
+        url.path_segments_mut()
+            .map_err(|()| ForgeError::InvalidConfig("Forgejo repository URL"))?
+            .push(endpoint)
+            .extend(path.trim_start_matches('/').split('/'));
+        Ok(url)
     }
 
     /// Checks that the verified repository's public URL uses this forge's
