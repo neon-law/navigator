@@ -271,6 +271,19 @@ mod tests {
 
     use super::*;
 
+    async fn token_metadata(
+        response: axum::response::Response,
+        tokens: [&str; 2],
+    ) -> serde_json::Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for token in tokens {
+            assert!(!text.contains(token));
+        }
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     #[tokio::test]
     async fn token_routes_report_preflight_and_rotate_only_for_the_owning_firm() {
         store::test_support::with_required_postgres(async {
@@ -314,14 +327,7 @@ mod tests {
                             .await
                             .unwrap()
                     };
-                let metadata = async |response: axum::response::Response| -> serde_json::Value {
-                    assert_eq!(response.status(), StatusCode::OK);
-                    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-                    let text = String::from_utf8_lossy(&bytes);
-                    assert!(!text.contains(initial));
-                    assert!(!text.contains(replacement));
-                    serde_json::from_slice(&bytes).unwrap()
-                };
+                let metadata = |response| token_metadata(response, [initial, replacement]);
 
                 let status = metadata(request(&unconfigured, "GET", firm, admin, "").await).await;
                 assert_eq!(
