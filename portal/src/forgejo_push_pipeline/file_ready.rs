@@ -204,6 +204,8 @@ fn ready_path(slug: &str, pointer: &DocumentPointer) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
@@ -215,7 +217,7 @@ mod tests {
             sha.to_string().repeat(64)
         );
         if let Some(placement) = placement {
-            raw.push_str(&format!("checkout_path: '{placement}'\n"));
+            writeln!(raw, "checkout_path: '{placement}'").unwrap();
         }
         raw
     }
