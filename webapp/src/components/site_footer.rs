@@ -145,6 +145,7 @@ fn social_icon(network: &str) -> Option<IconName> {
     match network {
         "x" => Some(IconName::X),
         "linkedin" => Some(IconName::LinkedIn),
+        "github" => Some(IconName::Github),
         "youtube" => Some(IconName::YouTube),
         _ => None,
     }
@@ -1356,17 +1357,13 @@ mod tests {
 
     fn social_profiles() -> Vec<FooterSocialLink> {
         [
-            ("x", "X", "https://x.com/NeonLawUSA"),
+            ("x", "X", "https://x.com/NLNavigator"),
             (
                 "linkedin",
                 "LinkedIn",
                 "https://www.linkedin.com/company/neon-law-usa",
             ),
-            (
-                "youtube",
-                "YouTube",
-                "https://www.youtube.com/@neon-law-firm",
-            ),
+            ("github", "GitHub", "https://github.com/neon-law/navigator"),
         ]
         .into_iter()
         .map(|(network, label, href)| FooterSocialLink {
@@ -1413,9 +1410,9 @@ mod tests {
             .expect("the social row is one landmark");
         let mut previous = 0;
         for (label, href) in [
-            ("X", "https://x.com/NeonLawUSA"),
+            ("X", "https://x.com/NLNavigator"),
             ("LinkedIn", "https://www.linkedin.com/company/neon-law-usa"),
-            ("YouTube", "https://www.youtube.com/@neon-law-firm"),
+            ("GitHub", "https://github.com/neon-law/navigator"),
         ] {
             let at = social
                 .find(href)
