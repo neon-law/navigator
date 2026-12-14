@@ -5,6 +5,7 @@
 //! Notation transitions preserve per-object serialization and store projections.
 
 pub mod asset_config;
+mod client_open_slack;
 pub mod cron_triggers;
 pub mod dbos_deadline_proposal;
 pub mod dbos_email_summary;

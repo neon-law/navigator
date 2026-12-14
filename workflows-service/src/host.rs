@@ -364,6 +364,8 @@ async fn run_host(
     let change_slack_store = application_store.clone();
     let change_slack_bots = Arc::clone(&project_slack_bots);
     let change_slack_origin = portal_origin.clone();
+    let client_open_slack_store = application_store.clone();
+    let client_open_slack_bots = Arc::clone(&project_slack_bots);
     let dbos_nightly_surreal = application_store.clone();
     let dbos_notation_surreal = application_store.clone();
     let dbos_nightly_bots = project_slack_bots.clone();
@@ -507,6 +509,11 @@ async fn run_host(
                     change_slack_store,
                     change_slack_bots,
                     change_slack_origin,
+                )?);
+                launchers.push(crate::client_open_slack::register(
+                    dbos,
+                    client_open_slack_store,
+                    client_open_slack_bots,
                 )?);
                 let mut registered_ingress = crate::dbos_ingress::WorkerIngress {
                     manual_schedules: manual_token.map(|token| {

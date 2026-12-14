@@ -281,6 +281,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "project_stars",
     "calendar_watch_channels",
     "person_sign_in",
+    "client_project_open",
     "project_deadline_events",
     "project_deadline_reminders",
     "project_task_calendar_opt_out",
