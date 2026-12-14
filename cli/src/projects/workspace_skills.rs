@@ -1065,6 +1065,72 @@ pub(crate) async fn list_firm_libraries<T: serde::de::DeserializeOwned>(
 /// Firm slug, Firm slug → library repository URL, and the codes left
 /// unresolved (their Firm is refused or the host could not be read). The
 /// caller preserves unresolved checkouts' existing links.
+fn branded_project_firm(
+    projects: &[super::surfaces::VisibleProject],
+    code: &str,
+    brand: views::brand::BrandKey,
+) -> Option<uuid::Uuid> {
+    let mut candidates = projects.iter().filter(|project| project.code == code);
+    let project = candidates.next()?;
+    if candidates.next().is_some() || project.brand.as_deref() != Some(brand.as_str()) {
+        return None;
+    }
+    project.firm_id
+}
+
+async fn read_brand_hosted_firms(
+    host: &str,
+    members: &[&Checkout],
+    report: &mut Report,
+    unresolved: &mut BTreeSet<String>,
+    every_host_read: &mut bool,
+) -> BTreeMap<String, uuid::Uuid> {
+    let brand = url::Url::parse(host)
+        .ok()
+        .and_then(|url| {
+            let domain = url.host_str()?;
+            views::brand::registered_brand_key(domain)
+                .or_else(|| views::brand::brand_key_for_apex(domain))
+        })
+        .filter(|brand| *brand != views::brand::BrandKey::Neon);
+    let Some(brand) = brand else {
+        return BTreeMap::new();
+    };
+    if members.iter().all(|checkout| checkout.firm.is_some()) {
+        return BTreeMap::new();
+    }
+
+    let visible = match async {
+        let (base, token) = remote::resolve(Some(host))?;
+        super::surfaces::list_visible_projects(&base, &token).await
+    }
+    .await
+    {
+        Ok(projects) => projects,
+        Err(error) => {
+            *every_host_read = false;
+            unresolved.extend(
+                members
+                    .iter()
+                    .filter(|checkout| checkout.firm.is_none())
+                    .map(|checkout| checkout.code.clone()),
+            );
+            report.missing.push(format!(
+                "could not read Project ownership on {host}: {error:#}"
+            ));
+            return BTreeMap::new();
+        }
+    };
+    members
+        .iter()
+        .filter(|checkout| checkout.firm.is_none())
+        .filter_map(|checkout| {
+            let firm = branded_project_firm(&visible, &checkout.code, brand)?;
+            Some((checkout.code.clone(), firm))
+        })
+        .collect()
+}
+
 async fn resolve_host_firms(
     host: &str,
     members: &[&Checkout],
@@ -1105,14 +1171,24 @@ async fn resolve_host_firms(
     let library_only = listed
         .iter()
         .all(|firm| matches!(firm.rules_repository_url, RulesBinding::Missing));
+    let live_firms = if library_only {
+        BTreeMap::new()
+    } else {
+        read_brand_hosted_firms(host, members, report, &mut unresolved, every_host_read).await
+    };
     for checkout in members {
-        let matched = checkout.firm.as_deref().and_then(|reference| {
-            let id = uuid::Uuid::try_parse(reference).ok();
-            listed.iter().find(|firm| match id {
-                Some(id) => firm.firm_id == Some(id),
-                None => firm.slug == reference,
-            })
-        });
+        let matched = match checkout.firm.as_deref() {
+            Some(reference) => {
+                let id = uuid::Uuid::try_parse(reference).ok();
+                listed.iter().find(|firm| match id {
+                    Some(id) => firm.firm_id == Some(id),
+                    None => firm.slug == reference,
+                })
+            }
+            None => live_firms
+                .get(&checkout.code)
+                .and_then(|id| listed.iter().find(|firm| firm.firm_id == Some(*id))),
+        };
         let library = match (matched, &checkout.firm, listed.as_slice()) {
             (Some(library), _, _) => library,
             (None, Some(slug), []) => {
@@ -1347,6 +1423,38 @@ mod tests {
             "---\nname: email-draft\n---\nGeneric voice.\n",
         ),
     ];
+
+    #[test]
+    fn brand_hosted_firm_requires_a_unique_project_on_the_same_brand() {
+        use super::super::surfaces::VisibleProject;
+        use views::brand::BrandKey;
+
+        let firm_id = uuid::Uuid::new_v4();
+        let make_project = |brand: BrandKey| VisibleProject {
+            id: uuid::Uuid::new_v4(),
+            code: "sample-project".to_owned(),
+            firm_id: Some(firm_id),
+            brand: Some(brand.as_str().to_owned()),
+            status: None,
+        };
+        let projects = [make_project(BrandKey::Daybridge)];
+        assert_eq!(
+            super::branded_project_firm(&projects, "sample-project", BrandKey::Daybridge),
+            Some(firm_id)
+        );
+        assert_eq!(
+            super::branded_project_firm(&projects, "sample-project", BrandKey::Neon),
+            None
+        );
+        let duplicate = [
+            make_project(BrandKey::Daybridge),
+            make_project(BrandKey::Daybridge),
+        ];
+        assert_eq!(
+            super::branded_project_firm(&duplicate, "sample-project", BrandKey::Daybridge),
+            None
+        );
+    }
 
     fn project(root: &Path, code: &str, firm: &str) {
         let dir = root.join(code);
