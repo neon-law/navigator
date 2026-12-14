@@ -1,5 +1,5 @@
 //! The comment-only client document-review page
-//! (`/app/projects/{project_code}/review/{doc_id}`) as a Dioxus component (#641 Phase
+//! (`/portal/projects/{project_code}/review/{doc_id}`) as a Dioxus component (#641 Phase
 //! 3).
 //!
 //! A client reads one attorney-reviewed draft (a will, a trust, a directive) and
@@ -182,7 +182,7 @@ pub fn Review() -> Element {
     };
 
     let comments_url = format!(
-        "/app/projects/{}/review/{}/comments",
+        "/portal/projects/{}/review/{}/comments",
         view.project_code, view.doc_id
     );
 
@@ -197,7 +197,7 @@ pub fn Review() -> Element {
 
         main { id: "review", class: "nav-theme document-review-page",
             nav { class: "portal-detail__back",
-                a { class: "nav-link", href: "/app/projects/{view.project_code}", "← Back to your project" }
+                a { class: "nav-link", href: "/portal/projects/{view.project_code}", "← Back to your project" }
             }
             header {
                 h1 { "{view.title}" }

@@ -70,6 +70,7 @@ cannot decay the way the old seven-line stub did.
 ## Authorization and policy
 
 - [`access-model.md`](access-model.md) — the role and participation model: who can see what.
+- [`app-access-boundary.md`](app-access-boundary.md) — network access for client and firm routes.
 - [`rego-policy.md`](rego-policy.md) — the embedded Rego policy that decides authorization.
 - [`oidc.md`](oidc.md) — OIDC sign-in and database-role authorization.
 - [`command-boundary.md`](command-boundary.md) — the REST/OpenAPI command boundary, and exporting the OpenAPI

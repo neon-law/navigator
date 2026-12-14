@@ -206,10 +206,10 @@ async fn inject_start_content(
     let brand = views::brand::brand_key();
     let mut existing = Vec::new();
     if offer.personal_formation(brand) {
-        if let Some(person) = req
+        if let Some((person, role)) = req
             .extensions()
             .get::<SessionData>()
-            .and_then(|session| session.person_id)
+            .and_then(|session| session.person_id.map(|person| (person, session.role)))
         {
             let Ok(db) = store::postgres::PostgresDb::application().await else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -222,7 +222,7 @@ async fn inject_start_content(
                 .into_iter()
                 .map(|row| webapp::start_door::ExistingIntake {
                     can_move: row.project_code == store::personal_projects::personal_code(person),
-                    href: row.intake_path(),
+                    href: crate::client_portal::path_for_role(role, row.intake_path()),
                     notation_id: row.id.to_string(),
                     project_name: row.label,
                 })
@@ -483,6 +483,7 @@ async fn configured_lawyer(
 async fn start_personal_formation(
     app: &AppState,
     owner: Uuid,
+    role: store::persons::Role,
     brand: &str,
     form: &StartForm,
     path: &str,
@@ -491,7 +492,9 @@ async fn start_personal_formation(
     if let Some(id) = form.move_formation {
         return Ok(
             match store::personal_projects::separate_formation(&pg, owner, brand, id).await? {
-                Some(url) => Redirect::to(&url).into_response(),
+                Some(url) => {
+                    Redirect::to(&crate::client_portal::path_for_role(role, url)).into_response()
+                }
                 None => StatusCode::NOT_FOUND.into_response(),
             },
         );
@@ -519,7 +522,9 @@ async fn start_personal_formation(
     )
     .await?;
     Ok(match result {
-        store::personal_projects::Start::Intake(url) => Redirect::to(&url).into_response(),
+        store::personal_projects::Start::Intake(url) => {
+            Redirect::to(&crate::client_portal::path_for_role(role, url)).into_response()
+        }
         store::personal_projects::Start::Choose => Redirect::to(path).into_response(),
     })
 }
@@ -557,12 +562,19 @@ async fn post_start(
         return (StatusCode::FORBIDDEN, catalog.start.refusal.clone()).into_response();
     };
     if offer.personal_formation(brand) {
-        return start_personal_formation(&state.app, person_id, brand.as_str(), &body, &offer.path)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "self-serve formation unavailable");
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
-            });
+        return start_personal_formation(
+            &state.app,
+            person_id,
+            session.role,
+            brand.as_str(),
+            &body,
+            &offer.path,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "self-serve formation unavailable");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        });
     }
     let Some(lawyer_dri_id) = configured_lawyer(&state.app, brand, &service_id).await else {
         audit(
@@ -689,7 +701,7 @@ async fn post_start(
                 )
                 .await;
             Redirect::to(&format!(
-                "/app/projects/{}/intake/{}?started=1",
+                "/portal/projects/{}/intake/{}?started=1",
                 opened.project.code, opened.rows.notation_id
             ))
             .into_response()

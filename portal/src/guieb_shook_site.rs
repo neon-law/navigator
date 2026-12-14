@@ -42,6 +42,7 @@ pub const VIDEO_BUCKET_PREFIX: &str = "/assets/img/guieb-shook/site/video/";
 
 const SIGN_IN: &str = r#"<a href="/auth/login">Sign in</a>"#;
 const PROJECTS: &str = r#"<a href="/app/projects">Projects</a>"#;
+const CLIENT_PROJECTS: &str = r#"<a href="/portal/projects">Projects</a>"#;
 const STAGING_BANNER: &str = r#"<div class="draft-bar">Staging site</div>"#;
 
 /// The export's location and the session store that tells a signed-in visitor apart.
@@ -115,14 +116,15 @@ impl GuiebShookSite {
             .then_some(address)
     }
 
-    fn signed_in(&self, req: &Request) -> bool {
+    fn signed_in(&self, req: &Request) -> Option<store::persons::Role> {
         req.extensions()
             .get::<tower_cookies::Cookies>()
             .and_then(|cookies| cookies.get(SESSION_COOKIE_NAME))
             .and_then(|cookie| self.sessions.decode(cookie.value()))
-            .is_some_and(|session| {
+            .filter(|session| {
                 !session.is_expired() && !session.is_legacy_unscoped_ci() && session.scope.is_none()
             })
+            .map(|session| session.role)
     }
 
     /// Where a former address of the brand's Navigator pages now lives in the static site.
@@ -141,12 +143,22 @@ impl GuiebShookSite {
         })
     }
 
-    async fn page(&self, file: &Path, signed_in: bool, staging: bool) -> Response {
+    async fn page(
+        &self,
+        file: &Path,
+        signed_in: Option<store::persons::Role>,
+        staging: bool,
+    ) -> Response {
         let Ok(mut html) = tokio::fs::read_to_string(file).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        if signed_in {
-            html = html.replace(SIGN_IN, PROJECTS);
+        if let Some(role) = signed_in {
+            let projects = if role == store::persons::Role::Client {
+                CLIENT_PROJECTS
+            } else {
+                PROJECTS
+            };
+            html = html.replace(SIGN_IN, projects);
         }
         if let Some(body_start) = staging.then(|| html.find("<body")).flatten() {
             if let Some(tag_end) = html[body_start..].find('>') {

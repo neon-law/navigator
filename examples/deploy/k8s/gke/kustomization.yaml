@@ -16,8 +16,8 @@ kind: Kustomization
 #   GKEBackupBackupPlan, CertificateManagerCertificate*) — Config
 #   Connector isn't reconciling on this cluster's GKE version. The
 #   IAM bindings are managed by direct `gcloud` commands instead.
-# - Cloud Armor (ComputeSecurityPolicy + GCPBackendPolicy) — removed
-#   to save ~$15/mo. No WAF / rate-limit at the LB today.
+# - Cloud Armor policy resources live in private deployment configuration.
+#   BackendConfig references the configured policy by name.
 
 resources:
   - dbos-internal.yaml
@@ -30,6 +30,7 @@ resources:
   # NAVIGATOR_BRAND_CERT_RESOURCES
   - ingress/frontend-config.yaml
   - ingress/web-backendconfig.yaml
+  - ingress/app-backend.yaml
   - ingress/forgejo-managed-certificate.yaml
   - ingress/forgejo-backendconfig.yaml
   # `ops ship` renders `disruption-budgets.yaml` here for a two-replica row.

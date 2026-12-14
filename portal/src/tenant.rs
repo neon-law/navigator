@@ -27,11 +27,9 @@ use crate::AppState;
 /// home page from Navigator would put two front doors on one domain. Everything
 /// else 404s by construction, since nothing else is registered.
 ///
-/// The target is `/app/projects`, the one authenticated surface every tier may
-/// reach: an anonymous visitor is bounced to sign-in, and the render adapts to
-/// whoever lands (a client sees their matters, a firm tier the workbench).
+/// Sign-in selects the client's portal or the firm workspace by role.
 pub fn public_routes() -> PublicRouter<AppState> {
-    PublicRouter::new().route("/", get(|| async { Redirect::to("/app/projects") }))
+    PublicRouter::new().route("/", get(|| async { Redirect::to("/auth/login") }))
 }
 
 /// The tenant brand: what the `tenant` binary hands to the shared run loop.

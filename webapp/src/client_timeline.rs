@@ -99,7 +99,7 @@ fn docket_row(
         kind: ClientTimelineKind::Docket,
         title: entry.title.clone(),
         detail: entry.court_reference(),
-        href: Some(format!("/app/projects/{}/documents/{id}", inputs.code)),
+        href: Some(format!("/portal/projects/{}/documents/{id}", inputs.code)),
     })
 }
 
@@ -431,7 +431,7 @@ mod tests {
         for (row, asset) in rows.iter().zip([&assets[0], &assets[4]]) {
             assert_eq!(
                 row.href.as_deref(),
-                Some(format!("/app/projects/sample/documents/{}", asset.id).as_str())
+                Some(format!("/portal/projects/sample/documents/{}", asset.id).as_str())
             );
         }
     }

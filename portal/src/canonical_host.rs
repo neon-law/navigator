@@ -195,7 +195,7 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
     let path = uri.path();
     let provider_entry = path.starts_with("/auth/login/");
     let login_entry = path == "/auth/login" || provider_entry;
-    let app_entry = path == "/app" || path.starts_with("/app/");
+    let workspace_entry = crate::is_workspace_path(path);
     let path_and_query = uri
         .path_and_query()
         .map_or("/", axum::http::uri::PathAndQuery::as_str);
@@ -208,7 +208,7 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
             .then(|| crate::host_handoff::brand_host_login_redirect(origin, host, path_and_query));
     }
     // Any other host signs in on the callback origin itself.
-    if login_entry || (app_entry && !cfg.is_handoff_host(host)) {
+    if login_entry || workspace_entry {
         // Concatenate an origin with the existing absolute path. URL joining
         // would interpret a leading `//` as a new, untrusted authority.
         let target = format!("{}{path_and_query}", origin.origin().ascii_serialization());

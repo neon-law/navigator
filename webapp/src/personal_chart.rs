@@ -142,11 +142,11 @@ fn PersonalChartPage(view: PersonalChartView) -> Element {
                     },
                     ChartBirthSource::ProfileMissing => rsx! {
                         p { "Save your birth date, local birth time, city, and country in your profile to calculate your chart." }
-                        a { class: "nav-btn nav-btn--primary", href: crate::profile::BIRTH_DETAILS_HREF, "Open your profile" }
+                        a { class: "nav-btn nav-btn--primary", href: if view.role == ViewerRole::Client { "/portal/profile#birth-details" } else { crate::profile::BIRTH_DETAILS_HREF }, "Open your profile" }
                     },
                     ChartBirthSource::ProfileSaved => rsx! {
                         p { class: "nav-muted", "Your chart uses the birth details saved in your profile." }
-                        a { href: crate::profile::BIRTH_DETAILS_HREF, "Edit birth details" }
+                        a { href: if view.role == ViewerRole::Client { "/portal/profile#birth-details" } else { crate::profile::BIRTH_DETAILS_HREF }, "Edit birth details" }
                         crate::private_chart::PersonalChartForm { csrf_token: view.csrf_token.clone(), saved: true }
                     },
                     ChartBirthSource::ProfileUnavailable => rsx! {},
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn vesta_chart_opens_the_profile_until_birth_details_are_saved() {
         let empty = render("synthetic-csrf", ChartBirthSource::ProfileMissing);
-        assert!(empty.contains(r#"href="/app/profile#birth-details""#));
+        assert!(empty.contains(r#"href="/portal/profile#birth-details""#));
         assert!(!empty.contains("Calculate chart"));
 
         let saved = render("synthetic-csrf", ChartBirthSource::ProfileSaved);

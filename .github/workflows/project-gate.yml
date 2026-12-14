@@ -212,13 +212,21 @@ jobs:
             notify_gave_up "could not fetch the OIDC token"
             exit 0
           fi
-          if ! session="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
+          if ! minted="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
             -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
-            "${base}/auth/ci/document-token" | jq -r '.token')"; then
+            "${base}/auth/ci/document-token")"; then
             notify_gave_up "could not mint the CI session"
             exit 0
           fi
-          if ! project_id="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${session}" "${base}/app/api/projects" | jq -r '.[0].id')"; then
+          if ! session="$(jq -er '.token' <<< "$minted")" || ! api_base_path="$(jq -er '.api_base_path // ""' <<< "$minted")"; then
+            notify_gave_up "could not read CI credentials"
+            exit 0
+          fi
+          if [[ "$api_base_path" != "" && "$api_base_path" != "/integrations/ci" ]]; then
+            notify_gave_up "received an invalid CI API path"
+            exit 0
+          fi
+          if ! project_id="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${session}" "${base}${api_base_path}/app/api/projects" | jq -r '.[0].id')"; then
             notify_gave_up "could not look up the project"
             exit 0
           fi
@@ -237,7 +245,7 @@ jobs:
           # has not connected Slack); it is printed so a lost notice is never
           # mistaken for a delivered one.
           if ! response="$(curl -sS --fail-with-body --retry 3 --retry-connrefused --retry-all-errors -X POST -H "Authorization: Bearer ${session}" -H 'Content-Type: application/json' \
-            -d "${body}" "${base}/app/api/projects/${project_id}/events/main-push")"; then
+            -d "${body}" "${base}${api_base_path}/app/api/projects/${project_id}/events/main-push")"; then
             notify_gave_up "could not post the main-push event: ${response}"
           fi
 
@@ -306,13 +314,21 @@ jobs:
             notify_gave_up "could not fetch the OIDC token"
             exit 0
           fi
-          if ! session="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
+          if ! minted="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
             -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
-            "${base}/auth/ci/document-token" | jq -r '.token')"; then
+            "${base}/auth/ci/document-token")"; then
             notify_gave_up "could not mint the CI session"
             exit 0
           fi
-          if ! project_id="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${session}" "${base}/app/api/projects" | jq -r '.[0].id')"; then
+          if ! session="$(jq -er '.token' <<< "$minted")" || ! api_base_path="$(jq -er '.api_base_path // ""' <<< "$minted")"; then
+            notify_gave_up "could not read CI credentials"
+            exit 0
+          fi
+          if [[ "$api_base_path" != "" && "$api_base_path" != "/integrations/ci" ]]; then
+            notify_gave_up "received an invalid CI API path"
+            exit 0
+          fi
+          if ! project_id="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${session}" "${base}${api_base_path}/app/api/projects" | jq -r '.[0].id')"; then
             notify_gave_up "could not look up the project"
             exit 0
           fi
@@ -325,7 +341,7 @@ jobs:
             --argjson pointers "${pointers}" \
             '{number: $number, title: $title, url: $url, author_login: $author_login, stage: $stage, pointers: $pointers}')"
           if ! response="$(curl -sS --fail-with-body --retry 3 --retry-connrefused --retry-all-errors -X POST -H "Authorization: Bearer ${session}" -H 'Content-Type: application/json' \
-            -d "${body}" "${base}/app/api/projects/${project_id}/events/pull-request")"; then
+            -d "${body}" "${base}${api_base_path}/app/api/projects/${project_id}/events/pull-request")"; then
             notify_gave_up "could not post the pull-request event: ${response}"
           fi
 

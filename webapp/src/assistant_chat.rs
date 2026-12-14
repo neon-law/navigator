@@ -86,7 +86,10 @@ impl ChatPanelData {
     ) -> Result<(), ServerFnError> {
         use crate::lawyer_project_detail::server_error;
         use dioxus_fullstack_core::FullstackContext;
-        self.chats = chats.iter().map(label).collect();
+        self.chats = chats
+            .iter()
+            .map(|chat| label(chat, role == store::persons::Role::Client))
+            .collect();
         self.csrf = FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>()
             .await
             .map(|axum::Extension(token)| token.0)
@@ -126,13 +129,13 @@ pub(crate) fn chat_panel(view: &ChatPanelData, preview: bool, active: Option<&st
             if preview {
                 p { class: "empty", "A client's chats are private to them, so a preview does not show them." }
             } else {
-                form { method: "post", action: PATH,
+                form { method: "post", action: if view.workspace_credit_cents.is_some() { "/portal/chat" } else { PATH },
                     input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit", "Start a chat" }
                 }
                 if let Some(cents) = view.workspace_credit_cents {
                     p { "Workspace Credit: {format_usd(cents)}" }
-                    a { href: crate::profile::WORKSPACE_CREDIT_HREF, "Top up Workspace Credit" }
+                    a { href: "/portal/profile#workspace-credit", "Top up Workspace Credit" }
                 }
                 if let Some(cents) = view.allowance_remaining_cents {
                     p { id: "daily-chat-allowance", "Daily Chat Allowance remaining: {format_usd(cents)}" }
@@ -259,7 +262,7 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
                 ..view
             });
         };
-        view.active = Some(label(chat));
+        view.active = Some(label(chat, role == Some(store::persons::Role::Client)));
         view.read_only = chat.firm_id.is_none();
         view.turns = turns
             .into_iter()
@@ -278,9 +281,10 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
-fn label(chat: &store::assistant_chat::AssistantChat) -> ChatLabel {
+fn label(chat: &store::assistant_chat::AssistantChat, client: bool) -> ChatLabel {
+    let base = if client { "/portal/chat" } else { PATH };
     ChatLabel {
-        href: format!("{PATH}/{}", chat.id),
+        href: format!("{base}/{}", chat.id),
         expires_at: chat.expires_at.to_rfc3339(),
         deletion_label: crate::public_chrome::marketing_copy("assistant_chat.deletes_on")
             .replace("{date}", &chat.expires_at.format("%B %-d, %Y").to_string()),
@@ -313,7 +317,7 @@ pub fn AssistantChat() -> Element {
             } else {
                 div { id: "assistant-chat",
                     h1 { "Chat not found" }
-                    p { a { href: PATH, "Back to your chats" } }
+                    p { a { href: if view.panel.workspace_credit_cents.is_some() { "/portal/chat" } else { PATH }, "Back to your chats" } }
                 }
             }
         }

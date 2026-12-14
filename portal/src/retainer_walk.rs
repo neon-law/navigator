@@ -848,7 +848,7 @@ pub(crate) async fn send_intake(
     let base_url =
         crate::client_portal::project_origin(&project.brand, &base_url).unwrap_or(base_url);
     let link = format!(
-        "{base_url}/app/projects/{}/intake/{notation_id}",
+        "{base_url}/portal/projects/{}/intake/{notation_id}",
         project.code
     );
     let body = format!(
@@ -3920,7 +3920,7 @@ fn matter_page_bindings(brand: &str, code: &str, base: &str) -> Option<(String, 
     let origin = crate::client_portal::project_origin(brand, base)?;
     let url = url::Url::parse(&origin).ok()?;
     let host = url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
-    Some((format!("{origin}/app/projects/{code}"), host))
+    Some((format!("{origin}/portal/projects/{code}"), host))
 }
 
 fn set_matter_page_bindings(
@@ -4638,7 +4638,7 @@ mod tests {
             let actual = super::substitute_template_body(body, &context, &context);
             assert_eq!(
                 actual,
-                format!("Read https://{host}/app/projects/{code} on {host}.")
+                format!("Read https://{host}/portal/projects/{code} on {host}.")
             );
         }
         assert!(super::matter_page_bindings("unknown", code, base).is_none());

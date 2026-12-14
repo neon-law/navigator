@@ -1,0 +1,90 @@
+# Navigator access boundary
+
+Clients sign in at `/portal` and open their Projects under `/portal/projects` on the Project's Brand host. Navigator
+checks the session, Brand, Project participation, document visibility, and action permission. The firm workspace and its
+APIs use `/app`. The Firm's tailnet policy controls who can use the fixed egress. Navigator still authenticates and
+authorizes each request after Cloud Armor admits its source.
+
+## Reissue client links
+
+Deploy the portal before attaching the edge policy. Reissue outstanding client links while existing `/app` links can
+still reach Navigator. Once the edge is enforced, an off-tailnet caller cannot reach an application redirect at an old
+address.
+
+- **Matter invitations, welcome and onboarding correspondence, matter page links and client bookmarks**. Generate the
+  portal invitation for the same Project. Keep its Brand origin and use the new matter address.
+- **Intake invitations and resumption links**. Regenerate the outstanding Notation link from its current state. Keep the
+  original Project and Notation.
+- **Review links, conversation links, document links and ZIP exports**. Open the client's matter and copy the
+  corresponding current portal link. Regenerate signed download links from the document page.
+- **Invoice PDF links and Workspace Credit checkout returns**. Reissue the PDF from the existing invoice. Reconcile
+  outstanding checkout sessions that still return to the firm namespace.
+- **DocuSign captive signing links, return URLs and document links**. Reissue the portal signing link. Verify
+  outstanding provider-side return settings and the existing envelope state before sending an update.
+- **Retired matter portal subtree and sign-in URLs carrying a client `return_to`**. Give the recipient the current
+  portal matter address, including the supported destination if they have a pending action.
+
+Use the Firm's authorized correspondence history, Navigator's sent-mail and invitation records, and outstanding provider
+sessions to find recipients and current actions. Search for `/app/projects`, `/app/notations` and `/app/profile` on each
+Brand origin, including URL-encoded sign-in returns. Keep recipient-level records in the authorized Firm workspace.
+Prepare corrected drafts for lawyer review and record completion privately. Check the client journey in staging before
+reissuing links. Require completion of the live inventory and reissues before attaching the policy.
+
+## Machine access
+
+- **Forgejo runners**. The existing TLS host and Forgejo OIDC exchange remain. Upgrade the runner's Navigator CLI to a
+  release that consumes the mint's CI API base path. Run a synthetic gate and dry-run reconciliation from an actual
+  runner. Confirm another Project and writes outside the minted scope receive a refusal.
+- **GitHub project workflows**. Upgrade the reusable workflow and the CLI it installs. Check the document gate, seeds,
+  and both notification events. The endpoints under `/integrations/ci` accept only signed, scoped CI bearers and reuse
+  the firm API handlers and policy.
+- **External browser or API CI with a general staging session**. Run from an approved private runner network that can
+  reach the firm backend, preserving TLS, OIDC audience, and the existing staging identity checks. Set the trusted
+  runner label in the repository’s `STAGING_E2E_RUNNER_LABEL` variable and test the workflow itself.
+- **Hosted MCP**. Inventory active ChatGPT, Claude and Gemini registrations with the integration owners. Verify an
+  approved private path for each required caller before enforcing. The MCP Ingress route carries the same Cloud Armor
+  policy and MCP still validates its own credentials and Person access.
+- **Callbacks and webhooks**. Keep provider callbacks on their existing public endpoints. Verify OIDC login and host
+  handoff, DocuSign return and Connect delivery, Stripe, mail, SMS, Calendar, Forgejo and social callbacks used on the
+  row. Exercise provider signature and replay checks with synthetic events.
+
+## Staging and production
+
+1. Provision and verify the reserved egress addresses in the separate network project. Confirm enrolled employee routing
+   uses them, including when another exit node is selected. Store the coordinates in the private deployment inventory.
+   For regional redundancy, assign both connectors to the same apps or advertise the same approved routes from both.
+   Allow both reserved addresses in each environment before testing failover.
+2. Deploy the portal and CI routes with the access policy unset. Complete the link reissues and machine checks.
+3. Create a global Cloud Armor backend policy in the application project. Use explicit source-IP allow rules for the
+   reserved addresses and a default HTTP 403 deny. Set `NAVIGATOR_APP_ARMOR_POLICY` to that policy name and
+   `NAVIGATOR_APP_EGRESS_IPS` to the comma-separated addresses in the private staging configuration. `ops ship` checks
+   the policy rules against those addresses before applying the Ingress.
+4. Reconcile staging. Inspect the load-balancer URL map, backend services, and NEGs. Confirm each rendered Brand
+   host routes `/app` and `/app/*` to the firm backend and both MCP patterns to the dedicated MCP backend. Check CDN is
+   disabled and the policy is attached to both. Confirm the public backend serves `/portal` and the public site.
+5. Record each Brand host's off-tailnet HTTPS result for the exact path, trailing slash, child, and MCP paths. Exercise
+   raw requests for encoded characters, repeated slashes and dot segments. Any normalization redirect must land on a
+   protected route. Probe the load balancer by IP with the correct Host and TLS name, an unmatched Host, and every
+   separately exposed origin. Confirm the pod and service ports lack an external path. Verify spoofed forwarding headers
+   leave the decision unchanged.
+6. Repeat from an enrolled employee device. Check that an anonymous firm request still requires sign-in and that a
+   valid session opens the workspace. Compare the observed source on the load balancer to the reserved egress in the
+   private inventory. Use synthetic clients off-tailnet to follow login, matter, conversation, review, intake, document
+   and invoice flows. Inspect browser requests for `/app` calls and check cross-Project and firm-action refusals.
+7. Repeat the machine and callback checks with the policy attached. Isolate the outage to the staging test path and
+   drill recovery using the Firm's independent operator access. Verify public and client service during the outage and
+   that employee access returns through a verified egress address. With two connectors, take the primary offline and
+   confirm a new employee request reaches `/app` from the standby address in the load balancer log. Drill manual
+   exit-node switching separately for workflows that use a selected exit node. Record recovery time and the Cloud Armor
+   decision privately.
+8. Review the staging evidence and obtain explicit production approval. Keep the portal and CI release in place during
+   production attachment. Verify the same route, source and session checks before closing the change window.
+
+For a recovery that preserves enforcement, restore the egress node through independent operator access or switch to
+another verified reserved egress. When an incident operator explicitly authorizes returning to application-only access,
+remove the policy coordinate from the affected deployment and reconcile the same release. The render restores the public
+routing for firm paths and clears the MCP policy binding. Verify the load balancer has converged before closing the
+incident. The portal remains on its published URLs throughout rollback.
+
+Google documents the per-Service policy binding and empty-name removal in its [GKE Ingress configuration
+reference](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration).

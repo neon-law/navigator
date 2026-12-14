@@ -191,6 +191,14 @@ pub(crate) fn profile_routes(state: &crate::AppState) -> axum::Router {
         axum::Router::new()
             .route(WORKSPACE_CREDIT_TOP_UP_PATH, post(profile_top_up))
             .route(WORKSPACE_CREDIT_RETURN_PATH, get(profile_return))
+            .route(
+                "/portal/profile/workspace-credit/top-up",
+                post(profile_top_up),
+            )
+            .route(
+                "/portal/profile/workspace-credit/return",
+                get(profile_return),
+            )
             .route_layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
                 crate::csrf::require_csrf,
@@ -265,7 +273,7 @@ async fn profile_top_up(
     let return_url = format!(
         "{}{}",
         base.trim_end_matches('/'),
-        webapp::profile::WORKSPACE_CREDIT_RETURN_PATH
+        "/portal/profile/workspace-credit/return"
     );
     match open(
         &state.db,
@@ -313,7 +321,9 @@ async fn profile_return(
 
 fn credit_profile(outcome: Option<&str>) -> Redirect {
     match outcome {
-        Some(outcome) => Redirect::to(&format!("/app/profile?top_up={outcome}#workspace-credit")),
-        None => Redirect::to(webapp::profile::WORKSPACE_CREDIT_HREF),
+        Some(outcome) => Redirect::to(&format!(
+            "/portal/profile?top_up={outcome}#workspace-credit"
+        )),
+        None => Redirect::to("/portal/profile#workspace-credit"),
     }
 }

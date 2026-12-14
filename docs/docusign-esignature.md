@@ -456,8 +456,7 @@ regardless of `delivery`.
   The `return_url` handed to the provider is **absolute**, resolved through `portal::openapi::base_url_for` (brand
   `base_url` → `NAV_BASE_URL` → request `Host`). It has to be: a provider redirecting a browser resolves a relative path
   against its own origin, not Navigator's. It is also lens-aware — the firm returns to the matter's step page under
-  `/app/lawyer`, a client to their own matter page under `/app/projects`, since the policy refuses a client the
-  `/app/lawyer` prefix.
+  `/app/lawyer`. The client returns to their matter under `/portal/projects`.
 
   A notation whose delivery is `emailed` has a **non-captive** recipient and therefore no `clientUserId`. A recipient
   view is only valid for a captive one, so these routes answer `409` rather than minting a URL DocuSign would refuse;

@@ -1002,10 +1002,10 @@ async fn client_chat_shows_profile_credit_and_searches_two_own_projects() {
 
     login_as_client(&browser).await;
     browser
-        .goto(&format!("{}/app/chat", base_url()))
+        .goto(&format!("{}/portal/chat", base_url()))
         .await
         .unwrap();
-    let profile = "a[href='/app/profile#workspace-credit']";
+    let profile = "a[href='/portal/profile#workspace-credit']";
     assert!(browser
         .find(Locator::Css(profile))
         .await
@@ -1043,7 +1043,7 @@ async fn client_chat_shows_profile_credit_and_searches_two_own_projects() {
         .await
         .unwrap();
     browser
-        .goto(&format!("{}/app/chat", base_url()))
+        .goto(&format!("{}/portal/chat", base_url()))
         .await
         .unwrap();
     wait_for_text(
@@ -1052,7 +1052,7 @@ async fn client_chat_shows_profile_credit_and_searches_two_own_projects() {
         Duration::from_secs(10),
     )
     .await;
-    scroll_and_js_click(&browser, "form[action='/app/chat'] button").await;
+    scroll_and_js_click(&browser, "form[action='/portal/chat'] button").await;
     browser
         .wait()
         .for_element(Locator::Id("assistant-chat-prompt"))
@@ -1182,12 +1182,12 @@ async fn stock_local_personas_reach_the_litigation_matter_through_their_own_lens
         return;
     };
     // Virgo is the seeded client of record, so the same matter is reached
-    // through the *client* lens at `/app/projects`, which renders
+    // through the *client* lens at `/portal/projects`, which renders
     // `visible_projects_as_client` for a client-tier caller.
     login_as_client(&client_browser).await;
     wait_for_text_reloading(
         &client_browser,
-        &format!("{}/app/projects", base_url()),
+        &format!("{}/portal/projects", base_url()),
         "Cruller v. Prine",
         Duration::from_secs(30),
     )
@@ -1928,7 +1928,7 @@ async fn client_finances_downloads_only_its_shared_issued_invoice_pdf() {
     attach(foreign.clone()).await;
 
     login_as_client(&browser).await;
-    let finances = |code: &str| format!("/app/projects/{code}/billing");
+    let finances = |code: &str| format!("/portal/projects/{code}/billing");
     let download = |code: &str, invoice: &MatterInvoice| {
         format!("{}/invoices/{}/pdf", finances(code), invoice.id)
     };
@@ -2183,7 +2183,7 @@ async fn client_can_continue_pending_intake_from_the_matter_page() {
     .expect("seed the pending client intake");
 
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .expect("open the synthetic matter page");
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -2931,15 +2931,13 @@ async fn press_arrow(c: &fantoccini::Client, key: &str) {
     press_key(c, key, key, virtual_key, 0, None).await;
 }
 
-/// Park focus on a recoverable element — the first app link in the navbar —
-/// returning whether focus landed there, so an Escape-restores-focus
-/// assertion has an element to name.
-async fn focus_nav_link(c: &fantoccini::Client) -> bool {
+/// Park focus on a navigation link for an Escape-restores-focus assertion.
+async fn focus_nav_link(c: &fantoccini::Client, selector: &str) -> bool {
     c.execute(
-        "const link = document.querySelector('a[href^=\"/app\"]'); \
+        "const link = document.querySelector(arguments[0]); \
          if (!link) { return false; } link.focus(); \
          return link.isSameNode(document.activeElement);",
-        vec![],
+        vec![serde_json::json!(selector)],
     )
     .await
     .expect("focus the nav link")
@@ -3631,7 +3629,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
 
     // Out of any field, parked on a recoverable element.
-    assert!(focus_nav_link(&c).await, "no focusable app link to park on");
+    assert!(focus_nav_link(&c, "a[href^='/app']").await);
     press_char(&c, '/').await;
 
     let state = palette_state(&c).await;
@@ -3899,6 +3897,62 @@ async fn the_help_overlay_keeps_the_palette_shut_while_it_is_open() {
     c.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn client_matter_links_stay_under_the_portal_and_hide_other_projects() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_client(&browser).await;
+    let matter = format!("/portal/projects/{}", store::seed::SAMPLE_LITIGATION_CODE);
+    let unshared = format!("/portal/projects/{}", store::seed::SAMPLE_ESTATE_CODE);
+    browser
+        .find(Locator::Css(&format!(
+            "#portal-projects a[href='{matter}']"
+        )))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    wait_url_ends(&browser, &matter).await;
+    browser
+        .find(Locator::Css("#portal-project a[href$='/conversation']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    wait_url_ends(&browser, &format!("{matter}/conversation")).await;
+    let denied = browser
+        .execute(
+            "return fetch(arguments[0]).then(response => response.status);",
+            vec![serde_json::json!(unshared)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied, 404);
+    let write_status = browser
+        .execute(
+            "return fetch(arguments[0], {method:'POST'}).then(response => response.status);",
+            vec![serde_json::json!(format!("{matter}/documents/upload"))],
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(write_status.as_u64(), Some(404 | 405)),
+        "The portal admitted a firm action: {write_status}"
+    );
+    let firm_resources = browser.execute(
+        "return performance.getEntriesByType('resource').filter(entry => {
+            const url = new URL(entry.name);
+            return url.origin === location.origin && (url.pathname === '/app' || url.pathname.startsWith('/app/'));
+        }).map(entry => entry.name);",
+        vec![],
+    ).await.unwrap();
+    assert_eq!(firm_resources, serde_json::json!([]));
+    browser.close().await.unwrap();
+}
+
 /// The Portal on a client's matter page renders the same palette the firm app does: `/` opens
 /// it, the rows are the client's own destinations (no firm or admin doors),
 /// filter + `Enter` navigate, and `Escape` restores focus — parity
@@ -3909,7 +3963,8 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
         return;
     };
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects", base_url()))
+    let home_link = "#shell .sidebar a[href='/portal/client/home']";
+    c.goto(&format!("{}/portal/projects", base_url()))
         .await
         .unwrap();
     c.wait()
@@ -3920,7 +3975,10 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     c.execute("document.activeElement.blur(); return true;", vec![])
         .await
         .unwrap();
-    assert!(focus_nav_link(&c).await, "no focusable app link to park on");
+    assert!(
+        focus_nav_link(&c, home_link).await,
+        "the portal Home link could not receive focus"
+    );
     press_char(&c, '/').await;
 
     let state = palette_state(&c).await;
@@ -3929,17 +3987,17 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(
         state["rows"],
         serde_json::json!([
-            "/app/client/home",
-            "/app/client/calendar",
-            "/app/client/deadlines",
-            "/app/client/tasks",
-            "/app/client/matters",
-            "/app/client/chat",
-            "/app/client/inbox",
-            "/app/client/contacts",
-            "/app/client/documents",
+            "/portal/client/home",
+            "/portal/client/calendar",
+            "/portal/client/deadlines",
+            "/portal/client/tasks",
+            "/portal/client/matters",
+            "/portal/client/chat",
+            "/portal/client/inbox",
+            "/portal/client/contacts",
+            "/portal/client/documents",
             "/purchases",
-            "/app/profile"
+            "/portal/profile"
         ]),
         "the client's palette is not the client's destination set: {state}"
     );
@@ -3950,15 +4008,15 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/client/documents"),
+        serde_json::json!("/portal/client/documents"),
         "the filter did not narrow on the portal page: {state}"
     );
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/client/documents").await;
+    wait_url_ends(&c, "/portal/client/documents").await;
     if c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(
-            "#shell.client-shell a[aria-current='page'][href='/app/client/documents']",
+            "#shell.client-shell a[aria-current='page'][href='/portal/client/documents']",
         ))
         .await
         .is_err()
@@ -3973,7 +4031,7 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
         panic!("Documents did not open the client's own documents page: {page}");
     }
 
-    c.goto(&format!("{}/app/projects", base_url()))
+    c.goto(&format!("{}/portal/projects", base_url()))
         .await
         .unwrap();
     c.wait()
@@ -3984,7 +4042,10 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     c.execute("document.activeElement.blur(); return true;", vec![])
         .await
         .unwrap();
-    assert!(focus_nav_link(&c).await, "no focusable app link to park on");
+    assert!(
+        focus_nav_link(&c, home_link).await,
+        "the portal Home link could not receive focus"
+    );
     press_char(&c, '/').await;
     press_escape(&c).await;
     let state = palette_state(&c).await;
@@ -3994,9 +4055,8 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     );
     let restored = c
         .execute(
-            "return document.querySelector('a[href^=\"/app\"]') \
-               .isSameNode(document.activeElement);",
-            vec![],
+            "return document.querySelector(arguments[0]).isSameNode(document.activeElement);",
+            vec![serde_json::json!(home_link)],
         )
         .await
         .unwrap();
@@ -4050,7 +4110,7 @@ async fn client_walks_the_whole_intake_with_the_keyboard_alone() {
 
     login_as_client(&c).await;
     open_questionnaire_tab(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .unwrap();
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -6110,7 +6170,7 @@ async fn notation_questionnaire_has_no_horizontal_overflow_at_any_checked_width(
     .expect("seed the pending client intake");
 
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/projects/{}", base_url(), project.code))
+    c.goto(&format!("{}/portal/projects/{}", base_url(), project.code))
         .await
         .expect("open the synthetic matter page");
     wait_for_text(&c, "Continue intake", Duration::from_secs(20)).await;
@@ -6123,6 +6183,7 @@ async fn notation_questionnaire_has_no_horizontal_overflow_at_any_checked_width(
         .await
         .unwrap()
         .expect("intake continuation link carries an href");
+    assert!(href.starts_with("/portal/projects/"), "{href}");
     c.goto(&format!("{}{href}", base_url()))
         .await
         .expect("open the questionnaire's first question");
@@ -6275,14 +6336,13 @@ async fn seed_person_with_avatar(admin_browser: &Client, person_id: Uuid) {
     std::fs::remove_file(path).ok();
 }
 
-/// Upload a synthetic avatar through the self-service `/app/profile` page for
-/// whichever role `c` is already signed in as, and confirm the round trip:
-/// the redirect back to `/app/profile`, the preview `<img>` reading the
+/// Upload a synthetic avatar through the caller’s profile page and confirm
+/// the redirect back to that page, the preview `<img>` reading the
 /// caller's own avatar route, and that route actually serving image bytes
 /// afterward.
-async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str) {
+async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str, prefix: &str) {
     let path = write_synthetic_png(tag);
-    c.goto(&format!("{}/app/profile", base_url()))
+    c.goto(&format!("{}{prefix}/profile", base_url()))
         .await
         .expect("open the profile page");
     let picker = c
@@ -6301,21 +6361,19 @@ async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str) {
         .expect("the profile page renders the avatar upload form");
     let action = form.attr("action").await.unwrap().unwrap_or_default();
     assert!(
-        action == "/app/avatar"
-            || action == "/app/profile/avatar"
-            || action.ends_with("/app/avatar")
-            || action.ends_with("/app/profile/avatar"),
+        action.ends_with(&format!("{prefix}/avatar"))
+            || action.ends_with(&format!("{prefix}/profile/avatar")),
         "the live form must post to a registered self-service avatar route, got {action:?}"
     );
 
-    let before = fetch_content_type(c, &format!("{}/app/me/avatar", base_url())).await;
+    let before = fetch_content_type(c, &format!("{}{prefix}/me/avatar", base_url())).await;
     assert!(
         before.starts_with("image/svg+xml") || before.starts_with("image/png"),
         "the preview must already be the initials SVG or a stored PNG, got {before}"
     );
 
     scroll_and_js_click(c, "#profile-avatar form button[type='submit']").await;
-    wait_for_path(c, "/app/profile", Duration::from_secs(20)).await;
+    wait_for_path(c, &format!("{prefix}/profile"), Duration::from_secs(20)).await;
     wait_for_text(c, "Avatar updated.", Duration::from_secs(20)).await;
 
     let avatar = c
@@ -6326,16 +6384,16 @@ async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str) {
         .expect("the profile page renders the avatar preview");
     let preview_src = avatar.attr("src").await.unwrap().unwrap_or_default();
     assert!(
-        preview_src.starts_with("/app/me/avatar?v="),
+        preview_src.starts_with(&format!("{prefix}/me/avatar?v=")),
         "the preview must read the caller's own cache-busted avatar route, got {preview_src:?}"
     );
 
-    let after = fetch_content_type(c, &format!("{}/app/me/avatar", base_url())).await;
+    let after = fetch_content_type(c, &format!("{}{prefix}/me/avatar", base_url())).await;
     assert!(
         after.starts_with("image/png"),
         "the just-uploaded PNG must replace the initials fallback, got {after}"
     );
-    let body = fetch_bytes(c, &format!("{}/app/me/avatar", base_url())).await;
+    let body = fetch_bytes(c, &format!("{}{prefix}/me/avatar", base_url())).await;
     assert_eq!(
         body, SYNTHETIC_PNG,
         "the preview must serve the PNG the profile form just posted"
@@ -6349,7 +6407,7 @@ async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str) {
 /// the handler itself, independent of which `action` the page currently
 /// renders.
 async fn post_synthetic_png_to_path(c: &Client, path: &str) {
-    c.goto(&format!("{}/app/profile", base_url()))
+    c.goto(&format!("{}/portal/profile", base_url()))
         .await
         .expect("open the profile page for CSRF");
     let csrf = c
@@ -6389,12 +6447,12 @@ async fn post_synthetic_png_to_path(c: &Client, path: &str) {
         status, 200,
         "POST {path} must follow the 303 back to the profile page, got {status}"
     );
-    let after = fetch_content_type(c, &format!("{}/app/me/avatar", base_url())).await;
+    let after = fetch_content_type(c, &format!("{}/portal/me/avatar", base_url())).await;
     assert!(
         after.starts_with("image/png"),
         "POST {path} must store a PNG the preview serves, got {after}"
     );
-    let body = fetch_bytes(c, &format!("{}/app/me/avatar", base_url())).await;
+    let body = fetch_bytes(c, &format!("{}/portal/me/avatar", base_url())).await;
     assert_eq!(
         body.as_slice(),
         SYNTHETIC_PNG_RED.as_slice(),
@@ -6407,7 +6465,7 @@ async fn post_synthetic_png_to_path(c: &Client, path: &str) {
 // Reported in staging: uploading an avatar as a client failed, because there
 // was no self-service path — only the admin-only editor at
 // `/app/admin/people/{id}/avatar` could write `profile_image_url`. These five
-// tests drive the real `/app/profile` upload for every role.
+// tests drive the profile upload in the namespace for each role.
 
 #[tokio::test]
 async fn client_uploads_their_own_avatar_through_the_profile_page() {
@@ -6415,7 +6473,7 @@ async fn client_uploads_their_own_avatar_through_the_profile_page() {
         return;
     };
     login_as_client(&c).await;
-    upload_own_avatar_via_profile_page(&c, "client").await;
+    upload_own_avatar_via_profile_page(&c, "client", "/portal").await;
     c.close().await.unwrap();
 }
 
@@ -6425,7 +6483,7 @@ async fn lawyer_uploads_their_own_avatar_through_the_profile_page() {
         return;
     };
     login_as_lawyer(&c).await;
-    upload_own_avatar_via_profile_page(&c, "lawyer").await;
+    upload_own_avatar_via_profile_page(&c, "lawyer", "/app").await;
     c.close().await.unwrap();
 }
 
@@ -6435,7 +6493,7 @@ async fn admin_uploads_their_own_avatar_through_the_profile_page() {
         return;
     };
     login_as_admin(&c).await;
-    upload_own_avatar_via_profile_page(&c, "admin").await;
+    upload_own_avatar_via_profile_page(&c, "admin", "/app").await;
     c.close().await.unwrap();
 }
 
@@ -6445,7 +6503,7 @@ async fn owner_uploads_their_own_avatar_through_the_profile_page() {
         return;
     };
     login_as_owner(&c).await;
-    upload_own_avatar_via_profile_page(&c, "owner").await;
+    upload_own_avatar_via_profile_page(&c, "owner", "/app").await;
     c.close().await.unwrap();
 }
 
@@ -6455,19 +6513,18 @@ async fn clerk_uploads_their_own_avatar_through_the_profile_page() {
         return;
     };
     login_as_clerk(&c).await;
-    upload_own_avatar_via_profile_page(&c, "clerk").await;
+    upload_own_avatar_via_profile_page(&c, "clerk", "/app").await;
     c.close().await.unwrap();
 }
 
-/// Both `/app/avatar` and `/app/profile/avatar` must accept the same PNG
-/// upload so a relative resolution and an absolute nested action both succeed.
+/// Client avatar uploads accept the portal address and the existing firm addresses.
 #[tokio::test]
-async fn client_posts_png_to_both_self_service_avatar_routes() {
+async fn client_posts_png_to_all_self_service_avatar_routes() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
     login_as_client(&c).await;
-    for path in ["/app/avatar", "/app/profile/avatar"] {
+    for path in ["/portal/avatar", "/app/avatar", "/app/profile/avatar"] {
         post_synthetic_png_to_path(&c, path).await;
     }
     c.close().await.unwrap();
@@ -6479,7 +6536,7 @@ async fn profile_page_shows_a_read_only_email_with_a_contact_us_note() {
         return;
     };
     login_as_client(&c).await;
-    c.goto(&format!("{}/app/profile", base_url()))
+    c.goto(&format!("{}/portal/profile", base_url()))
         .await
         .unwrap();
     let email_field = c
@@ -6596,7 +6653,7 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         .wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(
-            "#shell .client-account a[href='/app/profile']",
+            "#shell .client-account a[href='/portal/profile']",
         ))
         .await
         .expect("a client also sees Profile in the client frame");
@@ -7451,8 +7508,9 @@ async fn sample_matter_pages_follow_client_brand_and_lawyer_participation() {
             c.delete_all_cookies().await.unwrap();
             login_as_lawyer(&c).await;
         }
+        let prefix = if login { "/portal" } else { "/app" };
         for (code, slug) in &declared {
-            c.goto(&format!("{}/app/projects/{code}/{slug}", base_url()))
+            c.goto(&format!("{}{prefix}/projects/{code}/{slug}", base_url()))
                 .await
                 .unwrap();
             if lens == "client" && code != store::seed::SAMPLE_LITIGATION_CODE {
@@ -7462,7 +7520,7 @@ async fn sample_matter_pages_follow_client_brand_and_lawyer_participation() {
                         .unwrap()
                         .to_lowercase()
                         .contains("not found"),
-                    "/app/projects/{code}/{slug} is hidden from the client on Neon"
+                    "{prefix}/projects/{code}/{slug} is hidden from the client on Neon"
                 );
                 continue;
             }
@@ -7473,7 +7531,7 @@ async fn sample_matter_pages_follow_client_brand_and_lawyer_participation() {
                 .await;
             assert!(
                 rendered.is_ok(),
-                "/app/projects/{code}/{slug} renders the {lens} lens; {}",
+                "{prefix}/projects/{code}/{slug} renders the {lens} lens; {}",
                 failure_page_context(&c).await
             );
             let boundary = c
@@ -7482,7 +7540,7 @@ async fn sample_matter_pages_follow_client_brand_and_lawyer_participation() {
                 .unwrap();
             assert!(
                 !boundary.is_empty(),
-                "/app/projects/{code}/{slug} carries its boundary note for the {lens}"
+                "{prefix}/projects/{code}/{slug} carries its boundary note for the {lens}"
             );
         }
     }

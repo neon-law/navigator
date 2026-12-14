@@ -105,6 +105,10 @@ pub(crate) async fn log_project_visit(
 }
 
 fn is_project_page_route(route: &str) -> bool {
+    let path = route
+        .strip_prefix("/portal")
+        .map(|suffix| format!("/app{suffix}"));
+    let route = path.as_deref().unwrap_or(route);
     route
         .strip_prefix("/app/projects/{project_code}/")
         .is_some_and(|segment| {
@@ -129,7 +133,7 @@ fn is_project_page_route(route: &str) -> bool {
 
 pub(crate) fn project_code_from_path(path: &str) -> Option<&str> {
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
-    (segments.next() == Some("app") && segments.next() == Some("projects"))
+    (matches!(segments.next(), Some("app" | "portal")) && segments.next() == Some("projects"))
         .then(|| segments.next())
         .flatten()
 }

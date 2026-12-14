@@ -502,10 +502,19 @@ where
         env: "views::brand::BrandKey",
         value: managed_certificates_annotation(&public_host, &brand_bindings),
     });
+    let armor_policy = app_armor_policy(&get)?;
+    if armor_policy.is_some() {
+        app_egress_ips(&get)?;
+    }
     substitutions.push(Substitution {
-        token: BRAND_INGRESS_RULES_TOKEN,
-        env: "views::brand::BrandKey",
-        value: brand_ingress_rule_lines(&brand_hosts),
+        token: WEB_INGRESS_RULES_TOKEN,
+        env: APP_ARMOR_POLICY,
+        value: web_ingress_rules(&public_host, &brand_hosts, armor_policy.is_some()),
+    });
+    substitutions.push(Substitution {
+        token: APP_ARMOR_POLICY,
+        env: APP_ARMOR_POLICY,
+        value: format!("\"{}\"", armor_policy.as_deref().unwrap_or_default()),
     });
     substitutions.push(cdn::substitution(&public_host));
     Ok(substitutions)
@@ -1213,21 +1222,167 @@ fn managed_certificates_annotation(
     )
 }
 
-/// Render [`BRAND_INGRESS_RULES_TOKEN`]'s replacement: one Ingress host rule
-/// per host, routed straight to `navigator-web` on a catch-all `/*` — no
-/// `/mcp` path, which stays off every brand host. Matches the indentation of
-/// the sibling `- host: NAVIGATOR_PUBLIC_HOST` rule.
-fn brand_ingress_rule_lines(hosts: &[&str]) -> String {
-    hosts.iter().fold(String::new(), |mut rules, host| {
-        rules.push_str("    - host: ");
-        rules.push_str(host);
-        rules.push_str(
-            "\n      http:\n        paths:\n          - path: /*\n            \
-             pathType: ImplementationSpecific\n            backend:\n              service:\n                \
-             name: navigator-web\n                port:\n                  number: 80\n",
+/// Render each web host with the same protected paths. The primary host
+/// keeps its dedicated MCP backend when the access policy is absent.
+fn web_ingress_rules(public_host: &str, brand_hosts: &[&str], protected: bool) -> String {
+    let mut rules = String::new();
+    for host in std::iter::once(public_host).chain(brand_hosts.iter().copied()) {
+        use std::fmt::Write as _;
+        let _ = write!(rules, "    - host: {host}\n      http:\n        paths:\n");
+        if protected || host == public_host {
+            ingress_web_path(&mut rules, "/app/mcp", "navigator-web-mcp");
+            ingress_web_path(&mut rules, "/app/mcp/*", "navigator-web-mcp");
+        }
+        if protected {
+            ingress_web_path(&mut rules, "/app", "navigator-web-app");
+            ingress_web_path(&mut rules, "/app/*", "navigator-web-app");
+        }
+        ingress_web_path(&mut rules, "/*", "navigator-web");
+    }
+    rules
+}
+
+fn ingress_web_path(rules: &mut String, path: &str, service: &str) {
+    use std::fmt::Write as _;
+    let _ = write!(rules, "          - path: {path}\n            pathType: ImplementationSpecific\n            backend:\n              service:\n                name: {service}\n                port:\n                  number: 80\n");
+}
+
+const APP_ARMOR_POLICY: &str = "NAVIGATOR_APP_ARMOR_POLICY";
+
+fn app_armor_policy(get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(name) = get(APP_ARMOR_POLICY) else {
+        return Ok(None);
+    };
+    // The name is interpolated into YAML and must be a Compute resource name.
+    anyhow::ensure!(
+        name.len() <= 63
+            && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !name.ends_with('-'),
+        "{APP_ARMOR_POLICY} must name a global Cloud Armor backend security policy"
+    );
+    Ok(Some(name))
+}
+
+const APP_EGRESS_IPS: &str = "NAVIGATOR_APP_EGRESS_IPS";
+
+fn single_source_ip(value: &str) -> Option<std::net::IpAddr> {
+    use std::net::IpAddr;
+    let (ip, prefix) = value
+        .split_once('/')
+        .map_or((value, None), |(ip, prefix)| (ip, Some(prefix)));
+    let ip: IpAddr = ip.parse().ok()?;
+    match (ip, prefix) {
+        (_, None) | (IpAddr::V4(_), Some("32")) | (IpAddr::V6(_), Some("128")) => Some(ip),
+        _ => None,
+    }
+}
+
+fn app_egress_ips(get: &impl Fn(&str) -> Option<String>) -> Result<BTreeSet<std::net::IpAddr>> {
+    get(APP_EGRESS_IPS)
+        .with_context(|| format!("{APP_EGRESS_IPS} must list the reserved egress IPs"))?
+        .split(',')
+        .map(|ip| {
+            single_source_ip(ip.trim()).context("firm egress must name individual IP addresses")
+        })
+        .collect()
+}
+
+/// Require source-IP rules and a default deny. Reject additional conditions,
+/// previews, and ranges that could admit a source outside the deployment's inventory.
+fn verify_app_armor_rules(
+    policy: &serde_json::Value,
+    expected: &BTreeSet<std::net::IpAddr>,
+) -> Result<()> {
+    ensure!(
+        policy["type"] == "CLOUD_ARMOR",
+        "firm access requires a global backend security policy"
+    );
+    let rules = policy["rules"]
+        .as_array()
+        .context("firm access policy has no rules")?;
+    let mut allowed = BTreeSet::new();
+    let mut default_deny = false;
+    for rule in rules {
+        let source = &rule["match"];
+        ensure!(
+            rule["preview"].as_bool() != Some(true)
+                && source["versionedExpr"] == "SRC_IPS_V1"
+                && source.get("expr").is_none(),
+            "firm access policy requires enforced source-IP rules"
         );
-        rules
-    })
+        let ranges = source["config"]["srcIpRanges"]
+            .as_array()
+            .context("firm access rule has no source addresses")?;
+        if rule["priority"].as_u64() == Some(2_147_483_647) {
+            ensure!(
+                !default_deny
+                    && rule["action"] == "deny(403)"
+                    && ranges.len() == 1
+                    && ranges[0] == "*",
+                "firm access requires a default HTTP 403 deny"
+            );
+            default_deny = true;
+        } else {
+            ensure!(
+                rule["action"] == "allow",
+                "firm access policy has an unexpected action"
+            );
+            for range in ranges {
+                allowed.insert(
+                    range
+                        .as_str()
+                        .and_then(single_source_ip)
+                        .context("firm access policy allows an address range")?,
+                );
+            }
+        }
+    }
+    ensure!(
+        default_deny && !expected.is_empty() && &allowed == expected,
+        "firm access policy differs from the reserved egress inventory"
+    );
+    Ok(())
+}
+
+fn verify_app_armor_policy(cfg: &ShipConfig, get: &impl Fn(&str) -> Option<String>) -> Result<()> {
+    let Some(policy) = app_armor_policy(get)? else {
+        return Ok(());
+    };
+    let expected = app_egress_ips(get)?;
+    let output = Command::new("gcloud")
+        .args([
+            "compute",
+            "security-policies",
+            "describe",
+            &policy,
+            "--global",
+            "--project",
+            &cfg.project_id,
+            "--format=json",
+        ])
+        .output()
+        .context("read firm access policy from Cloud Armor")?;
+    ensure!(
+        output.status.success(),
+        "could not read the configured Cloud Armor policy"
+    );
+    let policy = serde_json::from_slice(&output.stdout).context("decode firm access policy")?;
+    verify_app_armor_response(&policy, &expected)
+}
+
+fn verify_app_armor_response(
+    response: &serde_json::Value,
+    expected: &BTreeSet<std::net::IpAddr>,
+) -> Result<()> {
+    // gcloud describe can wrap a single global policy in a JSON array.
+    match response.as_array().map(Vec::as_slice) {
+        Some([policy]) => verify_app_armor_rules(policy, expected),
+        Some(_) => anyhow::bail!("expected one configured Cloud Armor policy"),
+        None => verify_app_armor_rules(response, expected),
+    }
 }
 
 fn base_substitutions<F>(deployment: &str, tag: &str, get: &F) -> Result<Vec<Substitution>>
@@ -1350,7 +1505,7 @@ const MANAGED_CERTIFICATES_ANNOTATION_TOKEN: &str =
 
 /// The whole-line placeholder comment in `ingress.yaml`. `ops ship` replaces
 /// it with zero or more Ingress host rules — see [`additional_brand_hosts`].
-const BRAND_INGRESS_RULES_TOKEN: &str = "    # NAVIGATOR_BRAND_HOST_INGRESS_RULES\n";
+const WEB_INGRESS_RULES_TOKEN: &str = "    # NAVIGATOR_WEB_HOST_INGRESS_RULES\n";
 
 /// The placeholder standing in for the registry namespace that HOLDS the
 /// images — the `<host>/<namespace>` half of every image line.
@@ -3799,6 +3954,7 @@ fn roll(
     //    reaches the cluster until step 5, which is what lets step 4 abort
     //    for free.
     let subs = resolve_substitutions_for_deployment(&deployment.name, &tag, coordinate)?;
+    verify_app_armor_policy(cfg, &coordinate)?;
     let rendered = render_release_plan(&subs, cfg, deployment)?;
     let target = rendered.application.path().join(GKE_KUSTOMIZE_SUBPATH);
 
@@ -7516,6 +7672,130 @@ mod tests {
         let rendered = render_manifests_with(&subs).expect("render succeeds");
         kustomize_build(&rendered.path().join(GKE_KUSTOMIZE_SUBPATH))
             .expect("rendered GKE manifests build")
+    }
+
+    #[test]
+    fn app_boundary_renders_for_every_web_host_and_keeps_the_public_backend() {
+        for env in [FULL_ENV, HUB_ENV] {
+            let policy = "synthetic-firm-egress";
+            let manifests = rendered_manifests(|key| match key {
+                APP_ARMOR_POLICY => Some(policy.to_string()),
+                APP_EGRESS_IPS => Some("192.0.2.1".to_string()),
+                _ => env_getter(env)(key),
+            });
+            let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
+            let rules = ingress["spec"]["rules"].as_sequence().unwrap();
+            let mut web_hosts = 0;
+            for rule in rules {
+                let paths = rule["http"]["paths"].as_sequence().unwrap();
+                if paths
+                    .iter()
+                    .any(|p| p["backend"]["service"]["name"] == "navigator-forgejo")
+                {
+                    assert_eq!(paths.len(), 1);
+                    continue;
+                }
+                web_hosts += 1;
+                let backends: Vec<_> = paths
+                    .iter()
+                    .map(|path| {
+                        (
+                            path["path"].as_str().unwrap(),
+                            path["backend"]["service"]["name"].as_str().unwrap(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    backends,
+                    [
+                        ("/app/mcp", "navigator-web-mcp"),
+                        ("/app/mcp/*", "navigator-web-mcp"),
+                        ("/app", "navigator-web-app"),
+                        ("/app/*", "navigator-web-app"),
+                        ("/*", "navigator-web"),
+                    ]
+                );
+            }
+            assert!(web_hosts > 1);
+            for service in ["navigator-web-app", "navigator-web-mcp"] {
+                let backend = manifest_doc(&manifests, "BackendConfig", service);
+                assert_eq!(
+                    backend["spec"]["securityPolicy"]["name"].as_str(),
+                    Some(policy)
+                );
+                assert_eq!(backend["spec"]["cdn"]["enabled"].as_bool(), Some(false));
+                let service = manifest_doc(&manifests, "Service", service);
+                assert_eq!(service["spec"]["type"].as_str(), Some("ClusterIP"));
+            }
+            let app = manifest_doc(&manifests, "BackendConfig", "navigator-web-app");
+            assert_eq!(
+                app["spec"]["healthCheck"]["requestPath"].as_str(),
+                Some("/app/readyz")
+            );
+            let public = manifest_doc(&manifests, "BackendConfig", "navigator-web");
+            assert!(public["spec"]["securityPolicy"].is_null());
+        }
+    }
+
+    #[test]
+    fn app_boundary_policy_allows_only_reserved_sources_and_denies_by_default() {
+        let sources = app_egress_ips(&|_| Some("192.0.2.1, 2001:db8::1".into())).unwrap();
+        let policy = serde_json::json!({
+            "type": "CLOUD_ARMOR",
+            "rules": [
+                {"priority": 100, "action": "allow", "match": {
+                    "versionedExpr": "SRC_IPS_V1",
+                    "config": {"srcIpRanges": ["192.0.2.1/32", "2001:db8::1/128"]}
+                }},
+                {"priority": 2_147_483_647, "action": "deny(403)", "match": {
+                    "versionedExpr": "SRC_IPS_V1",
+                    "config": {"srcIpRanges": ["*"]}
+                }}
+            ]
+        });
+        assert!(super::verify_app_armor_response(&policy, &sources).is_ok());
+        let wrapped = serde_json::json!([policy.clone()]);
+        assert!(super::verify_app_armor_response(&wrapped, &sources).is_ok());
+        assert!(super::verify_app_armor_response(&serde_json::json!([]), &sources).is_err());
+        for (pointer, unsafe_value) in [
+            (
+                "/rules/0/match/config/srcIpRanges/0",
+                serde_json::json!("192.0.2.0/24"),
+            ),
+            ("/rules/1/action", serde_json::json!("allow")),
+        ] {
+            let mut changed = policy.clone();
+            *changed.pointer_mut(pointer).unwrap() = unsafe_value;
+            assert!(verify_app_armor_rules(&changed, &sources).is_err());
+        }
+    }
+
+    #[test]
+    fn app_boundary_requires_an_explicit_policy_name() {
+        assert_eq!(app_armor_policy(&|_| None).unwrap(), None);
+        for bad in [
+            "",
+            "upperCase",
+            "https://example.test",
+            "policy-",
+            "policy\nname: other",
+        ] {
+            assert!(
+                app_armor_policy(&|_| Some(bad.to_owned())).is_err(),
+                "{bad:?}"
+            );
+        }
+        let manifests = rendered_manifests(env_getter(FULL_ENV));
+        let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
+        assert!(ingress["spec"]["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .all(|rule| rule["http"]["paths"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .all(|path| path["backend"]["service"]["name"] != "navigator-web-app")));
     }
 
     #[test]

@@ -408,7 +408,15 @@ pub fn filed_letters(
                     title,
                     detail,
                     status: letter_status(asset, run),
-                    href: format!("/app/projects/{code}/documents/{}", asset.id),
+                    href: format!(
+                        "{}/projects/{code}/documents/{}",
+                        if lens == super::PageLens::Client {
+                            "/portal"
+                        } else {
+                            "/app"
+                        },
+                        asset.id
+                    ),
                 },
             )
         })
@@ -690,7 +698,7 @@ pub(crate) mod tests {
                 generated,
                 asset("sample-memo.pdf", "unclassified", "client", 1),
             ];
-            for lens in [PageLens::Client, PageLens::Lawyer] {
+            for (lens, prefix) in [(PageLens::Client, "/portal"), (PageLens::Lawyer, "/app")] {
                 let (filed_any, letters) = filed_letters(
                     "sample-transactional",
                     &assets,
@@ -705,7 +713,8 @@ pub(crate) mod tests {
                 assert_eq!(
                     letters[0].href,
                     format!(
-                        "/app/projects/sample-transactional/documents/{}",
+                        "{prefix}/projects/{}/documents/{}",
+                        store::seed::SAMPLE_TRANSACTIONAL_CODE,
                         assets[0].id
                     )
                 );

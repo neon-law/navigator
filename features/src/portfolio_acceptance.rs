@@ -59,7 +59,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.participation-list",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects",
+        route: "/portal/projects",
         status: 200,
         present: &[
             "Fixture Ridgeline — Synthetic Portfolio Matter",
@@ -76,7 +76,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.invoices-currencies",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-invoice-matrix",
+        route: "/portal/projects/synthetic-portfolio-invoice-matrix",
         status: 200,
         present: &[
             "Fixture Ledgerwood Freight — Invoice Matrix",
@@ -95,7 +95,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.trust-allocation",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-pooled-draw-a",
+        route: "/portal/projects/synthetic-portfolio-pooled-draw-a",
         status: 200,
         present: &[
             "How your funds were applied",
@@ -110,7 +110,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.documents-portal",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-001/documents?folder=Engagement",
+        route: "/portal/projects/synthetic-portfolio-001/documents?folder=Engagement",
         status: 200,
         present: &[
             "synthetic-portfolio-intake.md",
@@ -129,7 +129,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.offboarding-document",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-closed-pitch/documents?folder=Work%20Product",
+        route: "/portal/projects/synthetic-portfolio-closed-pitch/documents?folder=Work%20Product",
         status: 200,
         present: &[
             "Fixture Fenwick Robotics — Declined Pitch",
@@ -145,7 +145,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.cross-project-denial",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-invoice-eur",
+        route: "/portal/projects/synthetic-portfolio-invoice-eur",
         status: 404,
         present: &[],
         absent: &[

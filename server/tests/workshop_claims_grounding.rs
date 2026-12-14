@@ -432,7 +432,7 @@ fn the_readme_landing_routes_are_the_ones_post_login_landing_returns() {
         (Role::Admin, home),
         (Role::Lawyer, home),
         (Role::Clerk, webapp::app_chrome::APP_TEAM_HREF),
-        (Role::Client, portal::dioxus_app::PROJECTS_PATH),
+        (Role::Client, portal::dioxus_app::CLIENT_PROJECTS_PATH),
     ] {
         let landing = portal::oauth::post_login_landing(role, "");
         assert_eq!(landing, expected, "default landing for {}", role.as_str());

@@ -104,6 +104,8 @@ pub struct ClientIntakeView {
     #[serde(default)]
     pub tokens_href: String,
     pub state: IntakeState,
+    #[serde(default)]
+    pub firm_view: bool,
     pub csrf_token: String,
     /// The `?error=` flash a rejected save redirects back with — a reference
     /// answer that matched nothing on the matter. `None` on a plain visit.
@@ -156,7 +158,14 @@ pub async fn get_client_intake() -> Result<ClientIntakeView, ServerFnError> {
     .map(|axum::Extension(copy)| copy.0)
     .unwrap_or_default();
 
+    let firm_view = dioxus_fullstack_core::FullstackContext::extract::<
+        axum::Extension<crate::people::ViewerRole>,
+        _,
+    >()
+    .await
+    .is_ok_and(|axum::Extension(role)| role != crate::people::ViewerRole::Client);
     Ok(ClientIntakeView {
+        firm_view,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         state,
         csrf_token,
@@ -189,8 +198,9 @@ pub fn ClientIntake() -> Element {
 /// The loaded page. Split from the component so the tests render a fixed view
 /// without standing up the server function.
 fn intake_body(view: &ClientIntakeView) -> Element {
+    let prefix = if view.firm_view { "/app" } else { "/portal" };
     match &view.state {
-        IntakeState::NeedsAnswer(step) => step_body(step, view),
+        IntakeState::NeedsAnswer(step) => step_body(step, view, prefix),
         IntakeState::SelfServeComplete { draft_url } => rsx! {
             main { class: "nav-theme nav-card",
                 h1 { "Your Nevada LLC draft" }
@@ -206,21 +216,21 @@ fn intake_body(view: &ClientIntakeView) -> Element {
             project_code,
             flow_label,
             total,
-        } => complete_body(project_code, flow_label, *total, &view.tokens_href),
+        } => complete_body(project_code, flow_label, *total, &view.tokens_href, prefix),
     }
 }
 
 /// The single-field question form. `people_list` is a composite widget (several
 /// inputs the `POST` handler assembles into one JSON answer); everything else is
 /// one `value` control.
-fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
+fn step_body(step: &IntakeStepData, view: &ClientIntakeView, prefix: &str) -> Element {
     let prior = step.prior_value.as_str();
     let prompt = step.question_prompt.as_str();
     let action = format!(
-        "/app/projects/{}/intake/{}",
+        "{prefix}/projects/{}/intake/{}",
         step.project_code, step.notation_id
     );
-    let cancel = format!("/app/projects/{}", step.project_code);
+    let cancel = format!("{prefix}/projects/{}", step.project_code);
     let page_title = format!("Your {} — Neon Law Navigator", step.flow_label);
 
     let is_people_list = step.answer_type == "people_list";
@@ -273,7 +283,7 @@ fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
                 total: step.total,
                 can_go_back: step.position > 1,
                 back_href: (step.position > 1).then(|| format!(
-                    "/app/projects/{}/intake/{}?question={}",
+                    "{prefix}/projects/{}/intake/{}?question={}",
                     step.project_code,
                     step.notation_id,
                     step.steps
@@ -295,9 +305,15 @@ fn step_body(step: &IntakeStepData, view: &ClientIntakeView) -> Element {
 /// The "you're done with your part" landing, once the client has answered every
 /// client-facing question — or once the document has gone out for signature and
 /// the answers are frozen.
-fn complete_body(project_code: &str, flow_label: &str, total: usize, tokens_href: &str) -> Element {
+fn complete_body(
+    project_code: &str,
+    flow_label: &str,
+    total: usize,
+    tokens_href: &str,
+    prefix: &str,
+) -> Element {
     let page_title = format!("Your {flow_label} — Neon Law Navigator");
-    let back = format!("/app/projects/{project_code}");
+    let back = format!("{prefix}/projects/{project_code}");
     let _ = total;
     rsx! {
         document::Title { "{page_title}" }
@@ -337,9 +353,10 @@ mod tests {
     ) -> ClientIntakeView {
         ClientIntakeView {
             tokens_href: String::new(),
+            firm_view: false,
             state: IntakeState::NeedsAnswer(Box::new(IntakeStepData {
                 project_id: "00000000-0000-0000-0000-000000000001".to_string(),
-                project_code: "sample-litigation".to_string(),
+                project_code: "example-intake".to_string(),
                 notation_id: "00000000-0000-0000-0000-000000000002".to_string(),
                 flow_label: "Application for Naturalization".to_string(),
                 question_code: "country__of_birth".to_string(),
@@ -433,7 +450,7 @@ mod tests {
         let html = render(&step("string", "", &[]));
         assert!(
             html.contains(
-                "action=\"/app/projects/sample-litigation\
+                "action=\"/portal/projects/example-intake\
                  /intake/00000000-0000-0000-0000-000000000002\""
             ),
             "{html}"
@@ -444,6 +461,11 @@ mod tests {
         // The client sees where they are without having to guess.
         assert!(html.contains("Step 3 of 10"), "{html}");
         assert_forms_accessible(&html, "client_intake::step");
+        let mut firm_view = step("string", "", &[]);
+        firm_view.firm_view = true;
+        let html = render(&firm_view);
+        assert!(html.contains(r#"action="/app/projects/example-intake/intake/"#));
+        assert!(!html.contains(r#"action="/portal/"#));
     }
 
     #[test]
@@ -587,8 +609,9 @@ mod tests {
     fn the_completion_landing_links_back_to_the_matter_and_offers_no_write() {
         let html = render(&ClientIntakeView {
             tokens_href: String::new(),
+            firm_view: false,
             state: IntakeState::Complete {
-                project_code: "sample-litigation".to_string(),
+                project_code: "example-intake".to_string(),
                 flow_label: "Retainer Agreement".to_string(),
                 total: 4,
             },
@@ -598,7 +621,7 @@ mod tests {
         });
         assert!(html.contains("Thank you — your part is done"), "{html}");
         assert!(
-            html.contains("href=\"/app/projects/sample-litigation\""),
+            html.contains("href=\"/portal/projects/example-intake\""),
             "{html}"
         );
         // Nothing on the finished page invites another answer.

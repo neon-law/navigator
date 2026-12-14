@@ -7,6 +7,42 @@ use axum::{
 };
 use store::{access::ClientPortal, application_store::ApplicationStore, projects};
 
+/// Mount a shared handler at the firm and client addresses.
+pub(crate) fn shared_route<S: Clone + Send + Sync + 'static>(
+    router: axum::Router<S>,
+    app_path: &str,
+    handler: axum::routing::MethodRouter<S>,
+) -> axum::Router<S> {
+    let suffix = app_path.strip_prefix("/app").unwrap_or(app_path);
+    router
+        .route(app_path, handler.clone())
+        .route(&format!("/portal{suffix}"), handler)
+}
+
+/// Choose the namespace for a client address rendered by either workspace.
+pub(crate) fn path_for_role(role: store::persons::Role, path: String) -> String {
+    if role == store::persons::Role::Client {
+        return path;
+    }
+    match path.strip_prefix("/portal/") {
+        Some(suffix) => format!("/app/{suffix}"),
+        None => path,
+    }
+}
+
+pub(crate) async fn no_store(
+    request: Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let private = request.uri().path() == "/portal" || request.uri().path().starts_with("/portal/");
+    let response = next.run(request).await;
+    if private {
+        crate::dioxus_app::private_page_response(response).await
+    } else {
+        response
+    }
+}
+
 pub(crate) fn access() -> ClientPortal<'static> {
     ClientPortal {
         brand: views::brand::brand_key().as_str(),
@@ -48,7 +84,7 @@ pub(crate) async fn admits_page(request: &mut Request) -> Result<bool, StatusCod
         .extensions()
         .get::<MatchedPath>()
         .map_or("", MatchedPath::as_str);
-    if !route.starts_with("/app/projects/{")
+    if !(route.starts_with("/app/projects/{") || route.starts_with("/portal/projects/{"))
         || route.starts_with(crate::project_portal::PROJECT_PORTAL_PATH)
     {
         return Ok(true);

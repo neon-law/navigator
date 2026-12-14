@@ -186,7 +186,88 @@ async fn an_empty_personal_balance_keeps_the_prompt_without_invoking_the_router(
         assert_eq!(entries[0].content, "Synthetic question");
         assert!(entries[1].content.contains("Workspace Credit"));
         let page = html(send(&router, &sessions, &owner, &href, None).await).await;
-        assert!(page.contains("/app/profile#workspace-credit"));
+        assert!(page.contains("/portal/profile#workspace-credit"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn workspace_credit_stays_on_the_portal_before_and_during_checkout() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let client_id = person(&pg, Role::Client).await;
+        let client = session(client_id, Role::Client);
+        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let profile = "/portal/profile#workspace-credit";
+        let top_up_path = "/portal/profile/workspace-credit/top-up";
+        let return_path = "/portal/profile/workspace-credit/return";
+
+        let response = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), profile);
+        for dollars in [9, i64::MAX] {
+            let form = format!("_csrf={}&dollars={dollars}", client.csrf_token);
+            let response = send(&router, &sessions, &client, top_up_path, Some(form)).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                location(&response),
+                "/portal/profile?top_up=minimum#workspace-credit"
+            );
+        }
+
+        fund_client(&pg, client_id).await;
+        let db = ApplicationStore::uninitialized();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project_id = store::personal_projects::credit_project(&pg, client_id, firm)
+            .await
+            .unwrap()
+            .unwrap();
+        let project = store::projects::find_by_id(&db, project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store::firm_secrets::stripe_trust_route(&db, &project)
+            .await
+            .unwrap()
+            .is_none());
+
+        let empty = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(empty.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&empty), profile);
+
+        let now = chrono::Utc::now();
+        let top_up = store::credit_top_ups::open(
+            &pg,
+            &store::credit_top_ups::NewTopUp {
+                person_id: client_id,
+                email: client.email.as_deref().unwrap(),
+                project_id,
+                firm_id: firm,
+                account_id: "acct_synthetic",
+                top_up_cents: 1_000,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        store::purchases::record_stripe_checkout(
+            &pg,
+            top_up.id,
+            "cs_synthetic",
+            "https://checkout.example.test/synthetic",
+            now,
+        )
+        .await
+        .unwrap();
+        let pending = send(&router, &sessions, &client, return_path, None).await;
+        assert_eq!(pending.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&pending),
+            "/portal/profile?top_up=pending#workspace-credit"
+        );
     })
     .await;
 }
@@ -531,7 +612,8 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
         let owner = session(person(&pg, Role::Client).await, Role::Client);
-        let outsider = session(person(&pg, Role::Owner).await, Role::Owner);
+        let other_client = session(person(&pg, Role::Client).await, Role::Client);
+        let firm_owner = session(person(&pg, Role::Owner).await, Role::Owner);
         let (router, sessions) = router(Arc::new(Scripted)).await;
         fund_client(&pg, owner.person_id.unwrap()).await;
         let href = new_chat(&router, &sessions, &owner).await;
@@ -559,17 +641,22 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         assert!(html.contains(r#"aria-label="Client view""#), "{html}");
         assert_retention(&pg, &owner, &href, &html).await;
 
-        let response = send(&router, &sessions, &outsider, &href, None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        let foreign = send(
-            &router,
-            &sessions,
-            &outsider,
-            &action,
-            Some(prompt_form(&outsider, "Writer")),
-        )
-        .await;
-        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        for (viewer, refusal) in [
+            (&other_client, StatusCode::NOT_FOUND),
+            (&firm_owner, StatusCode::FORBIDDEN),
+        ] {
+            let response = send(&router, &sessions, viewer, &href, None).await;
+            assert_eq!(response.status(), refusal);
+            let foreign = send(
+                &router,
+                &sessions,
+                viewer,
+                &action,
+                Some(prompt_form(viewer, "Writer")),
+            )
+            .await;
+            assert_eq!(foreign.status(), refusal);
+        }
         assert_transcript(&pg, &owner, &href).await;
     })
     .await;
@@ -796,7 +883,11 @@ async fn new_chat(router: &Router, sessions: &SessionStore, session: &SessionDat
 }
 
 fn chat_id(href: &str) -> Uuid {
-    Uuid::parse_str(href.trim_start_matches("/app/chat/")).unwrap()
+    let encoded = href
+        .strip_prefix("/portal/chat/")
+        .or_else(|| href.strip_prefix("/app/chat/"))
+        .expect("chat detail route");
+    Uuid::parse_str(encoded).unwrap()
 }
 
 fn location(response: &Response) -> &str {

@@ -407,7 +407,10 @@ async fn visible_notation(
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
             {
-                return Err(Redirect::to(&url).into_response());
+                return Err(
+                    Redirect::to(&crate::client_portal::path_for_role(session.role, url))
+                        .into_response(),
+                );
             }
         }
         return Err(not_found());
@@ -473,20 +476,16 @@ pub(crate) async fn resolve_intake_state(
     notation_id: Uuid,
     requested_question: Option<&str>,
 ) -> Result<webapp::client_intake::IntakeState, Response> {
-    let Some(session) = session else {
-        return Err(not_found());
-    };
+    let session = session.ok_or_else(not_found)?;
     let (notation, personal) =
         visible_notation(&state.application_store, session, project_id, notation_id).await?;
-    let Some(project) = store::projects::find_by_id(&state.application_store, project_id)
+    let project = store::projects::find_by_id(&state.application_store, project_id)
         .await
         .map_err(|e| {
             tracing::error!(error = %e, %project_id, "intake: project lookup failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
         })?
-    else {
-        return Err(not_found());
-    };
+        .ok_or_else(not_found)?;
     let flow_label = flow_label(&state.application_store, notation.template_id).await;
 
     let step = notation_session::client_intake_step_at(
@@ -504,6 +503,7 @@ pub(crate) async fn resolve_intake_state(
     // Completed client intake is the completion landing, not an editable form.
     if is_past_intake(&notation.state) {
         return Ok(completed_intake(
+            session.role,
             personal,
             notation_id,
             project.code,
@@ -571,13 +571,19 @@ pub(crate) async fn resolve_intake_state(
                 },
             ))
         }
-        ClientIntakeStep::Complete { total } => {
-            completed_intake(personal, notation_id, project.code, flow_label, total)
-        }
+        ClientIntakeStep::Complete { total } => completed_intake(
+            session.role,
+            personal,
+            notation_id,
+            project.code,
+            flow_label,
+            total,
+        ),
     })
 }
 
 fn completed_intake(
+    role: store::persons::Role,
     personal: bool,
     notation_id: Uuid,
     project_code: String,
@@ -586,7 +592,10 @@ fn completed_intake(
 ) -> webapp::client_intake::IntakeState {
     if personal {
         webapp::client_intake::IntakeState::SelfServeComplete {
-            draft_url: format!("/app/projects/{project_code}/intake/{notation_id}/draft.pdf"),
+            draft_url: crate::client_portal::path_for_role(
+                role,
+                format!("/portal/projects/{project_code}/intake/{notation_id}/draft.pdf"),
+            ),
         }
     } else {
         webapp::client_intake::IntakeState::Complete {
@@ -738,7 +747,10 @@ pub async fn intake_save(
     let Some(person_id) = session.person_id else {
         return not_found();
     };
-    let back = format!("/app/projects/{project_code}/intake/{notation_id}");
+    let back = crate::client_portal::path_for_role(
+        session.role,
+        format!("/portal/projects/{project_code}/intake/{notation_id}"),
+    );
     // Frozen: bounce back to GET, which renders the completion landing.
     if is_past_intake(&notation.state) {
         return Redirect::to(&back).into_response();

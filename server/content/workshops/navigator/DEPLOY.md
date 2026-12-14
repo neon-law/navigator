@@ -646,7 +646,7 @@ flowchart LR
   client(["Client browser"])
 
   src -- "staged source" --> web
-  client -- "GET /app/projects/acme" --> web
+  client -- "GET /portal/projects/example" --> web
   web -- "check session + participation" --> web
 ```
 

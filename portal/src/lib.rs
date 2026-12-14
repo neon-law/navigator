@@ -1245,41 +1245,55 @@ pub fn bootstrap_with_forgejo_oidc(
         )
         .with_state(api_state.clone())
         .layer(axum::middleware::from_fn(crate::private_chart::no_store));
-    let api = session_boundary(
-        api::routes()
-            .with_state(api_state)
+    let data_api = |routes: Router<api::ApiState>| {
+        session_boundary(
+            routes
+                .with_state(api_state.clone())
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.application_store.clone(),
+                    crate::api::scope_project_request,
+                ))
+                .layer(axum::Extension(state.runtime_kms.clone()))
+                .layer(axum::Extension(state.attachment_scanner.clone()))
+                .layer(axum::middleware::from_fn_with_state(
+                    (state.sessions.clone(), crate::csrf::CsrfMode::Strict),
+                    crate::csrf::require_csrf,
+                ))
+                .route_layer(axum::middleware::from_fn(
+                    crate::api::refuse_scoped_elsewhere,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    (state.sessions.clone(), state.policy.clone()),
+                    crate::policy::require_policy,
+                ))
+                // Outside the policy gate, so a refused request is audited too —
+                // see `api_audit` for why the denied attempt is the one worth
+                // recording. Inside the session boundary, so the session is
+                // already resolved and the event can name a person.
+                .route_layer(axum::middleware::from_fn(
+                    crate::api_audit::audit_api_request,
+                )),
+            &state.sessions,
+            &state.auth,
+        )
+        .layer(axum::middleware::from_fn(crate::private_chart::no_store))
+        .layer(axum::middleware::from_fn_with_state(
+            crate::private_chart::ChartCalculator::from_env_or_storage(state.storage.clone()),
+            crate::private_chart::inject_calculator,
+        ))
+    };
+    let api = data_api(api::routes());
+    let ci_api = Router::new().nest(
+        ci_auth::API_BASE_PATH,
+        data_api(api::ci_routes())
             .route_layer(axum::middleware::from_fn_with_state(
-                state.application_store.clone(),
-                crate::api::scope_project_request,
+                state.sessions.clone(),
+                ci_auth::require_scoped_bearer,
             ))
-            .layer(axum::Extension(state.runtime_kms.clone()))
-            .layer(axum::Extension(state.attachment_scanner.clone()))
-            .layer(axum::middleware::from_fn_with_state(
-                (state.sessions.clone(), crate::csrf::CsrfMode::Strict),
-                crate::csrf::require_csrf,
-            ))
-            .route_layer(axum::middleware::from_fn(
-                crate::api::refuse_scoped_elsewhere,
-            ))
-            .route_layer(axum::middleware::from_fn_with_state(
-                (state.sessions.clone(), state.policy.clone()),
-                crate::policy::require_policy,
-            ))
-            // Outside the policy gate, so a refused request is audited too —
-            // see `api_audit` for why the denied attempt is the one worth
-            // recording. Inside the session boundary, so the session is
-            // already resolved and the event can name a person.
-            .route_layer(axum::middleware::from_fn(
-                crate::api_audit::audit_api_request,
+            .route_layer(axum::middleware::map_response(
+                dioxus_app::private_page_response,
             )),
-        &state.sessions,
-        &state.auth,
-    )
-    .layer(axum::middleware::from_fn(crate::private_chart::no_store));
-    let api = api.layer(axum::middleware::from_fn_with_state(
-        crate::private_chart::ChartCalculator::from_env_or_storage(state.storage.clone()),
-        crate::private_chart::inject_calculator,
-    ));
+    );
     // API documentation — the Swagger UI shell (at `/app/api` and its
     // shorter public-footer alias `/api`) and the OpenAPI document at
     // `/app/api/openapi.json`. Unlike `api::routes()` above, these mount with
@@ -1464,16 +1478,19 @@ pub fn bootstrap_with_forgejo_oidc(
         webapp::assistant_chat::PATH,
         webapp::assistant_chat::CHAT_PATH,
     ]
+    .into_iter()
+    .flat_map(|path| [path.to_owned(), path.replacen("/app/", "/portal/", 1)])
     .map(|path| {
         dioxus_app::csrf_page_router(
-            path,
+            &path,
             webapp::assistant_chat::AssistantChat,
             state.application_store.clone(),
             state.sessions.clone(),
             state.policy.clone(),
             state.auth.clone(),
         )
-    });
+    })
+    .collect::<Vec<_>>();
     let dioxus_personal_chart = dioxus_app::personal_chart_router(
         webapp::personal_chart::PERSONAL_CHART_PATH,
         state.sessions.clone(),
@@ -2038,9 +2055,10 @@ pub fn bootstrap_with_forgejo_oidc(
     // addresses; the address picks the page.
     let client_workspace: Vec<Router> = webapp::client_workspace::ClientPage::ALL
         .into_iter()
-        .map(|page| {
+        .flat_map(|page| [page.path().to_owned(), page.preview_path()])
+        .map(|path| {
             dioxus_app::csrf_page_router(
-                page.path(),
+                &path,
                 webapp::client_workspace::ClientWorkspacePage,
                 state.application_store.clone(),
                 state.sessions.clone(),
@@ -2540,6 +2558,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .with_state(state)
         .merge(api)
         .merge(slack_callbacks)
+        .merge(ci_api)
         .merge(api_docs)
         .merge(admin)
         .merge(formation_routes)
@@ -2865,6 +2884,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .layer(axum::middleware::from_fn(redirect_trailing_slash))
         .layer(host_layer)
         .layer(axum::middleware::from_fn(app_error_pages_workspace_type))
+        .layer(axum::middleware::from_fn(client_portal::no_store))
         .layer(PropagateRequestIdLayer::new(X_REQUEST_ID))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
@@ -2927,7 +2947,11 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
         return None;
     }
     let path = uri.path();
-    if path.len() <= 1 || !path.ends_with('/') || is_project_portal_subtree(path) {
+    if path.len() <= 1
+        || path.starts_with("//")
+        || !path.ends_with('/')
+        || is_project_portal_subtree(path)
+    {
         return None;
     }
     let stripped = path.trim_end_matches('/');
@@ -2938,10 +2962,14 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
     })
 }
 
+pub(crate) fn is_workspace_path(path: &str) -> bool {
+    matches!(path, "/app" | "/portal") || path.starts_with("/app/") || path.starts_with("/portal/")
+}
+
 /// Apply workspace typography to HTML errors served outside the Dioxus document middleware.
 async fn app_error_pages_workspace_type(req: Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path();
-    let in_app = path == "/app" || path.starts_with("/app/");
+    let in_app = is_workspace_path(path);
     let response = next.run(req).await;
     let is_error = response.status().is_client_error() || response.status().is_server_error();
     let is_html = response
@@ -3078,6 +3106,7 @@ mod trailing_slash_tests {
     #[test]
     fn leaves_a_slash_free_path_alone() {
         assert_eq!(target(&Method::GET, "/app/projects"), None);
+        assert_eq!(target(&Method::GET, "//app/"), None);
     }
 
     #[test]
@@ -3910,6 +3939,7 @@ fn text_response(content_type: &'static str, body: String) -> impl IntoResponse 
 const CRAWLER_DISALLOW_BLOCK: &str = "\
 User-agent: *
 Disallow: /app
+Disallow: /portal
 Disallow: /admin
 Disallow: /auth
 Disallow: /docs

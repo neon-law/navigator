@@ -1,5 +1,7 @@
 # Access model — role + participation
 
+See [Navigator access boundary](app-access-boundary.md) for the firm network boundary and rollout of the client routes.
+
 Neon Law Navigator separates **what a person is** (system-wide tier) from **what a person sees** (per-project scope).
 Both answers live in the database and flow into embedded Rego; neither lives in the IdP token, which supplies only
 identity (`sub`, `email`).

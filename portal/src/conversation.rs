@@ -134,7 +134,12 @@ pub async fn post_message(
     .await
     {
         Ok(()) => {
-            Redirect::to(&format!("/app/projects/{project_code}/conversation")).into_response()
+            let prefix = if session.role == store::persons::Role::Client {
+                "/portal"
+            } else {
+                "/app"
+            };
+            Redirect::to(&format!("{prefix}/projects/{project_code}/conversation")).into_response()
         }
         Err(PostMessageError::NotAuthorized) => not_found(),
         Err(PostMessageError::EmptyBody) => {

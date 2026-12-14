@@ -1,4 +1,4 @@
-//! The matter page (`/app/projects/{code}`) as a Dioxus
+//! The matter page (`/portal/projects/{code}`) as a Dioxus
 //! component (#641 Phase 3, projects cluster) — the single-matter client view.
 //!
 //! The successor to the `portal::projects::detail` render. Every caller
@@ -82,6 +82,15 @@ pub(crate) async fn invoice_views(
     use store::matter_invoices::Status;
 
     let invoices = store::matter_invoices::for_projects(application_store, &[project_id]).await?;
+    let viewer =
+        dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
+            .await
+            .map(|axum::Extension(role)| role);
+    let path_prefix = if viewer.map_or(client_lens, |role| role == ViewerRole::Client) {
+        "/portal"
+    } else {
+        "/app"
+    };
     let lookup = if show_pdfs {
         dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<InvoicePdfLookup>, _>()
             .await
@@ -131,7 +140,9 @@ pub(crate) async fn invoice_views(
                     if let Some(number) = (lookup.0)(invoice).await {
                         view.pdf = InvoicePdfView::Ready {
                             number,
-                            href: format!("/app/projects/{code}/billing/invoices/{id}/pdf"),
+                            href: format!(
+                                "{path_prefix}/projects/{code}/billing/invoices/{id}/pdf"
+                            ),
                         };
                     }
                 }
@@ -398,7 +409,7 @@ pub struct ProjectDetailView {
     #[serde(default)]
     pub can_edit_testimonial: bool,
     /// The section the request path addresses: Overview, or Testimonial at
-    /// `/app/projects/{code}/testimonial` for the client DRI.
+    /// `/portal/projects/{code}/testimonial` for the client DRI.
     #[serde(default)]
     pub selected_tab: MatterTab,
     /// The `?error=` flash a refused testimonial save redirects back with.
@@ -1187,6 +1198,11 @@ fn portal_head(view: &ProjectDetailView) -> Element {
 /// The documents the firm has shared, by folder, with the download-all action. The Documents tab shows it alone and
 /// the overview's side column carries it as a card.
 fn shared_documents(view: &ProjectDetailView) -> Element {
+    let prefix = if view.preview.is_some() {
+        "/app"
+    } else {
+        "/portal"
+    };
     let folder = crate::document_folder::Folder::open(
         &view.document_folder,
         view.documents
@@ -1202,7 +1218,7 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
                 p { class: "portal-detail__actions",
                     a {
                         class: "nav-btn nav-btn--secondary",
-                        href: "/app/projects/{view.code}/documents.zip",
+                        href: "{prefix}/projects/{view.code}/documents.zip",
                         role: "button",
                         "Download all my documents"
                     }
@@ -1211,7 +1227,7 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
                 if !folder.files.is_empty() {
                     ul { aria_label: "Files",
                         for (name, id) in &folder.files {
-                            li { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}/download", "{name}" } }
+                            li { a { class: "nav-link", href: "{prefix}/projects/{view.code}/documents/{id}/download", "{name}" } }
                         }
                     }
                 }
@@ -1225,6 +1241,11 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
 /// One phase's agreements in their own card, or nothing when the matter has
 /// none in that phase.
 fn agreements(view: &ProjectDetailView, phase: AgreementPhase, heading: &str) -> Element {
+    let prefix = if view.preview.is_some() {
+        "/app"
+    } else {
+        "/portal"
+    };
     let rows: Vec<&NotationRow> = view.notations.iter().filter(|n| n.phase == phase).collect();
     if rows.is_empty() {
         return rsx! {};
@@ -1247,34 +1268,34 @@ fn agreements(view: &ProjectDetailView, phase: AgreementPhase, heading: &str) ->
                             if n.signable {
                                 a {
                                     class: "nav-btn nav-btn--primary",
-                                    href: "/app/notations/{n.id}/sign",
+                                    href: "/portal/notations/{n.id}/sign",
                                     role: "button",
                                     "Review and sign"
                                 }
                             }
                             a {
                                 class: "nav-link",
-                                href: "{crate::notation_outline::notation_outline_href(&view.code, &n.id)}",
+                                href: "{prefix}/projects/{view.code}/{n.id}/outline",
                                 "Outline"
                             }
                             if n.rendered_ready {
                                 a {
                                     class: "nav-link",
-                                    href: "/app/notations/{n.id}/documents/retainer",
+                                    href: "{prefix}/notations/{n.id}/documents/retainer",
                                     "Agreement"
                                 }
                             }
                             if n.signed_copy_ready {
                                 a {
                                     class: "nav-link",
-                                    href: "/app/notations/{n.id}/documents/signed",
+                                    href: "{prefix}/notations/{n.id}/documents/signed",
                                     "Signed copy"
                                 }
                             }
                             if n.certificate_ready {
                                 a {
                                     class: "nav-link",
-                                    href: "/app/notations/{n.id}/documents/certificate",
+                                    href: "{prefix}/notations/{n.id}/documents/certificate",
                                     "Certificate"
                                 }
                             }
@@ -1295,6 +1316,20 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         view.can_edit_testimonial && view.selected_tab == MatterTab::Testimonial;
     let testimonial_fields = testimonial_fields(&view);
     let lawyers = view.lawyers.join(" and ");
+    let app_path = view.selected_tab.href(&view.code);
+    let current = if view.preview.is_some() {
+        app_path
+    } else {
+        app_path.replacen("/app/", "/portal/", 1)
+    };
+    let frame_path = if view.portal_landing {
+        crate::client_preview::PORTAL_PATH.to_string()
+    } else {
+        current.clone()
+    };
+    let active_tab = view
+        .preview
+        .map_or_else(|| current.clone(), |preview| preview.href(&current));
 
     rsx! {
         document::Title { "{view.brand_name} | {view.name}" }
@@ -1302,11 +1337,14 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         if view.preview.is_none() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::client_preview::MatterFrame { preview: view.preview, path: if view.portal_landing { crate::client_preview::PORTAL_PATH.to_string() } else { view.selected_tab.href(&view.code) }, client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(),
+        crate::client_preview::MatterFrame { preview: view.preview, path: frame_path, client: true, code: view.code.clone(), logo: view.logo.clone(), firm_name: view.brand_name.clone(),
         div { id: "portal-project", class: "nav-theme portal-detail",
-            nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
+            nav { class: "crumb", a { href: "/portal/projects", "Your matters" } " / {view.name}" }
+            if view.preview.is_none() {
+                a { href: "/portal/projects/{view.code}/conversation", "Conversation" }
+            }
             {portal_head(&view)}
-            {crate::sections::page::tab_strip(&view.page_tabs, &view.preview.map_or_else(|| view.selected_tab.href(&view.code), |preview| preview.href(&view.selected_tab.href(&view.code))))}
+            {crate::sections::page::tab_strip(&view.page_tabs, &active_tab)}
             if view.selected_tab == MatterTab::Billing {
                 crate::sections::InvoiceSection { rows: view.invoices.clone() }
                 crate::sections::ProjectCostsSection { view: view.project_costs.clone() }
@@ -1320,7 +1358,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 }
                 FormCard {
                     title: "Share your experience".to_string(),
-                    action: format!("/app/projects/{}/testimonial", view.code),
+                    action: format!("/portal/projects/{}/testimonial", view.code),
                     submit_label: "Save testimonial".to_string(),
                     heading: Heading::H2,
                     csrf_token: Some(view.csrf_token.clone()),
@@ -1350,7 +1388,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                             p { class: "portal-detail__actions",
                                 a {
                                     class: "nav-btn nav-btn--primary",
-                                    href: "/app/projects/{view.code}/intake/{notation_id}",
+                                    href: "/portal/projects/{view.code}/intake/{notation_id}",
                                     role: "button",
                                     "Continue intake"
                                 }
@@ -1382,7 +1420,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                                                 td { class: "nav-table__end",
                                                     a {
                                                         class: "nav-btn nav-btn--secondary",
-                                                        href: "/app/projects/{view.code}/review/{doc.id}",
+                                                        href: "/portal/projects/{view.code}/review/{doc.id}",
                                                         "Review"
                                                     }
                                                 }
@@ -1506,7 +1544,7 @@ mod render_tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"href="/app/projects""#) && html.contains("Your matters"),
+            html.contains(r#"href="/portal/projects""#) && html.contains("Your matters"),
             "{html}"
         );
     }
@@ -1537,7 +1575,7 @@ mod render_tests {
 
     #[test]
     fn client_invoice_pdfs_link_only_when_available_and_precede_cost_receipts() {
-        let href = "/app/projects/synthetic/billing/invoices/issued/pdf";
+        let href = "/portal/projects/synthetic/billing/invoices/issued/pdf";
         let html = render_page(ProjectDetailView {
             selected_tab: MatterTab::Billing,
             invoices: vec![
@@ -1645,7 +1683,7 @@ mod render_tests {
         );
         assert!(!html.contains("status-chip"), "{html}");
         assert!(
-            html.contains(r#"href="/app/projects/sample-matter/documents.zip""#),
+            html.contains(r#"href="/portal/projects/sample-matter/documents.zip""#),
             "{html}"
         );
     }
@@ -1902,7 +1940,7 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         assert!(
-            html.contains(r#"href="/app/notations/n1/documents/signed""#),
+            html.contains(r#"href="/portal/notations/n1/documents/signed""#),
             "{html}"
         );
     }

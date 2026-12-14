@@ -1,4 +1,4 @@
-//! The web app's projects list (`/app/projects`) as a Dioxus component
+//! The web app's projects list (`/portal/projects`) as a Dioxus component
 //! (#641 Phase 3, portal cluster) — the read-only "Your Projects" dashboard.
 //!
 //! The successor to the `portal::project_list_response`. It scopes the
@@ -148,7 +148,7 @@ pub fn ClientProjects() -> Element {
         document::Title { "{view.firm_name} | Portal" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/app/projects",
+        crate::redesign::AppShell { active: "Projects", path: "/portal/projects",
             {client_projects_body(&view)}
         }
     }
@@ -174,7 +174,7 @@ fn client_projects_body(view: &ClientProjectsView) -> Element {
                     div { class: "empty", "You have no matters yet." }
                 }
                 for row in view.rows.iter() {
-                    a { class: "item", key: "{row.id}", href: "/app/projects/{row.code}", style: "grid-template-columns:minmax(0,1fr) auto",
+                    a { class: "item", key: "{row.id}", href: "/portal/projects/{row.code}", style: "grid-template-columns:minmax(0,1fr) auto",
                         div { class: "what",
                             b { "{row.name}" }
                             span { "{crate::brand_website::BrandWebsite::from_key(&row.brand).attached_line()}" }
@@ -245,7 +245,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Matter acme</b>"),
+            html.contains(r#"href="/portal/projects/acme""#) && html.contains("<b>Matter acme</b>"),
             "{html}"
         );
         assert!(

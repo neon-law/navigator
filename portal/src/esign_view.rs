@@ -260,9 +260,9 @@ async fn return_url_for(
         Ok(Some(project)) => {
             let origin = crate::client_portal::project_origin(&project.brand, base);
             let origin = origin.as_deref().unwrap_or(base);
-            format!("{origin}/app/projects/{}", project.code)
+            format!("{origin}/portal/projects/{}", project.code)
         }
-        _ => format!("{base}/app/projects"),
+        _ => format!("{base}/portal/projects"),
     }
 }
 

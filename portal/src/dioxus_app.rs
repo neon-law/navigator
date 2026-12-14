@@ -410,10 +410,9 @@ fn is_public_page(html: &str) -> bool {
 /// public pages keep the firm-branded icon selected by
 /// [`webapp::components::SiteHeader`].
 fn is_navigator_page(path: &str) -> bool {
-    path == webapp::client_preview::PORTAL_PATH
-        || ["/lawyers", "/navigator", "/app"]
-            .iter()
-            .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    ["/lawyers", "/navigator", "/app", "/portal"]
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
 }
 
 fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
@@ -422,7 +421,7 @@ fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
     }
     req.extensions()
         .get::<crate::session::SessionData>()
-        .filter(|_| path == "/app" || path.starts_with("/app/"))
+        .filter(|_| crate::is_workspace_path(path))
         .map(|session| {
             if session.uses_firm_workspace() {
                 "firm"
@@ -444,7 +443,7 @@ fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) ->
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if workspace.is_some() || path == "/app" || path.starts_with("/app/") {
+    let font_head = if crate::is_workspace_path(path) {
         workspace_font_head().to_string()
     } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
@@ -939,13 +938,15 @@ pub(crate) fn public_utility_links(
         label: label.to_string(),
         href: href.to_string(),
     };
-    if session.is_none() {
+    let Some(session) = session else {
         return vec![link("Sign in", "/auth/login")];
-    }
-    vec![
-        link("Projects", "/app/projects"),
-        link("Sign out", "/auth/logout"),
-    ]
+    };
+    let projects = if session.role == store::persons::Role::Client {
+        "/portal/projects"
+    } else {
+        "/app/projects"
+    };
+    vec![link("Projects", projects), link("Sign out", "/auth/logout")]
 }
 
 /// Stamp `lang` onto the opening `<html>` tag of an SSR document, making that
@@ -1126,6 +1127,7 @@ fn viewer_role(role: store::persons::Role) -> webapp::people::ViewerRole {
 /// lens from the caller's role. `/app/projects/new` (create) stays on the
 /// router.
 pub const PROJECTS_PATH: &str = "/app/projects";
+pub const CLIENT_PROJECTS_PATH: &str = "/portal/projects";
 
 /// Reject a `?sort=` targeting a field the projects list does not advertise (it
 /// advertises `code` / `name` / `status` / `brand` / `next`),
@@ -1149,17 +1151,8 @@ async fn reject_unadvertised_projects_sort(request: Request, next: Next) -> Resp
     }
 }
 
-/// The gated Dioxus matter list — one mount for every tier, and the client's
-/// post-login landing.
-///
-/// It carries the union of what the two former mounts needed: the sort
-/// pre-handler (the `400` contract the sortable firm directory advertises), the
-/// injected `person_id` (to scope the visible matters), on top of the auth +
-/// embedded Rego policy gate and nonce CSP.
-///
-/// The render adapts to the caller's tier (a client sees their own matters, a
-/// firm tier the workbench), so the retired `/portal` client landing folded into
-/// this one mount rather than needing a second, client-pinned copy.
+/// The firm and client matter lists share a renderer and the session and policy checks.
+/// Client sign-in returns to the portal list. The firm list validates its sort parameter.
 pub fn projects_router(
     application_store: store::application_store::ApplicationStore,
     sessions: crate::session::SessionStore,
@@ -1185,8 +1178,7 @@ pub fn projects_router(
             .layer(from_fn(reject_unadvertised_projects_sort))
     };
 
-    Router::<FullstackState>::new()
-        .route(PROJECTS_PATH, page())
+    crate::client_portal::shared_route(Router::<FullstackState>::new(), PROJECTS_PATH, page())
         .with_state(fullstack_state(cfg, webapp::matter_surface::Projects))
         .route_layer(from_fn_with_state(
             (sessions, policy),
@@ -1266,25 +1258,25 @@ pub fn notation_outline_router(
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
 
-    Router::<FullstackState>::new()
-        .route(
-            NOTATION_OUTLINE_PATH,
-            get(render_handler)
-                .layer(from_fn(inject_viewer_role))
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn(dioxus_document_head)),
-        )
-        .with_state(fullstack_state(
-            cfg,
-            webapp::notation_outline::NotationOutline,
-        ))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        NOTATION_OUTLINE_PATH,
+        get(render_handler)
+            .layer(from_fn(inject_viewer_role))
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn(inject_app_brand_mark))
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn(dioxus_document_head)),
+    )
+    .with_state(fullstack_state(
+        cfg,
+        webapp::notation_outline::NotationOutline,
+    ))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 /// One lawyer-tier Clauses page (`/app/admin/clauses` or `/app/admin/clauses/{code}`).
@@ -1463,22 +1455,37 @@ pub fn project_detail_router(
     // The show page and each built-in section, one path apiece. A literal
     // segment wins over the declared-page parameter, and `Y021` reserves
     // every one, so no page is shadowed.
-    let mut router = Router::<FullstackState>::new()
-        .route(PROJECT_DETAIL_PATH, show_page())
-        .route(
-            webapp::client_preview::PORTAL_PATH,
-            show_page().layer(axum::middleware::map_response(private_page_response)),
-        )
-        .route(
-            &format!("{PROJECT_DETAIL_PATH}/finances"),
-            get(legacy_tab_redirect),
-        )
-        .route(
-            &format!("{PROJECT_DETAIL_PATH}/matter-fields"),
-            get(legacy_tab_redirect),
-        );
+    let mut router = crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        PROJECT_DETAIL_PATH,
+        show_page(),
+    )
+    .route(webapp::client_preview::PORTAL_PATH, show_page())
+    .route(
+        &format!("{PROJECT_DETAIL_PATH}/finances"),
+        get(legacy_tab_redirect),
+    )
+    .route(
+        "/portal/projects/{project_code}/finances",
+        get(legacy_tab_redirect),
+    )
+    .route(
+        &format!("{PROJECT_DETAIL_PATH}/matter-fields"),
+        get(legacy_tab_redirect),
+    );
     for path in project_tab_paths() {
         router = router.route(&path, show_page());
+    }
+    for tab in [
+        webapp::sections::page::MatterTab::Timeline,
+        webapp::sections::page::MatterTab::Documents,
+        webapp::sections::page::MatterTab::Billing,
+        webapp::sections::page::MatterTab::Testimonial,
+    ] {
+        router = router.route(
+            &format!("/portal/projects/{{project_code}}/{}", tab.segment()),
+            show_page(),
+        );
     }
     router
         .with_state(fullstack_state(cfg, webapp::matter_surface::ProjectDetail))
@@ -1653,26 +1660,26 @@ where
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
 
-    Router::<FullstackState>::new()
-        .route(
-            path,
-            get(render_handler)
-                .layer(from_fn(inject_viewer_role))
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn_with_state(
-                    project_visit_store,
-                    crate::project_visit::log_project_visit,
-                ))
-                .layer(from_fn(dioxus_document_head)),
-        )
-        .with_state(fullstack_state(cfg, component))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        path,
+        get(render_handler)
+            .layer(from_fn(inject_viewer_role))
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn(inject_app_brand_mark))
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn_with_state(
+                project_visit_store,
+                crate::project_visit::log_project_visit,
+            ))
+            .layer(from_fn(dioxus_document_head)),
+    )
+    .with_state(fullstack_state(cfg, component))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 /// The gated Dioxus filed-document page — one mount. A client still cannot
@@ -1730,8 +1737,7 @@ pub fn conversation_router(
             .layer(from_fn(dioxus_document_head))
     };
 
-    Router::<FullstackState>::new()
-        .route(CONVERSATION_PATH, gated())
+    crate::client_portal::shared_route(Router::<FullstackState>::new(), CONVERSATION_PATH, gated())
         .with_state(fullstack_state(cfg, webapp::conversation::Conversation))
         .route_layer(from_fn_with_state(
             (sessions, policy),
@@ -1765,30 +1771,30 @@ pub fn matter_page_router(
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
 
-    Router::<FullstackState>::new()
-        .route(
-            MATTER_PAGE_PATH,
-            get(render_handler)
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn(inject_viewer_role))
-                .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn_with_state(
-                    project_visit_store,
-                    crate::project_visit::log_project_visit,
-                ))
-                .layer(from_fn(dioxus_document_head))
-                // A page is read-only, and this parameter path must not turn
-                // a write to an unregistered matter subroute into a 405 that
-                // confirms the path shape: any other method is a plain 404.
-                .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
-        )
-        .with_state(fullstack_state(cfg, webapp::sections::page::MatterPage))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        MATTER_PAGE_PATH,
+        get(render_handler)
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn(inject_viewer_role))
+            .layer(from_fn(inject_app_brand_mark))
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn_with_state(
+                project_visit_store,
+                crate::project_visit::log_project_visit,
+            ))
+            .layer(from_fn(dioxus_document_head))
+            // A page is read-only, and this parameter path must not turn
+            // a write to an unregistered matter subroute into a 405 that
+            // confirms the path shape: any other method is a plain 404.
+            .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
+    )
+    .with_state(fullstack_state(cfg, webapp::sections::page::MatterPage))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 pub(crate) async fn private_page_response(mut response: Response) -> Response {
@@ -1897,27 +1903,27 @@ pub fn client_intake_router(
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
 
-    Router::<FullstackState>::new()
-        .route(
-            PORTAL_INTAKE_PATH,
-            get(render_handler)
-                .layer(from_fn(inject_viewer_role))
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn_with_state(state, inject_client_intake))
-                .layer(from_fn_with_state(
-                    project_visit_store,
-                    crate::project_visit::log_project_visit,
-                ))
-                .layer(from_fn(dioxus_document_head)),
-        )
-        .with_state(fullstack_state(cfg, webapp::client_intake::ClientIntake))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        PORTAL_INTAKE_PATH,
+        get(render_handler)
+            .layer(from_fn(inject_viewer_role))
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn(inject_app_brand_mark))
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn_with_state(state, inject_client_intake))
+            .layer(from_fn_with_state(
+                project_visit_store,
+                crate::project_visit::log_project_visit,
+            ))
+            .layer(from_fn(dioxus_document_head)),
+    )
+    .with_state(fullstack_state(cfg, webapp::client_intake::ClientIntake))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 /// The per-notation clause editor path (#956 Phase 4) — the custom paragraphs
@@ -2365,24 +2371,24 @@ pub fn review_router(
             as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>,
     ]));
 
-    Router::<FullstackState>::new()
-        .route(
-            REVIEW_PATH,
-            get(render_handler)
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn_with_state(
-                    project_visit_store,
-                    crate::project_visit::log_project_visit,
-                ))
-                .layer(from_fn(dioxus_document_head)),
-        )
-        .with_state(fullstack_state(cfg, webapp::review::Review))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        REVIEW_PATH,
+        get(render_handler)
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn_with_state(
+                project_visit_store,
+                crate::project_visit::log_project_visit,
+            ))
+            .layer(from_fn(dioxus_document_head)),
+    )
+    .with_state(fullstack_state(cfg, webapp::review::Review))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 /// Reject a `?sort=` that targets a field the entity-types list does not
@@ -2709,7 +2715,7 @@ pub const LAWYER_RETAINER_NEW_PATH: &str = "/app/lawyer/retainers/new";
 /// same auth + embedded Rego policy gate and nonce CSP. Non-sortable — CRUD forms have no
 /// `?sort=`.
 pub fn csrf_page_router<C, M>(
-    path: &'static str,
+    path: &str,
     component: C,
     application_store: store::application_store::ApplicationStore,
     sessions: crate::session::SessionStore,
@@ -2791,7 +2797,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 fn csrf_page_router_providing<C, M>(
-    path: &'static str,
+    path: &str,
     component: C,
     endpoints: &'static [&'static str],
     application_store: store::application_store::ApplicationStore,
@@ -5348,23 +5354,23 @@ pub fn app_profile_router(
         Box::new(application_store.clone()) as Box<dyn std::any::Any>
     })
         as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>]));
-    Router::<FullstackState>::new()
-        .route(
-            APP_PROFILE_PATH,
-            get(render_handler)
-                .layer(from_fn(inject_birth_details_person))
-                .layer(from_fn(dioxus_document_head))
-                .layer(from_fn(inject_viewer_role))
-                .layer(from_fn(inject_person_id))
-                .layer(from_fn(inject_csrf_token))
-                .layer(from_fn(inject_app_brand_mark)),
-        )
-        .with_state(fullstack_state(cfg, webapp::profile::Profile))
-        .route_layer(from_fn_with_state(
-            (sessions, policy),
-            crate::policy::require_policy,
-        ))
-        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+    crate::client_portal::shared_route(
+        Router::<FullstackState>::new(),
+        APP_PROFILE_PATH,
+        get(render_handler)
+            .layer(from_fn(inject_birth_details_person))
+            .layer(from_fn(dioxus_document_head))
+            .layer(from_fn(inject_viewer_role))
+            .layer(from_fn(inject_person_id))
+            .layer(from_fn(inject_csrf_token))
+            .layer(from_fn(inject_app_brand_mark)),
+    )
+    .with_state(fullstack_state(cfg, webapp::profile::Profile))
+    .route_layer(from_fn_with_state(
+        (sessions, policy),
+        crate::policy::require_policy,
+    ))
+    .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
 /// The Firm detail view path with its `{id}` placeholder (ENG-494).
@@ -6057,8 +6063,15 @@ mod tests {
         ] {
             assert_eq!(
                 hrefs(public_utility_links(Some(&session(role)))),
-                ["/app/projects", "/auth/logout"],
-                "{role:?} gets the one matter surface"
+                [
+                    if role == Role::Client {
+                        "/portal/projects"
+                    } else {
+                        "/app/projects"
+                    },
+                    "/auth/logout"
+                ],
+                "{role:?} gets their matter surface"
             );
         }
 

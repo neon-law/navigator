@@ -1,4 +1,4 @@
-//! The Delete Your Data sandbox page (`/app/sandbox`) — the presentational
+//! The Delete Your Data sandbox page (`/portal/sandbox`) — the presentational
 //! slice of the subscriber workspace ([Legal Sandbox](docs/glossary/legal-sandbox.md)).
 //!
 //! The page renders from an injected [`SandboxView`] only — the portal router
@@ -189,7 +189,7 @@ fn composer(view: &SandboxView) -> Element {
         section { class: "portal-detail__section",
             h2 { "Ask the sandbox" }
             form { class: "legal-sandbox-composer", method: "post",
-                action: "/app/sandbox/messages",
+                action: "/portal/sandbox/messages",
                 input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
                 textarea {
                     class: "nav-input",
@@ -460,7 +460,10 @@ mod tests {
     fn the_composer_posts_natively_with_the_csrf_token() {
         let html = render(&view(Some(credit(500))));
         assert!(html.contains(r#"method="post""#), "{html}");
-        assert!(html.contains(r#"action="/app/sandbox/messages""#), "{html}");
+        assert!(
+            html.contains(r#"action="/portal/sandbox/messages""#),
+            "{html}"
+        );
         assert!(html.contains(r#"name="_csrf""#), "{html}");
         assert!(html.contains("TOK"), "{html}");
         assert!(!html.contains("<script"), "{html}");
