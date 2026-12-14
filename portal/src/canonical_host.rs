@@ -50,7 +50,7 @@
 use std::collections::BTreeMap;
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 
@@ -61,6 +61,7 @@ pub struct CanonicalHost {
     canonical: Option<String>,
     local_ports: BTreeMap<u16, BrandKey>,
     sign_in_origin: Option<url::Url>,
+    slack_callback_host: Option<String>,
 }
 
 impl CanonicalHost {
@@ -75,6 +76,7 @@ impl CanonicalHost {
                 .filter(|s| !s.is_empty()),
         )
         .with_local_ports(local_brand_ports_from_lookup(|k| std::env::var(k).ok()))
+        .with_slack_callback_host(std::env::var("NAVIGATOR_SLACK_CALLBACK_HOST").ok())
     }
 
     #[must_use]
@@ -83,6 +85,7 @@ impl CanonicalHost {
             canonical: host.filter(|s| !s.is_empty()),
             local_ports: BTreeMap::new(),
             sign_in_origin: None,
+            slack_callback_host: None,
         }
     }
 
@@ -92,6 +95,11 @@ impl CanonicalHost {
     #[must_use]
     pub fn with_local_ports(mut self, local_ports: BTreeMap<u16, BrandKey>) -> Self {
         self.local_ports = local_ports;
+        self
+    }
+
+    fn with_slack_callback_host(mut self, host: Option<String>) -> Self {
+        self.slack_callback_host = host.filter(|value| !value.is_empty());
         self
     }
 
@@ -226,6 +234,20 @@ pub async fn resolve_brand_and_enforce_host(
     mut req: Request,
     next: Next,
 ) -> Response {
+    let raw_host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    if raw_host.is_some_and(|host| {
+        cfg.slack_callback_host
+            .as_deref()
+            .is_some_and(|callback_host| host.eq_ignore_ascii_case(callback_host))
+    }) {
+        if req.method() == Method::POST && req.uri().path() == crate::slack_interactivity::PATH {
+            return next.run(req).await;
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
     // Health probes reach a pod or backend IP and therefore cannot promise
     // the public Host header. Redirecting them would mark every backend
     // unhealthy as soon as canonical-host enforcement is enabled. These are
@@ -233,10 +255,6 @@ pub async fn resolve_brand_and_enforce_host(
     if matches!(req.uri().path(), "/app/health" | "/app/readyz") {
         return next.run(req).await;
     }
-    let raw_host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
     // A registered host whose brand has not launched is refused here, before
     // anything downstream can brand the request, redirect it, or read its
     // `Host:` as an absolute base.
@@ -373,6 +391,63 @@ fn strip_port(host_header: &str) -> &str {
 mod tests {
     use super::{local_brand_ports_from_lookup, strip_port, CanonicalHost};
     use views::brand::BrandKey;
+
+    #[tokio::test]
+    async fn dedicated_slack_host_serves_only_the_callback_without_redirecting() {
+        use axum::body::Body;
+        use axum::http::{header, Method, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let callback_host = "slack.example.test";
+        let callback = crate::slack_interactivity::PATH;
+        let config = CanonicalHost::new(Some("www.example.test".into()))
+            .with_sign_in_origin(Some("https://www.example.test/auth/callback"))
+            .with_slack_callback_host(Some(callback_host.into()));
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+
+        for (host, method, path, expected) in [
+            (
+                callback_host,
+                Method::POST,
+                callback,
+                StatusCode::NO_CONTENT,
+            ),
+            (callback_host, Method::GET, callback, StatusCode::NOT_FOUND),
+            (
+                callback_host,
+                Method::POST,
+                "/app/api/slack/interactivity/other",
+                StatusCode::NOT_FOUND,
+            ),
+            (callback_host, Method::GET, "/", StatusCode::NOT_FOUND),
+            (
+                "other.example.test",
+                Method::POST,
+                callback,
+                StatusCode::SEE_OTHER,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{host}{path}");
+        }
+    }
 
     // --- The apex redirect ------------------------------------------------
 

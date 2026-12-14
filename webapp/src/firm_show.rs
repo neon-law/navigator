@@ -279,6 +279,7 @@ fn store_role(role: ViewerRole) -> store::persons::Role {
 fn secret_kind_choices() -> Vec<Choice> {
     vec![
         Choice::new("slack_bot_token", "Slack bot token"),
+        Choice::new("slack_signing_secret", "Slack signing secret"),
         Choice::new("notion_token", "Notion token"),
         Choice::new("github_app_private_key", "GitHub App private key"),
         Choice::new("twilio_auth_token", "Twilio auth token"),
