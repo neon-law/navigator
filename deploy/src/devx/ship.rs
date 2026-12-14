@@ -488,6 +488,7 @@ where
     let brand_bindings = additional_brand_bindings(&public_host);
     let brand_hosts = additional_brand_hosts(&public_host);
     let slack_host = slack_callback_host(&get)?;
+    let slack_certificate = slack_callback_certificate(&get, slack_host.as_deref())?;
     if let Some(host) = slack_host.as_deref() {
         anyhow::ensure!(
             host != public_host
@@ -511,7 +512,7 @@ where
             &namespace,
             &public_host,
             &brand_bindings,
-            slack_host.as_deref(),
+            slack_host.as_deref().zip(slack_certificate.as_deref()),
         ),
     });
     substitutions.push(Substitution {
@@ -522,7 +523,11 @@ where
     substitutions.push(Substitution {
         token: MANAGED_CERTIFICATES_ANNOTATION_TOKEN,
         env: "views::brand::BrandKey",
-        value: managed_certificates_annotation(&public_host, &brand_bindings, slack_host.is_some()),
+        value: managed_certificates_annotation(
+            &public_host,
+            &brand_bindings,
+            slack_certificate.as_deref(),
+        ),
     });
     let armor_policy = app_armor_policy(&get)?;
     if armor_policy.is_some() {
@@ -1202,7 +1207,7 @@ fn brand_managed_certificate_yaml(
     namespace: &str,
     public_host: &str,
     bindings: &[AdditionalBrandBinding],
-    slack_host: Option<&str>,
+    slack_callback: Option<(&str, &str)>,
 ) -> String {
     let firm_hosts = firm_certificate_hosts(public_host);
     std::iter::once(managed_certificate_document(
@@ -1222,8 +1227,8 @@ fn brand_managed_certificate_yaml(
                 )
             }),
     )
-    .chain(slack_host.map(|host| {
-        managed_certificate_document(namespace, SLACK_CALLBACK_CERTIFICATE, &[host.to_string()])
+    .chain(slack_callback.map(|(host, certificate)| {
+        managed_certificate_document(namespace, certificate, &[host.to_string()])
     }))
     .collect::<Vec<_>>()
     .join("---\n")
@@ -1237,7 +1242,7 @@ fn brand_cert_kustomize_resource() -> String {
 fn managed_certificates_annotation(
     public_host: &str,
     bindings: &[AdditionalBrandBinding],
-    slack_callback: bool,
+    slack_certificate: Option<&str>,
 ) -> String {
     let mut names = vec!["navigator-web".to_string()];
     names.extend(
@@ -1246,8 +1251,8 @@ fn managed_certificates_annotation(
             .filter(|binding| has_own_certificate(binding.key))
             .map(|binding| brand_certificate_name(binding.key)),
     );
-    if slack_callback {
-        names.push(SLACK_CALLBACK_CERTIFICATE.to_string());
+    if let Some(certificate) = slack_certificate {
+        names.push(certificate.to_string());
     }
     names.push("navigator-forgejo".to_string());
     names.push(firm_certificate_name(&firm_certificate_hosts(public_host)));
@@ -1294,6 +1299,37 @@ fn ingress_web_path(rules: &mut String, path: &str, service: &str) {
 
 const SLACK_CALLBACK_HOST: &str = "NAVIGATOR_SLACK_CALLBACK_HOST";
 const SLACK_CALLBACK_CERTIFICATE: &str = "navigator-slack-callback";
+const SLACK_CALLBACK_CERTIFICATE_ENV: &str = "NAVIGATOR_SLACK_CALLBACK_CERTIFICATE";
+
+fn slack_callback_certificate(
+    get: &impl Fn(&str) -> Option<String>,
+    host: Option<&str>,
+) -> Result<Option<String>> {
+    let configured = get(SLACK_CALLBACK_CERTIFICATE_ENV).filter(|value| !value.is_empty());
+    if host.is_none() {
+        anyhow::ensure!(
+            configured.is_none(),
+            "{SLACK_CALLBACK_CERTIFICATE_ENV} requires {SLACK_CALLBACK_HOST}"
+        );
+        return Ok(None);
+    }
+    let Some(name) = configured else {
+        return Ok(Some(SLACK_CALLBACK_CERTIFICATE.to_string()));
+    };
+    anyhow::ensure!(
+        name == SLACK_CALLBACK_CERTIFICATE
+            || (name.len() <= 63
+                && name
+                    .strip_prefix(SLACK_CALLBACK_CERTIFICATE)
+                    .is_some_and(|suffix| suffix.starts_with('-'))
+                && !name.ends_with('-')
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                })),
+        "{SLACK_CALLBACK_CERTIFICATE_ENV} must be a lowercase resource name beginning with {SLACK_CALLBACK_CERTIFICATE}"
+    );
+    Ok(Some(name))
+}
 
 fn slack_callback_host(get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
     let Some(host) = get(SLACK_CALLBACK_HOST).filter(|host| !host.is_empty()) else {
@@ -7836,6 +7872,27 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_slack_callback_can_use_a_replacement_certificate() {
+        let host = "slack-next.example.test";
+        let replacement = "navigator-slack-callback-next";
+        let manifests = rendered_manifests(|key| match key {
+            SLACK_CALLBACK_HOST => Some(host.into()),
+            SLACK_CALLBACK_CERTIFICATE_ENV => Some(replacement.into()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+        let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
+        let attached = ingress["metadata"]["annotations"]["networking.gke.io/managed-certificates"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .collect::<Vec<_>>();
+        assert!(attached.contains(&replacement));
+        assert!(!attached.contains(&SLACK_CALLBACK_CERTIFICATE));
+        let certificate = manifest_doc(&manifests, "ManagedCertificate", replacement);
+        assert_eq!(certificate["spec"]["domains"][0], host);
+    }
+
+    #[test]
     fn app_boundary_policy_allows_only_reserved_sources_and_denies_by_default() {
         let sources = app_egress_ips(&|_| Some("192.0.2.1, 2001:db8::1".into())).unwrap();
         let policy = serde_json::json!({
@@ -8566,7 +8623,7 @@ mod tests {
             "staging.navigator.example.invalid",
         ] {
             let bindings = additional_brand_bindings(public_host);
-            let annotation = managed_certificates_annotation(public_host, &bindings, false);
+            let annotation = managed_certificates_annotation(public_host, &bindings, None);
             let names = annotation
                 .trim()
                 .trim_start_matches("networking.gke.io/managed-certificates: ")
