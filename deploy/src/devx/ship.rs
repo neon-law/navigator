@@ -5171,6 +5171,22 @@ fn check_secret_invariants(
         ensure!(secret_keys.contains(workflows::trigger::DBOS_INGRESS_TOKEN_ENV),
             "native cohosting requires a populated NAVIGATOR_DBOS_INGRESS_TOKEN in the selected deployment Secret");
     }
+    let missing_webhook_keys: Vec<_> = referenced_secret_manager_objects(manifests)?
+        .into_iter()
+        .map(|object| object.secret_id)
+        .filter(|key| {
+            matches!(
+                key.as_str(),
+                "FORGEJO_WEBHOOK_HMAC_KEY" | "FORGEJO_WEBHOOK_SECRET"
+            )
+        })
+        .filter(|key| !secret_keys.contains(key))
+        .collect();
+    ensure!(
+        missing_webhook_keys.is_empty(),
+        "the deployment Secret is missing configured Forgejo webhook keys: {}. Run `hudson ops secrets apply` for this deployment before shipping.",
+        missing_webhook_keys.join(", ")
+    );
     let parsed = shared_web_requirements(cfg.capabilities);
     let deployment_envs = parse_web_binary_envs(manifests, &cfg.secret_name, secret_keys)?;
     let missing_by_deployment =
@@ -10874,6 +10890,8 @@ spec:
         "DOCUSIGN_SIGNER_EMAIL",
         "DOCUSIGN_USER_ID",
         "DOCUSIGN_WEBHOOK_SECRET",
+        "FORGEJO_WEBHOOK_HMAC_KEY",
+        "FORGEJO_WEBHOOK_SECRET",
         "HCAPTCHA_SECRET",
         "LINEAR_BACKLOG_READ_KEY",
         "NAVIGATOR_CREDENTIAL_ENVIRONMENT",
@@ -11190,6 +11208,23 @@ spec:
             &satisfying_secret_keys(),
         )
         .expect("a Secret carrying every requirement must let the ship proceed");
+    }
+
+    #[test]
+    fn ship_requires_configured_forgejo_webhook_keys_in_the_web_secret() {
+        let manifests = format!(
+            "{RENDERED_MANIFESTS}\n---\n{}",
+            include_str!("../../../examples/deploy/k8s/gke/secrets/secret-provider-class.yaml")
+        );
+        let mut keys = satisfying_secret_keys();
+        keys.remove("FORGEJO_WEBHOOK_HMAC_KEY");
+        let error = check_secret_invariants(&sample_config(), &manifests, &keys).unwrap_err();
+        assert!(error.to_string().contains("FORGEJO_WEBHOOK_HMAC_KEY"));
+
+        keys.insert("FORGEJO_WEBHOOK_HMAC_KEY".into());
+        keys.insert("FORGEJO_WEBHOOK_SECRET".into());
+        check_secret_invariants(&sample_config(), &manifests, &keys)
+            .expect("a deployment Secret with both configured keys can roll");
     }
 
     #[test]

@@ -11,9 +11,7 @@ use axum::{
 use model::stripe_keys::{Account, Directory, KeyKind, KeyMetadata, Mode};
 use store::firm_capability::{FirmCapability, FirmCapabilityDecision};
 use store::firm_secrets::{
-    self,
-    IntegrationProvider::{Notion, Stripe},
-    IntegrationSecretKind, SecretPutRequest, SecretStoreError,
+    self, IntegrationProvider::Stripe, IntegrationSecretKind, SecretPutRequest, SecretStoreError,
 };
 use uuid::Uuid;
 
@@ -92,20 +90,37 @@ async fn authorize(
     Ok(())
 }
 
-pub(crate) async fn notion_status(
+#[derive(Clone, Copy)]
+pub(crate) enum TokenProvider {
+    Notion,
+    Slack,
+}
+
+impl TokenProvider {
+    fn kind(self) -> IntegrationSecretKind {
+        match self {
+            Self::Notion => IntegrationSecretKind::NotionToken,
+            Self::Slack => IntegrationSecretKind::SlackBotToken,
+        }
+    }
+}
+
+pub(crate) async fn token_status(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(id): Path<Uuid>,
+    Extension(provider): Extension<TokenProvider>,
     Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&state, &session, id).await?;
+    let kind = provider.kind();
     let active = match firm_secrets::metadata_for_firm(
         &state.application_store,
         session.role,
         session.person_id,
         id,
-        Notion,
-        IntegrationSecretKind::NotionToken,
+        kind.provider(),
+        kind,
     )
     .await
     {
@@ -118,10 +133,11 @@ pub(crate) async fn notion_status(
     ))
 }
 
-pub(crate) async fn set_notion(
+pub(crate) async fn set_token(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(id): Path<Uuid>,
+    Extension(provider): Extension<TokenProvider>,
     Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
@@ -134,13 +150,24 @@ pub(crate) async fn set_notion(
     let value = std::str::from_utf8(&body)
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| ApiError::MalformedBody("Supply a nonempty Notion token as UTF-8".into()))?;
+        .ok_or_else(|| ApiError::MalformedBody("Supply a nonempty token as UTF-8".into()))?;
+    if matches!(provider, TokenProvider::Slack) {
+        let bot_token = value
+            .strip_prefix("xoxb-")
+            .or_else(|| value.strip_prefix("xoxe.xoxb-"));
+        if !bot_token.is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_graphic())
+        }) {
+            return Err(ApiError::MalformedBody("Supply a Slack bot token".into()));
+        }
+    }
+    let kind = provider.kind();
     firm_secrets::put(
         &state.application_store,
         SecretPutRequest {
             firm_id: id,
-            provider: Notion,
-            kind: IntegrationSecretKind::NotionToken,
+            provider: kind.provider(),
+            kind,
             actor_role: session.role,
             actor_person_id: session.person_id,
             value,
@@ -151,19 +178,21 @@ pub(crate) async fn set_notion(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn delete_notion(
+pub(crate) async fn delete_token(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(id): Path<Uuid>,
+    Extension(provider): Extension<TokenProvider>,
 ) -> Result<StatusCode, ApiError> {
     authorize(&state, &session, id).await?;
+    let kind = provider.kind();
     firm_secrets::revoke(
         &state.application_store,
         session.role,
         session.person_id,
         id,
-        Notion,
-        IntegrationSecretKind::NotionToken,
+        kind.provider(),
+        kind,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -242,8 +271,21 @@ mod tests {
 
     use super::*;
 
+    async fn token_metadata(
+        response: axum::response::Response,
+        tokens: [&str; 2],
+    ) -> serde_json::Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for token in tokens {
+            assert!(!text.contains(token));
+        }
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     #[tokio::test]
-    async fn notion_route_reports_preflight_and_rotates_only_for_the_owning_firm() {
+    async fn token_routes_report_preflight_and_rotate_only_for_the_owning_firm() {
         store::test_support::with_required_postgres(async {
             let application_store = ApplicationStore::uninitialized();
             let (firm, admin) =
@@ -256,67 +298,88 @@ mod tests {
             let unconfigured = crate::router(state.clone());
             state.runtime_kms = Arc::new(cloud::FakeKms::new("fixture-key"));
             let configured = crate::router(state);
-            let request =
-                async |app: &axum::Router, method: &str, id, person, body: &'static str| {
-                    let mut session = crate::SessionData::fresh("synthetic-subject", Role::Admin);
-                    session.person_id = Some(person);
-                    session.source = crate::session::SessionSource::Cli;
-                    app.clone()
-                        .oneshot(
-                            Request::builder()
-                                .method(method)
-                                .uri(format!("/app/api/firms/{id}/secrets/notion"))
-                                .header(
-                                    header::AUTHORIZATION,
-                                    format!("Bearer {}", sessions.encode(&session)),
-                                )
-                                .body(Body::from(body))
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap()
-                };
-            let metadata = async |response: axum::response::Response| -> serde_json::Value {
-                assert_eq!(response.status(), StatusCode::OK);
-                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-                assert!(!String::from_utf8_lossy(&bytes).contains("fixture-token"));
-                serde_json::from_slice(&bytes).unwrap()
-            };
+            for (provider, initial, replacement) in [
+                (
+                    "notion",
+                    "fixture-token-initial",
+                    "fixture-token-replacement",
+                ),
+                ("slack", "xoxb-1", "xoxe.xoxb-2"),
+            ] {
+                let request =
+                    async |app: &axum::Router, method: &str, id, person, body: &'static str| {
+                        let mut session =
+                            crate::SessionData::fresh("synthetic-subject", Role::Admin);
+                        session.person_id = Some(person);
+                        session.source = crate::session::SessionSource::Cli;
+                        app.clone()
+                            .oneshot(
+                                Request::builder()
+                                    .method(method)
+                                    .uri(format!("/app/api/firms/{id}/secrets/{provider}"))
+                                    .header(
+                                        header::AUTHORIZATION,
+                                        format!("Bearer {}", sessions.encode(&session)),
+                                    )
+                                    .body(Body::from(body))
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap()
+                    };
+                let metadata = |response| token_metadata(response, [initial, replacement]);
 
-            let status = metadata(request(&unconfigured, "GET", firm, admin, "").await).await;
-            assert_eq!(
-                status,
-                serde_json::json!({"runtime_kms_configured": false, "active": null})
-            );
-            assert!(!request(&unconfigured, "PUT", firm, admin, "fixture-token")
-                .await
-                .status()
-                .is_success());
-            for method in ["GET", "PUT", "DELETE"] {
+                let status = metadata(request(&unconfigured, "GET", firm, admin, "").await).await;
                 assert_eq!(
-                    request(&configured, method, other, admin, "fixture-token")
+                    status,
+                    serde_json::json!({"runtime_kms_configured": false, "active": null})
+                );
+                assert_eq!(
+                    request(&unconfigured, "PUT", firm, admin, initial)
                         .await
                         .status(),
-                    StatusCode::NOT_FOUND
+                    StatusCode::BAD_REQUEST
                 );
-            }
-            for (token, version) in [
-                ("fixture-token-initial", 1),
-                ("fixture-token-replacement", 2),
-            ] {
+                for method in ["GET", "PUT", "DELETE"] {
+                    assert_eq!(
+                        request(&configured, method, other, admin, initial)
+                            .await
+                            .status(),
+                        StatusCode::NOT_FOUND
+                    );
+                }
+                if provider == "slack" {
+                    assert_eq!(
+                        request(&configured, "PUT", firm, admin, "xoxp-3")
+                            .await
+                            .status(),
+                        StatusCode::BAD_REQUEST
+                    );
+                }
+                for (token, version) in [(initial, 1), (replacement, 2)] {
+                    assert_eq!(
+                        request(&configured, "PUT", firm, admin, token)
+                            .await
+                            .status(),
+                        StatusCode::NO_CONTENT
+                    );
+                    let current =
+                        metadata(request(&configured, "GET", firm, admin, "").await).await;
+                    assert_eq!(current["active"]["version"], version);
+                    assert_eq!(current["runtime_kms_configured"], true);
+                }
+                let untouched =
+                    metadata(request(&configured, "GET", other, other_admin, "").await).await;
+                assert!(untouched["active"].is_null());
                 assert_eq!(
-                    request(&configured, "PUT", firm, admin, token)
+                    request(&configured, "DELETE", firm, admin, "")
                         .await
                         .status(),
                     StatusCode::NO_CONTENT
                 );
-                let current = metadata(request(&configured, "GET", firm, admin, "").await).await;
-                assert_eq!(current["active"]["version"], version);
-                assert_eq!(current["runtime_kms_configured"], true);
+                let revoked = metadata(request(&configured, "GET", firm, admin, "").await).await;
+                assert!(revoked["active"].is_null());
             }
-            let untouched =
-                metadata(request(&configured, "GET", other, other_admin, "").await).await;
-            assert!(untouched["active"].is_null());
         })
         .await;
     }
