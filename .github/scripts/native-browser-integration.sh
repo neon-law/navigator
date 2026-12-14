@@ -23,7 +23,7 @@ image_container_id=''
 volume_created=false
 volume_initializer=''
 browser_supervisor=''
-volume_operation="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+volume_operation="$(ruby -rsecurerandom -e 'puts SecureRandom.uuid.delete("-")')"
 repo_volume="navigator-browser-repos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${volume_operation}"
 startup_started=false
 cleanup_failed=false
@@ -551,7 +551,7 @@ else
 fi
 cat "$public/browser.log"
 ! grep -q 'skipping browser test:' "$public/browser.log"
-python3 scripts/check-browser-results.py target/nextest/ci/junit.xml "$public/browser.log"
+ruby scripts/check-browser-results.rb target/nextest/ci/junit.xml "$public/browser.log"
 
 
 resources after-browser-suites

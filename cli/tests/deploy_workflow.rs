@@ -1891,15 +1891,14 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
         .expect("ci.yml parses as YAML");
     let jobs = &workflow["jobs"];
-    // The required `ci` check waits on both jobs, and neither waits on the
-    // other, so the Rust suite runs alongside the browser gate.
+    // The required `ci` check collects the parallel jobs.
     let needs: Vec<&str> = jobs["ci"]["needs"]
         .as_sequence()
         .unwrap()
         .iter()
         .filter_map(serde_yaml::Value::as_str)
         .collect();
-    assert_eq!(needs, ["browser-gate", "rust"]);
+    assert_eq!(needs, ["source-policy", "browser-gate", "rust"]);
     assert!(jobs["rust"]["needs"].is_null());
     assert!(jobs["browser-gate"]["needs"].is_null());
     assert_eq!(
@@ -1907,6 +1906,10 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
         Some("${{ !cancelled() && github.event_name == 'pull_request' }}")
     );
     let required_step = &jobs["ci"]["steps"][0];
+    assert_eq!(
+        required_step["env"]["SOURCE_POLICY_RESULT"].as_str(),
+        Some("${{ needs.source-policy.result }}")
+    );
     assert_eq!(
         required_step["env"]["BROWSER_GATE_RESULT"].as_str(),
         Some("${{ needs.browser-gate.result }}")
@@ -1921,6 +1924,7 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
         for rust in results {
             let output = Command::new("bash")
                 .args(["-c", required_script])
+                .env("SOURCE_POLICY_RESULT", "success")
                 .env("BROWSER_GATE_RESULT", gate)
                 .env("RUST_RESULT", rust)
                 .output()
@@ -1932,6 +1936,14 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
             );
         }
     }
+    let output = Command::new("bash")
+        .args(["-c", required_script])
+        .env("SOURCE_POLICY_RESULT", "failure")
+        .env("BROWSER_GATE_RESULT", "success")
+        .env("RUST_RESULT", "success")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
 
     let gate = &jobs["browser-gate"];
     let steps = gate["steps"].as_sequence().unwrap();
@@ -2066,8 +2078,8 @@ fn the_browser_gate_refuses_a_failed_control_and_missing_sample_project() {
             ),
         )
         .unwrap();
-        let output = Command::new("python3")
-            .arg(repo_file_path("scripts/check-browser-results.py"))
+        let output = Command::new("ruby")
+            .arg(repo_file_path("scripts/check-browser-results.rb"))
             .arg(&report)
             .arg(&log)
             .output()
@@ -2140,7 +2152,7 @@ docker() {
 setsid() { printf 'browser argument: %s\n' "$@"; return "$launch_status"; }
 stop_browser() { :; }
 redact() { cp "$private/browser.log" "$public/browser.log"; }
-python3() { printf 'checked browser report\n'; }
+ruby() { printf 'checked browser report\n'; }
 resources() { :; }
 "#;
     let probe = format!("{trace}\n# Same pinned digest and readiness boundary{shared}\nprintf 'reached release continuation\\n'");
@@ -2314,8 +2326,8 @@ fn only_the_bump_commit_publishes_an_unreleased_version() {
 #[test]
 fn startup_failure_exports_private_safe_logs_even_when_secondary_cleanup_fails() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let status = std::process::Command::new("python3")
-        .arg(root.join(".github/scripts/test-native-browser-cleanup.py"))
+    let status = std::process::Command::new("ruby")
+        .arg(root.join(".github/scripts/test-native-browser-cleanup.rb"))
         .arg(root.join(".github/scripts/native-browser-integration.sh"))
         .status()
         .expect("run the owned shell-child cleanup regression");

@@ -32,7 +32,7 @@ cleanup() {
         if [[ "$owner" == "$nonce" ]]; then operation_matches=true; fi
         if [[ "$task" == runtime-graph-roles ]]; then task_matches=true; fi
         if [[ "$actual_image" == "$image_id" ]]; then image_matches=true; fi
-        if python3 "$root/images/postgres/tests/runtime-graph-mounts.py" "$owned_mounts" "$mounts"; then mounts_match=true; fi
+        if ruby "$root/images/postgres/tests/runtime-graph-mounts.rb" "$owned_mounts" "$mounts"; then mounts_match=true; fi
         if $id_matches && $operation_matches && $task_matches && $image_matches && $mounts_match; then
             docker logs --tail 150 "$container" > "$work/postgres.log" 2>&1 || true
             docker rm -f -v "$container" > "$work/cleanup.log" 2>&1 || result=1

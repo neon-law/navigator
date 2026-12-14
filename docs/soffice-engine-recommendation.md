@@ -3,7 +3,7 @@
 ## Decision
 
 **Keep Typst as the only PDF backend. Do not adopt LibreOffice as a runtime dependency — in CI or on the lawyer's Mac.**
-Keep `scripts/fidelity_harness.py` as an on-demand evaluation tool (`workflow_dispatch`), and re-run it whenever the
+Keep `scripts/fidelity_harness.rb` as an on-demand evaluation tool (`workflow_dispatch`), and re-run it whenever the
 Word frame changes materially.
 
 Reversal condition (all three would have to hold at once): Word becomes the source of truth for a document's *print*
@@ -13,7 +13,7 @@ recipient rejects the Typst-rendered output for a fidelity reason the frame cann
 
 ## What the harness measured
 
-`scripts/fidelity_harness.py` renders five fixtures twice — Typst PDF via `navigator notation pdf`, and PDF converted
+`scripts/fidelity_harness.rb` renders five fixtures twice — Typst PDF via `navigator notation pdf`, and PDF converted
 from the `navigator notation word` DOCX with headless LibreOffice — then compares page counts, signature-page placement,
 numbered-item sequences, highlighted placeholders, page-break positions, and a normalized character inventory of the two
 text layers. Full output: `docs/soffice-fidelity-drift-report.md`.
@@ -74,9 +74,10 @@ workflow artifact; copy it over the committed report when the Word frame changes
 
 ```bash
 cargo build -p cli --locked
-scripts/fidelity_harness.py                # exit 0 = no material drift
-scripts/fidelity_harness.py --check        # soffice present? prints install guidance if not
+ruby scripts/fidelity_harness.rb                # exit 0 = no material drift
+ruby scripts/fidelity_harness.rb --check        # soffice present? prints install guidance if not
 ```
 
-Requires LibreOffice Writer (`soffice`) and poppler-utils. On macOS: `brew install --cask libreoffice && brew install
-poppler`.
+Requires Ruby, LibreOffice Writer (`soffice`), and Poppler.
+
+On macOS, run `brew install --cask libreoffice` and `brew install poppler`.
