@@ -2140,6 +2140,29 @@ mod tests {
         }
     }
 
+    /// An authored `path` is appended to the sibling brand's resolved home.
+    /// Shipped catalogs omit it and land on the front door; the field exists
+    /// so a card can name a page of that brand instead.
+    #[test]
+    fn a_sibling_practice_path_is_appended_to_the_resolved_home() {
+        let copies = vec![views::locales::SiblingPracticeCopy {
+            brand: "vesta".into(),
+            path: "/free-legal-resources".into(),
+            eyebrow: "eyebrow".into(),
+            heading: "heading".into(),
+            body: "body".into(),
+            cta_label: "cta".into(),
+            note: String::new(),
+            sources: vec![],
+        }];
+        let cards = super::sibling_practices(copies, Some("www.deleteyourdata.com"));
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].href,
+            "https://www.vestaestateplanning.com/free-legal-resources"
+        );
+    }
+
     /// The home tells the consumer Navigator story: anyone can use it, then
     /// how to connect in chat.
     #[test]
