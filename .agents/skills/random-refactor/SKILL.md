@@ -20,7 +20,7 @@ snippet runs under macOS bash 3.2 and zsh alike. Draw again when `/tmp/navigator
 already exists: step 5's reports are the ledger.
 
 ```bash
-git ls-files '*.rs' | grep -v -e '/tests/' -e 'build\.rs$' | sort -R | head -n 1
+git ls-files '*.rs' | grep -v -e '/tests/' -e '_tests\.rs$' -e 'build\.rs$' | sort -R | head -n 1
 ```
 
 Record the path, the crate, and `rtk git log -1 --oneline -- <path>`. Refuse `target/`, bindgen blobs, and `OUT_DIR`.
@@ -52,7 +52,7 @@ is not.
 Each answer needs `path:line`. "Seems fine" is not an answer.
 
 - **Is this actually needed?** Delete the unused path and its seam, rather than documenting why it remains.
-- **Does it describe only the present?** Remove chronology. Keep only the why behind a live invariant.
+- **Does it describe only the present?** (`M-NO-META-DESIGN-DOCUMENTATION`). Remove chronology; keep the live why.
 - **Is it tested?** Name the covering test, or the missing behavior. Private helpers: Book ch.11 unit tests.
   Public API: `tests/` (`M-INTEGRATION-TESTS`). Cover observable behavior (`M-DESIGN-FOR-AI`, `M-TAUTOLOGICAL-TESTS`).
 - **Is it documented?** Module docs and `docs/` describe today. Do not doc a private helper whose name is the contract.
@@ -74,7 +74,7 @@ take exactly one action and keep the covering test green.
   covering test needs (a removal removes the whole seam, per `rust`), never a second finding. Covering test first,
   present tense. Run `cargo fmt`, the focused test, `rtk cargo clippy -p <crate> --all-targets -- -D warnings`, and
   `cargo run -p cli --quiet -- project gate`. A deletion lands only with coverage re-verified; the floor never drops.
-  The only number that may *raise* the floor is the latest CI `coverage floor` TOTAL print ([rustc
+  The only number that may *raise* the floor is the latest CI required-scope `coverage floor` Lines TOTAL print ([rustc
   instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)): move `--fail-under-lines`,
   `AGENTS.md`, `docs/agent-workflows.md`, and `docs/oss-install.md` together when that print leaves at least 0.3pt of
   headroom after the new floor. Never from a local `llvm-cov`.
