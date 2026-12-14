@@ -190,6 +190,17 @@ fn format_yaml(text: &str, kind: Source) -> Result<String> {
         );
         rendered.replace_range(start..=end, &block);
     }
+    if kind == Source::Draft {
+        let fits = |yaml: &str| {
+            yaml.lines()
+                .all(|line| line.chars().count() <= rules::S101LineLength::DEFAULT_MAX)
+        };
+        // YAML emission can collapse a folded scalar into one overlong line.
+        // Keep an authored header that already satisfies the Draft line limit.
+        if fits(text) && !fits(&rendered) {
+            return Ok(format!("{text}\n"));
+        }
+    }
     // Use the authored header when it already has canonical YAML. If a
     // further rewrite would discard attached comments, keep the source.
     if kind != Source::Manifest {
@@ -402,6 +413,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             words.split_whitespace().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn formatting_keeps_wrapped_draft_fields_within_the_line_limit() {
+        let line = "Synthetic prompt wording that remains readable when wrapped in the Draft.";
+        let body = "\nDraft content stays unchanged.\n";
+        let draft = format!("---\nkind: letter\nprompt: >-\n  {line}\n  {line}\n---\n{body}");
+        let formatted = format_source(&draft, Source::Draft).unwrap();
+        let (header, rendered_body) = rules::frontmatter::split(&formatted).unwrap();
+        assert!(header.lines().all(|line| line.chars().count() <= 120));
+        assert_eq!(
+            rules::frontmatter::field(header, "prompt").unwrap(),
+            format!("{line} {line}")
+        );
+        assert_eq!(rendered_body, body);
+        assert_eq!(formatted, format_source(&formatted, Source::Draft).unwrap());
     }
 
     #[test]
