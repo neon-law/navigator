@@ -91,16 +91,10 @@ pub(super) fn render(
             serde_json::from_str(rules).context("invalid NAVIGATOR_FORGEJO_RULES_IDENTITIES")?;
         if !identities.is_empty() {
             render_rules(root, namespace, origin, identities)?;
-            kustomization = kustomization.replace(
-                "resources:\n",
-                "resources:\n  - forgejo-rules-bindings.yaml\n",
-            );
-            kustomization = kustomization.replace(
-                "patches:\n",
-                &format!(
-                    "patches:\n{}",
-                    super::web_patch_entry("patches/forgejo-rules.yaml")
-                ),
+            kustomization = with_binding_overlay(
+                &kustomization,
+                "forgejo-rules-bindings.yaml",
+                "patches/forgejo-rules.yaml",
             );
         }
     }
@@ -116,16 +110,10 @@ pub(super) fn render(
             identities,
             operator_login.map(|s| s.trim()),
         )?;
-        kustomization = kustomization.replace(
-            "resources:\n",
-            "resources:\n  - forgejo-workload-bindings.yaml\n",
-        );
-        kustomization = kustomization.replace(
-            "patches:\n",
-            &format!(
-                "patches:\n{}",
-                super::web_patch_entry("patches/forgejo-workload-identities.yaml")
-            ),
+        kustomization = with_binding_overlay(
+            &kustomization,
+            "forgejo-workload-bindings.yaml",
+            "patches/forgejo-workload-identities.yaml",
         );
     }
     if runner != (None, None, None) {
@@ -158,6 +146,15 @@ pub(super) fn render(
     }
     fs::write(path, kustomization)?;
     Ok(())
+}
+
+fn with_binding_overlay(kustomization: &str, manifest: &str, patch: &str) -> String {
+    kustomization
+        .replace("resources:\n", &format!("resources:\n  - {manifest}\n"))
+        .replace(
+            "patches:\n",
+            &format!("patches:\n{}", super::web_patch_entry(patch)),
+        )
 }
 
 fn render_project_teams(root: &Path, namespace: &str, teams: &str) -> Result<()> {
