@@ -22,6 +22,38 @@ permissions:
   contents: read
 
 jobs:
+  source-policy:
+    name: source policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: prohibit tracked Python source files
+        run: |
+          ruby -ropen3 <<'RUBY'
+          paths, status = Open3.capture2('git', 'ls-files', '-z', binmode: true)
+          abort 'Could not list tracked source files.' unless status.success?
+
+          python = paths.split("\0").select do |path|
+            next true if path.match?(/\.(py|pyi|pyw)\z/i)
+            next false unless File.lstat(path).file?
+
+            prefix = File.binread(path, 256).to_s
+            shebang = prefix.split("\n", 2).first
+            shebang && shebang.match?(%r{\A\#![^\r\n]*[ /]python(?:[23](?:\.\d+)?)?(?:\s|\z)})
+          end
+          unless python.empty?
+            warn '::error::Python source files are prohibited.'
+            python.each { |path| warn path.inspect }
+            exit 1
+          end
+          RUBY
+      - name: test Project maintenance
+        run: ruby scripts/project-maintenance/test_runner.rb
+
   browser-gate:
     name: browser-gate
     if: github.event_name == 'pull_request'
@@ -50,7 +82,7 @@ jobs:
         run: |
           run=true
           if changed="$(git diff --no-renames --name-only HEAD^1 HEAD)" && [ -n "$changed" ]; then
-            rendered="$(grep -E '^(neon/|portal/|views/|webapp/|server/(public|sites|content|src)/|server/tests/((browser_e2e|accessibility_e2e|notation_preview_layout)\.rs$|common/)|deploy/src/devx/(browser_e2e|e2e|quickstart)\.rs$|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$)' <<< "$changed" \
+            rendered="$(grep -E '^(neon/|portal/|views/|webapp/|server/(public|sites|content|src)/|server/tests/((browser_e2e|accessibility_e2e|notation_preview_layout)\.rs$|common/)|deploy/src/devx/(browser_e2e|e2e|quickstart)\.rs$|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.rb$)' <<< "$changed" \
               | grep -vE '^portal/(policy/|src/(api|openapi)\.rs$|src/[a-z_]+_api\.rs$)' || true)"
             if [ -z "$rendered" ]; then
               run=false
@@ -337,7 +369,7 @@ jobs:
           --deployments-dir deploy/tests/fixtures/deployment-tree
       - name: test the external deployment-coordinate denylist scanner
         if: github.event_name == 'pull_request'
-        run: python3 scripts/validate-deployment-coordinates.py --self-test
+        run: ruby scripts/validate-deployment-coordinates.rb --self-test
       - name: cargo clippy
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -564,23 +596,22 @@ jobs:
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
 
-  # The ruleset requires `ci` alongside the CodeQL job. The Rust suite and
-  # the browser gate run in parallel, and this job
-  # reports both. `!cancelled()` lets it run, and fail, when either one fails.
+  # The ruleset requires `ci` alongside the CodeQL job.
   ci:
     name: ci
-    needs: [browser-gate, rust]
+    needs: [source-policy, browser-gate, rust]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: require the browser gate and Rust suite results
+      - name: require all CI job results
         env:
+          SOURCE_POLICY_RESULT: ${{ needs.source-policy.result }}
           BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
           RUST_RESULT: ${{ needs.rust.result }}
         run: |
           status=0
-          for job in "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
+          for job in "source-policy=$SOURCE_POLICY_RESULT" "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
             if [ "${job#*=}" != success ]; then
               echo "::error::${job%%=*} ended with ${job#*=}"
               status=1

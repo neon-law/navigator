@@ -6,14 +6,15 @@ an ancestor of the recorded primary. The DBOS workflow result holds each Project
 
 Build the separate consumer with `cargo build --release -p workflows-service --bin project-maintenance-worker`. Run it
 against the same DBOS system database as the scheduler, with the usual DBOS settings and a unique executor ID. Install
-this directory on a dedicated worker with Python 3.9 or later, Git, GitHub CLI, pnpm and Navigator. Install PyYAML for
-manifest validation. Configure Git authentication for the two private HTTPS origins, commit signing, the Navigator site
-session and the forge review permissions used by the normal Project push command. Run one consumer per environment and
-give it a persistent private work directory that supports file locking across restarts.
+this directory on a dedicated worker with Ruby, Git, GitHub CLI, pnpm and Navigator.
+
+Configure Git authentication for both HTTPS origins, commit signing, the Navigator session, and forge review access.
+
+Run one consumer per environment with a private work directory that supports file locking across restarts.
 
 ## `NAVIGATOR_MAINTENANCE_RUNNER`
 
-Absolute path to the installed executable `runner.py`.
+Absolute path to the installed executable `runner.rb`. Update this path when deploying the Ruby worker.
 
 ## `NAVIGATOR_MAINTENANCE_WORKDIR`
 
@@ -44,9 +45,9 @@ Vertex project, region and operator-selected small model for repair jobs.
 Optional path to operator-owned JSON mapping canonical primary HTTPS URLs without `.git` to technical source paths
 approved for model input and edits.
 
-The scheduler uses its configured GitHub provider and the Project's firm-scoped Forgejo integration. Install
-`google-auth` and `requests` for Vertex on the worker and grant its workload identity permission to invoke the
-configured model.
+The scheduler uses its configured GitHub provider and the Project's firm-scoped Forgejo integration. Install the Google
+Cloud CLI on the repair worker and configure Application Default Credentials for its workload identity. Grant that
+identity permission to invoke the configured Vertex model.
 
 The release queue runs one update at a time. It checks the published tag, verifies the target CLI, updates pins,
 synchronizes skills, runs the live read-only repository gate and uses the signed review and deployment workflow. The
