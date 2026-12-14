@@ -7,10 +7,10 @@ og_description: >-
   the work. Download Navigator and run it yourself.
 title: Navigator for lawyers
 hero_mark: helm
-tagline: One connected Project
+tagline: Connected Legal Agents
 hero_lead: >-
-  Run Navigator as the center of a matter. The graph, the CLI, and the
-  workshops are for lawyers, operators, and firms.
+  With Navigator at the center of your matters, your agents sync on conflicts,
+  billing, precedent, marketing, and more.
 hero_cta:
   label: Download Navigator
   href: "/#download"
@@ -49,10 +49,11 @@ bands:
       - Midpage
       - Perplexity
     agentic_coding_tools:
-      - Antigravity
-      - Claude Code
-      - Codex
-      - Cursor
+      - Gemini
+      - Claude
+      - ChatGPT
+      - Grok
+      - JEV
     saas_tools:
       - Descript
       - DocuSign
@@ -70,6 +71,9 @@ bands:
     asset_key: img/neon-home/neon-home-presentation.mp4
   - kind: cta
     heading: Explore Navigator
-    body: >-
-      Visit the public repository to inspect the code and releases.
+    body_runs:
+      - text: "Visit the "
+      - text: public repository
+        href: https://www.github.com/neon-law/navigator
+      - text: " to inspect the code and releases."
     email: "{firm_email}"

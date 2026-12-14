@@ -9,8 +9,8 @@ title: Navigator
 hero_mark: helm
 tagline: Exacting Agentic Lawyering
 hero_lead: >-
-  Neon Law Navigator is open-source agentic legal software used by lawyers and
-  pro se litigants interested in exercising legal rights.
+  Open-source agentic legal software used by lawyers and pro se litigants to
+  exercise legal rights.
 hero_cta:
   label: Find a template
   href: /notations
@@ -21,15 +21,17 @@ bands:
     overline: ""
     heading: Agentic lawyering is for everyone.
     description: >-
-      Prepare papers in chat, fill a public template, or ask a lawyer to review.
-      Using the public catalog does not create an attorney-client relationship.
+      Navigator ships with an MCP to use in your LLM inferences, a CLI to run
+      legal software on your machine, an LSP to help you write efficient markdown
+      Notation templates, and a Web service to securely store your data and
+      durably execute your legal workflows.
     items:
       - title: Try Navigator with a Mutual NDA
         body:
-          - - text: "Follow two sample companies through the "
+          - - text: "Fill out a "
             - text: Mutual Non-Disclosure Agreement template
               href: /notations/mutual-nda
-            - text: ". Share the workshop link with a colleague to walk through the same example."
+            - text: "\u00A0with your information and see a Navigator workflow in action."
         href: /workshops/mutual-nda
         href_label: Open the Mutual NDA workshop
       - title: Talk to a lawyer
@@ -40,15 +42,17 @@ bands:
         href_label: Contact Guieb Shook
       - title: For lawyers
         body:
-          - - text: See how firms connect matter work, documents, and tools around a Project.
+          - - text: >-
+                Learn how to deploy Navigator in your secure cloud and use it to
+                improve your delivery of legal services.
         href: /lawyers
         href_label: Navigator for lawyers
   - kind: steps
     anchor: connect-mcp
     overline: Navigator MCP
-    heading: Connect Navigator to ChatGPT or Claude
+    heading: Connect Navigator to Your LLM
     description: >-
-      Sign in to prepare a Nevada LLC draft, save your answers in a Project, and download your PDF.
+      Find Navigator on your LLM plugin store or install it manually.
     tabs:
       - label: ChatGPT
         items:
@@ -138,9 +142,8 @@ bands:
     overline: Download
     heading: Run Navigator yourself
     description: >-
-      Navigator is open source under MIT OR Apache-2.0. It is built for Macs and for
-      containers in the cloud: download it for Apple silicon macOS or x86_64 Linux.
-      Each release is attached to the public GitHub repository.
+      Navigator is licensed under MIT OR Apache-2.0. It is built for Macs and for
+      containers in the cloud. For macOS users get started quickly with Homebrew.
     archive_label: every release
     package:
       heading: Install with Homebrew
@@ -149,9 +152,3 @@ bands:
           - text: neon-law/homebrew-navigator
             href: https://github.com/neon-law/homebrew-navigator
           - text: ", which is updated by every release."
-        - - text: "Trust the tap and install with the commands below, then run "
-          - text: navigator quickstart
-            code: true
-          - text: >-
-              . With Docker running, it brings up the full stack in KIND with a
-              seeded sample firm and sample matters.

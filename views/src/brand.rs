@@ -158,6 +158,9 @@ pub const GUIEB_SHOOK_CONTACT_URL: &str = "https://guiebshook.com/contact";
 /// Trust administration and probate guidance on Vesta.
 pub const VESTA_PROBATE_PATH: &str = "/probate";
 
+/// Guieb & Shook’s public client testimonials.
+pub const GUIEB_SHOOK_TESTIMONIALS_URL: &str = "https://guiebshook.com/testimonials";
+
 /// Neon's header names its pages: Notations, the document format; and Lawyers,
 /// the connected Project.
 const NEON_NAV: &[NavLink] = &[
@@ -674,7 +677,7 @@ pub static DEFAULT_BRANDING: Branding = Branding {
     privacy_url: "/privacy",
     base_url: "",
     primary_domain: "neonlaw.com",
-    firm_disclaimer: "Attorney advertisement. Neon Law IP LLC operates this site and is not a law firm. Legal services come only from Guieb & Shook P.C. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
+    firm_disclaimer: "Neon Law Navigator is legal software by Neon Law IP LLC, which is not a law firm. Nothing here is legal advice. Legal services are optional and available through a separate law firm like Guieb & Shook P.C. if you have a signed retainer for an active project.",
     mission_description: "How Neon Law IP LLC's Navigator software and Guieb & Shook P.C.'s lawyers make routine legal services affordable without sacrificing correctness, and what a licensed attorney in the loop actually buys you.",
     service_description: "Flat-fee legal services from Guieb & Shook P.C., with every price published.",
     portal_only: false,
@@ -1994,7 +1997,7 @@ pub fn firm_family() -> &'static [BrandKey] {
 /// looking for "how do I reach them" gets a page naming the firm's inbox and
 /// voice line rather than having to find a CTA on some other page first.
 /// Every brand publishes its own channels there — see `firm_email`.
-/// Neon links Guieb & Shook’s contact page. Other brands link `/contact`.
+/// Neon links Guieb & Shook’s contact and testimonials pages. Other brands link `/contact`.
 #[must_use]
 pub fn firm_footer_nav() -> Vec<NavLink> {
     let branding = current();
@@ -2040,7 +2043,13 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
             absolute => NavLink::leaf(link.label, absolute),
         }));
     }
-    nav.push(NavLink::leaf("Testimonials", "/testimonials"));
+    nav.push(NavLink::leaf(
+        "Testimonials",
+        match branding.brand_key {
+            BrandKey::Neon if !branding.firm_family.is_empty() => GUIEB_SHOOK_TESTIMONIALS_URL,
+            _ => "/testimonials",
+        },
+    ));
     nav.push(match branding.brand_key {
         BrandKey::Neon if !branding.firm_family.is_empty() => {
             NavLink::leaf("Contact", GUIEB_SHOOK_CONTACT_URL)
@@ -2583,36 +2592,14 @@ mod tests {
         assert!(disclaimer.contains("active project"));
     }
 
-    /// The two disclaimers carry the same substance and differ by exactly one
-    /// thing: the firm's opens by naming itself an attorney advertisement.
-    ///
-    /// Dropping the label loses a notice a law firm's public pages are expected
-    /// to carry, and it is only honest on a brand that is a law firm — so the
-    /// label rides `firm_disclaimer` and the flag is asserted beside it.
     #[test]
-    fn the_firm_disclaimer_names_itself_an_advertisement() {
-        const LABEL: &str = "Attorney advertisement.";
-
-        let firm = super::firm_disclaimer();
-
-        assert!(
-            firm.starts_with(LABEL),
-            "the firm's disclaimer opens with the label: {firm}"
-        );
-        // The label is only honest on a face that is a law firm.
-        assert!(FIRM_BRAND.is_law_firm);
-    }
-
-    /// The disclaimer states the past-results line, wherever a reader could
-    /// infer one. It moved off `/disputes` into this shared string, so the
-    /// guard that it is still said belongs here rather than on that page.
-    #[test]
-    fn the_disclaimer_carries_the_past_results_line() {
-        let disclaimer = super::firm_disclaimer();
-        assert!(
-            disclaimer.contains("Past results do not guarantee future outcomes"),
-            "the past-results line: {disclaimer}"
-        );
+    fn the_firm_disclaimer_carries_advertisement_and_past_results_notices() {
+        let firm = &super::GUIEB_SHOOK_BRANDING;
+        assert!(firm.firm.is_law_firm);
+        assert!(firm.firm_disclaimer.starts_with("Attorney advertisement."));
+        assert!(firm
+            .firm_disclaimer
+            .contains("Past results do not guarantee future outcomes"));
     }
 
     /// Every request-scoped accessor reads the field it is named for.
@@ -2911,11 +2898,17 @@ mod tests {
                     "{} Team",
                     key.as_str()
                 );
-                for (label, path) in [("Privacy", "/privacy"), ("Testimonials", "/testimonials")] {
+                let testimonials_href = if *key == super::BrandKey::Neon {
+                    super::GUIEB_SHOOK_TESTIMONIALS_URL
+                } else {
+                    "/testimonials"
+                };
+                for (label, path) in [("Privacy", "/privacy"), ("Testimonials", testimonials_href)]
+                {
                     assert_eq!(
                         nav.iter().find(|link| link.label == label).unwrap().href,
                         path,
-                        "{} {label} stays on its own host",
+                        "{} {label} links to its publishing host",
                         key.as_str()
                     );
                 }
@@ -2961,7 +2954,7 @@ mod tests {
         }
     }
 
-    /// Neon links Contact and Team to Guieb & Shook. On any other brand only Contact,
+    /// Neon links Contact, Testimonials, and Team to Guieb & Shook. On any other brand only Contact,
     /// Testimonials, Blog, Design, Privacy, and Terms are local routes;
     /// Neon's unique pages link to their published destinations, and Team
     /// links to Guieb & Shook.
@@ -2970,7 +2963,8 @@ mod tests {
         for link in super::firm_footer_nav() {
             match link.label {
                 "Contact" => assert_eq!(link.href, super::GUIEB_SHOOK_CONTACT_URL),
-                "Testimonials" | "Blog" => assert!(link.href.starts_with('/')),
+                "Testimonials" => assert_eq!(link.href, super::GUIEB_SHOOK_TESTIMONIALS_URL),
+                "Blog" => assert!(link.href.starts_with('/')),
                 "Privacy" => assert_eq!(link.href, "/privacy"),
                 "Terms" => assert_eq!(link.href, "/terms"),
                 "Team" => assert_eq!(link.href, "https://www.guiebshook.com/attorneys"),
@@ -3065,16 +3059,6 @@ mod tests {
             presentations.href, "/presentations",
             "Neon's own footer keeps its pages on its own host"
         );
-    }
-
-    /// The public testimonials page stays one click from every page.
-    #[test]
-    fn the_public_testimonials_page_is_linked_from_the_footer() {
-        let testimonials = super::firm_footer_nav()
-            .into_iter()
-            .find(|n| n.label == "Testimonials")
-            .expect("the public testimonials page is linked");
-        assert_eq!(testimonials.href, "/testimonials");
     }
 
     #[test]

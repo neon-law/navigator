@@ -1045,10 +1045,10 @@ mod tests {
             let out = dioxus_ssr::render(&dom);
             let name = key.as_str();
 
-            let notice = if *key == views::brand::BrandKey::DeleteYourData {
-                "non-legal service"
-            } else {
-                "attorney advertis"
+            let notice = match key {
+                views::brand::BrandKey::Neon => "not a law firm",
+                views::brand::BrandKey::DeleteYourData => "non-legal service",
+                _ => "attorney advertis",
             };
             assert!(
                 out.to_lowercase().contains(notice),

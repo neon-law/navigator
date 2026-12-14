@@ -1468,7 +1468,9 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     routers.push(if branding.firm_family.is_empty() {
         contact
     } else {
-        contact.layer(from_fn(redirect_neon_contact))
+        contact.layer(from_fn(|req, next| {
+            redirect_neon_page(req, next, views::brand::GUIEB_SHOOK_CONTACT_URL)
+        }))
     });
     routers.push(with_guieb_shook(with_branded(
         dioxus_app::contact_sent_router("/contact/sent", resolve_firm_contact_content(branding)),
@@ -1567,13 +1569,20 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             invitation: locales::daybridge_testimonial_invitation(resolved),
         }
     });
-    routers.push(with_guieb_shook(with_branded(
+    let testimonials = with_guieb_shook(with_branded(
         dioxus_app::testimonials_router(
             dioxus_app::TESTIMONIALS_PATH,
             state.application_store.clone(),
         ),
         testimonials_copy,
-    )));
+    ));
+    routers.push(if branding.firm_family.is_empty() {
+        testimonials
+    } else {
+        testimonials.layer(from_fn(|req, next| {
+            redirect_neon_page(req, next, views::brand::GUIEB_SHOOK_TESTIMONIALS_URL)
+        }))
+    });
     // The practice pages the home page's cards lead into. Static copy like the
     // home page's, resolved here so the `<title>` names the mounted brand.
     routers.push(dioxus_app::litigation_router(
@@ -1837,7 +1846,7 @@ async fn inject_branded<T: Clone + Send + Sync + 'static>(
     next.run(req).await
 }
 
-async fn redirect_neon_contact(req: Request, next: Next) -> Response {
+async fn redirect_neon_page(req: Request, next: Next, destination: &'static str) -> Response {
     use axum::http::{header::LOCATION, Method};
 
     if req
@@ -1850,11 +1859,9 @@ async fn redirect_neon_contact(req: Request, next: Next) -> Response {
         return next.run(req).await;
     }
     match *req.method() {
-        Method::GET | Method::HEAD => (
-            StatusCode::MOVED_PERMANENTLY,
-            [(LOCATION, views::brand::GUIEB_SHOOK_CONTACT_URL)],
-        )
-            .into_response(),
+        Method::GET | Method::HEAD => {
+            (StatusCode::MOVED_PERMANENTLY, [(LOCATION, destination)]).into_response()
+        }
         _ => next.run(req).await,
     }
 }
@@ -2072,10 +2079,7 @@ mod guieb_shook_home_tests {
 /// practice. The docket is open: the page says the firm takes cases of every
 /// kind, then names types it has litigated so a reader can still recognise
 /// their matter. The focus is impact litigation, stated as aim rather than as
-/// a promised result. Naming experience is also precisely the situation the
-/// footer's "Past results do not guarantee future outcomes." exists to cover,
-/// and `carries_the_regulated_copy_and_no_results_promise` asserts it reaches
-/// the reader.
+/// a promised result.
 ///
 /// **The body is the firm's own filed copy and `locales/en/litigation.yaml` holds it verbatim.**
 /// The page arrived at these paragraphs by subtraction: it was a Rule 23

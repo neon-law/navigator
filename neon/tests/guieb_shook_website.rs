@@ -111,6 +111,15 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         .await
         .unwrap();
     assert_eq!(neon.status(), 404);
+
+    let neon_testimonials = get("www.neonlaw.com", "/testimonials").await.unwrap();
+    assert_eq!(neon_testimonials.status(), 301);
+    assert_eq!(
+        neon_testimonials.headers()["location"],
+        views::brand::GUIEB_SHOOK_TESTIMONIALS_URL
+    );
+    let neon_sitemap = neon::sitemap_for(&[], views::brand::BrandKey::Neon);
+    assert!(!neon_sitemap.contains("/testimonials"));
 }
 
 #[tokio::test]

@@ -558,11 +558,8 @@ mod firm_copy_tests {
             mcp_tools,
             ["Court Listener", "Descrybe", "Exa", "Midpage", "Perplexity"]
         );
-        let agentic_coding_tools: Vec<&str> = diagram.3.iter().map(String::as_str).collect();
-        assert_eq!(
-            agentic_coding_tools,
-            ["Antigravity", "Claude Code", "Codex", "Cursor"]
-        );
+        let models: Vec<&str> = diagram.3.iter().map(String::as_str).collect();
+        assert_eq!(models, ["Gemini", "Claude", "ChatGPT", "Grok", "JEV"]);
         let saas_tools: Vec<&str> = diagram.4.iter().map(String::as_str).collect();
         assert_eq!(
             saas_tools,
