@@ -468,6 +468,14 @@ where
     substitutions.extend(dbos_schedule_substitutions(deployment, &get)?);
     substitutions.extend(replica_substitutions(deployment, &get)?);
     substitutions.push(cohost_port_substitution(&get)?);
+    append_web_ingress_substitutions(&mut substitutions, &get)?;
+    Ok(substitutions)
+}
+
+fn append_web_ingress_substitutions(
+    substitutions: &mut Vec<Substitution>,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<()> {
     // Not in PLAINTEXT_SUBSTITUTIONS and not read from `get` at all: the additional brand
     // hosts this deployment's environment serves come from the compiled
     // `views::brand::BrandKey` registry, keyed off the `NAVIGATOR_PUBLIC_HOST`
@@ -487,10 +495,33 @@ where
         .expect("namespace substitution is required");
     let brand_bindings = additional_brand_bindings(&public_host);
     let brand_hosts = additional_brand_hosts(&public_host);
+    let slack_host = slack_callback_host(get)?;
+    let slack_certificate = slack_callback_certificate(get, slack_host.as_deref())?;
+    if let Some(host) = slack_host.as_deref() {
+        anyhow::ensure!(
+            host != public_host
+                && !brand_hosts.contains(&host)
+                && !substitutions
+                    .iter()
+                    .any(|substitution| substitution.token == FORGEJO_HOST_TOKEN
+                        && substitution.value == host),
+            "{SLACK_CALLBACK_HOST} must use a dedicated hostname"
+        );
+    }
+    substitutions.push(Substitution {
+        token: "YOUR_SLACK_CALLBACK_HOST",
+        env: SLACK_CALLBACK_HOST,
+        value: format!("\"{}\"", slack_host.as_deref().unwrap_or_default()),
+    });
     substitutions.push(Substitution {
         token: BRAND_MANAGED_CERTIFICATES_TOKEN,
         env: "views::brand::BrandKey",
-        value: brand_managed_certificate_yaml(&namespace, &public_host, &brand_bindings),
+        value: brand_managed_certificate_yaml(
+            &namespace,
+            &public_host,
+            &brand_bindings,
+            slack_host.as_deref().zip(slack_certificate.as_deref()),
+        ),
     });
     substitutions.push(Substitution {
         token: BRAND_CERT_KUSTOMIZE_TOKEN,
@@ -500,16 +531,25 @@ where
     substitutions.push(Substitution {
         token: MANAGED_CERTIFICATES_ANNOTATION_TOKEN,
         env: "views::brand::BrandKey",
-        value: managed_certificates_annotation(&public_host, &brand_bindings),
+        value: managed_certificates_annotation(
+            &public_host,
+            &brand_bindings,
+            slack_certificate.as_deref(),
+        ),
     });
-    let armor_policy = app_armor_policy(&get)?;
+    let armor_policy = app_armor_policy(get)?;
     if armor_policy.is_some() {
-        app_egress_ips(&get)?;
+        app_egress_ips(get)?;
     }
     substitutions.push(Substitution {
         token: WEB_INGRESS_RULES_TOKEN,
         env: APP_ARMOR_POLICY,
-        value: web_ingress_rules(&public_host, &brand_hosts, armor_policy.is_some()),
+        value: web_ingress_rules(
+            &public_host,
+            &brand_hosts,
+            armor_policy.is_some(),
+            slack_host.as_deref(),
+        ),
     });
     substitutions.push(Substitution {
         token: APP_ARMOR_POLICY,
@@ -517,7 +557,7 @@ where
         value: format!("\"{}\"", armor_policy.as_deref().unwrap_or_default()),
     });
     substitutions.push(cdn::substitution(&public_host));
-    Ok(substitutions)
+    Ok(())
 }
 
 /// Render the validated deployment capabilities into the web container so
@@ -1175,6 +1215,7 @@ fn brand_managed_certificate_yaml(
     namespace: &str,
     public_host: &str,
     bindings: &[AdditionalBrandBinding],
+    slack_callback: Option<(&str, &str)>,
 ) -> String {
     let firm_hosts = firm_certificate_hosts(public_host);
     std::iter::once(managed_certificate_document(
@@ -1194,6 +1235,9 @@ fn brand_managed_certificate_yaml(
                 )
             }),
     )
+    .chain(slack_callback.map(|(host, certificate)| {
+        managed_certificate_document(namespace, certificate, &[host.to_string()])
+    }))
     .collect::<Vec<_>>()
     .join("---\n")
 }
@@ -1206,6 +1250,7 @@ fn brand_cert_kustomize_resource() -> String {
 fn managed_certificates_annotation(
     public_host: &str,
     bindings: &[AdditionalBrandBinding],
+    slack_certificate: Option<&str>,
 ) -> String {
     let mut names = vec!["navigator-web".to_string()];
     names.extend(
@@ -1214,6 +1259,9 @@ fn managed_certificates_annotation(
             .filter(|binding| has_own_certificate(binding.key))
             .map(|binding| brand_certificate_name(binding.key)),
     );
+    if let Some(certificate) = slack_certificate {
+        names.push(certificate.to_string());
+    }
     names.push("navigator-forgejo".to_string());
     names.push(firm_certificate_name(&firm_certificate_hosts(public_host)));
     format!(
@@ -1224,10 +1272,20 @@ fn managed_certificates_annotation(
 
 /// Render each web host with the same protected paths. The primary host
 /// keeps its dedicated MCP backend when the access policy is absent.
-fn web_ingress_rules(public_host: &str, brand_hosts: &[&str], protected: bool) -> String {
+fn web_ingress_rules(
+    public_host: &str,
+    brand_hosts: &[&str],
+    protected: bool,
+    slack_host: Option<&str>,
+) -> String {
+    use std::fmt::Write as _;
     let mut rules = String::new();
+    if let Some(host) = slack_host {
+        let _ = write!(rules,
+            "    - host: {host}\n      http:\n        paths:\n          - path: /app/api/slack/interactivity\n            pathType: Exact\n            backend:\n              service:\n                name: navigator-web\n                port:\n                  number: 80\n"
+        );
+    }
     for host in std::iter::once(public_host).chain(brand_hosts.iter().copied()) {
-        use std::fmt::Write as _;
         let _ = write!(rules, "    - host: {host}\n      http:\n        paths:\n");
         if protected || host == public_host {
             ingress_web_path(&mut rules, "/app/mcp", "navigator-web-mcp");
@@ -1245,6 +1303,55 @@ fn web_ingress_rules(public_host: &str, brand_hosts: &[&str], protected: bool) -
 fn ingress_web_path(rules: &mut String, path: &str, service: &str) {
     use std::fmt::Write as _;
     let _ = write!(rules, "          - path: {path}\n            pathType: ImplementationSpecific\n            backend:\n              service:\n                name: {service}\n                port:\n                  number: 80\n");
+}
+
+const SLACK_CALLBACK_HOST: &str = "NAVIGATOR_SLACK_CALLBACK_HOST";
+const SLACK_CALLBACK_CERTIFICATE: &str = "navigator-slack-callback";
+const SLACK_CALLBACK_CERTIFICATE_ENV: &str = "NAVIGATOR_SLACK_CALLBACK_CERTIFICATE";
+
+fn slack_callback_certificate(
+    get: &impl Fn(&str) -> Option<String>,
+    host: Option<&str>,
+) -> Result<Option<String>> {
+    let configured = get(SLACK_CALLBACK_CERTIFICATE_ENV).filter(|value| !value.is_empty());
+    if host.is_none() {
+        anyhow::ensure!(
+            configured.is_none(),
+            "{SLACK_CALLBACK_CERTIFICATE_ENV} requires {SLACK_CALLBACK_HOST}"
+        );
+        return Ok(None);
+    }
+    let Some(name) = configured else {
+        return Ok(Some(SLACK_CALLBACK_CERTIFICATE.to_string()));
+    };
+    anyhow::ensure!(
+        name == SLACK_CALLBACK_CERTIFICATE
+            || (name.len() <= 63
+                && name
+                    .strip_prefix(SLACK_CALLBACK_CERTIFICATE)
+                    .is_some_and(|suffix| suffix.starts_with('-'))
+                && !name.ends_with('-')
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                })),
+        "{SLACK_CALLBACK_CERTIFICATE_ENV} must be a lowercase resource name beginning with {SLACK_CALLBACK_CERTIFICATE}"
+    );
+    Ok(Some(name))
+}
+
+fn slack_callback_host(get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(host) = get(SLACK_CALLBACK_HOST).filter(|host| !host.is_empty()) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        host.len() <= 253
+            && !host.contains(',')
+            && !host.bytes().any(|byte| byte.is_ascii_uppercase())
+            && valid_admission_domains(&host)
+            && host.parse::<std::net::IpAddr>().is_err(),
+        "{SLACK_CALLBACK_HOST} must be a lowercase DNS hostname"
+    );
+    Ok(Some(host))
 }
 
 const APP_ARMOR_POLICY: &str = "NAVIGATOR_APP_ARMOR_POLICY";
@@ -7738,6 +7845,62 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_slack_callback_bypasses_only_the_protected_app_backend() {
+        let host = "slack.example.test";
+        let manifests = rendered_manifests(|key| match key {
+            APP_ARMOR_POLICY => Some("synthetic-firm-egress".into()),
+            APP_EGRESS_IPS => Some("192.0.2.1".into()),
+            SLACK_CALLBACK_HOST => Some(host.into()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+        let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
+        let rules = ingress["spec"]["rules"].as_sequence().unwrap();
+        assert_eq!(rules[0]["host"], host);
+        let certificate =
+            manifest_doc(&manifests, "ManagedCertificate", SLACK_CALLBACK_CERTIFICATE);
+        assert_eq!(certificate["spec"]["domains"][0], host);
+        assert!(
+            ingress["metadata"]["annotations"]["networking.gke.io/managed-certificates"]
+                .as_str()
+                .unwrap()
+                .split(',')
+                .any(|name| name == SLACK_CALLBACK_CERTIFICATE)
+        );
+        let callback = rules[0]["http"]["paths"].as_sequence().unwrap();
+        assert_eq!(callback.len(), 1);
+        assert_eq!(callback[0]["path"], "/app/api/slack/interactivity");
+        assert_eq!(callback[0]["pathType"], "Exact");
+        assert_eq!(callback[0]["backend"]["service"]["name"], "navigator-web");
+        assert!(rules[1]["http"]["paths"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|path| path["path"] == "/app/*"
+                && path["backend"]["service"]["name"] == "navigator-web-app"));
+    }
+
+    #[test]
+    fn dedicated_slack_callback_can_use_a_replacement_certificate() {
+        let host = "slack-next.example.test";
+        let replacement = "navigator-slack-callback-next";
+        let manifests = rendered_manifests(|key| match key {
+            SLACK_CALLBACK_HOST => Some(host.into()),
+            SLACK_CALLBACK_CERTIFICATE_ENV => Some(replacement.into()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+        let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
+        let attached = ingress["metadata"]["annotations"]["networking.gke.io/managed-certificates"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .collect::<Vec<_>>();
+        assert!(attached.contains(&replacement));
+        assert!(!attached.contains(&SLACK_CALLBACK_CERTIFICATE));
+        let certificate = manifest_doc(&manifests, "ManagedCertificate", replacement);
+        assert_eq!(certificate["spec"]["domains"][0], host);
+    }
+
+    #[test]
     fn app_boundary_policy_allows_only_reserved_sources_and_denies_by_default() {
         let sources = app_egress_ips(&|_| Some("192.0.2.1, 2001:db8::1".into())).unwrap();
         let policy = serde_json::json!({
@@ -8468,7 +8631,7 @@ mod tests {
             "staging.navigator.example.invalid",
         ] {
             let bindings = additional_brand_bindings(public_host);
-            let annotation = managed_certificates_annotation(public_host, &bindings);
+            let annotation = managed_certificates_annotation(public_host, &bindings, None);
             let names = annotation
                 .trim()
                 .trim_start_matches("networking.gke.io/managed-certificates: ")

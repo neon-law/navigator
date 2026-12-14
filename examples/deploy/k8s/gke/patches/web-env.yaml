@@ -93,6 +93,8 @@ spec:
             # origin. `/health` stays exempt because probes address backends.
             - name: CANONICAL_HOST
               value: NAVIGATOR_PUBLIC_HOST
+            - name: NAVIGATOR_SLACK_CALLBACK_HOST
+              value: YOUR_SLACK_CALLBACK_HOST
             - name: NAVIGATOR_EMAIL_BACKEND
               value: sendgrid
             # The signature provider has no default and `fake` refuses the
