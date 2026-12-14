@@ -244,6 +244,8 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
         .unwrap();
     let html = std::str::from_utf8(&bytes).unwrap();
     assert!(html.contains(r#"id="eligibility""#));
+    assert!(html.contains(r#"id="ppp""#), "Abhaya services publish the PPP band");
+    assert!(!html.contains(r#"id="how""#), "the next-step band is retired");
     for marker in ["$3,040", "$1,200", "$2,399.20", "Government filing fees"] {
         assert!(html.contains(marker), "Abhaya services missing {marker}");
     }

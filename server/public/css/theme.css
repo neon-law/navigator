@@ -143,6 +143,12 @@ textarea {
   color: #ffffff;
 }
 
+/* Nor does it underline on hover: a touch screen keeps the hover state after a
+   tap, which left the label underlined like a stray link. */
+.nav-theme a.nav-btn:hover {
+  text-decoration: none;
+}
+
 /* The footer's contact-channel tiles are cards whose whole surface is the
    anchor, so `.nav-theme a:hover` above would recolour and underline the tile
    itself — the icon and the address read as a wall of link text. These match
@@ -1905,6 +1911,31 @@ html:has(.site-header--sticky) {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+/* The "Star this Repo" button: GitHub mark, label, star count, and the
+   new-tab glyph on one centred row, spaced by the gap rather than by the
+   text nodes between them, which collapse to nothing once the label hides. */
+.star-repo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.star-repo__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The new-tab glyph is secondary to the count, so it sits smaller and lighter. */
+.star-repo > .nav-icon:last-child {
+  width: 0.8em;
+  height: 0.8em;
+  opacity: 0.8;
 }
 
 /* On a phone the button reads as just the GitHub mark and the star count. */
