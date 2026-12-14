@@ -4238,6 +4238,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/tasks/{task_id}": {
           "get": {
             "summary": "Read one task",
+            "description": "Returns the task with its `resolution` (done tasks) and `blocker` (open tasks), plus `history`, the immutable Task Events oldest first.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": { "200": { "description": "Stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No visible task on the requested Project" } }
           },
@@ -4267,10 +4268,28 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/tasks/{task_id}/transition": {
           "post": {
             "summary": "Transition a task's state",
-            "description": "Moves a task one step through `todo` → `in_progress` → `done` and appends an audit event; Done is a transition, never a delete. An invalid transition is refused and nothing changes. Authorization: lawyer tier and a participation row.",
+            "description": "Moves a task one step through `todo` → `in_progress` → `done` and appends an audit event; Done is a transition, never a delete. Reaching `done` may record a Resolution and clears the blocker note. An invalid transition or Resolution is refused and nothing changes. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["state"], "properties": { "state": { "type": "string", "enum": ["todo", "in_progress", "done"] } } } } } },
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["state"], "properties": { "state": { "type": "string", "enum": ["todo", "in_progress", "done"] }, "resolution": { "type": "object", "description": "Only with state done: why the Task is done, saved with the state change in one audited write.", "additionalProperties": false, "required": ["outcome", "explanation"], "properties": { "outcome": { "type": "string", "enum": ["completed", "already_done", "superseded", "no_action_needed"] }, "explanation": { "type": "string", "maxLength": 2000 }, "evidence": { "type": "array", "maxItems": 20, "description": "Records on the same Project; any other record is refused with 403.", "items": { "type": "object", "additionalProperties": false, "required": ["kind", "id"], "properties": { "kind": { "type": "string", "enum": ["document", "notation", "deadline", "communication"] }, "id": { "type": "string", "format": "uuid" } } } } } } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such task on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The updated task; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "The transition is not valid from the current state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
+        "/app/api/projects/{id}/tasks/{task_id}/resolution": {
+          "post": {
+            "summary": "Correct a done task's Resolution",
+            "description": "Replaces the Resolution of a done task and appends a `resolution_recorded` Task Event that keeps the one it replaced. Authorization: lawyer tier and a participation row.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["outcome", "explanation"], "properties": { "outcome": { "type": "string", "enum": ["completed", "already_done", "superseded", "no_action_needed"] }, "explanation": { "type": "string", "maxLength": 2000 }, "evidence": { "type": "array", "maxItems": 20, "description": "Records on the same Project; any other record is refused with 403.", "items": { "type": "object", "additionalProperties": false, "required": ["kind", "id"], "properties": { "kind": { "type": "string", "enum": ["document", "notation", "deadline", "communication"] }, "id": { "type": "string", "format": "uuid" } } } } } } } } },
+            "responses": { "200": { "description": "The updated task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "404": { "description": "No such task on this Project, or the caller does not participate" }, "403": { "description": "Lawyer tier required, or evidence is not on this Project" }, "422": { "description": "The task is open, or the Resolution is invalid" } }
+          }
+        },
+        "/app/api/projects/{id}/tasks/{task_id}/blocker": {
+          "post": {
+            "summary": "Record or clear an open task's blocker",
+            "description": "Saves what still blocks an open task and the next action, or clears it with null. The state and due date are unchanged; a `blocker_noted` Task Event keeps the prior note. Authorization: lawyer tier and a participation row.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["blocker"], "properties": { "blocker": { "type": "object", "nullable": true, "additionalProperties": false, "required": ["note"], "properties": { "note": { "type": "string", "maxLength": 1000 }, "next_action": { "type": "string", "maxLength": 500, "nullable": true } } } } } } } },
+            "responses": { "200": { "description": "The updated task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "404": { "description": "No such task on this Project, or the caller does not participate" }, "403": { "description": "Lawyer tier required" }, "422": { "description": "The task is done, or the note is invalid" } }
           }
         },
         "/app/api/projects/{id}/time-entry-proposals": {

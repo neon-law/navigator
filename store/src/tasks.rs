@@ -30,6 +30,10 @@ pub enum ProjectTaskError {
     },
     #[error("assignee must be a participant on the Project")]
     AssigneeNotParticipant,
+    /// Resolution evidence must name a record on the Task's own Project; a record elsewhere or nowhere is refused
+    /// alike, so the refusal discloses nothing about other Projects.
+    #[error("evidence must belong to the Task's Project")]
+    EvidenceOutsideProject,
     #[error("Project task was not found")]
     NotFound,
     #[error("database operation failed")]
@@ -85,8 +89,152 @@ pub struct ProjectTask {
     /// The e-filing system, filing code, and court-filing skill of the paper this Task tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filing: Option<FilingRecord>,
+    /// Why a done Task is done, and the same-Project evidence that shows it. Only a done Task carries one.
+    #[serde(default)]
+    pub resolution: Option<TaskResolution>,
+    /// What still blocks an open Task and the next action. Recording it leaves the state and due date alone.
+    #[serde(default)]
+    pub blocker: Option<TaskBlocker>,
     pub inserted_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
+}
+
+/// How a Task came to be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Completed,
+    AlreadyDone,
+    Superseded,
+    NoActionNeeded,
+}
+
+impl TaskOutcome {
+    /// The stored and wire word.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::AlreadyDone => "already_done",
+            Self::Superseded => "superseded",
+            Self::NoActionNeeded => "no_action_needed",
+        }
+    }
+
+    /// Parse the stored and wire word.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [
+            Self::Completed,
+            Self::AlreadyDone,
+            Self::Superseded,
+            Self::NoActionNeeded,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.as_str() == raw)
+    }
+}
+
+/// The kind of Project record a Resolution cites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// A Project Document (an `asset` row).
+    Document,
+    Notation,
+    Deadline,
+    Communication,
+}
+
+impl EvidenceKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Document => "document",
+            Self::Notation => "notation",
+            Self::Deadline => "deadline",
+            Self::Communication => "communication",
+        }
+    }
+
+    /// Parse the stored and wire word.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [
+            Self::Document,
+            Self::Notation,
+            Self::Deadline,
+            Self::Communication,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == raw)
+    }
+
+    /// The live record of this kind with this id on this Project.
+    const fn lookup(self) -> &'static str {
+        match self {
+            Self::Document => {
+                "SELECT EXISTS(SELECT 1 FROM asset WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL)"
+            }
+            Self::Notation => "SELECT EXISTS(SELECT 1 FROM notation WHERE id=$1 AND project_id=$2)",
+            Self::Deadline => {
+                "SELECT EXISTS(SELECT 1 FROM project_deadlines WHERE id=$1 AND project_id=$2)"
+            }
+            Self::Communication => {
+                "SELECT EXISTS(SELECT 1 FROM communication WHERE id=$1 AND project_id=$2)"
+            }
+        }
+    }
+}
+
+/// One record a Resolution cites, on the Task's own Project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceLink {
+    pub kind: EvidenceKind,
+    pub id: Uuid,
+}
+
+/// The most evidence links one Resolution carries.
+pub const MAX_EVIDENCE: usize = 20;
+
+/// A Resolution as a caller proposes it; the store adds who recorded it and when.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolutionInput {
+    pub outcome: TaskOutcome,
+    pub explanation: String,
+    #[serde(default)]
+    pub evidence: Vec<EvidenceLink>,
+}
+
+/// A done Task's recorded Resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskResolution {
+    pub outcome: TaskOutcome,
+    pub explanation: String,
+    pub evidence: Vec<EvidenceLink>,
+    pub recorded_by: Uuid,
+    pub recorded_at: DateTime<Utc>,
+}
+
+/// A blocker note as a caller proposes it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockerInput {
+    pub note: String,
+    #[serde(default)]
+    pub next_action: Option<String>,
+}
+
+/// An open Task's recorded blocker and next action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBlocker {
+    pub note: String,
+    #[serde(default)]
+    pub next_action: Option<String>,
+    pub recorded_by: Uuid,
+    pub recorded_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +296,12 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
         deadline_id: row.try_get("deadline_id")?,
         filing: row
             .try_get::<Option<sqlx::types::Json<FilingRecord>>, _>("filing")?
+            .map(|json| json.0),
+        resolution: row
+            .try_get::<Option<sqlx::types::Json<TaskResolution>>, _>("resolution")?
+            .map(|json| json.0),
+        blocker: row
+            .try_get::<Option<sqlx::types::Json<TaskBlocker>>, _>("blocker")?
             .map(|json| json.0),
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -401,7 +555,24 @@ pub async fn transition(
     actor_id: Uuid,
     next: TaskState,
 ) -> Result<ProjectTask, ProjectTaskError> {
-    transition_from(pg, id, actor_id, next, None).await
+    transition_from(pg, id, actor_id, next, None, None).await
+}
+
+/// Move a Task one step forward and, when the step is to `done`, record its Resolution in the same audited write.
+/// A Resolution on any other step is refused. Reaching `done` clears the open-work blocker note; the Task Event keeps
+/// it.
+///
+/// # Errors
+/// As [`transition`], plus [`ProjectTaskError::Invalid`] for a malformed Resolution and
+/// [`ProjectTaskError::EvidenceOutsideProject`] for evidence that is not on the Task's Project.
+pub async fn transition_with_resolution(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+    next: TaskState,
+    resolution: Option<&ResolutionInput>,
+) -> Result<ProjectTask, ProjectTaskError> {
+    transition_from(pg, id, actor_id, next, None, resolution).await
 }
 
 async fn transition_from(
@@ -410,8 +581,12 @@ async fn transition_from(
     actor_id: Uuid,
     next: TaskState,
     source: Option<&str>,
+    resolution: Option<&ResolutionInput>,
 ) -> Result<ProjectTask, ProjectTaskError> {
     let now = Utc::now();
+    if resolution.is_some() && next != TaskState::Done {
+        return Err(ProjectTaskError::Invalid("resolution"));
+    }
     let mut tx = pg.0.begin().await?;
     if let Some(source) = source {
         sqlx::query("SELECT set_config('navigator.project_task_source',$1,true)")
@@ -426,10 +601,155 @@ async fn transition_from(
             to: next.as_str(),
         });
     }
+    let resolution = match resolution {
+        Some(input) => {
+            Some(checked_resolution(&mut tx, before.project_id, actor_id, input, now).await?)
+        }
+        None => None,
+    };
     set_audit_context(&mut tx, actor_id, "state_changed").await?;
-    sqlx::query("UPDATE project_task SET state=$2,updated_at=$3 WHERE id=$1")
+    sqlx::query(
+        "UPDATE project_task SET state=$2,updated_at=$3,resolution=$4, \
+         blocker=CASE WHEN $2='done' THEN NULL ELSE blocker END WHERE id=$1",
+    )
+    .bind(id)
+    .bind(next.as_str())
+    .bind(now)
+    .bind(resolution.map(sqlx::types::Json))
+    .execute(&mut *tx)
+    .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// The Resolution a caller proposed, checked and stamped with who recorded it and when. Every evidence link must name
+/// a live record on `project_id`.
+async fn checked_resolution(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &ResolutionInput,
+    now: DateTime<Utc>,
+) -> Result<TaskResolution, ProjectTaskError> {
+    let explanation = input.explanation.trim();
+    if explanation.is_empty() || explanation.len() > 2000 {
+        return Err(ProjectTaskError::Invalid("explanation"));
+    }
+    let mut evidence: Vec<EvidenceLink> = Vec::new();
+    for link in &input.evidence {
+        if !evidence.contains(link) {
+            evidence.push(*link);
+        }
+    }
+    if evidence.len() > MAX_EVIDENCE {
+        return Err(ProjectTaskError::Invalid("evidence"));
+    }
+    for link in &evidence {
+        let found: bool = sqlx::query_scalar(link.kind.lookup())
+            .bind(link.id)
+            .bind(project_id)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !found {
+            return Err(ProjectTaskError::EvidenceOutsideProject);
+        }
+    }
+    Ok(TaskResolution {
+        outcome: input.outcome,
+        explanation: explanation.to_owned(),
+        evidence,
+        recorded_by: actor_id,
+        recorded_at: now,
+    })
+}
+
+/// Correct the Resolution of a done Task on `project_id`. The new Resolution replaces the current one on the row and
+/// the `resolution_recorded` Task Event keeps the one it replaced.
+///
+/// # Errors
+/// [`ProjectTaskError::NotFound`] off the Project, [`ProjectTaskError::Invalid`] for an open Task or a malformed
+/// Resolution, and [`ProjectTaskError::EvidenceOutsideProject`] for evidence elsewhere.
+pub async fn record_resolution(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    actor_id: Uuid,
+    input: &ResolutionInput,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let now = Utc::now();
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.project_id != project_id {
+        return Err(ProjectTaskError::NotFound);
+    }
+    if before.state != TaskState::Done {
+        return Err(ProjectTaskError::Invalid("an open task has no resolution"));
+    }
+    let resolution = checked_resolution(&mut tx, project_id, actor_id, input, now).await?;
+    set_audit_context(&mut tx, actor_id, "resolution_recorded").await?;
+    sqlx::query("UPDATE project_task SET resolution=$2,updated_at=$3 WHERE id=$1")
         .bind(id)
-        .bind(next.as_str())
+        .bind(sqlx::types::Json(resolution))
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Record, replace, or (with `None`) clear the blocker note on an open Task on `project_id`. The state and due date
+/// stay as they are; the `blocker_noted` Task Event keeps the prior note.
+///
+/// # Errors
+/// [`ProjectTaskError::NotFound`] off the Project and [`ProjectTaskError::Invalid`] for a done Task or a blank or
+/// oversized note.
+pub async fn set_blocker(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    actor_id: Uuid,
+    input: Option<&BlockerInput>,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let now = Utc::now();
+    let blocker = input
+        .map(|input| {
+            let note = input.note.trim();
+            if note.is_empty() || note.len() > 1000 {
+                return Err(ProjectTaskError::Invalid("blocker"));
+            }
+            let next_action = input
+                .next_action
+                .as_deref()
+                .map(str::trim)
+                .filter(|next| !next.is_empty());
+            if next_action.is_some_and(|next| next.len() > 500) {
+                return Err(ProjectTaskError::Invalid("next action"));
+            }
+            Ok(TaskBlocker {
+                note: note.to_owned(),
+                next_action: next_action.map(str::to_owned),
+                recorded_by: actor_id,
+                recorded_at: now,
+            })
+        })
+        .transpose()?;
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.project_id != project_id {
+        return Err(ProjectTaskError::NotFound);
+    }
+    if before.state == TaskState::Done {
+        return Err(ProjectTaskError::Invalid("a done task has no blocker"));
+    }
+    if blocker.is_none() && before.blocker.is_none() {
+        return Ok(before);
+    }
+    set_audit_context(&mut tx, actor_id, "blocker_noted").await?;
+    sqlx::query("UPDATE project_task SET blocker=$2,updated_at=$3 WHERE id=$1")
+        .bind(id)
+        .bind(blocker.map(sqlx::types::Json))
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -487,7 +807,8 @@ pub async fn undo_done(
         _ => TaskState::InProgress,
     };
     set_audit_context(&mut tx, actor_id, "state_changed").await?;
-    sqlx::query("UPDATE project_task SET state=$2,updated_at=$3 WHERE id=$1")
+    // Reopening withdraws the Resolution from the row; the Task Event keeps it.
+    sqlx::query("UPDATE project_task SET state=$2,updated_at=$3,resolution=NULL WHERE id=$1")
         .bind(id)
         .bind(restore.as_str())
         .bind(now)
@@ -569,7 +890,7 @@ pub async fn complete_from_google(
     let actor = google_actor(pg, &task).await?;
     for next in [TaskState::InProgress, TaskState::Done] {
         if task.state.can_transition_to(next) {
-            task = transition_from(pg, id, actor, next, Some("google")).await?;
+            task = transition_from(pg, id, actor, next, Some("google"), None).await?;
         }
     }
     Ok(task)
@@ -669,7 +990,7 @@ pub async fn list_for_projects(
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing,resolution,blocker \
          FROM project_task WHERE project_id=ANY($1) AND deleted_at IS NULL \
          ORDER BY (state='done'), due_on NULLS LAST, id",
     )
@@ -723,7 +1044,7 @@ pub(crate) async fn fetch_for_update(
 ) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing,resolution,blocker \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
@@ -738,7 +1059,7 @@ pub(crate) async fn fetch_for_update(
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,due_at,state,inserted_at,updated_at, \
-         (handoff->>'deadline_id')::uuid AS deadline_id,filing \
+         (handoff->>'deadline_id')::uuid AS deadline_id,filing,resolution,blocker \
          FROM project_task WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -832,7 +1153,9 @@ mod tests {
     mod database {
         use super::super::{
             assign, create, create_push_time_task, delete, find_by_id, list_events,
-            list_for_project, transition, undo_done, update, NewProjectTask, ProjectTaskError,
+            list_for_project, record_resolution, set_blocker, transition,
+            transition_with_resolution, undo_done, update, BlockerInput, EvidenceKind,
+            EvidenceLink, NewProjectTask, ProjectTaskError, ResolutionInput, TaskOutcome,
             TaskState, TaskUpdate,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
@@ -862,20 +1185,46 @@ mod tests {
         }
 
         async fn seed(pg: &PostgresDb) -> Seed {
+            let project_id = seed_project(pg).await;
+            let assignee = person(pg, "Assignee").await;
+            let outsider = person(pg, "Outsider").await;
+            sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
+                .bind(assignee)
+                .bind(project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            Seed {
+                project_id,
+                assignee,
+                outsider,
+            }
+        }
+
+        async fn seed_project(pg: &PostgresDb) -> Uuid {
             let jurisdiction: Uuid = sqlx::query(
-                "INSERT INTO jurisdiction (id,name,code) VALUES ($1,'Synthetic Task Jurisdiction','TSK') RETURNING id",
+                "INSERT INTO jurisdiction (id,name,code) VALUES ($1,$2,'TSK') RETURNING id",
             )
             .bind(Uuid::new_v4())
+            .bind(format!(
+                "Synthetic Task Jurisdiction {}",
+                Uuid::new_v4().simple()
+            ))
             .fetch_one(pg.pool())
             .await
             .unwrap()
             .get(0);
-            let entity_type: Uuid = sqlx::query("INSERT INTO entity_type (id,name) VALUES ($1,'Synthetic Task Entity Type') RETURNING id")
-                .bind(Uuid::new_v4())
-                .fetch_one(pg.pool())
-                .await
-                .unwrap()
-                .get(0);
+            let entity_type: Uuid =
+                sqlx::query("INSERT INTO entity_type (id,name) VALUES ($1,$2) RETURNING id")
+                    .bind(Uuid::new_v4())
+                    .bind(format!(
+                        "Synthetic Task Entity Type {}",
+                        Uuid::new_v4().simple()
+                    ))
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+                    .get(0);
             let entity: Uuid = sqlx::query(
                 "INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Synthetic Task Entity',$2,$3) RETURNING id",
             )
@@ -896,19 +1245,7 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-            let assignee = person(pg, "Assignee").await;
-            let outsider = person(pg, "Outsider").await;
-            sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
-                .bind(assignee)
-                .bind(project_id)
-                .execute(pg.pool())
-                .await
-                .unwrap();
-            Seed {
-                project_id,
-                assignee,
-                outsider,
-            }
+            project_id
         }
 
         fn task_input(assignee: Option<Uuid>) -> NewProjectTask {
@@ -1222,6 +1559,271 @@ mod tests {
                 undo_done(&pg, straight.id, actor).await,
                 Err(ProjectTaskError::Invalid(_))
             ));
+        }
+
+        /// A filed Document on `project_id`, the evidence a Resolution cites.
+        async fn filed_document(pg: &PostgresDb, project_id: Uuid) -> Uuid {
+            sqlx::query_scalar(
+                "INSERT INTO asset (storage_key,content_type,byte_size,sha256_hex,project_id,filename,kind) \
+                 VALUES ('synthetic/filed.pdf','application/pdf',1,$1,$2,'filed-answer.pdf','pleading') RETURNING id",
+            )
+            .bind("0".repeat(64))
+            .bind(project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+        }
+
+        fn filed(document: Uuid) -> ResolutionInput {
+            ResolutionInput {
+                outcome: TaskOutcome::Completed,
+                explanation: "  The answer was filed and stamped.  ".into(),
+                evidence: vec![
+                    EvidenceLink {
+                        kind: EvidenceKind::Document,
+                        id: document,
+                    };
+                    2
+                ],
+            }
+        }
+
+        #[tokio::test]
+        async fn completing_with_a_resolution_cites_a_filed_document_in_one_audited_write() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let document = filed_document(&pg, seed.project_id).await;
+            let task = create(&pg, seed.project_id, seed.assignee, &task_input(None))
+                .await
+                .unwrap();
+            transition(&pg, task.id, seed.assignee, TaskState::InProgress)
+                .await
+                .unwrap();
+            // A Resolution belongs only to the step that finishes the Task.
+            assert!(matches!(
+                transition_with_resolution(
+                    &pg,
+                    task.id,
+                    seed.assignee,
+                    TaskState::InProgress,
+                    Some(&filed(document))
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("resolution"))
+            ));
+            let done = transition_with_resolution(
+                &pg,
+                task.id,
+                seed.assignee,
+                TaskState::Done,
+                Some(&filed(document)),
+            )
+            .await
+            .unwrap();
+            let resolution = done.resolution.clone().unwrap();
+            assert_eq!(done.state, TaskState::Done);
+            assert_eq!(resolution.outcome, TaskOutcome::Completed);
+            assert_eq!(resolution.explanation, "The answer was filed and stamped.");
+            assert_eq!(resolution.evidence.len(), 1, "duplicate links collapse");
+            assert_eq!(resolution.recorded_by, seed.assignee);
+            let listed = list_for_project(&pg, seed.project_id).await.unwrap();
+            assert_eq!(listed[0].resolution, Some(resolution.clone()));
+            let events = list_events(&pg, task.id).await.unwrap();
+            let last = events.last().unwrap();
+            assert_eq!(last.event_kind, "state_changed");
+            assert_eq!(last.after_state["state"], "done");
+            assert_eq!(
+                last.after_state["resolution"]["evidence"][0],
+                serde_json::json!({"kind": "document", "id": document})
+            );
+        }
+
+        #[tokio::test]
+        async fn a_blocker_on_an_open_task_keeps_its_state_and_due_date() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let mut input = task_input(None);
+            input.due_on = Some("2026-12-18".parse().unwrap());
+            let task = create(&pg, seed.project_id, seed.assignee, &input)
+                .await
+                .unwrap();
+            let note = BlockerInput {
+                note: "The draft still needs the client's signature.".into(),
+                next_action: Some("Send the signer packet".into()),
+            };
+            let noted = set_blocker(&pg, seed.project_id, task.id, seed.assignee, Some(&note))
+                .await
+                .unwrap();
+            assert_eq!(noted.state, TaskState::Todo);
+            assert_eq!(noted.due_on, input.due_on);
+            let blocker = noted.blocker.clone().unwrap();
+            assert_eq!(
+                blocker.next_action.as_deref(),
+                Some("Send the signer packet")
+            );
+            assert_eq!(
+                noted.resolution, None,
+                "an open task and a done one read back apart"
+            );
+            assert!(matches!(
+                set_blocker(
+                    &pg,
+                    seed.project_id,
+                    task.id,
+                    seed.assignee,
+                    Some(&BlockerInput {
+                        note: " ".into(),
+                        next_action: None
+                    })
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("blocker"))
+            ));
+            let kinds: Vec<String> = list_events(&pg, task.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|event| event.event_kind)
+                .collect();
+            assert_eq!(kinds, ["created", "blocker_noted"]);
+            // Finishing the work clears the note from the row, not from history.
+            transition(&pg, task.id, seed.assignee, TaskState::InProgress)
+                .await
+                .unwrap();
+            let done = transition(&pg, task.id, seed.assignee, TaskState::Done)
+                .await
+                .unwrap();
+            assert_eq!((done.blocker, done.resolution), (None, None));
+            assert!(matches!(
+                set_blocker(&pg, seed.project_id, task.id, seed.assignee, Some(&note)).await,
+                Err(ProjectTaskError::Invalid(_))
+            ));
+        }
+
+        #[tokio::test]
+        async fn evidence_from_another_project_is_refused_and_nothing_changes() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let other = seed_project(&pg).await;
+            let elsewhere = filed_document(&pg, other).await;
+            let task = create(&pg, seed.project_id, seed.assignee, &task_input(None))
+                .await
+                .unwrap();
+            transition(&pg, task.id, seed.assignee, TaskState::InProgress)
+                .await
+                .unwrap();
+            for evidence in [
+                EvidenceLink {
+                    kind: EvidenceKind::Document,
+                    id: elsewhere,
+                },
+                EvidenceLink {
+                    kind: EvidenceKind::Deadline,
+                    id: Uuid::new_v4(),
+                },
+            ] {
+                let input = ResolutionInput {
+                    evidence: vec![evidence],
+                    ..filed(elsewhere)
+                };
+                assert!(matches!(
+                    transition_with_resolution(
+                        &pg,
+                        task.id,
+                        seed.assignee,
+                        TaskState::Done,
+                        Some(&input)
+                    )
+                    .await,
+                    Err(ProjectTaskError::EvidenceOutsideProject)
+                ));
+            }
+            let unchanged = find_by_id(&pg, task.id).await.unwrap();
+            assert_eq!(unchanged.state, TaskState::InProgress);
+            assert_eq!(list_events(&pg, task.id).await.unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_correction_and_a_reopen_append_history_and_never_overwrite_it() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let document = filed_document(&pg, seed.project_id).await;
+            let task = create(&pg, seed.project_id, seed.assignee, &task_input(None))
+                .await
+                .unwrap();
+            transition(&pg, task.id, seed.assignee, TaskState::InProgress)
+                .await
+                .unwrap();
+            transition_with_resolution(
+                &pg,
+                task.id,
+                seed.assignee,
+                TaskState::Done,
+                Some(&filed(document)),
+            )
+            .await
+            .unwrap();
+            let correction = ResolutionInput {
+                outcome: TaskOutcome::AlreadyDone,
+                explanation: "Opposing counsel filed the stipulation first.".into(),
+                evidence: Vec::new(),
+            };
+            let corrected =
+                record_resolution(&pg, seed.project_id, task.id, seed.assignee, &correction)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                corrected.resolution.unwrap().outcome,
+                TaskOutcome::AlreadyDone
+            );
+            // Both quick steps were one check-off, so the Undo goes back to to do.
+            let reopened = undo_done(&pg, task.id, seed.assignee).await.unwrap();
+            assert_eq!(reopened.state, TaskState::Todo);
+            assert_eq!(reopened.resolution, None);
+            assert!(matches!(
+                record_resolution(&pg, seed.project_id, task.id, seed.assignee, &correction).await,
+                Err(ProjectTaskError::Invalid(_))
+            ));
+            let events = list_events(&pg, task.id).await.unwrap();
+            let kinds: Vec<&str> = events
+                .iter()
+                .map(|event| event.event_kind.as_str())
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    "created",
+                    "state_changed",
+                    "state_changed",
+                    "resolution_recorded",
+                    "state_changed"
+                ]
+            );
+            assert_eq!(events[2].after_state["resolution"]["outcome"], "completed");
+            assert_eq!(
+                events[3].before_state.as_ref().unwrap()["resolution"]["outcome"],
+                "completed"
+            );
+            assert_eq!(
+                events[3].after_state["resolution"]["outcome"],
+                "already_done"
+            );
+            assert_eq!(
+                events[4].before_state.as_ref().unwrap()["resolution"]["outcome"],
+                "already_done"
+            );
         }
 
         #[tokio::test]

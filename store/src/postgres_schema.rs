@@ -1632,6 +1632,7 @@ mod tests {
             ("20261212180000_archive_receipt_slack_delivery.sql", include_str!("../postgres/migrations/20261212180000_archive_receipt_slack_delivery.sql")),
             ("20261213120000_inbox_mailbox.sql", include_str!("../postgres/migrations/20261213120000_inbox_mailbox.sql")),
             ("20261214110000_client_project_open.sql", include_str!("../postgres/migrations/20261214110000_client_project_open.sql")),
+            ("20261214120000_task_resolution.sql", include_str!("../postgres/migrations/20261214120000_task_resolution.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

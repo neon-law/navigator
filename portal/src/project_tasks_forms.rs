@@ -232,7 +232,48 @@ pub(crate) struct TaskTransitionForm {
     /// Home's check-off: finish the task from wherever it is, one recorded step at a time.
     #[serde(default)]
     pub(crate) finish: Option<String>,
+    /// The proposed Resolution's outcome word; empty completes the task without one.
+    #[serde(default)]
+    pub(crate) outcome: String,
+    #[serde(default)]
+    pub(crate) explanation: String,
+    /// One `kind:id` evidence link per line, each a record on this matter.
+    #[serde(default)]
+    pub(crate) evidence: String,
 }
+
+/// The Resolution the completion form proposed, or `None` when it named no outcome.
+fn resolution_from_form(
+    input: &TaskTransitionForm,
+) -> Result<Option<store::tasks::ResolutionInput>, &'static str> {
+    let outcome = input.outcome.trim();
+    if outcome.is_empty() {
+        return Ok(None);
+    }
+    let outcome =
+        store::tasks::TaskOutcome::parse(outcome).ok_or("Choose an outcome from the list.")?;
+    let evidence = input
+        .evidence
+        .split(['\n', ','])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (kind, id) = line.split_once(':').ok_or(EVIDENCE_FORMAT)?;
+            Ok(store::tasks::EvidenceLink {
+                kind: store::tasks::EvidenceKind::parse(kind.trim()).ok_or(EVIDENCE_FORMAT)?,
+                id: id.trim().parse().map_err(|_| EVIDENCE_FORMAT)?,
+            })
+        })
+        .collect::<Result<_, &'static str>>()?;
+    Ok(Some(store::tasks::ResolutionInput {
+        outcome,
+        explanation: input.explanation.clone(),
+        evidence,
+    }))
+}
+
+const EVIDENCE_FORMAT: &str =
+    "Enter each piece of evidence as document, notation, deadline, or communication, a colon, and its ID.";
 
 /// `POST /app/projects/{code}/tasks/{task_id}/transition` — move the task to
 /// the state the row action posted.
@@ -272,7 +313,18 @@ pub(crate) async fn transition(
         .as_deref()
         .and_then(webapp::workspace_agenda::return_path)
         .map(str::to_owned);
-    let mut result = store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await;
+    let resolution = match resolution_from_form(&input) {
+        Ok(resolution) => resolution,
+        Err(message) => return back_to_tasks(&code, Some(message)),
+    };
+    let mut result = store::tasks::transition_with_resolution(
+        &gate.pg,
+        task_id,
+        gate.person_id,
+        next,
+        resolution.as_ref(),
+    )
+    .await;
     // A check-off on a task not yet started takes both steps, to do → in progress → done; each is audited.
     if input.finish.is_some()
         && matches!(next, store::tasks::TaskState::Done)
@@ -289,7 +341,16 @@ pub(crate) async fn transition(
         )
         .await
         {
-            Ok(_) => store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await,
+            Ok(_) => {
+                store::tasks::transition_with_resolution(
+                    &gate.pg,
+                    task_id,
+                    gate.person_id,
+                    next,
+                    resolution.as_ref(),
+                )
+                .await
+            }
             Err(e) => Err(e),
         };
     }
@@ -300,6 +361,53 @@ pub(crate) async fn transition(
         (Ok(_), Some(home)) => Redirect::to(&home).into_response(),
         (Ok(_), None) => back_to_tasks(&code, None),
         (Err(e), _) => back_to_tasks(&code, Some(&flash_for(&e))),
+    }
+}
+
+/// The row menu's blocker note: what still stands in the way and the next action. An empty note clears it.
+#[derive(Deserialize)]
+pub(crate) struct TaskBlockerForm {
+    #[serde(default)]
+    pub(crate) note: String,
+    #[serde(default)]
+    pub(crate) next_action: String,
+}
+
+/// `POST /app/projects/{code}/tasks/{task_id}/blocker` — record or clear an open task's blocker note, leaving its
+/// state and due date alone.
+pub(crate) async fn blocker(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, task_id)): Path<(String, Uuid)>,
+    Form(input): Form<TaskBlockerForm>,
+) -> Response {
+    let gate = match row_action_gate(
+        &application_store,
+        session.as_ref(),
+        &code,
+        "blocker",
+        task_id,
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(response) => return response,
+    };
+    let note = (!input.note.trim().is_empty()).then_some(store::tasks::BlockerInput {
+        note: input.note,
+        next_action: Some(input.next_action),
+    });
+    match store::tasks::set_blocker(
+        &gate.pg,
+        gate.project_id,
+        task_id,
+        gate.person_id,
+        note.as_ref(),
+    )
+    .await
+    {
+        Ok(_) => back_to_tasks(&code, None),
+        Err(e) => back_to_tasks(&code, Some(&flash_for(&e))),
     }
 }
 
@@ -380,6 +488,7 @@ pub(crate) async fn undo(
 /// person and the prepared task store — mirrored for this matter's project.
 struct RowActionGate {
     person_id: Uuid,
+    project_id: Uuid,
     pg: store::postgres::PostgresDb,
 }
 
@@ -455,7 +564,11 @@ async fn row_action_gate(
         }
         Err(error) => return Err(back_to_tasks(code, Some(&flash_for(&error)))),
     }
-    Ok(RowActionGate { person_id, pg })
+    Ok(RowActionGate {
+        person_id,
+        project_id: project.id,
+        pg,
+    })
 }
 
 /// An empty choice means "none"; anything else must parse as the UUID the
@@ -497,6 +610,15 @@ fn flash_for(error: &store::tasks::ProjectTaskError) -> String {
         }
         ProjectTaskError::Invalid("body") => {
             "Keep task details within 2000 bytes, or leave them empty.".to_string()
+        }
+        ProjectTaskError::Invalid("explanation") => {
+            "Explain the outcome in at most 2000 bytes.".to_string()
+        }
+        ProjectTaskError::Invalid("blocker" | "next action") => {
+            "Keep the blocker note within 1000 bytes and the next action within 500.".to_string()
+        }
+        ProjectTaskError::EvidenceOutsideProject => {
+            "Every piece of evidence must be a record on this matter.".to_string()
         }
         ProjectTaskError::Invalid(_) => {
             "Check the task fields and submit the form again.".to_string()

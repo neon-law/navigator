@@ -475,6 +475,8 @@ mod tests {
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             filing: None,
+            resolution: None,
+            blocker: None,
         }
     }
 

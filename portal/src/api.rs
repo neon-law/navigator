@@ -1045,6 +1045,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::project_tasks_api::transition),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/tasks/{task_id}/resolution",
+            post(crate::project_tasks_api::resolution),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/tasks/{task_id}/blocker",
+            post(crate::project_tasks_api::blocker),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/time-entry-proposals",
             get(crate::time_proposals_api::list),

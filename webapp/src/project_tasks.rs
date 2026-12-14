@@ -39,7 +39,47 @@ pub struct TaskRow {
     pub due_on: Option<String>,
     #[serde(default)]
     pub cutoff: Option<chrono::DateTime<chrono::FixedOffset>>,
+    /// Why a done task is done.
+    #[serde(default)]
+    pub resolution: Option<ResolutionView>,
+    /// What still blocks an open task.
+    #[serde(default)]
+    pub blocker: Option<BlockerView>,
 }
+
+/// A done task's Resolution as the tab shows it: the outcome word, the explanation, and each cited record as
+/// `(kind, id)`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ResolutionView {
+    pub outcome: String,
+    pub explanation: String,
+    pub evidence: Vec<(String, String)>,
+}
+
+/// An open task's blocker note and next action.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BlockerView {
+    pub note: String,
+    pub next_action: Option<String>,
+}
+
+/// The tab's words for a Resolution outcome; the stored word stays on the wire.
+fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "already_done" => "Already done",
+        "superseded" => "Superseded",
+        "no_action_needed" => "No action needed",
+        _ => "Completed",
+    }
+}
+
+/// The outcomes the completion form offers, as stored words.
+const OUTCOMES: [&str; 4] = [
+    "completed",
+    "already_done",
+    "superseded",
+    "no_action_needed",
+];
 
 impl TaskRow {
     pub(crate) fn is_overdue(&self, today: &str) -> bool {
@@ -206,6 +246,19 @@ pub(crate) fn task_rows(
                     || at.fixed_offset(),
                     |zone| at.with_timezone(&zone).fixed_offset(),
                 )
+            }),
+            resolution: row.resolution.as_ref().map(|resolution| ResolutionView {
+                outcome: resolution.outcome.as_str().to_string(),
+                explanation: resolution.explanation.clone(),
+                evidence: resolution
+                    .evidence
+                    .iter()
+                    .map(|link| (link.kind.as_str().to_string(), link.id.to_string()))
+                    .collect(),
+            }),
+            blocker: row.blocker.as_ref().map(|blocker| BlockerView {
+                note: blocker.note.clone(),
+                next_action: blocker.next_action.clone(),
             }),
         })
         .collect()
@@ -388,6 +441,17 @@ pub fn TasksTab(
                                 div { class: "what",
                                     b { "{row.title}" }
                                     if let Some(body) = row.body.as_ref() { p { "{body}" } }
+                                    if let Some(resolution) = row.resolution.as_ref() {
+                                        p { class: "task-resolution",
+                                            span { class: "tag", "{outcome_label(&resolution.outcome)}" }
+                                            " {resolution.explanation}"
+                                        }
+                                        if !resolution.evidence.is_empty() {
+                                            ul { class: "task-resolution__evidence",
+                                                for (kind, id) in resolution.evidence.iter() { li { "{kind} {id}" } }
+                                            }
+                                        }
+                                    }
                                 }
                                 div { class: "end",
                                     if let Some(name) = name_of(row) {
@@ -450,6 +514,11 @@ fn open_row(
                     }
                 }
                 if let Some(body) = row.body.as_ref() { p { "{body}" } }
+                if let Some(blocker) = row.blocker.as_ref() {
+                    p { class: "task-blocker", strong { "Blocked: " } "{blocker.note}"
+                        if let Some(next) = blocker.next_action.as_ref() { " · Next: {next}" }
+                    }
+                }
             }
             div { class: "end",
                 if let Some(name) = holder {
@@ -476,6 +545,40 @@ fn open_row(
                                 }
                             }
                             button { class: "nav-btn nav-btn--secondary matter-task-assign", r#type: "submit", "Assign" }
+                        }
+                        if row.state == "in_progress" {
+                            form { class: "lawyer-detail__inline-form matter-task-resolve", method: "post", action: "{action}",
+                                "aria-label": "Complete {row.title} with a resolution",
+                                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                input { r#type: "hidden", name: "next_state", value: "done" }
+                                label { "Outcome"
+                                    select { class: "nav-select", name: "outcome", required: true,
+                                        for outcome in OUTCOMES { option { value: "{outcome}", "{outcome_label(outcome)}" } }
+                                    }
+                                }
+                                label { "Explanation"
+                                    input { class: "nav-input", name: "explanation", required: true, maxlength: "2000" }
+                                }
+                                label { "Evidence on this matter (kind:id per line)"
+                                    textarea { class: "nav-input", name: "evidence", rows: "2",
+                                        placeholder: "document:00000000-0000-0000-0000-000000000000" }
+                                }
+                                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Complete with resolution" }
+                            }
+                        }
+                        form { class: "lawyer-detail__inline-form matter-task-blocker", method: "post",
+                            action: "/app/projects/{code}/tasks/{row.id}/blocker",
+                            "aria-label": "Blocker for {row.title}",
+                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                            label { "Blocked by"
+                                input { class: "nav-input", name: "note", maxlength: "1000",
+                                    value: row.blocker.as_ref().map(|b| b.note.clone()).unwrap_or_default() }
+                            }
+                            label { "Next action"
+                                input { class: "nav-input", name: "next_action", maxlength: "500",
+                                    value: row.blocker.as_ref().and_then(|b| b.next_action.clone()).unwrap_or_default() }
+                            }
+                            button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Save blocker" }
                         }
                     }
                 }
@@ -508,6 +611,8 @@ mod tests {
             inserted_at: DateTime::default(),
             updated_at: DateTime::default(),
             filing: None,
+            resolution: None,
+            blocker: None,
         }
     }
 
@@ -590,6 +695,8 @@ mod tests {
             assignee_id: assignee_id.map(str::to_string),
             due_on: Some("2026-11-09".to_string()),
             cutoff: None,
+            resolution: None,
+            blocker: None,
         }
     }
 
@@ -739,6 +846,57 @@ mod tests {
             "the holder's avatar: {html}"
         );
         assert!(html.contains("7d overdue"), "{html}");
+    }
+
+    /// A done task with a filed document and an open task waiting on a signer read back apart, and the in-progress
+    /// row offers completion with a Resolution.
+    #[test]
+    fn resolutions_and_blockers_read_back_apart() {
+        let mut done = a_row("done", None);
+        done.id = "00000000-0000-0000-0000-00000000bb00".into();
+        done.resolution = Some(ResolutionView {
+            outcome: "completed".into(),
+            explanation: "Filed and stamped.".into(),
+            evidence: vec![(
+                "document".into(),
+                "00000000-0000-0000-0000-0000000000dd".into(),
+            )],
+        });
+        let mut open = a_row("in_progress", None);
+        open.blocker = Some(BlockerView {
+            note: "Awaiting the client's signature.".into(),
+            next_action: Some("Send the signer packet".into()),
+        });
+        let html = tab(vec![open, done]);
+        crate::components::assert_forms_accessible(&html, "Task resolution and blocker forms");
+        let (open, done) = html
+            .split_once("Completed</b>")
+            .expect("the completed fold");
+        assert!(
+            open.contains("Awaiting the client&#39;s signature."),
+            "{open}"
+        );
+        assert!(open.contains("Next: Send the signer packet"), "{open}");
+        assert!(
+            open.contains(r#"name="outcome""#) && open.contains("Complete with resolution"),
+            "{open}"
+        );
+        assert!(
+            open.contains(
+                r#"action="/app/projects/acme/tasks/00000000-0000-0000-0000-00000000aa00/blocker""#
+            ),
+            "{open}"
+        );
+        assert!(!open.contains("Filed and stamped."), "{open}");
+        assert!(
+            done.contains(">Completed</span> Filed and stamped."),
+            "{done}"
+        );
+        assert!(
+            done.contains("document 00000000-0000-0000-0000-0000000000dd"),
+            "{done}"
+        );
+        assert!(!done.contains("Awaiting"), "{done}");
     }
 
     #[test]

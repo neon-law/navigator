@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 #[path = "deadlines_api/forgejo.rs"]
 mod forgejo;
+#[path = "deadlines_api/task_resolution.rs"]
+mod task_resolution;
 
 struct Fixture {
     app: Router,
