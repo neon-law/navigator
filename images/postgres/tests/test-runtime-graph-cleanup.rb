@@ -97,6 +97,10 @@ cases = {
   wrong_shape: { current: '{}', expected: '{}' },
   invalid_access_type: { current: invalid_access, expected: invalid_access },
   duplicate_object_key: { current: "[#{DUPLICATE_KEY}]", expected: "[#{DUPLICATE_KEY}]" },
+  duplicate_nested_key: {
+    current: '[{"Type":"bind","Destination":"/probe","RW":false,"FutureField":{"mode":1,"mode":2}}]',
+    expected: '[{"Type":"bind","Destination":"/probe","RW":false,"FutureField":{"mode":2}}]'
+  },
   empty_mount_set: { current: '[]', expected: '[]' },
   invalid_source_type: { current: invalid_source, expected: invalid_source },
   invalid_captured_id: { updates: { 'container' => 'short-id', 'ACTUAL_ID' => 'short-id' }, diagnostic: 'id=false' },

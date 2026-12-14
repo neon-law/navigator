@@ -10,7 +10,9 @@ class UniqueObject < Hash
 end
 
 def canonical_mounts(raw)
-  mounts = JSON.parse(raw, object_class: UniqueObject)
+  # JSON versions with native duplicate detection build the hash before
+  # calling custom setters. Older versions call UniqueObject as they parse.
+  mounts = JSON.parse(raw, object_class: UniqueObject, allow_duplicate_key: false)
   raise ArgumentError, 'nonempty mount array required' unless mounts.is_a?(Array) && !mounts.empty?
 
   destinations = {}
