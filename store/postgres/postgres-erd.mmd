@@ -337,6 +337,14 @@ erDiagram
         datetime retired_at
         int version
     }
+    client_project_open {
+        boolean first_open
+        uuid id
+        datetime opened_at
+        datetime opened_on
+        uuid person_id
+        uuid project_id
+    }
     communication {
         uuid acknowledges
         json agreements
@@ -2861,6 +2869,8 @@ erDiagram
     project }o--|| calendar_watch_channels : references
     firm }o--|| claim_member_birth_date : references
     person }o--|| claim_member_birth_date : references
+    person }o--|| client_project_open : references
+    project }o--|| client_project_open : references
     asset }o--|| communication : references
     communication }o--|| communication : references
     person }o--|| communication : references

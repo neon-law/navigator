@@ -479,6 +479,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "client_project_open",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "communication",
         "kind": "table",
         "accessible": true

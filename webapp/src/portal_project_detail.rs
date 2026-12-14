@@ -638,12 +638,12 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     } else {
         None
     };
-    // Queue only for a real client session: a firm member's preview must not
-    // look like client activity in the firm's channel. The one-way Restate call
-    // is best-effort for the page: a Slack outage must not turn an authorized
-    // portal read into a failed client request.
-    if role == ViewerRole::Client {
-        tokio::spawn(queue_client_project_view(id));
+    // Record only a real client session: a firm member's preview must not
+    // look like client activity in the firm's channel. The write is
+    // best-effort for the page: an outage must not turn an authorized portal
+    // read into a failed client request.
+    if let (ViewerRole::Client, None, Some(person_id)) = (role, preview, person_id) {
+        tokio::spawn(record_client_project_open(id, person_id));
     }
     // Notations, each with which of its three PDFs exist in storage.
     // The firm address a dead envelope's status points the client at, from
@@ -878,25 +878,21 @@ pub(crate) async fn project_brand_chrome(
     (logo, brand_name)
 }
 
-/// Queue the Project Slack notice after the client passes the Project visibility check.
+/// Record the client's open of the Project, from which the Project's private
+/// Slack channel hears of it at most once a day.
 #[cfg(feature = "server")]
-async fn queue_client_project_view(project_id: uuid::Uuid) {
-    let started = async {
-        let (ingress, token) = workflows::trigger::dbos_ingress_from_env()
+async fn record_client_project_open(project_id: uuid::Uuid, person_id: uuid::Uuid) {
+    let recorded = async {
+        let pg = store::postgres::PostgresDb::application()
+            .await
             .map_err(|error| error.to_string())?;
-        workflows::trigger::start_dbos_project_slack(
-            &ingress,
-            &token,
-            &serde_json::json!({
-                "workflow_id": workflows::trigger::project_slack_client_view_workflow_id(project_id),
-            }),
-        )
-        .await
-        .map_err(|error| error.to_string())
+        store::client_project_opens::record(&pg, project_id, person_id, chrono::Utc::now())
+            .await
+            .map_err(|error| error.to_string())
     }
     .await;
-    if let Err(error) = started {
-        tracing::error!(%project_id, %error, "client Project view Slack notice was not queued");
+    if let Err(error) = recorded {
+        tracing::error!(%project_id, %error, "client Project open was not recorded");
     }
 }
 

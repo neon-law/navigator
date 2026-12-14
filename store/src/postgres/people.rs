@@ -713,6 +713,7 @@ const MERGE_UNIQUE_LINKS: &[(&str, &[&str])] = &[
     ("person_calendar", &["calendar_id"]),
     ("person_birth_details", &[]),
     ("person_sign_in", &[]),
+    ("client_project_open", &["project_id", "opened_on"]),
 ];
 
 async fn deduplicate_merged_links(
