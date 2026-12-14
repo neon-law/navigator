@@ -199,10 +199,11 @@ cached credential is still push-ready are reused without a mint. The deployment 
 account is replaced at every mint, so an account never accumulates Navigator-minted tokens. Provision a dedicated
 Forgejo account for the minting identity with user-token administration, bind a Generic JWT integration to it, add its
 generated audience under `operator-git` in `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set
-`NAVIGATOR_FORGEJO_OPERATOR_LOGIN` to that account's login, and roll the web deployment so the renderer mounts
-`operator-git/binding.json` and its rotating token under `NAVIGATOR_FORGEJO_IDENTITY_DIR`. The reserved
-`navigator-admin` seat never mints. Forgejo-side enforcement of a short token lifetime is the deployment's
-responsibility; the CLI's ten-minute reserve bounds only the stored copy.
+`NAVIGATOR_FORGEJO_OPERATOR_LOGIN` to that account's login, and roll the web deployment. The renderer sets
+`NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR` to the mount containing `operator-git/binding.json` and its rotating token.
+Existing manual configuration can use `NAVIGATOR_FORGEJO_IDENTITY_DIR` when the operator-specific setting is absent. The
+reserved `navigator-admin` seat never mints. The deployment enforces the Forgejo-side token lifetime. The CLI's
+ten-minute reserve bounds the locally stored copy.
 
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for

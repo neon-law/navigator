@@ -20,8 +20,10 @@ use crate::forgejo_organization::{api_base, ForgejoCredential, FORGEJO_IDENTITY_
 
 /// The Forgejo login of the dedicated operator-minting service identity.
 pub const NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV: &str = "NAVIGATOR_FORGEJO_OPERATOR_LOGIN";
-/// The projection duty under `NAVIGATOR_FORGEJO_IDENTITY_DIR` whose rotating
-/// token answers as the minting identity.
+/// The root of the renderer-managed operator projection, when provided.
+pub const NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV: &str =
+    "NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR";
+/// The projection duty whose rotating token answers as the minting identity.
 pub const OPERATOR_DUTY: &str = "operator-git";
 /// The title of the one access token the exchange manages on a person's
 /// account. Minting replaces it, so an account never holds two.
@@ -158,7 +160,8 @@ impl ForgejoOperator {
         match (
             value(NAVIGATOR_FORGEJO_ROOT_URL_ENV),
             value(NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV),
-            value(FORGEJO_IDENTITY_DIR),
+            value(NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV)
+                .or_else(|| value(FORGEJO_IDENTITY_DIR)),
         ) {
             (Some(root), Some(login), Some(dir)) => {
                 let credential = ForgejoCredential::Projected {
@@ -373,6 +376,47 @@ mod tests {
 
     fn client(server: &MockServer) -> ForgejoOperator {
         ForgejoOperator::new(&server.uri(), "navigator-operator", "synthetic-token").unwrap()
+    }
+
+    #[tokio::test]
+    async fn dedicated_operator_projection_takes_precedence_over_the_legacy_directory() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+        let root = tempfile::tempdir().unwrap();
+        let projection = root.path().join(OPERATOR_DUTY);
+        std::fs::create_dir(&projection).unwrap();
+        let forge = "https://forge.example.test";
+        let issuer = "https://issuer.example.test";
+        std::fs::write(
+            projection.join("binding.json"),
+            json!({"origin": forge, "issuer": issuer, "subject": "test-web", "audience": "test-operator"}).to_string(),
+        ).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({"iat": now, "exp": now + 590, "iss": issuer, "sub": "test-web", "aud": ["test-operator"]});
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        std::fs::write(
+            projection.join("token"),
+            format!("fixture.{payload}.fixture"),
+        )
+        .unwrap();
+        let run = |key: &str| match key {
+            NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(forge.into()),
+            NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV => Some("navigator-operator".into()),
+            NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV => Some(root.path().display().to_string()),
+            FORGEJO_IDENTITY_DIR => {
+                Some(root.path().join("unavailable-legacy").display().to_string())
+            }
+            _ => None,
+        };
+        assert!(ForgejoOperator::from_lookup(run).await.unwrap().is_some());
+        let operator = ForgejoOperator::from_lookup(|key| match key {
+            NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV => None,
+            FORGEJO_IDENTITY_DIR => Some(root.path().display().to_string()),
+            _ => run(key),
+        })
+        .await
+        .unwrap();
+        assert!(operator.is_some());
     }
 
     #[tokio::test]
