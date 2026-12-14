@@ -103,6 +103,12 @@ RUN cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked \
 
 RUN cargo install cargo-chef --version 0.1.78 --locked
 
+# Every rustc below runs through the heavy-crate lock, so Cargo compiles at full
+# parallelism while `portal` and the final links compile alone. Set after the
+# tool installs above, which need no lock.
+COPY scripts/rustc-heavy-lock.sh /usr/local/bin/rustc-heavy-lock
+ENV RUSTC_WRAPPER=/usr/local/bin/rustc-heavy-lock
+
 FROM build-tools AS workspace
 COPY Cargo.toml Cargo.lock ./
 COPY model             model
@@ -177,7 +183,7 @@ RUN cargo chef prepare --recipe-path /tmp/cargo-recipe.json
 # Both native builds use the same toolchain, directory, profile, and target.
 FROM build-tools AS native-dependencies
 COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json
-RUN cargo chef cook --locked --release --jobs 1 --target "$(cat /tmp/rust-target)" \
+RUN cargo chef cook --locked --release --target "$(cat /tmp/rust-target)" \
       --recipe-path /tmp/cargo-recipe.json -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --examples
 
@@ -191,9 +197,9 @@ COPY --from=workspace /src/ /src/
 # compile once: a separate `-p store` build recompiled them for 17 minutes and
 # pushed the image past the build job's 90-minute cap (deploy run 44350693129).
 #
-# Serialize Cargo jobs to reduce peak memory. Two jobs exhausted the
-# 8-vCPU runner's memory while compiling portal in release run 48753093195.
-RUN CARGO_BUILD_JOBS=1 cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
+# Full parallelism: `rustc-heavy-lock` compiles `portal` and the binaries alone,
+# which is what two Cargo jobs could not do (release run 48753093195).
+RUN cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
     && cp "target/$(cat /tmp/rust-target)/release/navigator-migrate" /usr/local/bin/navigator-migrate \

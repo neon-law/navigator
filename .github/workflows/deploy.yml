@@ -674,22 +674,24 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "cache cargo"
-      # First-party `actions/cache`: it ships with the runner and needs no
-      # GitHub token, so nothing here reaches api.github.com with an
-      # enterprise-issued credential.
+      # Read `integration`'s `gate-cli` entry: the debug `hudson` dependency
+      # build the stub step below needs, so it no longer compiles cold (eleven
+      # minutes in run 49397321228). Read-only, so it adds nothing to the shared
+      # quota. Rust-cache keys on every CARGO_*/RUST* variable, so this env
+      # mirrors `integration`'s job env exactly or the lookup misses.
       - name: cache cargo
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_BUILD_JOBS: "2"
+          RUST_MIN_STACK: "33554432"
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-build-
+          shared-key: gate-cli
+          save-if: false
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
@@ -701,6 +703,10 @@ jobs:
       - name: stub public assets for KIND public-host images
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
+        # The profile `gate-cli` was built with, so its dependencies stay fresh.
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           set -euo pipefail
           cargo run -p hudson --quiet -- ops assets stub-referenced --out server/public
@@ -715,8 +721,7 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "build and load (ephemeral CI tag)"
-      # The serialized native release compile can take about 85 minutes
-      # before the web bundle starts. Budget for both in the Docker step.
+      # The native release compile and the web bundle both run in this step.
       - name: build and load (ephemeral CI tag)
         timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -844,7 +849,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -904,6 +908,12 @@ jobs:
           stage: "integration"
           step: "build current operator"
       - name: build current operator
+        # The job env keeps `CARGO_BUILD_JOBS: "2"` because rust-cache keys on it
+        # and every `gate-cli` reader matches it. Compiles take all four vCPUs here,
+        # with `portal` and the binary link alone under the heavy-crate lock.
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
         run: |
           df -h / /var/lib/docker
           cargo build --locked -p hudson --bin hudson --quiet
@@ -937,6 +947,9 @@ jobs:
           stage: "integration"
           step: "native KIND browser and exact image gate"
       - name: native KIND browser and exact image gate
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
         run: bash .github/scripts/native-browser-integration.sh
       - name: upload E2E JUnit + diagnostics
         if: always()
@@ -1667,7 +1680,6 @@ jobs:
             build-args: |
               CRATE=hudson
               BIN=hudson
-              CARGO_BUILD_JOBS=1
           - image: navigator-nightly-project-update-trigger
             dockerfile: images/Containerfile.trigger
             runner: blacksmith-4vcpu-ubuntu-2404
@@ -2624,8 +2636,8 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
-      # Match the Linux Hudson container build to limit peak compiler memory.
-      CARGO_BUILD_JOBS: "1"
+      # Full parallelism; `portal` and the binary link compile alone.
+      RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     permissions:

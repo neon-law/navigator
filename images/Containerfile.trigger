@@ -30,6 +30,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends musl-tools pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
+# Full parallelism with `portal` and the final link compiled alone; see the script.
+COPY scripts/rustc-heavy-lock.sh /usr/local/bin/rustc-heavy-lock
+ENV RUSTC_WRAPPER=/usr/local/bin/rustc-heavy-lock
+
 WORKDIR /src
 
 # `rust-toolchain.toml` must land BEFORE `rustup target add`: the override
@@ -110,10 +114,8 @@ COPY skills             skills
 # dir, so that tree must be staged too (the 26.11.9 KIND fixture failed on it).
 COPY assumptions        assumptions
 
-# Limit compiler concurrency for release builds on memory-constrained runners.
-ARG CARGO_BUILD_JOBS=2
 RUN if [ "$CRATE" = "billing-workflows" ] && [ "$BIN" = "trigger" ]; then BIN=billing-canary-trigger; fi \
-    && CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
+    && cargo build --release --target x86_64-unknown-linux-musl -p "${CRATE}" --bin "${BIN}" \
     && cp "target/x86_64-unknown-linux-musl/release/${BIN}" /trigger-bin
 
 # ---------- Stage 2: runtime ----------
