@@ -470,9 +470,9 @@ pub struct FirmMembership {
     pub logo_key: &'static str,
 }
 
-/// One verified public social profile linked under the request Brand's footer
-/// wordmark. House Brands share the firm's `YouTube` channel; other destinations
-/// belong only to the Brand that carries them. Renamed firms inherit none.
+/// One public profile or repository linked under the request Brand's footer
+/// wordmark. Guieb & Shook shares its YouTube channel with the Brands it serves.
+/// Other destinations belong to the Brand that carries them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmSocial {
     /// Provider name; networks without a built-in mark render their visible label.
@@ -516,19 +516,23 @@ const VESTA_SOCIAL: &[FirmSocial] = &[
     YOUTUBE_SOCIAL,
 ];
 
-/// Neon Law's own profiles, in the order its footer shows them.
+/// Neon Law's profiles and source repository, in footer order.
 const FIRM_SOCIAL: &[FirmSocial] = &[
     FirmSocial {
         network: "x",
         label: "X",
-        href: "https://x.com/NeonLawUSA",
+        href: "https://x.com/NLNavigator",
     },
     FirmSocial {
         network: "linkedin",
         label: "LinkedIn",
         href: "https://www.linkedin.com/company/neon-law-usa",
     },
-    YOUTUBE_SOCIAL,
+    FirmSocial {
+        network: "github",
+        label: "GitHub",
+        href: "https://github.com/neon-law/navigator",
+    },
 ];
 
 /// The associations the firm has a public affiliation with. The footer
@@ -2442,10 +2446,8 @@ mod tests {
         }
     }
 
-    /// The three profiles the Neon Law footer links, in display order. Each
-    /// href is the live profile: X `@NeonLawUSA`, the LinkedIn company
-    /// `neon-law-usa`, and the shared `YouTube` channel `@neon-law-firm`.
-    /// Other house Brands inherit only the `YouTube` destination.
+    /// The Neon Law footer links Navigator's X account, LinkedIn, and GitHub.
+    /// The firm channel belongs to Guieb & Shook and its house Brands.
     #[test]
     fn the_firm_links_its_own_social_profiles() {
         let published: Vec<(&str, &str, &str)> = DEFAULT_BRANDING
@@ -2456,17 +2458,13 @@ mod tests {
         assert_eq!(
             published,
             [
-                ("x", "X", "https://x.com/NeonLawUSA"),
+                ("x", "X", "https://x.com/NLNavigator"),
                 (
                     "linkedin",
                     "LinkedIn",
                     "https://www.linkedin.com/company/neon-law-usa"
                 ),
-                (
-                    "youtube",
-                    "YouTube",
-                    "https://www.youtube.com/@neon-law-firm"
-                ),
+                ("github", "GitHub", "https://github.com/neon-law/navigator"),
             ]
         );
         for key in BrandKey::GUIEB_SHOOK_FAMILY {
@@ -2487,7 +2485,7 @@ mod tests {
             assert!(branding
                 .firm_social
                 .iter()
-                .all(|link| !matches!(link.network, "x" | "linkedin")));
+                .all(|link| !matches!(link.network, "x" | "linkedin" | "github")));
             assert_eq!(
                 branding.firm_social.len(),
                 if *key == BrandKey::Vesta { 5 } else { 1 }

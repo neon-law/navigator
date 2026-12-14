@@ -64,7 +64,7 @@ pub struct ChromeAttorney {
 pub struct ChromeSocial {
     pub label: String,
     pub href: String,
-    /// `x`, `linkedin`, or `youtube` — which mark the footer draws.
+    /// Provider name used to select the footer mark.
     #[serde(default)]
     pub network: String,
 }
@@ -762,9 +762,9 @@ mod tests {
             assert_eq!(
                 profiles,
                 [
-                    ("X", "https://x.com/NeonLawUSA"),
+                    ("X", "https://x.com/NLNavigator"),
                     ("LinkedIn", "https://www.linkedin.com/company/neon-law-usa"),
-                    ("YouTube", "https://www.youtube.com/@neon-law-firm"),
+                    ("GitHub", "https://github.com/neon-law/navigator"),
                 ]
             );
         })
