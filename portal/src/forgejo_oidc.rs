@@ -274,6 +274,23 @@ impl ForgejoOidc {
 
     /// Verify the token against the configured Forgejo discovery endpoint.
     pub async fn verify(&self, token: &str) -> Result<ForgejoActionsClaims, ForgejoOidcError> {
+        self.verify_with_audience(token, None).await
+    }
+
+    /// Verify a token for an exact deployment-admitted request audience.
+    pub(crate) async fn verify_for_origin(
+        &self,
+        token: &str,
+        audience: &str,
+    ) -> Result<ForgejoActionsClaims, ForgejoOidcError> {
+        self.verify_with_audience(token, Some(audience)).await
+    }
+
+    async fn verify_with_audience(
+        &self,
+        token: &str,
+        requested: Option<&str>,
+    ) -> Result<ForgejoActionsClaims, ForgejoOidcError> {
         if token.trim().is_empty() {
             return Err(ForgejoOidcError::Missing);
         }
@@ -297,6 +314,7 @@ impl ForgejoOidc {
                 let kid = header
                     .kid
                     .ok_or_else(|| ForgejoOidcError::Invalid("token header has no kid".into()))?;
+                let audience = requested.unwrap_or(audience);
                 let doc = load_jwks(issuer, client, cache, false).await?;
                 let claims = decode_claims(token, issuer, audience, &kid, &doc);
                 let claims = if let Ok(claims) = claims {

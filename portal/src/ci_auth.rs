@@ -184,19 +184,32 @@ struct AudienceRequest {
     audience: String,
 }
 
-/// Read-only exact comparison against the configured Actions audience.
+/// Read-only check for the exact audience admitted on this request host.
 async fn forgejo_audience(
     State(state): State<CiAuthState>,
+    headers: HeaderMap,
     Json(input): Json<AudienceRequest>,
 ) -> StatusCode {
-    forgejo_audience_status(&state.forgejo_oidc, &input.audience)
+    forgejo_audience_status(
+        &state.forgejo_oidc,
+        &state.canonical_host,
+        &headers,
+        &input.audience,
+    )
 }
 
-fn forgejo_audience_status(oidc: &ForgejoOidc, audience: &str) -> StatusCode {
-    match oidc.matches_configured_audience(audience) {
-        Some(true) => StatusCode::NO_CONTENT,
-        Some(false) => StatusCode::CONFLICT,
-        None => StatusCode::NOT_FOUND,
+fn forgejo_audience_status(
+    oidc: &ForgejoOidc,
+    canonical: &CanonicalHost,
+    headers: &HeaderMap,
+    audience: &str,
+) -> StatusCode {
+    if oidc.matches_configured_audience(audience).is_none() {
+        return StatusCode::NOT_FOUND;
+    }
+    match forgejo_mint_origin(oidc, canonical, headers) {
+        Ok((expected, _)) if expected == audience => StatusCode::NO_CONTENT,
+        _ => StatusCode::CONFLICT,
     }
 }
 
@@ -340,7 +353,7 @@ async fn mint_e2e_inner(
     headers: &HeaderMap,
     github_token: &str,
 ) -> Result<E2eMintResponse, MintError> {
-    let (audience, _brand) = github_mint_origin(&state.canonical_host, headers)?;
+    let (audience, _brand) = ci_mint_origin(&state.canonical_host, headers)?;
     let claims = state
         .github_oidc
         .verify(github_token, &audience)
@@ -390,9 +403,10 @@ async fn mint_e2e_inner(
 /// configured document metadata exchange. It cannot mint the seed capability.
 async fn mint_forgejo_document_token(
     State(state): State<CiAuthState>,
+    headers: HeaderMap,
     Json(input): Json<MintRequest>,
 ) -> Response {
-    match mint_forgejo_inner(&state, &input.token, CiSessionKind::Document).await {
+    match mint_forgejo_inner(&state, &headers, &input.token, CiSessionKind::Document).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),
     }
@@ -403,9 +417,10 @@ async fn mint_forgejo_document_token(
 /// writing session; the gate on a pull request mints a dry-run-only one.
 async fn mint_forgejo_seed_token(
     State(state): State<CiAuthState>,
+    headers: HeaderMap,
     Json(input): Json<MintRequest>,
 ) -> Response {
-    match mint_forgejo_inner(&state, &input.token, CiSessionKind::Seed).await {
+    match mint_forgejo_inner(&state, &headers, &input.token, CiSessionKind::Seed).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),
     }
@@ -438,7 +453,7 @@ impl IntoResponse for MintError {
     }
 }
 
-fn github_mint_origin(
+fn ci_mint_origin(
     canonical: &CanonicalHost,
     headers: &HeaderMap,
 ) -> Result<(String, Option<BrandKey>), MintError> {
@@ -473,7 +488,7 @@ async fn mint_inner(
     audit_event: &'static str,
     kind: CiSessionKind,
 ) -> Result<MintResponse, MintError> {
-    let (audience, brand) = github_mint_origin(&state.canonical_host, headers)?;
+    let (audience, brand) = ci_mint_origin(&state.canonical_host, headers)?;
     let claims = state
         .github_oidc
         .verify(github_token, &audience)
@@ -539,14 +554,42 @@ async fn mint_inner(
     })
 }
 
+fn forgejo_mint_origin(
+    oidc: &ForgejoOidc,
+    canonical: &CanonicalHost,
+    headers: &HeaderMap,
+) -> Result<(String, Option<BrandKey>), MintError> {
+    let (audience, brand) = ci_mint_origin(canonical, headers)?;
+    let configured = oidc
+        .matches_configured_audience(&audience)
+        .ok_or(MintError::Unavailable(
+            "Forgejo Actions OIDC trust is not configured",
+        ))?;
+    // The deployment can explicitly trust its canonical origin and serve the
+    // same admitted Brand origins as GitHub CI. A custom audience still
+    // authorizes only the request whose origin exactly matches it.
+    let canonical_trusted = canonical.host().is_some_and(|host| {
+        oidc.matches_configured_audience(&format!("https://{host}")) == Some(true)
+    });
+    if !configured && !canonical_trusted {
+        return Err(MintError::Unauthorized(
+            "Forgejo Actions audience does not match the request origin".into(),
+        ));
+    }
+    Ok((audience, brand))
+}
+
 async fn mint_forgejo_inner(
     state: &CiAuthState,
+    headers: &HeaderMap,
     token: &str,
     kind: CiSessionKind,
 ) -> Result<MintResponse, MintError> {
+    let (audience, brand) =
+        forgejo_mint_origin(&state.forgejo_oidc, &state.canonical_host, headers)?;
     let claims = state
         .forgejo_oidc
-        .verify(token)
+        .verify_for_origin(token, &audience)
         .await
         .map_err(|error| MintError::Unauthorized(error.to_string()))?;
     let run = state
@@ -570,6 +613,11 @@ async fn mint_forgejo_inner(
         .map_err(|error| MintError::Unauthorized(error.to_string()))?;
     let project =
         resolve_forgejo_project(&state.application_store, &claims.iss, &claims.repository).await?;
+    if brand.is_some_and(|brand| brand.as_str() != project.brand) {
+        return Err(MintError::Forbidden(
+            "this Forgejo Actions run's Project does not use the requested Brand".into(),
+        ));
+    }
     let actor = lawyer_dri_actor(&state.application_store, &project, kind).await?;
     let exp = (now_unix_secs() + CI_SESSION_TTL_SECS).min(claims.exp);
     let session = SessionData {
@@ -909,30 +957,61 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
-    fn forgejo_audience_matches_only_the_configured_staging_hostname() {
-        let canonical = "https://staging.example.test";
-        let oidc = ForgejoOidc::configured(
-            "https://forge.example.test/api/actions",
-            canonical,
-            ".forgejo/workflows/gate.yml",
-        )
-        .unwrap();
+    fn forgejo_audience_checks_the_exact_request_host_and_deployment() {
+        let status = |configured: &str, canonical: &str, host: &str, audience: &str| {
+            let oidc = ForgejoOidc::configured(
+                "https://forge.example.test/api/actions",
+                configured,
+                ".forgejo/workflows/gate.yml",
+            )
+            .unwrap();
+            let canonical = CanonicalHost::new(Some(canonical.into()));
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(axum::http::header::HOST, host.parse().unwrap());
+            super::forgejo_audience_status(&oidc, &canonical, &headers, audience)
+        };
+        let production = "www.neonlaw.com";
+        let brand = "www.vestaestateplanning.com";
+        let brand_audience = "https://www.vestaestateplanning.com";
         assert_eq!(
-            super::forgejo_audience_status(&oidc, canonical),
+            status("https://www.neonlaw.com", production, brand, brand_audience),
             StatusCode::NO_CONTENT
         );
-        for unrelated in [
-            "https://staging-alias.example.test",
-            "https://unrelated.example.test",
-        ] {
-            assert_eq!(
-                super::forgejo_audience_status(&oidc, unrelated),
-                StatusCode::CONFLICT
-            );
-        }
         assert_eq!(
-            super::forgejo_audience_status(&ForgejoOidc::rejecting(), canonical),
-            StatusCode::NOT_FOUND
+            status(
+                "https://www.neonlaw.com",
+                production,
+                brand,
+                "https://www.neonlaw.com"
+            ),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(
+                "https://staging.neonlaw.com",
+                "staging.neonlaw.com",
+                brand,
+                brand_audience,
+            ),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(
+                "https://other.example.test",
+                production,
+                brand,
+                brand_audience
+            ),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(
+                "https://staging.example.test",
+                "staging.example.test",
+                "staging.example.test",
+                "https://staging.example.test",
+            ),
+            StatusCode::NO_CONTENT
         );
     }
 
@@ -944,7 +1023,7 @@ mod tests {
             let canonical = CanonicalHost::new(Some(deployment.into()));
             let mut headers = axum::http::HeaderMap::new();
             headers.insert(axum::http::header::HOST, host.parse().unwrap());
-            super::github_mint_origin(&canonical, &headers).ok()
+            super::ci_mint_origin(&canonical, &headers).ok()
         };
         assert_eq!(
             hosts("STAGING.neonlaw.com", "staging.vestaestateplanning.com"),

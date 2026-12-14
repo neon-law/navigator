@@ -436,6 +436,28 @@ async fn a_signed_run_token_verifies_against_the_pinned_issuer_and_caches_its_ke
 }
 
 #[tokio::test]
+async fn a_brand_origin_requires_its_own_signed_audience() {
+    let (_, issuer) = forgejo(bound, vec![published()]).await;
+    let oidc = ForgejoOidc::local_test_issuer(&issuer, AUDIENCE, GATE).unwrap();
+    let origin = "https://brand.example.test";
+    let target = ForgejoActionsClaims {
+        aud: origin.to_owned(),
+        ..push(&issuer)
+    };
+    let token = sign_rs256_claims(TEST_OIDC_KID, &target);
+    assert_eq!(
+        oidc.verify_for_origin(&token, origin).await.unwrap().aud,
+        origin
+    );
+
+    let canonical = sign_rs256_claims(TEST_OIDC_KID, &push(&issuer));
+    refused(
+        oidc.verify_for_origin(&canonical, origin).await,
+        "the canonical token does not authenticate to the Brand origin",
+    );
+}
+
+#[tokio::test]
 async fn tokens_the_issuer_did_not_sign_for_this_deployment_are_refused() {
     let (server, issuer) = forgejo(bound, vec![published()]).await;
     let oidc = ForgejoOidc::local_test_issuer(&issuer, AUDIENCE, GATE).unwrap();
