@@ -1570,8 +1570,8 @@ fn the_rollout_is_dispatched_only_after_every_publish_job() {
          and pass the tag explicitly"
     );
     assert!(
-        body.contains("vars.DEPLOY_AUTOMATION_ENABLED") && body.contains("exit 0"),
-        "an unset DEPLOY_AUTOMATION_ENABLED must dispatch nothing without failing the release"
+        !body.contains("vars.") && !body.contains("exit 0"),
+        "each publishable release must dispatch without a repository opt-in"
     );
     assert!(
         job_needs(&workflow, "notify-failure").contains(&"release-deploy".to_string()),

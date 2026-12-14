@@ -3727,7 +3727,6 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       TAG: ${{ needs.release-version.outputs.tag }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      AUTOMATION: ${{ vars.DEPLOY_AUTOMATION_ENABLED }}
     # NO CHECKOUT. Every message below is composed from `env` and posted with
     # `curl`, and this job uses no local composite action.
     steps:
@@ -3814,9 +3813,8 @@ jobs:
           echo "Tagged CLI-install instructions posted to #navigator"
 
       # ---- Message 3 of 3: how this build reaches clients ----
-      # `release-deploy` below dispatches `release-deploy.yml` while
-      # `vars.DEPLOY_AUTOMATION_ENABLED` is `true`; that workflow rolls staging,
-      # then production for a stable tag. The manual `ops ship` line is for a
+      # `release-deploy` below dispatches `release-deploy.yml`, which rolls
+      # staging and then production for a stable tag. The manual `ops ship` line is for a
       # recovery or a rehearsal, run from this repository's own checkout, where
       # `deployments/` holds the rows. Row names stay placeholders here:
       # `no_public_source_instructs_a_deployment_by_name` in
@@ -3829,14 +3827,9 @@ jobs:
               echo "::notice::SLACK_WEBHOOK_URL is unset — skipping the ship instructions"
               exit 0
           fi
-          if [ "${AUTOMATION}" = "true" ]; then
-              ROLLOUT="\`release-deploy.yml\` rolls it next: staging first, then production for a stable tag. A prerelease stays on staging."
-          else
-              ROLLOUT="\`DEPLOY_AUTOMATION_ENABLED\` is not \`true\`, so nothing rolls it automatically. Dispatch it by hand: \`gh workflow run release-deploy.yml --ref main -f tag=${TAG}\`"
-          fi
           TEXT=":package: *Neon Law Navigator ${TAG} — images published*
 
-          ${ROLLOUT}
+          \`release-deploy.yml\` rolls it next: staging first, then production for a stable tag. A prerelease stays on staging.
 
           *To ship by hand*, from a checkout of this repository with \`gcloud auth application-default login\` current:
           \`hudson ops ship --deployment <row> --deployments-dir . --tag ${TAG}\`
@@ -3967,9 +3960,6 @@ jobs:
   # the images and archives finish. So this job needs every publish job — both
   # image matrices, every CLI and LSP archive build, and the attach job —
   # and dispatches only once all of them succeeded.
-  #
-  # `vars.DEPLOY_AUTOMATION_ENABLED` is the on switch for the unattended path.
-  # Unset, this job says so and dispatches nothing.
   release-deploy:
     name: dispatch the staging-then-production rollout
     needs:
@@ -4002,14 +3992,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-version.outputs.tag }}
-          AUTOMATION: ${{ vars.DEPLOY_AUTOMATION_ENABLED }}
           IMAGE_DIGESTS: ${{ steps.digest-manifest.outputs.json }}
         run: |
           set -euo pipefail
-          if [ "${AUTOMATION}" != "true" ]; then
-              echo "::notice::DEPLOY_AUTOMATION_ENABLED is not 'true' — ${TAG} is published and nothing is dispatched"
-              exit 0
-          fi
           gh workflow run release-deploy.yml --repo "${GITHUB_REPOSITORY}" --ref main -f tag="${TAG}" -f image-digests="${IMAGE_DIGESTS}"
           echo "dispatched release-deploy.yml for ${TAG}"
 

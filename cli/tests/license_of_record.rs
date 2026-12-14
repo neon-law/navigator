@@ -307,10 +307,6 @@ fn the_image_push_is_unconditional_and_scoped_to_the_publish_jobs() {
     // No toggle, under any spelling. `vars.` is the whole namespace a repository
     // variable can be read through, so excluding it from the publish jobs
     // catches a gate reintroduced under a different variable name too.
-    //
-    // Scoped to those jobs rather than the file: `notify` and `release-deploy`
-    // read `vars.DEPLOY_AUTOMATION_ENABLED` legitimately. Dispatching a rollout
-    // is not publishing it.
     let parsed: serde_yaml::Value =
         serde_yaml::from_str(&workflow).expect("deploy.yml parses as YAML");
     for job in ["publish-service", "publish-triggers"] {

@@ -1156,8 +1156,6 @@ The banner is the part worth dwelling on. It distinguishes a demo environment fr
 | `NAVIGATOR_CI_HARNESS` | `1` selects the dev test harness. Production rejects it. |
 | `NAVIGATOR_DEV_RELOAD` | `1` serves the reload script under exact `dev`. |
 | `NAVIGATOR_FORGEJO_ACTIONS_ENABLED` | `true` opts the deployment into managed Forgejo Actions. |
-| `DEPLOY_AUTOMATION_ENABLED` | GitHub repository variable. Exact `true` dispatches release rollout. |
-| `RELEASE_TRAIN_ENABLED` | GitHub repository variable. Exact `true` enables the scheduled release cut. |
 
 The Neon Law homepage search preview requires explicit `NAVIGATOR_ENVIRONMENT=production` and `NAVIGATOR_STAGING=true` .
 The preview exercises sign-in and question restoration. Identity verification and search execution need the provider

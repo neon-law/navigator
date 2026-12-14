@@ -13,9 +13,8 @@ Roll `$NAVIGATOR_STAGING_DEPLOYMENT` onto a release tag. The tag is the argument
 was given, ask; never infer it from today's date.
 
 `.github/workflows/release-deploy.yml` rolls every publishable tag to staging. Use this skill when a person rolls
-instead: a recovery, a re-roll, a secret-only restart, or while `DEPLOY_AUTOMATION_ENABLED` is unset. Check first
-whether a `release-deploy` run for this tag is in flight (`gh run list --workflow release-deploy.yml --limit 5`); never
-roll by hand beside one.
+instead for a recovery, a re-roll, or a secret-only restart. Check for an in-flight run for the tag with `gh run list
+--workflow release-deploy.yml --limit 5`. Avoid hand rolls while it runs.
 
 `NAVIGATOR_STAGING_DEPLOYMENT` is the staging row's directory name under `deployments/`. Export it before starting; if
 it is unset, ask.
