@@ -1657,7 +1657,7 @@ pub async fn seed_canonical(
     storage: &std::sync::Arc<dyn cloud::StorageService>,
 ) -> anyhow::Result<SeedReport> {
     let mut r = SeedReport::default();
-    seed_canonical_into(application_store, storage, &mut r).await?;
+    seed_canonical_into(application_store, storage, &mut r, None).await?;
     Ok(r)
 }
 
@@ -1755,11 +1755,8 @@ async fn seed_brand_blog_into(
 ///
 /// The profile is the whole predicate for layer 3, and
 /// [`crate::config::sample_matters`] is **not** consulted here.
-/// `NAVIGATOR_SIMULATED_MATTERS` decides one thing — whether a deployment
-/// announces that its matters are simulated — and writes nothing. Keeping the
-/// announcement separate from the writing is what lets a production-profile
-/// deployment carry the banner over a portfolio it was given once and now
-/// keeps, rather than one this seed re-asserts on every boot.
+/// Staging with simulated matters activates the simulated Firm. The flags
+/// do not seed sample Projects on a production-profile deployment.
 ///
 /// Every layer is idempotent, so a reset/recreate that runs this again
 /// restores the exact same baseline.
@@ -1813,7 +1810,15 @@ pub async fn seed_environment_with_stage(
     sample_stage: Option<&str>,
 ) -> anyhow::Result<SeedReport> {
     let mut r = SeedReport::default();
-    seed_canonical_into(application_store, storage, &mut r).await?;
+    let simulated_firm_active = crate::config::staging_from(|key| std::env::var(key).ok())?
+        && crate::config::sample_matters(environment)?;
+    seed_canonical_into(
+        application_store,
+        storage,
+        &mut r,
+        Some(simulated_firm_active),
+    )
+    .await?;
     seed_brand_into(application_store, brand, &mut r).await?;
     if environment != crate::DeploymentEnvironment::Production {
         seed_sample_portfolio_into(application_store, storage, &mut r, sample_stage).await?;
@@ -1842,6 +1847,7 @@ async fn seed_canonical_into(
     application_store: &ApplicationStore,
     storage: &std::sync::Arc<dyn cloud::StorageService>,
     r: &mut SeedReport,
+    simulated_firm_active: Option<bool>,
 ) -> anyhow::Result<()> {
     seed_jurisdictions(application_store, r).await?;
     seed_entity_types(application_store, r).await?;
@@ -1859,7 +1865,7 @@ async fn seed_canonical_into(
     // (ENG-496), and every row it creates must already carry that Firm's id
     // (ENG-659).
     seed_practice(application_store).await?;
-    seed_simulated_firm(application_store, r).await?;
+    seed_simulated_firm(application_store, r, simulated_firm_active).await?;
     seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
     seed_e2e_bot_intake_access(application_store).await?;
     seed_questions(application_store, r).await?;
@@ -3316,6 +3322,7 @@ async fn seed_brands(
 async fn seed_simulated_firm(
     application_store: &ApplicationStore,
     report: &mut SeedReport,
+    active: Option<bool>,
 ) -> anyhow::Result<()> {
     let entity =
         match crate::entities::find_by_id(application_store, SIMULATED_FIRM_ENTITY_ID).await? {
@@ -3346,7 +3353,25 @@ async fn seed_simulated_firm(
         entity.name == SIMULATED_FIRM_NAME && entity.firm_anchor_key.is_none(),
         "seeded simulated Firm Entity must remain separate from the Firm anchor"
     );
-    ensure_seeded_firm(application_store, &entity, "suspended").await?;
+    let status = if active == Some(true) {
+        "active"
+    } else {
+        "suspended"
+    };
+    let firm = ensure_seeded_firm(application_store, &entity, status).await?;
+    if active.is_some() && firm.status != status {
+        crate::firms::update(
+            application_store,
+            crate::persons::Role::Owner,
+            None,
+            firm.id,
+            &crate::firms::FirmEdit {
+                status: Some(status.to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -7613,6 +7638,23 @@ records:
                 .unwrap()
                 .unwrap();
             assert_eq!(simulated_firm.status, "suspended");
+            let mut report = super::SeedReport::default();
+            for (active, status) in [
+                (Some(true), "active"),
+                (None, "active"),
+                (Some(true), "active"),
+                (Some(false), "suspended"),
+            ] {
+                super::seed_simulated_firm(&application_store, &mut report, active)
+                    .await
+                    .unwrap();
+                let firm = crate::firms::find_by_entity_id(&application_store, simulated.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(firm.id, simulated_firm.id);
+                assert_eq!(firm.status, status);
+            }
             assert!(
                 crate::firms::brand_keys_for_firm(&application_store, simulated_firm.id)
                     .await

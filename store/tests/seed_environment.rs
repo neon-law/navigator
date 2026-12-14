@@ -194,7 +194,10 @@ async fn a_seed_without_sample_matters_has_no_disposable_projects_or_people() {
         );
 
         let firms = store::firms::all(&application_store).await.unwrap();
-        assert_eq!(firms.len(), store::seed::FIRM_ENTITY_NAMES.len());
+        assert_eq!(firms.len(), 2);
+        assert!(firms
+            .iter()
+            .any(|firm| firm.name == "Neon Law" && firm.status == "suspended"));
         let practice = firms
             .iter()
             .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
@@ -625,20 +628,17 @@ async fn the_retired_partnerships_boxes_do_not_seed() {
         .await
         .unwrap();
 
-        assert!(
-            store::entities::find_by_name(&application_store, "Neon Law")
-                .await
-                .unwrap()
-                .is_none(),
-            "the retired partnership is out of the canonical registry"
-        );
-
-        let lines: Vec<String> = store::addresses::list_all(&application_store)
+        let simulated = store::entities::find_by_name(&application_store, "Neon Law")
             .await
             .unwrap()
-            .into_iter()
-            .map(|a| a.line1)
-            .collect();
+            .expect("the simulated practice is seeded");
+        let addresses = store::addresses::list_all(&application_store)
+            .await
+            .unwrap();
+        assert!(addresses
+            .iter()
+            .all(|address| address.entity_id != Some(simulated.id)));
+        let lines: Vec<_> = addresses.into_iter().map(|address| address.line1).collect();
         for retired in [
             "5150 Mae Anne Ave Ste 405-9777",
             "1990 N California Blvd Ste 800",
@@ -850,7 +850,10 @@ async fn a_first_boot_registers_every_brand_key_the_practice_wears() {
         }
 
         let firms = store::firms::all(&application_store).await.unwrap();
-        assert_eq!(firms.len(), store::seed::FIRM_ENTITY_NAMES.len());
+        assert_eq!(firms.len(), 2);
+        assert!(firms
+            .iter()
+            .any(|firm| firm.name == "Neon Law" && firm.status == "suspended"));
         let practice = firms
             .iter()
             .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
@@ -883,7 +886,7 @@ async fn the_dev_boot_seeds_the_practice_once() {
         let firms = store::firms::all(&application_store).await.unwrap();
         let mut names: Vec<_> = firms.iter().map(|firm| firm.name.as_str()).collect();
         names.sort_unstable();
-        assert_eq!(names, ["Guieb & Shook P.C."]);
+        assert_eq!(names, ["Guieb & Shook P.C.", "Neon Law"]);
         let firm = firms
             .iter()
             .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
@@ -1003,10 +1006,11 @@ async fn a_respelled_firm_name_renames_the_existing_anchor_in_place() {
                 .unwrap()
                 .expect("the renamed anchor keeps its Firm");
             assert_eq!((renamed.id, renamed.name.as_str()), (firm.id, current));
-            assert_eq!(
-                store::firms::all(&application_store).await.unwrap().len(),
-                store::seed::FIRM_ENTITY_NAMES.len()
-            );
+            let firms = store::firms::all(&application_store).await.unwrap();
+            assert_eq!(firms.len(), 2);
+            assert!(firms
+                .iter()
+                .any(|firm| firm.name == "Neon Law" && firm.status == "suspended"));
             let legal_entities: Vec<Option<String>> =
                 sqlx::query_scalar("SELECT legal_entity FROM brand WHERE firm_id = $1")
                     .bind(firm.id)
