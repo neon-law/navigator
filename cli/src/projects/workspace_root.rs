@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 
 pub const WORKSPACE_ROOT_ENV: &str = "NAVIGATOR_WORKSPACE_ROOT";
 
-/// Select an explicit root or the configured root, defaulting to `~/Projects`.
+/// Select an explicit root or the configured root, defaulting to `~/Navigator`.
 pub fn resolve(home: &Path, explicit: Option<&Path>, configured: Option<&Path>) -> Result<PathBuf> {
     ensure!(
         home.is_absolute(),
@@ -22,7 +22,7 @@ pub fn resolve(home: &Path, explicit: Option<&Path>, configured: Option<&Path>) 
 
     let selected = configured
         .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("Projects"));
+        .unwrap_or_else(|| Path::new("Navigator"));
     let root = if selected.is_absolute() {
         selected.to_path_buf()
     } else {
@@ -48,10 +48,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_home_uses_projects_without_creating_it() {
+    fn new_home_uses_navigator_without_creating_it() {
         let home = tempfile::tempdir().unwrap();
         let root = resolve(home.path(), None, None).unwrap();
-        assert_eq!(root, home.path().join("Projects"));
+        assert_eq!(root, home.path().join("Navigator"));
         assert!(!root.exists());
     }
 
@@ -99,7 +99,7 @@ mod tests {
         std::fs::create_dir(home.path().join("Projects")).unwrap();
         assert_eq!(
             resolve(home.path(), None, None).unwrap(),
-            home.path().join("Projects")
+            home.path().join("Navigator")
         );
     }
 }

@@ -171,8 +171,11 @@ enum Command {
     /// supplemental Firm skills.
     Sync {
         /// Target Navigator host.
-        #[arg(long, required_unless_present = "bump", conflicts_with = "bump")]
+        #[arg(long, required_unless_present_any = ["bump", "source"], conflicts_with_all = ["bump", "source"])]
         host: Option<String>,
+        /// Synchronize the Navigator source checkout in the workspace.
+        #[arg(long, conflicts_with = "bump")]
+        source: bool,
         /// Prepare or resume a signed Project release through verified deployment.
         #[arg(long)]
         bump: Option<String>,
@@ -191,7 +194,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
@@ -832,6 +835,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         }
         Command::Sync {
             host,
+            source,
             bump,
             draft,
             exclude,
@@ -852,8 +856,11 @@ fn dispatch(cli: Cli) -> ExitCode {
                 rollout_id.as_deref(),
                 approve_review_head.as_deref(),
             )),
+            None if source => {
+                runtime().block_on(projects::watch::run_source_sync(dir.as_deref(), dry_run))
+            }
             None => runtime().block_on(projects::watch::run_sync(
-                &host.expect("clap requires --host without --bump"),
+                &host.expect("clap requires --host for Project sync"),
                 dir.as_deref(),
                 dry_run,
                 verbose,
@@ -1981,7 +1988,7 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Emit matches as JSON.

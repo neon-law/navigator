@@ -141,7 +141,7 @@ fn import(credentials: &Path, host: &str, dir: &Path, extra: &[&str]) -> Run {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sync_uses_the_new_projects_folder_under_home_from_any_directory() {
+async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
     let server = MockServer::start().await;
     let host = server.uri();
     let home = TempDir::new().unwrap();
@@ -159,14 +159,30 @@ async fn sync_uses_the_new_projects_folder_under_home_from_any_directory() {
         let mut cmd = command(&login);
         cmd.current_dir(cwd.path())
             .env("HOME", home.path())
+            .env_remove("NAVIGATOR_WORKSPACE_ROOT")
             .args(["sync", "--host", &host]);
         cmd
     };
     sync().arg("--dry-run").assert().success();
-    assert!(!home.path().join("Projects").exists());
+    assert!(!home.path().join("Navigator").exists());
     sync().assert().success();
-    assert!(home.path().join("Projects").is_dir());
+    assert!(home.path().join("Navigator").is_dir());
     assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn source_sync_dry_run_selects_the_same_workspace_without_authentication() {
+    let home = TempDir::new().unwrap();
+    let expected = home.path().join("Navigator");
+    let result = run(navigator_command(&home.path().join("signed-out.json"))
+        .env("HOME", home.path())
+        .env_remove("NAVIGATOR_WORKSPACE_ROOT")
+        .args(["sync", "--source", "--dry-run"]));
+    assert!(result.success, "{}", result.stderr);
+    assert!(result
+        .stdout
+        .contains(expected.join("Navigator").to_str().unwrap()));
+    assert!(!expected.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -531,8 +547,8 @@ exit 7
     fs::set_permissions(&jj, fs::Permissions::from_mode(0o700)).unwrap();
     let attempted = login.path().join("checkout-attempt.txt");
     // The selected checkout root already exists, as it would on a new home
-    // after the first sync has created ~/Projects.
-    fs::create_dir(login.path().join("Projects")).unwrap();
+    // after the first sync has created ~/Navigator.
+    fs::create_dir(login.path().join("Navigator")).unwrap();
     let provisioned = run(command(&credentials)
         .args(["project", "scaffold", "--host", &host, "--dir"])
         .arg(&dir)
@@ -568,13 +584,13 @@ exit 7
     assert!(attempted.starts_with(
         login
             .path()
-            .join("Projects")
+            .join("Navigator")
             .canonicalize()
             .unwrap()
             .to_str()
             .unwrap()
     ));
-    assert!(!login.path().join("Projects").join(CODE).exists());
+    assert!(!login.path().join("Navigator").join(CODE).exists());
     for expected in [
         "repository: Created (https://forge.example.test/firm/sample-import)",
         "repository detail: created on the firm forge",
