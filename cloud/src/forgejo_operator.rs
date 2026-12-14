@@ -399,7 +399,7 @@ mod tests {
             format!("fixture.{payload}.fixture"),
         )
         .unwrap();
-        let run = |key| match key {
+        let run = |key: &str| match key {
             NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(forge.into()),
             NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV => Some("navigator-operator".into()),
             NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV => Some(root.path().display().to_string()),
