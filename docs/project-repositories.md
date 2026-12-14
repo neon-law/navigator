@@ -1403,15 +1403,15 @@ lawyer lens, read from the same skeletons the gate checks.
 ## Local checkouts
 
 `navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects under the selected
-workspace root. Run Navigator from that directory for workspace operations. The default is `~/Projects` . Set
+workspace root. Run Navigator from that directory for workspace operations. The default is `~/Navigator` . Set
 `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select another root. An
 explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project create` and
 `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still selects its
 repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for the root, and watch
 defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` . `sync --dry-run`
 reports checkout presence separately from whether a source repository is configured, and the workspace drift below. It
-does not contact a forge, create the root, or change files. A failed checkout leaves the opened Project available for a
-sync retry.
+does not contact a forge, create the root, or change files. It reports retained closed checkouts that match the selected
+host. A failed checkout leaves the opened Project available for a sync retry.
 
 Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
 immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
@@ -1432,6 +1432,14 @@ current without downloading document revisions. It polls every 30 seconds and ad
 parent is the previous source main and the new main descends from it. Checkouts with local work still fetch verified
 remotes. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
+
+Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
+to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.
+This command uses Git access to the source repository and requires no Navigator site session.
+
+For a shared workspace across deployments, run Project sync once per host. Each Project occupies `<root>/<code>` and
+keeps its manifest host. Use separate roots for distinct Projects with the same code. When deployment aliases expose the
+same Project, use its manifest host for that checkout.
 
 ### Move an existing workspace
 

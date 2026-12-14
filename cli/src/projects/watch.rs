@@ -16,6 +16,7 @@ use crate::document_sync::{
 use crate::remote::{self, DocumentClient};
 
 const INTERVAL: Duration = Duration::from_secs(30);
+const NAVIGATOR_SOURCE: &str = "https://github.com/neon-law/navigator.git";
 
 #[derive(Deserialize)]
 struct Project {
@@ -32,6 +33,7 @@ enum CheckoutState {
     Present,
     Missing,
     NeedsAttention,
+    Retained,
 }
 
 #[derive(Serialize)]
@@ -62,33 +64,44 @@ async fn preview(host: &str, dir: &Path, verbose: bool) -> Result<String> {
     }
     let (base, token) = remote::resolve(Some(host))?;
     let projects = visible_projects(&base, &token).await?;
-    serde_json::to_string(&checkout_preview(dir, projects)?).context("serialize checkout preview")
+    serde_json::to_string(&checkout_preview(dir, &base, projects)?)
+        .context("serialize checkout preview")
 }
 
-fn checkout_preview(dir: &Path, projects: Vec<Project>) -> Result<Vec<CheckoutPreview>> {
+fn checkout_preview(
+    dir: &Path,
+    host: &str,
+    projects: Vec<Project>,
+) -> Result<Vec<CheckoutPreview>> {
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) => ensure!(metadata.is_dir(), "checkout root is not a directory"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("inspect checkout root"),
     }
     let mut report = Vec::new();
-    for project in projects
-        .into_iter()
-        .filter(|p| matches!(p.status.as_str(), "open" | "pitch"))
-    {
-        let checkout = if model::workspace::is_valid_slug(&project.code) {
-            let root = dir.join(&project.code);
-            match std::fs::symlink_metadata(&root) {
-                Ok(metadata) if metadata.is_dir() && root.join(".jj").is_dir() => {
+    for project in projects {
+        let root = dir.join(&project.code);
+        let valid_code = model::workspace::is_valid_slug(&project.code);
+        let checkout = match project.status.as_str() {
+            "open" | "pitch" if !valid_code => CheckoutState::NeedsAttention,
+            "open" | "pitch" => match std::fs::symlink_metadata(&root) {
+                Ok(metadata)
+                    if metadata.is_dir()
+                        && std::fs::symlink_metadata(root.join(".jj"))
+                            .is_ok_and(|entry| entry.is_dir())
+                        && manifest_matches(&root, host, &project.code) =>
+                {
                     CheckoutState::Present
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     CheckoutState::Missing
                 }
                 _ => CheckoutState::NeedsAttention,
+            },
+            "closed" if valid_code && retained_checkout(&root, host, &project.code) => {
+                CheckoutState::Retained
             }
-        } else {
-            CheckoutState::NeedsAttention
+            _ => continue,
         };
         report.push(CheckoutPreview {
             code: project.code,
@@ -101,6 +114,97 @@ fn checkout_preview(dir: &Path, projects: Vec<Project>) -> Result<Vec<CheckoutPr
     }
     report.sort_by(|a, b| a.code.cmp(&b.code));
     Ok(report)
+}
+
+fn manifest_matches(root: &Path, host: &str, code: &str) -> bool {
+    std::fs::symlink_metadata(root.join("navigator.yaml")).is_ok_and(|entry| entry.is_file())
+        && read_manifest(root).is_ok_and(|(name, declared_host)| {
+            name == code
+                && declared_host.is_none_or(|value| crate::credentials::base_url(&value) == host)
+        })
+}
+
+fn retained_checkout(root: &Path, host: &str, code: &str) -> bool {
+    std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir())
+        && manifest_matches(root, host, code)
+}
+
+pub(crate) async fn run_source_sync(dir: Option<&Path>, dry_run: bool) -> ExitCode {
+    let result = async {
+        let dir = super::workspace_root::selected(dir)?;
+        if dry_run {
+            println!(
+                "Navigator source checkout: {}",
+                dir.join("Navigator").display()
+            );
+            return Ok(());
+        }
+        sync_navigator_source(&dir, NAVIGATOR_SOURCE).await
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator sync: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn sync_navigator_source(dir: &Path, source: &str) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    ensure!(
+        std::fs::symlink_metadata(dir)?.is_dir(),
+        "workspace is not a directory"
+    );
+    let dir = dir.canonicalize()?;
+    let root = dir.join("Navigator");
+    match std::fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let staging = stage_checkout(&dir, source).await?;
+            let checkout = staging.path().join("checkout");
+            verified_navigator_source(&checkout, source).await?;
+            std::fs::rename(checkout, root).context("publish Navigator source checkout")?;
+            println!("Cloned Navigator source");
+            return Ok(());
+        }
+        Ok(metadata) => ensure!(
+            metadata.is_dir(),
+            "Navigator source path is not a directory"
+        ),
+        Err(error) => return Err(error).context("inspect Navigator source path"),
+    }
+    let origin = verified_navigator_source(&root, source).await?;
+    refresh_release_checkout(&root, &origin, "main").await
+}
+
+async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> {
+    ensure!(
+        std::fs::symlink_metadata(root.join("navigator.yaml"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "Navigator source path is occupied by a Project"
+    );
+    let metadata =
+        std::fs::symlink_metadata(root.join(".git")).context("inspect source Git metadata")?;
+    ensure!(!metadata.is_symlink(), "source Git metadata is a symlink");
+    ensure!(
+        !std::fs::symlink_metadata(root.join(".jj")).is_ok_and(|entry| entry.is_symlink()),
+        "source Jujutsu metadata is a symlink"
+    );
+    let top = command(root, "git", &["rev-parse", "--show-toplevel"]).await?;
+    ensure!(
+        Path::new(top.trim()) == root,
+        "Navigator source path is not a checkout root"
+    );
+    let origin = command(root, "git", &["remote", "get-url", "origin"]).await?;
+    let origin = origin.trim();
+    let canonical_alias = "https://github.com/neon-law/Navigator.git";
+    ensure!(
+        same_repository(origin, source)
+            || (source == NAVIGATOR_SOURCE && same_repository(origin, canonical_alias)),
+        "checkout origin differs from the Navigator source repository"
+    );
+    Ok(origin.to_owned())
 }
 
 /// Synchronize participating active Projects once, keeping document hydration separate.
@@ -185,7 +289,11 @@ async fn sync_once(
             continue;
         }
         if !matches!(project.status.as_str(), "open" | "pitch") {
-            if selected.is_none() && dir.join(&project.code).exists() {
+            if selected.is_none()
+                && project.status == "closed"
+                && model::workspace::is_valid_slug(&project.code)
+                && retained_checkout(&dir.join(&project.code), &base, &project.code)
+            {
                 eprintln!("Closed Project checkout retained: {}", project.code);
             }
             continue;
@@ -653,23 +761,8 @@ async fn ensure_checkout_exists(
     let root = dir.join(&project.code);
     if matches!(std::fs::symlink_metadata(&root), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
-        let staging = tempfile::tempdir_in(dir)?;
+        let staging = stage_checkout(dir, url).await?;
         let checkout = staging.path().join("checkout");
-        command(
-            staging.path(),
-            "jj",
-            &[
-                "git",
-                "clone",
-                "--colocate",
-                "--branch",
-                "main",
-                "--",
-                url,
-                "checkout",
-            ],
-        )
-        .await?;
         let (code, manifest_host) = read_manifest(&checkout)?;
         ensure!(
             manifest_host.is_none_or(|host| crate::credentials::base_url(&host) == base),
@@ -683,6 +776,26 @@ async fn ensure_checkout_exists(
         eprintln!("Cloned {}", project.code);
     }
     Ok(())
+}
+
+async fn stage_checkout(dir: &Path, url: &str) -> Result<tempfile::TempDir> {
+    let staging = tempfile::tempdir_in(dir)?;
+    command(
+        staging.path(),
+        "jj",
+        &[
+            "git",
+            "clone",
+            "--colocate",
+            "--branch",
+            "main",
+            "--",
+            url,
+            "checkout",
+        ],
+    )
+    .await?;
+    Ok(staging)
 }
 
 async fn configure_mirror(root: &Path, url: &str, mirror: &str) -> Result<()> {
@@ -1269,6 +1382,46 @@ exec '{}' "$@"
     }
 
     #[tokio::test]
+    async fn source_sync_clones_refreshes_and_preserves_local_work() -> Result<()> {
+        let _path = PATH_JJ.lock().await;
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let fixture = temp.path().canonicalize()?;
+        let (_, origin, mirror) = seed_checkout_forges(&fixture, "site.example.test").await?;
+        let seed = fixture.join("seed");
+        let source = origin.to_str().unwrap();
+        command(&seed, "git", &["rm", "navigator.yaml"]).await?;
+        command(&seed, "git", &["commit", "-m", "Source repository"]).await?;
+        command(&seed, "git", &["push", source, "main"]).await?;
+
+        let workspace = fixture.join("workspace");
+        let checkout = workspace.join("Navigator");
+        sync_navigator_source(&workspace, source).await?;
+        assert!(checkout.join(".jj").is_dir());
+        assert!(!checkout.join("navigator.yaml").exists());
+
+        std::fs::write(checkout.join("local.txt"), "local work")?;
+        std::fs::write(seed.join("upstream.txt"), "upstream change")?;
+        command(&seed, "git", &["add", "upstream.txt"]).await?;
+        command(&seed, "git", &["commit", "-m", "Upstream change"]).await?;
+        command(&seed, "git", &["push", source, "main"]).await?;
+        sync_navigator_source(&workspace, source).await?;
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("local.txt"))?,
+            "local work"
+        );
+        assert_eq!(
+            checkout_commit(&checkout, "present(main@origin)").await?,
+            command(&seed, "git", &["rev-parse", "main"]).await?.trim()
+        );
+        let error = sync_navigator_source(&workspace, mirror.to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("origin differs"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_checkout_without_origin_receives_the_live_repository_url() -> Result<()> {
         let root = tempfile::tempdir()?;
         command(
@@ -1315,19 +1468,32 @@ exec '{}' "$@"
     }
 
     #[test]
-    fn preview_reports_only_active_projects_and_preserves_local_files() -> Result<()> {
+    fn preview_reports_active_and_retained_checkouts_without_changing_files() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        std::fs::create_dir_all(root.join("existing/.jj"))?;
+        let host = "https://site.example.test";
+        for (code, declared_host) in [
+            ("existing", host),
+            ("closed", host),
+            ("other-host", "https://other.example.test"),
+        ] {
+            std::fs::create_dir_all(root.join(code).join(".jj"))?;
+            std::fs::write(
+                root.join(code).join("navigator.yaml"),
+                format!("project: {code}\nhost: {declared_host}\n"),
+            )?;
+        }
         std::fs::write(root.join("occupied"), b"local work")?;
         let projects = serde_json::from_value(serde_json::json!([
             {"code": "missing", "status": "pitch", "repository_url": "https://forge.example.test/missing"},
             {"code": "existing", "status": "open", "repository_url": "https://forge.example.test/existing"},
             {"code": "occupied", "status": "open", "repository_url": "https://forge.example.test/occupied"},
             {"code": "unprovisioned", "status": "open"},
-            {"code": "closed", "status": "closed", "repository_url": "https://forge.example.test/closed"}
+            {"code": "closed", "status": "closed", "repository_url": "https://forge.example.test/closed"},
+            {"code": "closed-missing", "status": "closed"},
+            {"code": "other-host", "status": "open"}
         ]))?;
-        let report = checkout_preview(root, projects)?;
+        let report = checkout_preview(root, host, projects)?;
         assert_eq!(
             report
                 .iter()
@@ -1338,9 +1504,11 @@ exec '{}' "$@"
                 ))
                 .collect::<Vec<_>>(),
             vec![
+                ("closed", &CheckoutState::Retained, true),
                 ("existing", &CheckoutState::Present, true),
                 ("missing", &CheckoutState::Missing, true),
                 ("occupied", &CheckoutState::NeedsAttention, true),
+                ("other-host", &CheckoutState::NeedsAttention, false),
                 ("unprovisioned", &CheckoutState::Missing, false),
             ]
         );
@@ -1644,7 +1812,9 @@ exec '{}' "$@"
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("occupied");
         std::fs::write(&file, b"local work").unwrap();
-        let error = checkout_preview(&file, Vec::new()).err().unwrap();
+        let error = checkout_preview(&file, "https://site.example.test", Vec::new())
+            .err()
+            .unwrap();
         assert_eq!(error.to_string(), "checkout root is not a directory");
     }
 
@@ -1716,7 +1886,7 @@ exec '{}' "$@"
             status: "open".into(),
             repository_url: Some(String::new()),
         }];
-        let report = checkout_preview(&missing, projects)?;
+        let report = checkout_preview(&missing, "https://site.example.test", projects)?;
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].checkout, CheckoutState::NeedsAttention);
         assert!(!report[0].source_repository_configured);
@@ -1727,7 +1897,7 @@ exec '{}' "$@"
         std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
         let hidden_from_this_user = std::fs::read_dir(&blocked).is_err();
         if hidden_from_this_user {
-            let error = checkout_preview(&hidden, Vec::new())
+            let error = checkout_preview(&hidden, "https://site.example.test", Vec::new())
                 .err()
                 .expect("expected error");
             assert!(

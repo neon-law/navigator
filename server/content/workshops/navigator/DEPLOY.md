@@ -955,12 +955,12 @@ Only then switch the selected Project and prove gate, merge, publication and not
 
 ## Keep Project repositories current
 
-### Refresh the Projects folder
+### Refresh the workspace
 
 From the workspace root, use the hostname you signed into:
 
 ```bash
-cd ~/Projects
+cd ~/Navigator
 NAVIGATOR_HOST=www.your-domain.example
 navigator sync --host "$NAVIGATOR_HOST" --dry-run --verbose
 navigator sync --host "$NAVIGATOR_HOST" --verbose
