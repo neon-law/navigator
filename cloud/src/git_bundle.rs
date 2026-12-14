@@ -308,6 +308,10 @@ pub struct BundleIntent {
 
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Git bundle exceeds scheduled archive size limit")]
+pub struct BundleTooLarge;
+
 pub fn prepared_bundle(mirror: &Path, scratch: &Path) -> Result<(BundleIntent, Vec<u8>)> {
     let refs = text(
         mirror,
@@ -317,10 +321,9 @@ pub fn prepared_bundle(mirror: &Path, scratch: &Path) -> Result<(BundleIntent, V
     let output = scratch.join("prepared.bundle");
     create(mirror, &output)?;
     let size_bytes = std::fs::metadata(&output)?.len();
-    ensure!(
-        size_bytes <= MAX_BUNDLE_BYTES as u64,
-        "Git bundle exceeds scheduled archive size limit"
-    );
+    if size_bytes > MAX_BUNDLE_BYTES as u64 {
+        return Err(BundleTooLarge.into());
+    }
     let bytes = std::fs::read(output)?;
     ensure!(
         text(

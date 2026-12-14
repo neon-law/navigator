@@ -350,6 +350,68 @@ async fn immutable_capture_is_reconciled_and_included_in_daily_coverage() -> any
     Ok(())
 }
 
+#[tokio::test]
+async fn daily_manifest_records_oversized_and_failed_captures() -> anyhow::Result<()> {
+    let (_server, stored, storage) = archive_fixture().await;
+    let date = Utc.with_ymd_and_hms(2026, 12, 12, 3, 0, 0).unwrap();
+    let oversized = Source {
+        firm: Uuid::new_v4(),
+        project: Uuid::new_v4(),
+        repository: 42,
+    };
+    let unavailable = Source {
+        project: Uuid::new_v4(),
+        repository: 43,
+        ..oversized
+    };
+    let (executor, schema, url) = test_executor("forgejo-daily-failure-manifest");
+    let backend = storage.clone();
+    let capture = executor.register_workflow("DailyArchiveFailures", move |()| {
+        let storage = backend.clone();
+        async move {
+            let inventory = Inventory {
+                eligible: vec![oversized, unavailable],
+                ..Inventory::default()
+            };
+            capture_inventory(inventory, date, &storage, &storage, |source| {
+                std::future::ready(if source.project == oversized.project {
+                    Err(git_bundle::BundleTooLarge.into())
+                } else {
+                    Err(anyhow::anyhow!("synthetic source unavailable"))
+                })
+            })
+            .await
+            .map(|_| ())
+        }
+    })?;
+
+    executor.launch().await?;
+    let handle = capture.start(()).await?;
+    let result = tokio::time::timeout(Duration::from_secs(75), handle.result()).await;
+    executor.shutdown().await;
+    drop_test_schema(&schema, &url).await?;
+    result??;
+
+    let manifest = load_manifest(&storage, date)
+        .await?
+        .expect("published manifest");
+    assert!(manifest.verified.is_empty());
+    assert_eq!(manifest.inventory.eligible.len(), 2);
+    assert_eq!(
+        manifest
+            .failed
+            .into_iter()
+            .map(|failure| (failure.source.project, failure.reason))
+            .collect::<Vec<_>>(),
+        [
+            (oversized.project, FailureReason::BundleTooLarge),
+            (unavailable.project, FailureReason::CaptureFailed),
+        ]
+    );
+    assert_eq!(stored.objects.lock().unwrap().len(), 1);
+    Ok(())
+}
+
 fn register_monitor_fixture(
     executor: &DBOS,
     source: Source,
