@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use anyhow::{ensure, Context, Result};
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
-use cloud::forgejo_operator::OPERATOR_DUTY;
+use cloud::forgejo_operator::{
+    NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV, NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV,
+    OPERATOR_DUTY,
+};
 use cloud::forgejo_organization::{FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS};
 use cloud::forgejo_projection::{Binding, RulesBinding, RULES_IDENTITY_DIR};
 use serde::Deserialize;
@@ -59,6 +62,11 @@ pub(super) fn render(
     );
     let rules = coordinate(RULES_IDENTITIES);
     let workloads = coordinate(WORKLOAD_IDENTITIES);
+    let operator_login = coordinate(NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV);
+    ensure!(
+        operator_login.is_none() || workloads.is_some(),
+        "Forgejo operator login requires a workload identity"
+    );
     let teams = coordinate(FORGEJO_PROJECT_TEAM_IDS);
     if runner == (None, None, None) && rules.is_none() && workloads.is_none() && teams.is_none() {
         return Ok(());
@@ -101,7 +109,13 @@ pub(super) fn render(
             .context("Forgejo workload identities require NAVIGATOR_FORGEJO_ROOT_URL")?;
         let identities = serde_json::from_str(workloads)
             .context("invalid NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES")?;
-        render_workload_identities(root, namespace, origin, identities)?;
+        render_workload_identities(
+            root,
+            namespace,
+            origin,
+            identities,
+            operator_login.map(|s| s.trim()),
+        )?;
         kustomization = kustomization.replace(
             "resources:\n",
             "resources:\n  - forgejo-workload-bindings.yaml\n",
@@ -177,7 +191,19 @@ fn render_workload_identities(
     namespace: &str,
     origin: &str,
     identities: WorkloadIdentities,
+    operator_login: Option<&str>,
 ) -> Result<()> {
+    let mut env = vec![json!({ "name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT })];
+    if let Some(login) = operator_login {
+        ensure!(
+            identities.audiences.contains_key(OPERATOR_DUTY),
+            "Forgejo operator login requires an operator-git audience"
+        );
+        env.extend([
+            json!({ "name": NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV, "value": login }),
+            json!({ "name": NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV, "value": WORKLOAD_MOUNT }),
+        ]);
+    }
     let issuer = url::Url::parse(&identities.issuer).context("invalid Forgejo workload issuer")?;
     ensure!(
         issuer.scheme() == "https"
@@ -240,7 +266,7 @@ fn render_workload_identities(
                 "volumes": [{ "name": WORKLOAD_BINDINGS, "projected": { "sources": sources } }],
                 "containers": [{
                     "name": "web",
-                    "env": [{ "name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT }],
+                    "env": env,
                     "volumeMounts": [{ "name": WORKLOAD_BINDINGS, "mountPath": WORKLOAD_MOUNT, "readOnly": true }]
                 }]
             } } }
@@ -349,6 +375,10 @@ mod tests {
                 "https://forge.example.test/".into(),
             ),
             (WORKLOAD_IDENTITIES.into(), identities.to_string()),
+            (
+                NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV.into(),
+                "navigator-operator".into(),
+            ),
         ]);
         render(&root, "navigator", &coordinates).unwrap();
         let config_map: Value = serde_yaml::from_str(
@@ -361,8 +391,12 @@ mod tests {
         .unwrap();
         let pod = &patch["spec"]["template"]["spec"];
         assert_eq!(
-            pod["containers"][0]["env"][0],
-            json!({"name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT})
+            pod["containers"][0]["env"],
+            json!([
+                {"name": FORGEJO_IDENTITY_DIR, "value": WORKLOAD_MOUNT},
+                {"name": NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV, "value": "navigator-operator"},
+                {"name": NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV, "value": WORKLOAD_MOUNT},
+            ])
         );
         let sources = pod["volumes"][0]["projected"]["sources"]
             .as_array()
