@@ -15,6 +15,7 @@ on:
   pull_request:
     paths:
       - 'images/postgres/**'
+      - 'k8s/postgres/kustomization.yaml'
       - 'k8s/postgres/access/roles.sql'
       - 'scripts/postgres-image-pin.sh'
       - 'scripts/postgres-image-bump.sh'
@@ -83,6 +84,17 @@ jobs:
             18) bash tests/major-upgrade.sh "$pg16_older" "$IMAGE" | tee major-upgrade.log ;;
           esac
           echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Rehearse PostgreSQL 18 against the shared PostgreSQL 16 pin
+        if: env.PUBLISH != 'true'
+        working-directory: images/postgres
+        run: |
+          digest=$(sed -n 's/^    digest: //p' ../../k8s/postgres/kustomization.yaml)
+          # The source is Navigator's published image, including when CI runs on a fork.
+          source="ghcr.io/neon-law/navigator/postgres@${digest}"
+          target=navigator-postgres:pg18-rehearsal
+          bash rehearsal.sh "$source" "$target" | tee rehearsal-upgrade.log
+          bash tests/major-upgrade.sh "$(cat tests/pg16-upgrade-image)" "$target" | tee rehearsal-older-upgrade.log
+          bash tests/run.sh "$target" | tee rehearsal-smoke.log
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
