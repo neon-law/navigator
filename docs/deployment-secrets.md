@@ -259,6 +259,18 @@ standard input. Values never enter `argv`, an error message, or a log line. Run 
 Applying a value does not restart anything. `web` and `workflows-service` read the Kubernetes Secret through `envFrom`
 when they start, so `hudson ops ship --deployment <name> --restart-only` forces them to it immediately.
 
+### Forgejo push webhook
+
+Register the deployment's `FORGEJO_WEBHOOK_HMAC_KEY` in its Secret Manager. The key must match the Forgejo hook's
+signing secret. A deployment that uses a webhook path secret also supplies `FORGEJO_WEBHOOK_SECRET`. Before the first
+roll that uses these keys, project them into the web Secret.
+
+```sh
+hudson ops secrets apply --deployment <row> --project-id <project>
+```
+
+Regular rolls verify the configured keys are present in the web Secret and load them through `envFrom`.
+
 ### PostgreSQL and Forgejo service Secrets
 
 PostgreSQL and Forgejo credentials have separate encrypted input files and use an explicit service selector. The usual

@@ -3292,6 +3292,31 @@ sops:
     }
 
     #[test]
+    fn forgejo_webhook_projection_is_optional_and_requires_hmac_with_a_path_secret() {
+        let objects: Vec<_> = projected_objects().into_iter().collect();
+        let mut keys: Vec<_> = objects
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !key.starts_with("FORGEJO_WEBHOOK_"))
+            .collect();
+        let coordinates = &[(PROJECT_ID, "example-project")];
+        let (_, skipped) = plan(&deployment(coordinates, &keys)).unwrap();
+        for key in ["FORGEJO_WEBHOOK_HMAC_KEY", "FORGEJO_WEBHOOK_SECRET"] {
+            assert_eq!(skipped.get(key), Some(&Exemption::Untriggered));
+        }
+
+        keys.push("FORGEJO_WEBHOOK_SECRET");
+        let error = plan(&deployment(coordinates, &keys)).unwrap_err();
+        assert!(error.to_string().contains("FORGEJO_WEBHOOK_HMAC_KEY"));
+
+        keys.push("FORGEJO_WEBHOOK_HMAC_KEY");
+        let (projected, _) = plan(&deployment(coordinates, &keys)).unwrap();
+        for key in ["FORGEJO_WEBHOOK_HMAC_KEY", "FORGEJO_WEBHOOK_SECRET"] {
+            assert_eq!(projected.get(key), Some(&Source::Encrypted));
+        }
+    }
+
+    #[test]
     fn a_missing_required_key_is_reported() {
         // The drift this whole tree exists to make mechanical.
         let complete: Vec<&str> = complete_keys()

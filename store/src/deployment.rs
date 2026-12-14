@@ -117,6 +117,7 @@ pub static WEB_REQUIREMENTS: &[Requirement] = &[
     required!(integration "SENDGRID_INBOUND_SECRET"),
     required!(integration "SENDGRID_EVENTS_SECRET"),
     required!(integration "SENDGRID_EVENTS_PUBLIC_KEY"),
+    required!(integration "FORGEJO_WEBHOOK_HMAC_KEY" if "FORGEJO_WEBHOOK_SECRET"),
     // Dash0 is declared by the endpoint coordinate and is otherwise absent.
     // The endpoint and dataset are plaintext coordinates; the token is
     // projected from the deployment's encrypted Secret. A declared exporter
