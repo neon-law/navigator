@@ -43,10 +43,10 @@ action come from `main`. No row comes from a checkout: each ship reads the row's
 | Job | What it does |
 | --- | --- |
 | `preflight` | Reads back the gate below, verifies the Release exists, and reads whether it is a prerelease |
-| `dedup` | Skips the run when the tag is already the last successful production deployment |
+| `dedup` | Skips a standard roll when the tag is already the last successful production deployment |
 | `resolve-rollback` | On `rollback: true`, confirms the tag is a recorded successful production deployment |
 | `ship-staging` | Full `ops ship` onto the configured staging deployment, then the health checks |
-| `hold-production` | For a prerelease: posts that the tag was held at staging |
+| `hold-production` | Reports that a prerelease or a staging-only dispatch was held at staging |
 | `ship-production` | Stable tags ship to configured production, then run health checks |
 | `notify` | Posts the staging and production outcome |
 
@@ -106,13 +106,26 @@ treats any tag with a `-` suffix as one. A prerelease rolls to staging; `ship-pr
 that the tag was held at staging, and no production Deployment is recorded. A hotfix reaches production through
 [`manual-roll.md`](manual-roll.md) once staging serves it.
 
+### Reconcile staging on a published tag
+
+To apply changes to the active staging deployment record or roll back its configuration, download the published digest
+manifest for the selected tag and dispatch from `main` with `staging-only=true`:
+
+```bash
+gh workflow run release-deploy.yml --ref main -f tag=<tag> -f staging-only=true \
+  -f image-digests="$(cat /tmp/navigator-image-digests.json)"
+```
+
+This runs the full staging reconciliation under the staging Workload Identity, including when production already serves
+the tag. The production job stays skipped. `rollback=true` selects production recovery and cannot be combined with
+`staging-only=true`.
+
 ### Stable releases need no approval
 
 Every tag without a prerelease suffix rolls on to production as soon as staging's health checks pass. No person stands
 between the two: neither deploy environment carries a required reviewer or a wait timer, and each admits only `main`.
 That is desired state, not a hand setting — `navigator github setup neon-law/navigator` reconciles both environments and
-removes a reviewer anyone adds in the settings UI. The prerelease hold above is the only thing that keeps a tag off
-production.
+removes a reviewer anyone adds in the settings UI. The default release dispatch promotes stable tags.
 
 ## The gate
 

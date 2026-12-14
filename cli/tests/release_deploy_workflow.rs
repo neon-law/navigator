@@ -94,7 +94,7 @@ fn the_only_trigger_is_a_workflow_dispatch() {
 }
 
 #[test]
-fn the_dispatch_requires_a_tag_and_offers_a_rollback_flag() {
+fn the_dispatch_requires_a_tag_and_offers_manual_rollout_modes() {
     let triggers = triggers();
     let inputs = &triggers[&serde_yaml::Value::String("workflow_dispatch".into())]["inputs"];
     assert_eq!(
@@ -116,6 +116,8 @@ fn the_dispatch_requires_a_tag_and_offers_a_rollback_flag() {
         Some("boolean"),
         "a `rollback` boolean input must exist for the manual recovery path"
     );
+    assert_eq!(inputs["staging-only"]["type"].as_str(), Some("boolean"));
+    assert_eq!(inputs["staging-only"]["default"].as_bool(), Some(false));
 }
 
 #[test]
@@ -436,15 +438,16 @@ fn a_prerelease_is_held_at_staging_and_records_no_production_deployment() {
 
     let production = job_if("ship-production");
     assert_eq!(
-        production, "needs.preflight.outputs.prerelease != 'true'",
-        "`ship-production` must skip every prerelease"
+        production,
+        "needs.preflight.outputs.prerelease != 'true' && inputs['staging-only'] != true",
+        "`ship-production` must skip prereleases and explicit staging-only runs"
     );
 
     let hold = job("hold-production");
     assert_eq!(
         job_if("hold-production"),
-        "needs.preflight.outputs.prerelease == 'true'",
-        "`hold-production` must run exactly when production skips for a prerelease"
+        "needs.preflight.outputs.prerelease == 'true' || inputs['staging-only'] == true",
+        "`hold-production` must report prereleases and explicit staging-only runs"
     );
     assert!(
         job_needs("hold-production").contains(&"ship-staging".to_string()),
@@ -631,6 +634,11 @@ fn both_ship_jobs_run_the_full_ship_without_writing_iam() {
 fn a_duplicate_run_for_an_already_deployed_tag_ships_nothing_further() {
     assert!(job_needs("dedup").contains(&"preflight".to_string()));
     assert!(job_text("dedup").contains("deployments?environment=production"));
+    assert_eq!(
+        step("dedup", "check")["if"].as_str(),
+        Some("inputs['staging-only'] != true"),
+        "a staging-only reconcile may reuse any published tag"
+    );
     let staging_condition = job_if("ship-staging");
     assert!(
         staging_condition.contains("needs.dedup.outputs.already-deployed != 'true'"),

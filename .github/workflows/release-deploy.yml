@@ -20,7 +20,8 @@ name: release-deploy
 #   - A tag `ops release check` reports as a prerelease (`-rc.N`, `-hotfix.N`)
 #     stops there: `hold-production` posts that it was held, and no
 #     production Deployment is recorded.
-#   - Every other tag rolls to production once staging's health checks pass.
+#   - A manual staging-only dispatch can reconcile any published tag.
+#   - Other stable tags roll to production once staging's health checks pass.
 #
 # THE GATE. `preflight` reports `proceed=true` only when this is the configured
 # repository and the run is on `main`.
@@ -41,6 +42,10 @@ on:
       rollback:
         description: "Roll back to `tag`, which must be a recorded successful production deployment."
         required: false
+        type: boolean
+        default: false
+      staging-only:
+        description: "Reconcile staging without deploying to production."
         type: boolean
         default: false
       image-digests:
@@ -77,9 +82,15 @@ jobs:
         id: resolve
         env:
           DISPATCH_TAG: ${{ inputs.tag }}
+          STAGING_ONLY: ${{ inputs['staging-only'] }}
+          ROLLBACK: ${{ inputs.rollback }}
           DISPATCH_IMAGE_DIGESTS: ${{ github.event.inputs['image-digests'] }}
         run: |
           set -euo pipefail
+          if [[ "$STAGING_ONLY" == true && "$ROLLBACK" == true ]]; then
+              echo "::error::staging-only and production rollback cannot be combined"
+              exit 1
+          fi
           tag="${DISPATCH_TAG}"
           if [ -z "${tag}" ]; then
               echo "::error::no tag resolved — workflow_dispatch requires 'tag'"
@@ -151,6 +162,7 @@ jobs:
       # second roll.
       - name: query the last successful production deployment
         id: check
+        if: inputs['staging-only'] != true
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -423,9 +435,9 @@ jobs:
           tag: ${{ env.TAG }}
 
   hold-production:
-    name: hold a prerelease at staging
+    name: hold the release at staging
     needs: [preflight, ship-staging]
-    if: needs.preflight.outputs.prerelease == 'true'
+    if: needs.preflight.outputs.prerelease == 'true' || inputs['staging-only'] == true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -437,7 +449,7 @@ jobs:
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           stage: hold-production
-          step: "prerelease held at staging — production not rolled"
+          step: "release held at staging — production not rolled"
           tag: ${{ needs.ship-staging.outputs.tag }}
 
   ship-production:
@@ -445,7 +457,7 @@ jobs:
     # Staging blocks production unconditionally: no status function in this
     # `if:`, so a failed, cancelled, or skipped `ship-staging` skips this job.
     needs: [preflight, ship-staging]
-    if: needs.preflight.outputs.prerelease != 'true'
+    if: needs.preflight.outputs.prerelease != 'true' && inputs['staging-only'] != true
     # Standard runner and timeout, for the reasons `ship-staging` gives.
     runs-on: ubuntu-24.04
     environment: production-deploy
@@ -654,7 +666,7 @@ jobs:
               exit 0
           fi
           if [ "${HOLD}" = "success" ]; then
-              production="held at staging (prerelease)"
+              production="held at staging"
           else
               production="${PRODUCTION}"
           fi

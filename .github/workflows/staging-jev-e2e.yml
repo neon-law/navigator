@@ -24,6 +24,11 @@ name: staging-jev-e2e
 
 on:
   workflow_dispatch:
+    inputs:
+      require-trusted-runner:
+        description: "Require the approved private runner configured for access-boundary testing."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,8 +39,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  e2e:
+  preflight:
     if: github.repository == vars.DEPLOY_EXPECTED_REPOSITORY && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: check the runner required for this dispatch
+        env:
+          REQUIRE_TRUSTED_RUNNER: ${{ inputs['require-trusted-runner'] }}
+          TRUSTED_RUNNER_LABEL: ${{ vars.STAGING_E2E_RUNNER_LABEL }}
+        run: |
+          if [[ "$REQUIRE_TRUSTED_RUNNER" == true && -z "${TRUSTED_RUNNER_LABEL//[[:space:]]/}" ]]; then
+            echo "::error::Set STAGING_E2E_RUNNER_LABEL to the approved private runner label before dispatching this test."
+            exit 1
+          fi
+
+  e2e:
+    needs: preflight
     permissions:
       contents: read
       id-token: write
@@ -92,12 +113,24 @@ jobs:
           oidc="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors \
             -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${NAVIGATOR_HOST}" | jq -r '.value')"
-          response="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors \
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          status="$(curl -sS --retry 3 --retry-connrefused \
+            -o "$response_file" -w '%{http_code}' \
             -X POST -H 'Content-Type: application/json' \
             -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
             "${NAVIGATOR_HOST}/auth/ci/e2e-token")"
-          token="$(jq -r '.token' <<<"${response}")"
-          exp="$(jq -r '.exp' <<<"${response}")"
+          case "$status" in
+            200) ;;
+            404)
+              echo "::error::Staging E2E session minting is unavailable. Check the E2E bot and repository coordinates."
+              exit 1 ;;
+            *)
+              echo "::error::Staging E2E session minting returned HTTP $status."
+              exit 1 ;;
+          esac
+          token="$(jq -er '.token | strings | select(length > 0)' "$response_file")"
+          exp="$(jq -er '.exp | numbers' "$response_file")"
           # Mask the minted session so a stray echo cannot leak it into logs.
           echo "::add-mask::${token}"
           {
@@ -126,6 +159,7 @@ jobs:
           echo "location=${location}" >> "$GITHUB_OUTPUT"
 
       - name: fetch cluster credentials
+        id: credentials
         run: gcloud container clusters get-credentials "${{ steps.cluster.outputs.name }}" --region "${{ steps.cluster.outputs.location }}" --project "$STAGING_GCP_PROJECT_ID"
 
       - uses: ./.github/actions/slack-progress
@@ -159,8 +193,10 @@ jobs:
           step: "open the gate for this run only"
 
       - name: open the gate for this run only
+        id: gate
         run: |
           set -euo pipefail
+          echo "close-needed=true" >> "$GITHUB_OUTPUT"
           kubectl set env deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" NAVIGATOR_TYPESAFE_ZDR_CONFIRMED=true
           kubectl rollout status deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" --timeout=10m
           echo "GATE_OPEN_AT=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
@@ -172,8 +208,10 @@ jobs:
           step: "seed, import, and run the assignment preview"
 
       - name: seed, import, and run the assignment preview
+        id: harness
         run: |
           set -euo pipefail
+          echo "cleanup-needed=true" >> "$GITHUB_OUTPUT"
           export OUT_DIR=/tmp/e2e
           scripts/staging-jev-e2e.sh seed
           scripts/staging-jev-e2e.sh import-threads
@@ -185,12 +223,12 @@ jobs:
       # down which side broke. || true — log capture must never mask the
       # original failure.
       - name: capture server logs on harness failure
-        if: failure()
+        if: failure() && steps.credentials.outcome == 'success'
         run: |
           kubectl logs deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" --tail=300 || true
 
       - uses: ./.github/actions/slack-progress
-        if: always()
+        if: always() && steps.harness.outputs.cleanup-needed == 'true'
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           stage: staging-e2e
@@ -199,7 +237,7 @@ jobs:
       # The decision-log pull reads the gated pod's logs, so this runs while
       # that pod still serves — before the close step rolls it.
       - name: merge the decision log into the run log
-        if: always()
+        if: always() && steps.harness.outputs.cleanup-needed == 'true'
         run: |
           set -euo pipefail
           export OUT_DIR=/tmp/e2e
@@ -209,14 +247,14 @@ jobs:
           fi
 
       - uses: ./.github/actions/slack-progress
-        if: always()
+        if: always() && steps.gate.outputs.close-needed == 'true'
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           stage: staging-e2e
           step: "close the gate again"
 
       - name: close the gate again
-        if: always()
+        if: always() && steps.gate.outputs.close-needed == 'true'
         run: |
           set -euo pipefail
           kubectl set env deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" NAVIGATOR_TYPESAFE_ZDR_CONFIRMED-
@@ -231,14 +269,14 @@ jobs:
           fi
 
       - uses: ./.github/actions/slack-progress
-        if: always()
+        if: always() && steps.harness.outputs.cleanup-needed == 'true'
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           stage: staging-e2e
           step: "delete the synthetic rows"
 
       - name: delete the synthetic rows
-        if: always()
+        if: always() && steps.harness.outputs.cleanup-needed == 'true'
         run: |
           set -euo pipefail
           export OUT_DIR=/tmp/e2e
