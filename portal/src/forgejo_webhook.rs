@@ -20,9 +20,10 @@
 //! - **Hex HMAC-SHA256 over the raw body** (`X-Forgejo-Signature`) —
 //!   the real gate. Verified *before* the JSON is parsed, over the exact
 //!   bytes received, so the ref update the body later names is
-//!   trustworthy. When `forgejo_webhook_hmac_key` is configured the
-//!   header must be present and valid or the request is rejected (fail
-//!   closed). `None` in dev/tests skips it.
+//!   trustworthy. The header must be present and valid or the request
+//!   is rejected; without a configured `forgejo_webhook_hmac_key`
+//!   every delivery is rejected (fail closed), because an unverified
+//!   body is never parsed.
 //!
 //! ## Journal first, consume second
 //!
@@ -176,18 +177,21 @@ fn verify_webhook_request(
     // 2. Hex HMAC over the raw body (the real gate). Verify BEFORE
     //    parsing so the digest covers the exact bytes that name the
     //    pushed ref.
-    if let Some(key) = state.forgejo_webhook_hmac_key.as_deref() {
-        let provided_sig = headers
-            .get(SIGNATURE_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| {
-                tracing::warn!("forgejo webhook: signature header absent");
-                WebhookError::UnauthorizedSignature
-            })?;
-        if !verify_hmac_sha256_hex(key.as_bytes(), body, provided_sig) {
-            tracing::warn!("forgejo webhook: signature verification failed");
-            return Err(WebhookError::UnauthorizedSignature);
-        }
+    //    No key means nothing can be verified, so nothing is accepted.
+    let Some(key) = state.forgejo_webhook_hmac_key.as_deref() else {
+        tracing::warn!("forgejo webhook: no HMAC key configured; refusing the delivery");
+        return Err(WebhookError::UnauthorizedSignature);
+    };
+    let provided_sig = headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            tracing::warn!("forgejo webhook: signature header absent");
+            WebhookError::UnauthorizedSignature
+        })?;
+    if !verify_hmac_sha256_hex(key.as_bytes(), body, provided_sig) {
+        tracing::warn!("forgejo webhook: signature verification failed");
+        return Err(WebhookError::UnauthorizedSignature);
     }
     Ok(())
 }
@@ -305,10 +309,6 @@ pub async fn webhook(
 
     let ref_updates = payload.ref_updates();
     let lands_on_main = main_landing(&ref_updates).is_some();
-    // File delivery always requires an authenticated Forgejo event.
-    if lands_on_main && state.forgejo_webhook_hmac_key.is_none() {
-        return Err(WebhookError::UnauthorizedSignature);
-    }
 
     // An event that names no repository cannot be keyed, journaled, or
     // replayed — Forgejo's `ping` handshake, for instance. Ack so the
