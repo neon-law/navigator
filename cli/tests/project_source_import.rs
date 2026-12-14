@@ -174,7 +174,7 @@ async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
 fn source_sync_dry_run_selects_the_same_workspace_without_authentication() {
     let home = TempDir::new().unwrap();
     let expected = home.path().join("Navigator");
-    let result = run(navigator_command(&home.path().join("signed-out.json"))
+    let result = run(command(&home.path().join("signed-out.json"))
         .env("HOME", home.path())
         .env_remove("NAVIGATOR_WORKSPACE_ROOT")
         .args(["sync", "--source", "--dry-run"]));
