@@ -1836,9 +1836,9 @@ mod render_tests {
             selected_tab: MatterTab::Fields,
             pending_intake: Some("n2".into()),
             answers: vec![
-                answer("n1", "Your name", "Libra"),
+                answer("n1", "Your name", "first-answer"),
                 answer("n1", "Your phone", "555-0100"),
-                answer("n2", "Spouse", "Sample Spouse"),
+                answer("n2", "Spouse", "second-answer"),
             ],
             ..ProjectDetailView::default()
         });
@@ -1848,7 +1848,7 @@ mod render_tests {
             "{html}"
         );
         assert_eq!(html.matches("<h3>").count(), 2, "one table per Notation");
-        assert!(html.contains("Libra") && html.contains("Sample Spouse"));
+        assert!(html.contains("first-answer") && html.contains("second-answer"));
         assert!(!html.contains("Shared with you"), "{html}");
 
         let empty = render_page(ProjectDetailView {
