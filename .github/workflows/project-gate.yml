@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          values="$(ruby -e 'require "yaml"; m = YAML.safe_load(File.read("navigator.yaml"), aliases: false) || {}; p = m["project"]; p = {} unless p.is_a?(Hash); name = p["name"]; abort("navigator.yaml is missing project.name") unless name.is_a?(String) && !name.strip.empty?; host = p["host"]; abort("navigator.yaml is missing project.host") unless host.is_a?(String) && !host.strip.empty?; v = m["version"]; v = v.strip if v.is_a?(String); v = "" unless v.is_a?(String); puts "version=#{v}"; puts "project=#{name.strip}"; puts "host=#{host.strip}"')"
+          values="$(ruby -e 'require "date"; require "yaml"; m = YAML.safe_load(File.read("navigator.yaml"), permitted_classes: [Date], aliases: false) || {}; p = m["project"]; p = {} unless p.is_a?(Hash); name = p["name"]; abort("navigator.yaml is missing project.name") unless name.is_a?(String) && !name.strip.empty?; host = p["host"]; abort("navigator.yaml is missing project.host") unless host.is_a?(String) && !host.strip.empty?; v = m["version"]; v = v.strip if v.is_a?(String); v = "" unless v.is_a?(String); puts "version=#{v}"; puts "project=#{name.strip}"; puts "host=#{host.strip}"')"
           version=""
           project=""
           host=""
