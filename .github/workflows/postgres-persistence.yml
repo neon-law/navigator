@@ -137,7 +137,7 @@ jobs:
     - name: Verify schema and restricted App graph writers
       run: |
         cargo test --locked -p store --lib postgres_schema::tests
-        python3 images/postgres/tests/test-runtime-graph-cleanup.py
+        ruby images/postgres/tests/test-runtime-graph-cleanup.rb
         POSTGRES_IMAGE=$(kubectl kustomize k8s/overlays/postgres-spike | awk '/image:/ {print $2}')
         [[ "$POSTGRES_IMAGE" =~ ^ghcr\.io/[a-z0-9-]+/[a-z0-9/-]+@sha256:[a-f0-9]{64}$ ]]
         docker pull "$POSTGRES_IMAGE"
@@ -173,7 +173,7 @@ jobs:
     - images/postgres/tests/dbos/**
     - images/postgres/tests/dbos-pod-recovery.sh
     - images/postgres/tests/runtime-graph-*
-    - images/postgres/tests/test-runtime-graph-cleanup.py
+    - images/postgres/tests/test-runtime-graph-cleanup.rb
     - store/examples/runtime_graph_roles.rs
     - store/postgres/tests/**
     - store/src/postgres_schema.rs

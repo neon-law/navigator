@@ -103,7 +103,17 @@ Internal ops notices (Heartbeat, BillingCanary, BillingDigest) post to `SLACK_OP
 
 In [Slack Your Apps](https://api.slack.com/apps), open the workspace app used by the deployment. Under **OAuth &
 Permissions**, add scopes to **Bot Token Scopes**. Reinstall the app in its workspace to grant the updated scopes. If
-Slack issues a different bot token, store it as the Slack Firm's `slack_bot_token` integration secret.
+Slack issues a different bot token, the Firm's Admin DRI can store it from standard input with the Navigator CLI. Use
+the host for the selected deployment.
+
+```sh
+pbpaste | navigator site firm secret set --firm example --host staging.example.test --provider slack
+navigator site firm secret list --firm example --host staging.example.test --provider slack
+```
+
+The list command shows the active version, update time, and whether runtime encryption is configured.
+
+Use `secret delete` with the same selectors to revoke the Firm's stored token in Navigator.
 
 Invite the bot only to the channels its jobs use. The [Linear backlog digest](dbos-durability.md#linear-backlog) uses
 `chat:write` to post and `groups:history` to look up delivery receipts in its private channel. Slack grants that history

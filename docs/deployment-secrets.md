@@ -36,7 +36,7 @@ requirement profile and the external-root preflight passes. Synthetic CI cannot 
 The application never reads this tree and never reads GitHub. It reads the projected Kubernetes Secret. This page is the
 operator boundary; the deployment map itself is [`environments.md`](environments.md).
 
-From the public checkout root, run `python3 scripts/validate-deployment-coordinates.py` with the operator's denylist
+From the public checkout root, run `ruby scripts/validate-deployment-coordinates.rb` with the operator's denylist
 configured. The scanner requires the whole worktree and reports only the number of matched files. Run `--self-test` to
 check the detector against a planted synthetic coordinate.
 
@@ -258,6 +258,18 @@ standard input. Values never enter `argv`, an error message, or a log line. Run 
 
 Applying a value does not restart anything. `web` and `workflows-service` read the Kubernetes Secret through `envFrom`
 when they start, so `hudson ops ship --deployment <name> --restart-only` forces them to it immediately.
+
+### Forgejo push webhook
+
+Register the deployment's `FORGEJO_WEBHOOK_HMAC_KEY` in its Secret Manager. The key must match the Forgejo hook's
+signing secret. A deployment that uses a webhook path secret also supplies `FORGEJO_WEBHOOK_SECRET`. Before the first
+roll that uses these keys, project them into the web Secret.
+
+```sh
+hudson ops secrets apply --deployment <row> --project-id <project>
+```
+
+Regular rolls verify the configured keys are present in the web Secret and load them through `envFrom`.
 
 ### PostgreSQL and Forgejo service Secrets
 

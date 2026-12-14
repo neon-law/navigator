@@ -207,7 +207,7 @@ read/create and destination create-only grants, and use the staging Firm's confi
 synthetic rollout ID and a read-only Slack channel-history credential to exercise both rollout phases:
 
 ```bash
-python3 scripts/staging-iceberg-e2e.py --tag "$RELEASE_TAG" --rollout-id "$ROLLOUT_ID" --channel "$OPS_CHANNEL_ID"
+ruby scripts/staging-iceberg-e2e.rb --tag "$RELEASE_TAG" --rollout-id "$ROLLOUT_ID" --channel "$OPS_CHANNEL_ID"
 ```
 
 The script uses the signed-in Navigator CLI and reads the Slack credential from `SLACK_ARCHIVE_E2E_READ_TOKEN`. It

@@ -1734,6 +1734,41 @@ fn canonical_document(base: &str) -> Value {
                            "404": { "description": "Firm unavailable to caller" } }
           }
         },
+        "/app/api/firms/{id}/secrets/slack": {
+          "get": {
+            "operationId": "readFirmSlackBotCredentialStatus",
+            "summary": "Read Firm Slack bot credential metadata and runtime encryption availability",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Active version and update time, with runtime encryption availability" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          },
+          "put": {
+            "operationId": "setFirmSlackBotCredential",
+            "summary": "Rotate a Slack bot token as the Firm's Admin DRI",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/octet-stream": {
+              "schema": { "type": "string", "format": "binary", "writeOnly": true } } } },
+            "responses": { "204": { "description": "Encrypted token stored" },
+                           "400": { "description": "Invalid token or runtime encryption unconfigured" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          },
+          "delete": {
+            "operationId": "revokeFirmSlackBotCredential",
+            "summary": "Revoke the Firm's stored Slack bot token",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "204": { "description": "Token revoked in Navigator" },
+                           "401": { "description": "No authenticated session" },
+                           "403": { "description": "Administrative session required" },
+                           "404": { "description": "Firm unavailable to caller" } }
+          }
+        },
         "/app/api/firms/{id}/stripe/customers/reconcile": {
             "get": { "operationId": "reconcileFirmStripeCustomers", "summary": "Read Customer identity drift for Firm Stripe accounts",
                 "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
