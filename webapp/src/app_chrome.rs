@@ -206,6 +206,38 @@ pub fn palette_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     destinations
 }
 
+/// The sidebar's Firm Library item: the library repository's page on the Firm's Forgejo, or `None` when the Firm
+/// has no Forgejo organization (or the deployment no Forgejo), which the sidebar shows as not provisioned.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FirmLibraryLink {
+    pub href: Option<String>,
+}
+
+/// The Firm Library item a viewer of `role` sees, from each Firm's library clone URL
+/// (`store::firm_library::locations_for_person`). `None` hides the item: a client is no member of a Firm.
+///
+/// The `selected` Firm's library wins; otherwise the first Firm whose library is provisioned.
+#[must_use]
+pub fn firm_library_link(
+    role: ViewerRole,
+    libraries: &[(uuid::Uuid, Option<String>)],
+    selected: Option<uuid::Uuid>,
+) -> Option<FirmLibraryLink> {
+    if !role.is_firm_tier() {
+        return None;
+    }
+    let clone_url = match selected {
+        Some(firm) => libraries
+            .iter()
+            .find(|(id, _)| *id == firm)
+            .and_then(|(_, url)| url.as_deref()),
+        None => libraries.iter().find_map(|(_, url)| url.as_deref()),
+    };
+    Some(FirmLibraryLink {
+        href: clone_url.map(|url| url.strip_suffix(".git").unwrap_or(url).to_string()),
+    })
+}
+
 /// Request-extension carrier for the resolved brand identity: the navbar's mark
 /// and the name `/app` copy addresses the client under.
 ///
@@ -693,6 +725,67 @@ mod tests {
                 role.authority_rank()
             );
         }
+    }
+
+    const FIRM: uuid::Uuid = uuid::Uuid::from_u128(1);
+    const OTHER_FIRM: uuid::Uuid = uuid::Uuid::from_u128(2);
+    const CLONE_URL: &str = "https://forge.example.test/example-firm/library.git";
+
+    /// A provisioned Firm Library links to the repository's root page on its Forgejo, not the clone URL.
+    #[test]
+    fn a_provisioned_firm_library_links_to_the_repository_root() {
+        for role in [
+            ViewerRole::Clerk,
+            ViewerRole::Lawyer,
+            ViewerRole::Admin,
+            ViewerRole::Owner,
+        ] {
+            assert_eq!(
+                firm_library_link(role, &[(FIRM, Some(CLONE_URL.into()))], None),
+                Some(FirmLibraryLink {
+                    href: Some("https://forge.example.test/example-firm/library".into())
+                }),
+                "{role:?}"
+            );
+        }
+    }
+
+    /// A Firm with no Forgejo organization is shown as not provisioned, with no link that would 404.
+    #[test]
+    fn an_unprovisioned_firm_library_carries_no_link() {
+        assert_eq!(
+            firm_library_link(ViewerRole::Lawyer, &[(FIRM, None)], None),
+            Some(FirmLibraryLink { href: None })
+        );
+        assert_eq!(
+            firm_library_link(ViewerRole::Lawyer, &[], None),
+            Some(FirmLibraryLink { href: None })
+        );
+    }
+
+    /// A client belongs to no Firm, so even a Firm it holds a matter with lists no library for it.
+    #[test]
+    fn a_client_has_no_firm_library_link() {
+        assert_eq!(
+            firm_library_link(ViewerRole::Client, &[(FIRM, Some(CLONE_URL.into()))], None),
+            None
+        );
+    }
+
+    /// The selected Firm's library wins; with none selected, the first provisioned one does.
+    #[test]
+    fn the_firm_library_link_follows_the_selected_firm() {
+        let libraries = [(FIRM, None), (OTHER_FIRM, Some(CLONE_URL.into()))];
+        assert_eq!(
+            firm_library_link(ViewerRole::Owner, &libraries, Some(FIRM)),
+            Some(FirmLibraryLink { href: None })
+        );
+        assert_eq!(
+            firm_library_link(ViewerRole::Owner, &libraries, None)
+                .and_then(|link| link.href)
+                .as_deref(),
+            Some("https://forge.example.test/example-firm/library")
+        );
     }
 
     /// Sign out is never a palette destination at any tier.

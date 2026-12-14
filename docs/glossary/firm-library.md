@@ -40,6 +40,10 @@ catalog. The lawyer retainer form (`/app/lawyer/retainers/new`) offers the Firm'
 `retainer`; the client start door opens on that `retainer` instead of the service's mapped template. A Firm with no
 library repository, or one with no commits, behaves exactly as before.
 
+Every Firm member's `/app` sidebar lists **Library** under FIRM. It opens the library repository on the Firm's Forgejo
+in a new tab, or shows "Not provisioned" when the Firm has no [Forgejo Organization](forgejo-organization.md). A client
+sees no such item.
+
 The Firm configures supplemental Agent Skills and instructions in its [Firm rules repository](firm-rules-repository.md).
 
 A court-date proposal can cite an existing file in the Firm Library by its commit and path. Navigator verifies that it

@@ -77,6 +77,9 @@ fn icon_paths(name: &str) -> &'static str {
         }
         "shield" => r#"<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8.3 7.5 9.5 4.3-1.2 7.5-5 7.5-9.5V6z"/>"#,
         "layers" => r#"<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>"#,
+        "book" => {
+            r#"<path d="M4.5 5.5A1.5 1.5 0 0 1 6 4h13.5v14H6a1.5 1.5 0 0 0-1.5 1.5zM4.5 19.5A1.5 1.5 0 0 0 6 21h13.5v-3M8.5 8h7"/>"#
+        }
         "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "star" => {
@@ -145,11 +148,94 @@ pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
     })
 }
 
-fn group_before(label: &str) -> Option<&'static str> {
-    match label {
+/// The sidebar labels listed under the FIRM heading, after which the Firm Library item follows.
+const FIRM_SECTION: [&str; 2] = ["Firm", "Admin"];
+
+/// The heading shown before the `index`th workspace link: Practice before Billing, and Firm before the first of the
+/// Firm section's links.
+fn group_before(links: &[AppNavLink], index: usize) -> Option<&'static str> {
+    let firm = |link: &AppNavLink| FIRM_SECTION.contains(&link.label.as_str());
+    match links[index].label.as_str() {
         "Billing" => Some("Practice"),
-        "Firm" => Some("Firm"),
+        _ if firm(&links[index]) && !links[..index].iter().any(firm) => Some("Firm"),
         _ => None,
+    }
+}
+
+/// The viewer's Firm Library item, loaded for the selected Firm. Hidden from a client, a viewer with no linked
+/// Person, and when PostgreSQL cannot be read.
+#[server]
+async fn get_firm_library(
+    selected: Option<uuid::Uuid>,
+) -> Result<Option<crate::app_chrome::FirmLibraryLink>, ServerFnError> {
+    let Ok(axum::Extension(role)) = dioxus_fullstack_core::FullstackContext::extract::<
+        axum::Extension<crate::people::ViewerRole>,
+        _,
+    >()
+    .await
+    else {
+        return Ok(None);
+    };
+    if !role.is_firm_tier() {
+        return Ok(None);
+    }
+    let Some(person) = crate::admin_listing::injected_person_id().await else {
+        return Ok(None);
+    };
+    let Ok(pg) = store::postgres::PostgresDb::application().await else {
+        return Ok(None);
+    };
+    let root = std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV).ok();
+    let Ok(locations) =
+        store::firm_library::locations_for_person(&pg, person, root.as_deref()).await
+    else {
+        return Ok(None);
+    };
+    let libraries: Vec<_> = locations
+        .into_iter()
+        .map(|location| (location.firm_id, location.repository_url))
+        .collect();
+    Ok(crate::app_chrome::firm_library_link(
+        role, &libraries, selected,
+    ))
+}
+
+/// The Firm Library item: its repository on Forgejo in a new tab, or a disabled "Not provisioned" entry.
+#[component]
+fn FirmLibraryItem(link: crate::app_chrome::FirmLibraryLink) -> Element {
+    match link.href {
+        Some(href) => rsx! {
+            a { href: "{href}", target: "_blank", rel: "noopener",
+                {ic("book")}
+                "Library"
+                span { class: "nav-visually-hidden", " (opens in a new tab)" }
+            }
+        },
+        None => rsx! {
+            a { "aria-disabled": "true",
+                {ic("book")}
+                "Library"
+                span { class: "count", "Not provisioned" }
+            }
+        },
+    }
+}
+
+/// Loads and shows the Firm Library item at the end of the sidebar, under the FIRM heading (which it adds when the
+/// viewer's role lists neither Firm nor Admin).
+#[component]
+fn FirmLibraryEntry(selected: Option<uuid::Uuid>, heading: bool) -> Element {
+    // A unit test renders the shell without a request to load from.
+    if cfg!(test) {
+        return rsx! {};
+    }
+    let loaded = use_server_future(move || get_firm_library(selected))?;
+    let Some(link) = loaded.read().clone().and_then(Result::ok).flatten() else {
+        return rsx! {};
+    };
+    rsx! {
+        if heading { div { class: "group label", "Firm" } }
+        FirmLibraryItem { link }
     }
 }
 
@@ -317,6 +403,10 @@ pub fn Shell(
         .unwrap_or(0);
     let separator = if deadlines.contains('?') { '&' } else { '?' };
     let brand = logo.as_ref().map(|l| l.brand_name.clone());
+    let selected_firm = firms.selected;
+    let firm_heading = !workspace
+        .iter()
+        .any(|link| FIRM_SECTION.contains(&link.label.as_str()));
     let badge = logo
         .as_ref()
         .map(|l| l.src.clone())
@@ -338,8 +428,8 @@ pub fn Shell(
                 div { class: "logo", span { dangerous_inner_html: LOGO } b { "Navigator" } }
                 FirmSwitcher { firms, brand, badge }
                 nav { class: "nav", "aria-label": "Workspace",
-                    for link in &workspace {
-                        if let Some(group) = group_before(&link.label) {
+                    for (index, link) in workspace.iter().enumerate() {
+                        if let Some(group) = group_before(&workspace, index) {
                             div { class: "group label", "{group}" }
                         }
                         {
@@ -365,6 +455,7 @@ pub fn Shell(
                             }
                         }
                     }
+                    FirmLibraryEntry { selected: selected_firm, heading: firm_heading }
                 }
                 button { class: "me", r#type: "button", "data-pop": "me-menu", "aria-haspopup": "menu",
                     if let Some(p) = &person {
@@ -620,6 +711,63 @@ mod tests {
         assert!(
             html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#),
             "{html}"
+        );
+    }
+
+    fn library_html(href: Option<&str>) -> String {
+        let link = crate::app_chrome::FirmLibraryLink {
+            href: href.map(Into::into),
+        };
+        dioxus_ssr::render_element(rsx! { FirmLibraryItem { link } })
+    }
+
+    /// A provisioned Firm Library opens its repository root in a new tab, without handing Forgejo the opener.
+    #[test]
+    fn a_provisioned_library_opens_the_repository_in_a_new_tab() {
+        let html = library_html(Some("https://forge.example.test/example-firm/library"));
+        assert!(
+            html.contains(r#"href="https://forge.example.test/example-firm/library""#)
+                && html.contains(r#"target="_blank""#)
+                && html.contains(r#"rel="noopener""#)
+                && html.contains("Library"),
+            "{html}"
+        );
+        assert!(!html.contains("Not provisioned"), "{html}");
+    }
+
+    /// An unprovisioned Firm Library is a disabled entry with no address to follow.
+    #[test]
+    fn an_unprovisioned_library_is_disabled_without_a_link() {
+        let html = library_html(None);
+        assert!(
+            html.contains(r#"aria-disabled="true""#) && html.contains("Not provisioned"),
+            "{html}"
+        );
+        assert!(!html.contains("href="), "{html}");
+    }
+
+    /// The FIRM heading opens the Firm section once, before whichever of Firm and Admin the role lists first.
+    #[test]
+    fn the_firm_heading_opens_the_firm_section_once() {
+        let headings = |role| {
+            let links = crate::app_chrome::app_destinations(role);
+            (0..links.len())
+                .filter_map(|index| {
+                    group_before(&links, index).map(|group| (group, links[index].label.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            headings(crate::people::ViewerRole::Owner),
+            [("Practice", "Billing".into()), ("Firm", "Firm".into())]
+        );
+        assert_eq!(
+            headings(crate::people::ViewerRole::Admin),
+            [("Practice", "Billing".into()), ("Firm", "Admin".into())]
+        );
+        assert_eq!(
+            headings(crate::people::ViewerRole::Lawyer),
+            [("Practice", "Billing".into())]
         );
     }
 
