@@ -112,6 +112,11 @@ workflow at 03:00 UTC per day. The DBOS queue serializes captures and a replacem
 workflow and its per-repository checkpoints. The job reconciles open and closed Projects with their Firm's Forgejo
 inventory. It records empty, GitHub-only, unprovisioned, unavailable and unexpected sources explicitly.
 
+`hudson ops ship` renders the switch from the staging deployment record together with
+`NAVIGATOR_FORGEJO_ARCHIVE_WRITER_PROVIDER` and `NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_PROVIDER`, the full names of two
+Workload Identity Federation providers that each admit `navigator-web` only for their own audience. It projects one
+token per provider and mounts an `external_account` credential file for each, with no service-account impersonation.
+
 The job uses the deployment's locked Forgejo archives bucket and separate create-only writer and read-only verifier. It
 records fingerprints before upload, reads the exact stored generation, restores the captured Git refs and default branch
 and publishes a verified receipt. Its manifest records stable Project and capture IDs, observed capture times and object

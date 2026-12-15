@@ -74,6 +74,7 @@ use include_dir::{include_dir, Dir};
 use tempfile::TempDir;
 
 mod cdn;
+mod forgejo_archive;
 mod forgejo_workloads;
 
 use portal::inbound_email::NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS;
@@ -1711,6 +1712,11 @@ fn render_release_plan(
 ) -> Result<RenderedReleasePlan> {
     let application = render_manifests_with(subs)?;
     forgejo_workloads::render(
+        &application.path().join(GKE_KUSTOMIZE_SUBPATH),
+        &cfg.namespace,
+        &deployment.coordinates,
+    )?;
+    forgejo_archive::render(
         &application.path().join(GKE_KUSTOMIZE_SUBPATH),
         &cfg.namespace,
         &deployment.coordinates,
