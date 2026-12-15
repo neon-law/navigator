@@ -453,30 +453,33 @@ impl ManualSchedules {
     }
 }
 
-/// A readiness-probe handle for a launched executor: shares the stop token and
-/// the system database URL without owning the executor, so the health route can
-/// report DBOS state while `main` keeps exclusive shutdown rights.
+/// A read-only health handle for the launched executor and its existing database pool.
 #[derive(Clone)]
 pub struct ExecutorProbe {
     stop: dbos::CancellationToken,
-    system_database_url: Arc<String>,
+    dbos: dbos::DBOS,
 }
 
 impl ExecutorProbe {
     /// True while the executor is launched and no shutdown has been requested.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        !self.stop.is_cancelled()
+        !self.stop.is_cancelled() && self.dbos.is_launched()
     }
 
-    /// The system database URL this executor launched against.
+    /// Check the system database through the executor's own pool. Looking up an
+    /// unused workflow ID performs one indexed read without starting a workflow.
     ///
-    /// `None` when the executor runs against no configured system database,
-    /// which readiness reports as unhealthy rather than skipping the check.
-    #[must_use]
-    pub fn system_database_url(&self) -> Option<&str> {
-        let url = self.system_database_url.as_str();
-        (!url.is_empty()).then_some(url)
+    /// # Errors
+    /// Returns an error if the executor is unavailable or the database read fails.
+    pub async fn ping_system_database(&self) -> dbos::Result<()> {
+        let handle = self
+            .dbos
+            .retrieve_workflow::<(), dbos::EngineOnly>("navigator-readiness-probe")?;
+        match handle.status().await {
+            Ok(_) | Err(dbos::Error::WorkflowNotFound { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -486,7 +489,7 @@ impl Executor {
     pub fn probe(&self) -> ExecutorProbe {
         ExecutorProbe {
             stop: self.stop.clone(),
-            system_database_url: Arc::new(self.dbos.config().database_url.clone()),
+            dbos: self.dbos.clone(),
         }
     }
 }
@@ -1199,26 +1202,6 @@ mod tests {
                 "{service}"
             );
         }
-    }
-
-    #[test]
-    fn a_probe_reports_shutdown_and_an_unconfigured_system_database() {
-        let probe = super::ExecutorProbe {
-            stop: dbos::CancellationToken::new(),
-            system_database_url: std::sync::Arc::new(String::new()),
-        };
-        assert!(probe.is_running());
-        assert_eq!(probe.system_database_url(), None);
-        probe.stop.cancel();
-        assert!(!probe.is_running());
-        let configured = super::ExecutorProbe {
-            stop: dbos::CancellationToken::new(),
-            system_database_url: std::sync::Arc::new("postgres://db.example.test/dbos".into()),
-        };
-        assert_eq!(
-            configured.system_database_url(),
-            Some("postgres://db.example.test/dbos")
-        );
     }
 }
 
