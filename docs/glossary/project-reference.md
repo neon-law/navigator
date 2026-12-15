@@ -49,8 +49,9 @@ Each `reason` maps to the [Relationship Edge Kind](relationship-edge-kind.md) th
   other side, court, other) beside the client, and its Add contact form writes these reasons for a Person, found or
   created by email. Each Person may carry a [Contact Preference](contact-preference.md).
 
-Only `adverse_party` writes its edge today, through `navigator project adverse add`; the other reasons record the
-reference alone.
+`model::project_references::reason_edge` returns this mapping for the four reasons whose kind and direction the reason
+alone fixes. Only `adverse_party` writes its edge today, through `navigator project adverse add`; the other reasons
+record the reference alone.
 
 - Schema and commands: [`store::project_references`](../../store/src/project_references.rs) — Lives in the
   `project_reference` relation
