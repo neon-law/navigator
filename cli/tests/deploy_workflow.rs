@@ -790,63 +790,79 @@ fn browser_accessibility_uses_the_shipped_images() {
     }
 }
 
-/// Both jobs compile the same server image, so publication needs the build's
-/// runner capacity and at least its compile timeout.
+/// `publish-service` pushes the image KIND tested and compiles nothing.
+///
+/// It used to rebuild `images/Containerfile.neon` from cold on an 8-vCPU
+/// runner for 66–81 minutes and push bytes no test had run. `build` now saves
+/// the release image as `release-image-*`, layers the KIND placeholders onto a
+/// copy of it, and `publish-service` loads and pushes the saved one.
 #[test]
-fn the_public_host_image_publishes_on_the_same_runner_and_clock_as_it_builds() {
+fn the_site_image_is_published_from_the_image_kind_tested() {
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
-    let build = &workflow["jobs"]["build"];
-    let publish = &workflow["jobs"]["publish-service"];
-
-    let runner = |job: &serde_yaml::Value| {
-        job["strategy"]["matrix"]["include"]
+    let steps = |job: &str| -> Vec<serde_yaml::Value> {
+        workflow["jobs"][job]["steps"]
             .as_sequence()
-            .expect("the image job must declare an include matrix")
-            .iter()
-            .find(|leg| leg["image"].as_str() == Some("neon-server"))
-            .expect("the image matrix must include neon-server")["runner"]
-            .as_str()
-            .expect("neon-server must declare a runner")
-            .to_owned()
+            .unwrap_or_else(|| panic!("{job} declares steps"))
+            .clone()
     };
-    assert_eq!(
-        runner(publish),
-        runner(build),
-        "the same full server compilation needs the same runner capacity in both jobs"
-    );
-
-    let build_timeout = build["timeout-minutes"]
-        .as_u64()
-        .expect("the build job must declare timeout-minutes");
-    let publish_timeout = publish["timeout-minutes"]
-        .as_u64()
-        .expect("the publish-service job must declare timeout-minutes");
-    let compile_timeout = |job: &serde_yaml::Value, name: &str| {
-        job["steps"]
-            .as_sequence()
-            .expect("the image job must declare steps")
+    let named = |steps: &[serde_yaml::Value], name: &str| -> serde_yaml::Value {
+        steps
             .iter()
             .find(|step| step["name"].as_str() == Some(name))
-            .and_then(|step| step["timeout-minutes"].as_u64())
-            .expect("the Docker compile step must declare timeout-minutes")
+            .unwrap_or_else(|| panic!("missing `{name}` step"))
+            .clone()
     };
-    let build_compile = compile_timeout(build, "build and load (ephemeral CI tag)");
-    let publish_compile = compile_timeout(publish, "build");
+
+    let publish = steps("publish-service");
+    assert!(
+        publish.iter().all(|step| !step["uses"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("docker/build-push-action")),
+        "publish-service must push the image KIND tested, never compile a second one"
+    );
+    assert_eq!(
+        named(&publish, "download the tested image")["with"]["name"].as_str(),
+        Some("release-image-${{ matrix.image }}")
+    );
+
+    let build = steps("build");
+    assert_eq!(
+        named(&build, "upload release image artifact")["with"]["name"].as_str(),
+        Some("release-image-${{ matrix.image }}")
+    );
+    let compile = named(&build, "build and load the release image");
+    assert_eq!(
+        compile["with"]["tags"].as_str(),
+        Some("${{ matrix.image }}:release-${{ github.sha }}")
+    );
+    let args = compile["with"]["build-args"].as_str().unwrap_or_default();
+    for arg in ["RELEASE_TAG=", "GIT_SHA=", "BUILD_TIME="] {
+        assert!(
+            args.contains(arg),
+            "the release image is built once, so `build` must stamp `{arg}` itself"
+        );
+    }
+    let layered = named(&build, "layer the KIND placeholder assets")["run"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        layered.contains("docker commit") && layered.contains("RootFS.Layers"),
+        "the KIND image must be the release image plus one placeholder layer, checked"
+    );
+
+    let build_timeout = workflow["jobs"]["build"]["timeout-minutes"]
+        .as_u64()
+        .expect("the build job must declare timeout-minutes");
+    let build_compile = compile["timeout-minutes"]
+        .as_u64()
+        .expect("the Docker compile step must declare timeout-minutes");
     assert!(
         build_compile > 90 && build_compile < build_timeout,
         "the Docker compile must outlast the observed 90-minute cold-build timeout \
          and leave time for setup and artifact uploads"
-    );
-    assert!(
-        publish_compile >= build_compile && publish_compile < publish_timeout,
-        "the publishing compile needs the same build headroom and time for the push"
-    );
-    assert!(
-        publish_timeout >= build_timeout,
-        "publish-service compiles what build compiles and then pushes it, so its \
-         {publish_timeout}-minute cap must not sit below build's {build_timeout}-minute one — a \
-         cap a successful build routinely finishes inside by seconds detects no wedge"
     );
 }
 
@@ -1017,68 +1033,32 @@ fn standalone_wasm_workflow_stays_retired() {
     );
 }
 
-/// An Actions-cache export nobody reads is pure quota. The 10 GB per-repository
-/// budget is shared with `ci.yml`'s Rust dependency cache, and `mode=max` over a
-/// Rust builder stage exports the whole `target` directory. Joining each `build`
-/// leg's exported layer digests against the cache listing for run 32487939326
-/// measured 3.78 GB for `neon-server` and 1.81 GB for
-/// `navigator-workflows-service` — and `publish-service` gives
-/// `neon-server` no `ci_cache_scope`, so the largest of the three was read by
-/// nothing. Together they left no room for the gate's ~1.7 GB dependency cache,
-/// which uploaded at the end of a `main` run and was evicted before the next PR
-/// could restore it, so every gate run logged `No cache found.`
+/// `build` exports no Actions cache.
 ///
-/// `build` therefore exports a scope only where `publish-service` reads one
-/// back. The two matrices are edited independently and the coupling is invisible
-/// from either one alone, which is why it is asserted here.
+/// `mode=max` over the Rust builder stage is the whole `target` directory
+/// (3.78 GB for `neon-server` in run 32487939326), and the 10 GB per-repository
+/// quota it would spend is shared with `ci.yml`'s Rust dependency cache, which
+/// was evicted before the next PR could restore it while these exports ran.
+/// `publish-service` no longer compiles, so nothing would read an export.
 #[test]
-fn build_exports_an_actions_cache_scope_only_where_publish_service_reads_it() {
+fn build_exports_no_actions_cache() {
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
-
-    let legs = |job: &str| -> Vec<serde_yaml::Value> {
-        workflow["jobs"][job]["strategy"]["matrix"]["include"]
-            .as_sequence()
-            .unwrap_or_else(|| panic!("the {job} job must declare an include matrix"))
-            .clone()
-    };
-    let scopes = |job: &str| -> Vec<String> {
-        legs(job)
-            .iter()
-            .filter_map(|leg| leg["ci_cache_scope"].as_str().map(str::to_string))
-            .collect()
-    };
-
-    let exported = scopes("build");
-    let read_back = scopes("publish-service");
-
-    for scope in &exported {
+    let build = &workflow["jobs"]["build"];
+    let steps = build["steps"]
+        .as_sequence()
+        .expect("the build job must declare steps");
+    for step in steps {
+        let cache_to = step["with"]["cache-to"].as_str().unwrap_or_default();
         assert!(
-            read_back.contains(scope),
-            "the build job exports the Actions-cache scope {scope}, which publish-service does \
-             not list as a ci_cache_scope — an export with no reader spends the shared 10 GB \
-             quota and evicts ci.yml's Rust dependency cache"
+            !cache_to.contains("type=gha"),
+            "build must not export to the Actions cache: it spends the shared 10 GB quota \
+             and evicts ci.yml's Rust dependency cache"
         );
     }
 
-    // The export must be reachable ONLY through that key, so a leg without one
-    // touches the Actions cache not at all.
-    let build = &workflow["jobs"]["build"];
-    let cache_to = build["steps"]
-        .as_sequence()
-        .expect("the build job must declare steps")
-        .iter()
-        .find_map(|step| step["with"]["cache-to"].as_str())
-        .expect("the build job must declare a cache-to");
-    assert!(
-        cache_to.contains("matrix.ci_cache_scope") && !cache_to.contains("matrix.image"),
-        "cache-to must be gated on matrix.ci_cache_scope, not derived from matrix.image — \
-         deriving it exports a scope for every leg, including the one nothing reads"
-    );
-
-    // The reason this job cannot simply follow publish-service into Artifact
-    // Registry: its `if:` admits `kind-ci/**` branch pushes, which no review
-    // gates, so it must never hold a registry credential.
+    // Its `if:` admits `kind-ci/**` branch pushes, which no review gates, so it
+    // must never hold a registry credential.
     assert!(
         build["permissions"].is_null(),
         "build must not declare permissions of its own — it runs for kind-ci/** branch pushes \
@@ -1742,7 +1722,7 @@ fn the_cli_image_uses_the_published_archive_and_joins_the_digest_manifest() {
 fn image_publishers_push_on_a_fresh_token_and_retry_the_cached_push() {
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
-    for job in ["publish-service", "publish-triggers"] {
+    for job in ["publish-triggers"] {
         let steps = workflow["jobs"][job]["steps"]
             .as_sequence()
             .unwrap_or_else(|| panic!("{job} declares steps"));
@@ -1793,6 +1773,60 @@ fn image_publishers_push_on_a_fresh_token_and_retry_the_cached_push() {
             Some("${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}")
         );
     }
+}
+
+/// `publish-service` compiles nothing, so its token is minted after the
+/// download and load, right before the push, and a failed push retries the
+/// same script on a fresh token.
+#[test]
+fn the_site_image_push_retries_on_a_fresh_token() {
+    let workflow: serde_yaml::Value =
+        serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
+    let steps = workflow["jobs"]["publish-service"]["steps"]
+        .as_sequence()
+        .expect("publish-service declares steps");
+    let position = |name: &str| {
+        steps
+            .iter()
+            .position(|step| step["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("publish-service must have a `{name}` step"))
+    };
+    let load = position("load the tested image");
+    let auth = position("authenticate to Artifact Registry");
+    let login = position("log in to the image registry");
+    let push = position("push the tested image");
+    let retry_refresh = position("refresh the registry token for retry");
+    let retry_login = position("log in to the image registry for retry");
+    let retry = position("retry image push");
+    assert!(load < auth && auth < login && login < push);
+    assert!(push < retry_refresh && retry_refresh < retry_login && retry_login < retry);
+    assert_eq!(steps[push]["continue-on-error"].as_bool(), Some(true));
+    assert!(
+        steps[push]["if"].is_null(),
+        "the push carries no condition: publishing must not be switchable"
+    );
+    for step in [retry_refresh, retry_login, retry] {
+        assert_eq!(
+            steps[step]["if"].as_str(),
+            Some("${{ steps.build-push.outcome == 'failure' }}")
+        );
+    }
+    assert_eq!(steps[retry_refresh]["with"], steps[auth]["with"]);
+    assert_eq!(
+        steps[retry_login]["with"]["password"].as_str(),
+        Some("${{ steps.gcp-retry.outputs.access_token }}")
+    );
+    assert_eq!(steps[retry]["run"], steps[push]["run"]);
+    assert_eq!(steps[retry]["env"], steps[push]["env"]);
+    assert_ne!(steps[retry]["continue-on-error"].as_bool(), Some(true));
+    let digest = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("digest"))
+        .expect("publish records the digest before signing and mirroring");
+    assert_eq!(
+        digest["env"]["IMAGE_DIGEST"].as_str(),
+        Some("${{ steps.retry-push.outputs.digest || steps.build-push.outputs.digest }}")
+    );
 }
 
 #[test]
