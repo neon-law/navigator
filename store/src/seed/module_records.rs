@@ -11,8 +11,8 @@
 //! the other fields to be replaced.
 
 use super::{
-    parse_seed, OperatorEntityNameRef, OperatorPersonRef, OperatorProjectRef, ReconcileAction,
-    ReconcileActor, ReconcileRecord, ReconcileReport, ScopeViolation, SeedModel,
+    name_refused_record, parse_seed, OperatorEntityNameRef, OperatorPersonRef, OperatorProjectRef,
+    ReconcileAction, ReconcileActor, ReconcileRecord, ReconcileReport, ScopeViolation, SeedModel,
 };
 use crate::application_store::ApplicationStore;
 use crate::project_references::Party;
@@ -144,51 +144,66 @@ pub(super) async fn reconcile_fiduciary_roles(
         model: model.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<FiduciaryRoleRec>(yaml, model, FIDUCIARY_ROLE_LOOKUP_FIELDS)? {
-        let project =
-            resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
-        let party = resolve_party(
-            application_store,
-            model,
-            rec.person.as_ref(),
-            rec.entity.as_ref(),
-        )
-        .await?;
-        let role = rec.role.trim().to_string();
-        let key = format!("{} / {role} / {}", project.code, rec.successor_order);
-        let existing = crate::fiduciary_roles::find_by_slot(
-            application_store,
-            project.id,
-            &role,
-            rec.successor_order,
-        )
-        .await?;
-        let fields = crate::fiduciary_roles::FiduciaryRoleFields {
-            role,
-            fiduciary: party,
-            successor_order: rec.successor_order,
-            notation_id: existing.as_ref().and_then(|row| row.notation_id),
-        };
-        let plan = match &existing {
-            None => Plan::New,
-            Some(row) => plan_existing(
-                overwrite,
-                differing([("fiduciary", row.fiduciary == party)]),
-            ),
-        };
-        if !actor.dry_run {
-            match (&plan, &existing) {
-                (Plan::New, _) => {
-                    crate::fiduciary_roles::insert(application_store, project.id, &fields).await?;
-                }
-                (Plan::Changed(_), Some(row)) => {
-                    crate::fiduciary_roles::update(application_store, project.id, row.id, &fields)
+    for (index, rec) in parse_seed::<FiduciaryRoleRec>(yaml, model, FIDUCIARY_ROLE_LOOKUP_FIELDS)?
+        .into_iter()
+        .enumerate()
+    {
+        let refused_key = format!("{} / {}", rec.role.trim(), rec.successor_order);
+        async {
+            let project =
+                resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
+            let party = resolve_party(
+                application_store,
+                model,
+                rec.person.as_ref(),
+                rec.entity.as_ref(),
+            )
+            .await?;
+            let role = rec.role.trim().to_string();
+            let key = format!("{} / {role} / {}", project.code, rec.successor_order);
+            let existing = crate::fiduciary_roles::find_by_slot(
+                application_store,
+                project.id,
+                &role,
+                rec.successor_order,
+            )
+            .await?;
+            let fields = crate::fiduciary_roles::FiduciaryRoleFields {
+                role,
+                fiduciary: party,
+                successor_order: rec.successor_order,
+                notation_id: existing.as_ref().and_then(|row| row.notation_id),
+            };
+            let plan = match &existing {
+                None => Plan::New,
+                Some(row) => plan_existing(
+                    overwrite,
+                    differing([("fiduciary", row.fiduciary == party)]),
+                ),
+            };
+            if !actor.dry_run {
+                match (&plan, &existing) {
+                    (Plan::New, _) => {
+                        crate::fiduciary_roles::insert(application_store, project.id, &fields)
+                            .await?;
+                    }
+                    (Plan::Changed(_), Some(row)) => {
+                        crate::fiduciary_roles::update(
+                            application_store,
+                            project.id,
+                            row.id,
+                            &fields,
+                        )
                         .await?;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            record_plan(&mut report, key, &plan);
+            Ok::<(), anyhow::Error>(())
         }
-        record_plan(&mut report, key, &plan);
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -205,51 +220,66 @@ pub(super) async fn reconcile_estate_assets(
         model: model.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<EstateAssetRec>(yaml, model, ESTATE_ASSET_LOOKUP_FIELDS)? {
-        let project =
-            resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
-        let fields = crate::estate_assets::EstateAssetFields {
-            category: rec.category.trim().to_string(),
-            description: rec.description.trim().to_string(),
-            passes_by: rec.passes_by.trim().to_string(),
-            funding_state: rec.funding_state.trim().to_string(),
-            note: crate::matter_record_links::optional_text(rec.note.as_deref()),
-        };
-        let key = format!(
-            "{} / {} / {}",
-            project.code, fields.category, fields.description
-        );
-        let existing = crate::estate_assets::find_by_line(
-            application_store,
-            project.id,
-            &fields.category,
-            &fields.description,
-        )
-        .await?;
-        let plan = match &existing {
-            None => Plan::New,
-            Some(row) => plan_existing(
-                overwrite,
-                differing([
-                    ("passes_by", row.passes_by == fields.passes_by),
-                    ("funding_state", row.funding_state == fields.funding_state),
-                    ("note", row.note == fields.note),
-                ]),
-            ),
-        };
-        if !actor.dry_run {
-            match (&plan, &existing) {
-                (Plan::New, _) => {
-                    crate::estate_assets::insert(application_store, project.id, &fields).await?;
-                }
-                (Plan::Changed(_), Some(row)) => {
-                    crate::estate_assets::update(application_store, project.id, row.id, &fields)
+    for (index, rec) in parse_seed::<EstateAssetRec>(yaml, model, ESTATE_ASSET_LOOKUP_FIELDS)?
+        .into_iter()
+        .enumerate()
+    {
+        let refused_key = format!("{} / {}", rec.category.trim(), rec.description.trim());
+        async {
+            let project =
+                resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
+            let fields = crate::estate_assets::EstateAssetFields {
+                category: rec.category.trim().to_string(),
+                description: rec.description.trim().to_string(),
+                passes_by: rec.passes_by.trim().to_string(),
+                funding_state: rec.funding_state.trim().to_string(),
+                note: crate::matter_record_links::optional_text(rec.note.as_deref()),
+            };
+            let key = format!(
+                "{} / {} / {}",
+                project.code, fields.category, fields.description
+            );
+            let existing = crate::estate_assets::find_by_line(
+                application_store,
+                project.id,
+                &fields.category,
+                &fields.description,
+            )
+            .await?;
+            let plan = match &existing {
+                None => Plan::New,
+                Some(row) => plan_existing(
+                    overwrite,
+                    differing([
+                        ("passes_by", row.passes_by == fields.passes_by),
+                        ("funding_state", row.funding_state == fields.funding_state),
+                        ("note", row.note == fields.note),
+                    ]),
+                ),
+            };
+            if !actor.dry_run {
+                match (&plan, &existing) {
+                    (Plan::New, _) => {
+                        crate::estate_assets::insert(application_store, project.id, &fields)
+                            .await?;
+                    }
+                    (Plan::Changed(_), Some(row)) => {
+                        crate::estate_assets::update(
+                            application_store,
+                            project.id,
+                            row.id,
+                            &fields,
+                        )
                         .await?;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            record_plan(&mut report, key, &plan);
+            Ok::<(), anyhow::Error>(())
         }
-        record_plan(&mut report, key, &plan);
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -266,60 +296,76 @@ pub(super) async fn reconcile_cap_table_holdings(
         model: model.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<CapTableHoldingRec>(yaml, model, CAP_TABLE_HOLDING_LOOKUP_FIELDS)? {
-        let project =
-            resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
-        let holder_key = party_key(model, rec.person.as_ref(), rec.entity.as_ref())?;
-        let holder = resolve_party(
-            application_store,
-            model,
-            rec.person.as_ref(),
-            rec.entity.as_ref(),
-        )
-        .await?;
-        let fields = crate::cap_table_holdings::CapTableHoldingFields {
-            holder,
-            share_class: rec.share_class.trim().to_string(),
-            shares: rec.shares,
-            vesting_note: crate::matter_record_links::optional_text(rec.vesting_note.as_deref()),
-        };
-        let key = format!("{} / {holder_key} / {}", project.code, fields.share_class);
-        let existing = crate::cap_table_holdings::find_by_line(
-            application_store,
-            project.id,
-            holder,
-            &fields.share_class,
-        )
-        .await?;
-        let plan = match &existing {
-            None => Plan::New,
-            Some(row) => plan_existing(
-                overwrite,
-                differing([
-                    ("shares", row.shares == fields.shares),
-                    ("vesting_note", row.vesting_note == fields.vesting_note),
-                ]),
-            ),
-        };
-        if !actor.dry_run {
-            match (&plan, &existing) {
-                (Plan::New, _) => {
-                    crate::cap_table_holdings::insert(application_store, project.id, &fields)
+    for (index, rec) in
+        parse_seed::<CapTableHoldingRec>(yaml, model, CAP_TABLE_HOLDING_LOOKUP_FIELDS)?
+            .into_iter()
+            .enumerate()
+    {
+        let refused_key = format!(
+            "{} / {}",
+            party_key(model, rec.person.as_ref(), rec.entity.as_ref()).unwrap_or_default(),
+            rec.share_class.trim()
+        );
+        async {
+            let project =
+                resolve_project(application_store, model, scope, rec.project.as_ref()).await?;
+            let holder_key = party_key(model, rec.person.as_ref(), rec.entity.as_ref())?;
+            let holder = resolve_party(
+                application_store,
+                model,
+                rec.person.as_ref(),
+                rec.entity.as_ref(),
+            )
+            .await?;
+            let fields = crate::cap_table_holdings::CapTableHoldingFields {
+                holder,
+                share_class: rec.share_class.trim().to_string(),
+                shares: rec.shares,
+                vesting_note: crate::matter_record_links::optional_text(
+                    rec.vesting_note.as_deref(),
+                ),
+            };
+            let key = format!("{} / {holder_key} / {}", project.code, fields.share_class);
+            let existing = crate::cap_table_holdings::find_by_line(
+                application_store,
+                project.id,
+                holder,
+                &fields.share_class,
+            )
+            .await?;
+            let plan = match &existing {
+                None => Plan::New,
+                Some(row) => plan_existing(
+                    overwrite,
+                    differing([
+                        ("shares", row.shares == fields.shares),
+                        ("vesting_note", row.vesting_note == fields.vesting_note),
+                    ]),
+                ),
+            };
+            if !actor.dry_run {
+                match (&plan, &existing) {
+                    (Plan::New, _) => {
+                        crate::cap_table_holdings::insert(application_store, project.id, &fields)
+                            .await?;
+                    }
+                    (Plan::Changed(_), Some(row)) => {
+                        crate::cap_table_holdings::update(
+                            application_store,
+                            project.id,
+                            row.id,
+                            &fields,
+                        )
                         .await?;
+                    }
+                    _ => {}
                 }
-                (Plan::Changed(_), Some(row)) => {
-                    crate::cap_table_holdings::update(
-                        application_store,
-                        project.id,
-                        row.id,
-                        &fields,
-                    )
-                    .await?;
-                }
-                _ => {}
             }
+            record_plan(&mut report, key, &plan);
+            Ok::<(), anyhow::Error>(())
         }
-        record_plan(&mut report, key, &plan);
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }

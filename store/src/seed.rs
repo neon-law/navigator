@@ -381,6 +381,30 @@ pub enum ScopeViolation {
     EntityCreateNotScopable,
 }
 
+/// The seed record a [`ScopeViolation`] came from, attached as context so
+/// the refusal names the record instead of leaving the operator to find it.
+/// `position` counts the document's `records` from 1; `key` is the record's
+/// identity as its report line would show it (a Person's email, for one).
+#[derive(Debug, thiserror::Error)]
+#[error("seed record {position} ({key})")]
+pub struct RefusedRecord {
+    pub position: usize,
+    pub key: String,
+}
+
+/// Name the record at `index` (0-based) on a [`ScopeViolation`] it raised;
+/// every other error passes through unchanged.
+fn name_refused_record(error: anyhow::Error, index: usize, key: String) -> anyhow::Error {
+    if error.downcast_ref::<ScopeViolation>().is_some() {
+        error.context(RefusedRecord {
+            position: index + 1,
+            key,
+        })
+    } else {
+        error
+    }
+}
+
 /// Reconcile one seed-shaped YAML document.
 ///
 /// The document must use the same `lookup_fields` / `records` envelope as
@@ -625,7 +649,9 @@ async fn reconcile_people(
     };
     let records = parse_seed::<PersonRec>(yaml, SeedModel::Person, &["email"])?;
     check_seed_roles(application_store, &records).await?;
-    for rec in records {
+    for (index, rec) in records.into_iter().enumerate() {
+        let refused_key = rec.email.clone();
+        async {
         let key = rec.email.clone();
         let name = rec.name.clone();
         let wanted_phones = rec.wanted_phones()?;
@@ -805,6 +831,10 @@ async fn reconcile_people(
                 }
             }
         }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -875,6 +905,7 @@ async fn update_person_from_seed(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn reconcile_entities(
     application_store: &ApplicationStore,
     yaml: &str,
@@ -887,88 +918,101 @@ async fn reconcile_entities(
         model: SeedModel::Entity.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in
+    for (index, rec) in
         parse_seed::<OperatorEntityRec>(yaml, SeedModel::Entity, &["name", "entity_type_id"])?
+            .into_iter()
+            .enumerate()
     {
-        let entity_type =
-            crate::entity_types::find_by_name(application_store, &rec.entity_type.name)
+        let refused_key = format!("{} / {}", rec.name, rec.entity_type.name);
+        async {
+            let entity_type =
+                crate::entity_types::find_by_name(application_store, &rec.entity_type.name)
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "entity seed references unknown entity type {:?}",
+                            rec.entity_type.name
+                        )
+                    })?;
+            let jurisdiction_name = declared_jurisdiction_name(&rec.name, &rec.entity_type)?;
+            let jurisdiction = jurisdictions::find_by_name(application_store, jurisdiction_name)
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "entity seed references unknown entity type {:?}",
-                        rec.entity_type.name
+                        "entity seed references unknown jurisdiction {jurisdiction_name:?}"
                     )
                 })?;
-        let jurisdiction_name = declared_jurisdiction_name(&rec.name, &rec.entity_type)?;
-        let jurisdiction = jurisdictions::find_by_name(application_store, jurisdiction_name)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!("entity seed references unknown jurisdiction {jurisdiction_name:?}")
-            })?;
-        let existing =
-            crate::entities::find_by_name_and_type(application_store, &rec.name, entity_type.id)
-                .await?;
-        let mut record = ReconcileRecord {
-            key: format!("{} / {}", rec.name, rec.entity_type.name),
-            jurisdiction: Some(jurisdiction_name.to_string()),
-            ..ReconcileRecord::default()
-        };
-        record.action = match existing {
-            None => {
-                if scope_project.is_some() {
-                    return Err(anyhow::Error::new(ScopeViolation::EntityCreateNotScopable));
-                }
-                if !dry_run {
-                    crate::entity_commands::create_entity_with_contact(
-                        application_store,
-                        firm_anchor,
-                        &crate::entity_commands::CreateEntityCommand {
-                            name: rec.name,
-                            entity_type_id: entity_type.id,
-                            jurisdiction_id: jurisdiction.id,
-                        },
-                        rec.phone.as_deref(),
-                        rec.url.as_deref(),
-                        rec.metadata.as_ref(),
-                    )
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.user_message()))?;
-                }
-                report.created += 1;
-                ReconcileAction::New
-            }
-            Some(_) if !overwrite => {
-                report.unchanged += 1;
-                ReconcileAction::Unchanged
-            }
-            Some(existing) => {
-                if let Some(project) = scope_project {
-                    if existing.id != project.entity_id {
-                        return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+            let existing = crate::entities::find_by_name_and_type(
+                application_store,
+                &rec.name,
+                entity_type.id,
+            )
+            .await?;
+            let mut record = ReconcileRecord {
+                key: format!("{} / {}", rec.name, rec.entity_type.name),
+                jurisdiction: Some(jurisdiction_name.to_string()),
+                ..ReconcileRecord::default()
+            };
+            record.action = match existing {
+                None => {
+                    if scope_project.is_some() {
+                        return Err(anyhow::Error::new(ScopeViolation::EntityCreateNotScopable));
                     }
+                    if !dry_run {
+                        crate::entity_commands::create_entity_with_contact(
+                            application_store,
+                            firm_anchor,
+                            &crate::entity_commands::CreateEntityCommand {
+                                name: rec.name,
+                                entity_type_id: entity_type.id,
+                                jurisdiction_id: jurisdiction.id,
+                            },
+                            rec.phone.as_deref(),
+                            rec.url.as_deref(),
+                            rec.metadata.as_ref(),
+                        )
+                        .await
+                        .map_err(|error| anyhow::anyhow!(error.user_message()))?;
+                    }
+                    report.created += 1;
+                    ReconcileAction::New
                 }
-                let changed_fields = entity_changed_fields(&existing, jurisdiction.id, &rec);
-                if changed_fields.is_empty() {
+                Some(_) if !overwrite => {
                     report.unchanged += 1;
                     ReconcileAction::Unchanged
-                } else {
-                    report.updated += 1;
-                    record.changed_fields = changed_fields;
-                    if !dry_run {
-                        update_entity_from_seed(
-                            application_store,
-                            existing.id,
-                            firm_anchor,
-                            jurisdiction.id,
-                            rec,
-                        )
-                        .await?;
-                    }
-                    ReconcileAction::Changed
                 }
-            }
-        };
-        report.records.push(record);
+                Some(existing) => {
+                    if let Some(project) = scope_project {
+                        if existing.id != project.entity_id {
+                            return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+                        }
+                    }
+                    let changed_fields = entity_changed_fields(&existing, jurisdiction.id, &rec);
+                    if changed_fields.is_empty() {
+                        report.unchanged += 1;
+                        ReconcileAction::Unchanged
+                    } else {
+                        report.updated += 1;
+                        record.changed_fields = changed_fields;
+                        if !dry_run {
+                            update_entity_from_seed(
+                                application_store,
+                                existing.id,
+                                firm_anchor,
+                                jurisdiction.id,
+                                rec,
+                            )
+                            .await?;
+                        }
+                        ReconcileAction::Changed
+                    }
+                }
+            };
+            report.records.push(record);
+            Ok::<(), anyhow::Error>(())
+        }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -1094,12 +1138,17 @@ async fn reconcile_person_project_roles(
         model: SeedModel::PersonProjectRole.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<OperatorPersonProjectRoleRec>(
+    for (index, rec) in parse_seed::<OperatorPersonProjectRoleRec>(
         yaml,
         SeedModel::PersonProjectRole,
         &["person_id", "project_id"],
-    )? {
+    )?
+    .into_iter()
+    .enumerate()
+    {
         let key = format!("{} / {}", rec.person.email, rec.project.code);
+        let refused_key = key.clone();
+        async {
         let person = crate::persons::find_by_email_ci(application_store, &rec.person.email)
             .await?
             .ok_or_else(|| {
@@ -1156,6 +1205,10 @@ async fn reconcile_person_project_roles(
                 ..ReconcileRecord::default()
             });
         }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -1170,55 +1223,64 @@ async fn reconcile_person_entity_roles(
         model: SeedModel::PersonEntityRole.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<OperatorPersonEntityRoleRec>(
+    for (index, rec) in parse_seed::<OperatorPersonEntityRoleRec>(
         yaml,
         SeedModel::PersonEntityRole,
         &["person_id", "entity_id"],
-    )? {
+    )?
+    .into_iter()
+    .enumerate()
+    {
         let key = format!("{} / {} / {}", rec.person.email, rec.entity.name, rec.role);
-        let person = crate::persons::find_by_email_ci(application_store, &rec.person.email)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "person_entity_role seed references unknown person email {:?}",
-                    rec.person.email
-                )
-            })?;
-        let entity = crate::entities::find_by_name(application_store, &rec.entity.name)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "person_entity_role seed references unknown entity {:?}",
-                    rec.entity.name
-                )
-            })?;
-        if let Some(scope) = scope_project {
-            if entity.id != scope.entity_id {
-                return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+        let refused_key = key.clone();
+        async {
+            let person = crate::persons::find_by_email_ci(application_store, &rec.person.email)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "person_entity_role seed references unknown person email {:?}",
+                        rec.person.email
+                    )
+                })?;
+            let entity = crate::entities::find_by_name(application_store, &rec.entity.name)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "person_entity_role seed references unknown entity {:?}",
+                        rec.entity.name
+                    )
+                })?;
+            if let Some(scope) = scope_project {
+                if entity.id != scope.entity_id {
+                    return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+                }
             }
-        }
-        if crate::entity_roles::find(application_store, person.id, entity.id, &rec.role)
-            .await?
-            .is_some()
-        {
-            report.unchanged += 1;
-            report.records.push(ReconcileRecord {
-                key,
-                action: ReconcileAction::Unchanged,
-                ..ReconcileRecord::default()
-            });
-        } else {
-            if !actor.dry_run {
-                crate::entity_roles::grant(application_store, person.id, entity.id, &rec.role)
-                    .await?;
+            if crate::entity_roles::find(application_store, person.id, entity.id, &rec.role)
+                .await?
+                .is_some()
+            {
+                report.unchanged += 1;
+                report.records.push(ReconcileRecord {
+                    key,
+                    action: ReconcileAction::Unchanged,
+                    ..ReconcileRecord::default()
+                });
+            } else {
+                if !actor.dry_run {
+                    crate::entity_roles::grant(application_store, person.id, entity.id, &rec.role)
+                        .await?;
+                }
+                report.created += 1;
+                report.records.push(ReconcileRecord {
+                    key,
+                    action: ReconcileAction::New,
+                    ..ReconcileRecord::default()
+                });
             }
-            report.created += 1;
-            report.records.push(ReconcileRecord {
-                key,
-                action: ReconcileAction::New,
-                ..ReconcileRecord::default()
-            });
+            Ok::<(), anyhow::Error>(())
         }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -1240,74 +1302,83 @@ async fn reconcile_relationship_logs(
         model: SeedModel::RelationshipLog.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<OperatorRelationshipLogRec>(
+    for (index, rec) in parse_seed::<OperatorRelationshipLogRec>(
         yaml,
         SeedModel::RelationshipLog,
         &["subject_id", "action", "detail"],
-    )? {
+    )?
+    .into_iter()
+    .enumerate()
+    {
         let key = format!("{} / {} / {}", rec.subject.email, rec.action, rec.detail);
-        let person = crate::persons::find_by_email_ci(application_store, &rec.subject.email)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "relationship_log seed references unknown person email {:?}",
-                    rec.subject.email
+        let refused_key = key.clone();
+        async {
+            let person = crate::persons::find_by_email_ci(application_store, &rec.subject.email)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "relationship_log seed references unknown person email {:?}",
+                        rec.subject.email
+                    )
+                })?;
+            if let Some(project) = scope_project {
+                authorize_person_project_scope(
+                    application_store,
+                    person.id,
+                    person.role,
+                    project,
+                    actor.dry_run,
                 )
-            })?;
-        if let Some(project) = scope_project {
-            authorize_person_project_scope(
-                application_store,
-                person.id,
-                person.role,
-                project,
-                actor.dry_run,
-            )
-            .await?;
-        }
-        let project_id = match (scope_project, rec.project) {
-            (Some(scope), Some(named)) if named.code != scope.code => {
-                return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+                .await?;
             }
-            (Some(scope), _) => Some(scope.id),
-            (None, Some(named)) => Some(
-                crate::projects::find_by_code(application_store, &named.code)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "relationship_log seed references unknown project code {:?}",
-                            named.code
-                        )
-                    })?
-                    .id,
-            ),
-            (None, None) => None,
-        };
-        let entry = crate::relationship_logs::NewRelationshipLog {
-            actor_person_id: actor.actor_person_id,
-            subject_type: crate::relationship_logs::PERSON_SUBJECT.to_string(),
-            subject_id: person.id,
-            action: rec.action,
-            detail: rec.detail,
-            project_id,
-        };
-        if crate::relationship_logs::exists(application_store, &entry).await? {
-            report.unchanged += 1;
+            let project_id = match (scope_project, rec.project) {
+                (Some(scope), Some(named)) if named.code != scope.code => {
+                    return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+                }
+                (Some(scope), _) => Some(scope.id),
+                (None, Some(named)) => Some(
+                    crate::projects::find_by_code(application_store, &named.code)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "relationship_log seed references unknown project code {:?}",
+                                named.code
+                            )
+                        })?
+                        .id,
+                ),
+                (None, None) => None,
+            };
+            let entry = crate::relationship_logs::NewRelationshipLog {
+                actor_person_id: actor.actor_person_id,
+                subject_type: crate::relationship_logs::PERSON_SUBJECT.to_string(),
+                subject_id: person.id,
+                action: rec.action,
+                detail: rec.detail,
+                project_id,
+            };
+            if crate::relationship_logs::exists(application_store, &entry).await? {
+                report.unchanged += 1;
+                report.records.push(ReconcileRecord {
+                    key,
+                    action: ReconcileAction::Unchanged,
+                    ..ReconcileRecord::default()
+                });
+                return Ok(());
+            }
+            if !actor.dry_run {
+                crate::relationship_logs::record(application_store, &entry).await?;
+            }
+            report.created += 1;
             report.records.push(ReconcileRecord {
                 key,
-                action: ReconcileAction::Unchanged,
+                action: ReconcileAction::New,
                 ..ReconcileRecord::default()
             });
-            continue;
+            Ok::<(), anyhow::Error>(())
         }
-        if !actor.dry_run {
-            crate::relationship_logs::record(application_store, &entry).await?;
-        }
-        report.created += 1;
-        report.records.push(ReconcileRecord {
-            key,
-            action: ReconcileAction::New,
-            ..ReconcileRecord::default()
-        });
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -1330,12 +1401,17 @@ async fn reconcile_project_references(
         model: SeedModel::ProjectReference.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_seed::<OperatorProjectReferenceRec>(
+    for (index, rec) in parse_seed::<OperatorProjectReferenceRec>(
         yaml,
         SeedModel::ProjectReference,
         PROJECT_REFERENCE_LOOKUP_FIELDS,
-    )? {
+    )?
+    .into_iter()
+    .enumerate()
+    {
         let party_key = rec.party_key()?;
+        let refused_key = party_key.clone();
+        async {
         let reason = rec.reason.trim().to_string();
         let project = match (scope_project, rec.project.as_ref()) {
             (Some(scope), Some(named)) if named.code != scope.code => {
@@ -1378,7 +1454,7 @@ async fn reconcile_project_references(
                 action: ReconcileAction::Unchanged,
                 ..ReconcileRecord::default()
             });
-            continue;
+            return Ok(());
         }
         if let (false, Some(party)) = (actor.dry_run, party) {
             crate::project_references::reference(application_store, project.id, party, &reason)
@@ -1390,6 +1466,10 @@ async fn reconcile_project_references(
             action: ReconcileAction::New,
             ..ReconcileRecord::default()
         });
+            Ok::<(), anyhow::Error>(())
+        }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -1488,6 +1568,7 @@ async fn resolve_reference_party(
 }
 
 /// Reconcile an Address by its owner, street, and postal code.
+#[allow(clippy::too_many_lines)]
 async fn reconcile_addresses(
     application_store: &ApplicationStore,
     yaml: &str,
@@ -1498,96 +1579,106 @@ async fn reconcile_addresses(
         model: SeedModel::Address.term().to_string(),
         ..ReconcileReport::default()
     };
-    for rec in parse_address_seed(yaml)? {
-        let mut new = crate::addresses::NewAddress {
-            line1: rec.line1,
-            line2: rec.line2,
-            city: rec.city,
-            region: rec.region,
-            postal_code: rec.postal_code,
-            country: rec.country,
-            ..Default::default()
+    for (index, rec) in parse_address_seed(yaml)?.into_iter().enumerate() {
+        let refused_key = match (&rec.person, &rec.entity) {
+            (Some(person), _) => person.email.clone(),
+            (None, Some(entity)) => entity.name.clone(),
+            (None, None) => String::new(),
         };
-        let (owner, addresses) = if let Some(person) = rec.person {
-            let found = crate::persons::find_by_email_ci(application_store, &person.email)
-                .await?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "address seed references unknown person email {:?}",
-                        person.email
-                    )
-                })?;
-            if let Some(scope) = scope_project {
-                authorize_person_project_scope(
-                    application_store,
-                    found.id,
-                    found.role,
-                    scope,
-                    actor.dry_run,
-                )
-                .await?;
-            }
-            require_seed_reach_person(application_store, actor, found.id).await?;
-            new.person_id = Some(found.id);
-            (
-                person.email,
-                crate::addresses::for_person(application_store, found.id).await?,
-            )
-        } else if let Some(entity) = rec.entity {
-            let found = if let Some(kind) = entity.entity_type {
-                let kind = crate::entity_types::find_by_name(application_store, &kind.name)
+        async {
+            let mut new = crate::addresses::NewAddress {
+                line1: rec.line1,
+                line2: rec.line2,
+                city: rec.city,
+                region: rec.region,
+                postal_code: rec.postal_code,
+                country: rec.country,
+                ..Default::default()
+            };
+            let (owner, addresses) = if let Some(person) = rec.person {
+                let found = crate::persons::find_by_email_ci(application_store, &person.email)
                     .await?
                     .ok_or_else(|| {
                         anyhow::anyhow!(
-                            "address seed references unknown entity type {:?}",
-                            kind.name
+                            "address seed references unknown person email {:?}",
+                            person.email
                         )
                     })?;
-                crate::entities::find_by_name_and_type(application_store, &entity.name, kind.id)
-                    .await?
-            } else {
-                crate::entities::find_unique_by_name(application_store, &entity.name).await?
-            }
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "address seed requires an unambiguous Entity {:?}",
-                    entity.name
+                if let Some(scope) = scope_project {
+                    authorize_person_project_scope(
+                        application_store,
+                        found.id,
+                        found.role,
+                        scope,
+                        actor.dry_run,
+                    )
+                    .await?;
+                }
+                require_seed_reach_person(application_store, actor, found.id).await?;
+                new.person_id = Some(found.id);
+                (
+                    person.email,
+                    crate::addresses::for_person(application_store, found.id).await?,
                 )
-            })?;
-            if scope_project.is_some_and(|scope| scope.entity_id != found.id) {
-                return Err(anyhow::Error::new(ScopeViolation::CrossProject));
-            }
-            require_seed_reach_entity(application_store, actor, found.id).await?;
-            new.entity_id = Some(found.id);
-            (
-                entity.name,
-                crate::addresses::for_entity(application_store, found.id).await?,
-            )
-        } else {
-            anyhow::bail!("address seed must name an owner");
-        };
-        let key = format!("{} / {} {}", owner, new.line1, new.postal_code);
-        let existing = addresses
-            .into_iter()
-            .any(|address| address.line1 == new.line1 && address.postal_code == new.postal_code);
-        if existing {
-            report.unchanged += 1;
-            report.records.push(ReconcileRecord {
-                key,
-                action: ReconcileAction::Unchanged,
-                ..ReconcileRecord::default()
+            } else if let Some(entity) = rec.entity {
+                let found = if let Some(kind) = entity.entity_type {
+                    let kind = crate::entity_types::find_by_name(application_store, &kind.name)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "address seed references unknown entity type {:?}",
+                                kind.name
+                            )
+                        })?;
+                    crate::entities::find_by_name_and_type(application_store, &entity.name, kind.id)
+                        .await?
+                } else {
+                    crate::entities::find_unique_by_name(application_store, &entity.name).await?
+                }
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "address seed requires an unambiguous Entity {:?}",
+                        entity.name
+                    )
+                })?;
+                if scope_project.is_some_and(|scope| scope.entity_id != found.id) {
+                    return Err(anyhow::Error::new(ScopeViolation::CrossProject));
+                }
+                require_seed_reach_entity(application_store, actor, found.id).await?;
+                new.entity_id = Some(found.id);
+                (
+                    entity.name,
+                    crate::addresses::for_entity(application_store, found.id).await?,
+                )
+            } else {
+                anyhow::bail!("address seed must name an owner");
+            };
+            let key = format!("{} / {} {}", owner, new.line1, new.postal_code);
+            let existing = addresses.into_iter().any(|address| {
+                address.line1 == new.line1 && address.postal_code == new.postal_code
             });
-        } else {
-            if !actor.dry_run {
-                crate::addresses::create(application_store, &new).await?;
+            if existing {
+                report.unchanged += 1;
+                report.records.push(ReconcileRecord {
+                    key,
+                    action: ReconcileAction::Unchanged,
+                    ..ReconcileRecord::default()
+                });
+            } else {
+                if !actor.dry_run {
+                    crate::addresses::create(application_store, &new).await?;
+                }
+                report.created += 1;
+                report.records.push(ReconcileRecord {
+                    key,
+                    action: ReconcileAction::New,
+                    ..ReconcileRecord::default()
+                });
             }
-            report.created += 1;
-            report.records.push(ReconcileRecord {
-                key,
-                action: ReconcileAction::New,
-                ..ReconcileRecord::default()
-            });
+            Ok::<(), anyhow::Error>(())
         }
+        .await
+        .map_err(|error| name_refused_record(error, index, refused_key))?;
     }
     Ok(report)
 }
@@ -4742,7 +4833,7 @@ mod tests {
         normalized_body_bytes, reconcile_yaml, seed_canonical, seed_no_charge_fee_clause,
         seed_posts, seed_social_handles, seeded_clause_sources, seeded_template_codes,
         split_template, template_code, validate_yaml, BrandSeed, ReconcileAction, ReconcileActor,
-        ScopeViolation, SeedModel, SeedReport, TemplateFrontmatter, COMPILED_BRANDS,
+        RefusedRecord, ScopeViolation, SeedModel, SeedReport, TemplateFrontmatter, COMPILED_BRANDS,
         NO_CHARGE_FEE_CLAUSE_BODY, SEEDED_TEMPLATES,
     };
     use crate::jurisdictions::{self, NewJurisdiction};
@@ -6537,6 +6628,44 @@ records:
                 v,
                 ScopeViolation::CrossProject
             )));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_scope_refusal_names_the_seed_record_that_failed() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            project_fixture(&application_store, "acme").await;
+            project_fixture(&application_store, "other").await;
+            for email in ["first@example.com", "second@example.com"] {
+                persons::create(&application_store, &NewPerson::new("Synthetic", email))
+                    .await
+                    .unwrap();
+            }
+            let yaml = "lookup_fields:\n  - person_id\n  - project_id\nrecords:\n  - person:\n      email: first@example.com\n    project:\n      code: acme\n  - person:\n      email: second@example.com\n    project:\n      code: other\n";
+            let error = reconcile_yaml(
+                &application_store,
+                SeedModel::PersonProjectRole,
+                yaml,
+                "Firm",
+                false,
+                &ReconcileActor {
+                    dry_run: true,
+                    ..scoped_actor("acme")
+                },
+            )
+            .await
+            .expect_err("the second record names another project");
+            assert!(downcasts_to::<ScopeViolation>(&error, |v| matches!(
+                v,
+                ScopeViolation::CrossProject
+            )));
+            assert!(
+                downcasts_to::<RefusedRecord>(&error, |record| record.position == 2
+                    && record.key == "second@example.com / other"),
+                "{error:#}"
+            );
         })
         .await;
     }
