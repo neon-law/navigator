@@ -19,8 +19,10 @@ Edge Kind](relationship-edge-kind.md) list. Each reads "Person is the Entity's `
 - `beneficiary` — is a [Beneficiary](beneficiary.md), as of a trust.
 
 Employment, agency, and representation are not roles; they are Relationship Edges such as [`employs`](employs-edge.md)
-and [`agent_of`](agent-of-edge.md). The store accepts `role` as open text today, and tests and fixtures still write
-`manages`; holding `role` to these six nouns is the target design.
+and [`agent_of`](agent-of-edge.md). `PersonEntityRole` in
+[`model::relationship_kinds`](../../model/src/relationship_kinds.rs) is this list in code and reads the verb spellings
+into their nouns. The store accepts `role` as open text today, and tests and fixtures still write `manages`; holding
+`role` to these six nouns is the target design.
 
 There is no surrogate key: a tie's identity is its two endpoints plus its `role`, which is what the UNIQUE
 `entity_role_tie` index says and what makes re-seeding idempotent.
