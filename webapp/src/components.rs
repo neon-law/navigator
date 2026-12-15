@@ -54,6 +54,7 @@ pub mod github_stars;
 pub mod honeypot;
 pub mod icon;
 pub mod links;
+pub mod local_time;
 pub mod navigator_chrome;
 pub mod notation_document;
 pub mod pagination;
@@ -82,7 +83,6 @@ pub mod tabs;
 pub mod testimonial;
 pub mod toast;
 pub mod toggle_group;
-pub mod utc_time;
 
 pub use accordion::Accordion;
 pub use action_list::{ActionItem, ActionList};
@@ -121,6 +121,7 @@ pub use github_stars::{GitHubStars, StarRepoButton};
 pub use honeypot::Honeypot;
 pub use icon::{Icon, IconName, LIBRA_SCALES};
 pub use links::{is_external_href, ExternalLink};
+pub use local_time::{utc_label, LocalTime};
 pub use navigator_chrome::{
     NavigatorDestination, NavigatorFooter, NavigatorFooterLink, NavigatorNavbar, NavigatorShell,
 };
@@ -156,7 +157,6 @@ pub(crate) use social_mark::SocialMarkGlyph;
 pub use stat_band::{StatEntry, StatGrid};
 pub use status_strip::{StatusCell, StatusStrip};
 pub use toggle_group::{ToggleGroup, ToggleOption};
-pub use utc_time::{utc_label, UtcTime};
 // `pub(crate)`, not `pub`: these two are reused by `crate::litigation_page`
 // for the same channel links outside the footer, but they are not part of
 // this crate's public component API.

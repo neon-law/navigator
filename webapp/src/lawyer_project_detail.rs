@@ -244,6 +244,12 @@ pub struct LawyerDetailView {
     /// (`store::projects::Project::brand`) — `"neon"` or
     /// `"delete-your-data"` today.
     pub brand: String,
+    /// The brand's display name (`Guieb & Shook`), or its key when no row names it.
+    #[serde(default)]
+    pub brand_name: String,
+    /// The matter's primary jurisdiction (`Project::jurisdiction_id`) by name; `None` until one is set.
+    #[serde(default)]
+    pub jurisdiction: Option<String>,
     #[serde(default)]
     pub client_portal_href: Option<String>,
     pub entity_name: Option<String>,
@@ -668,6 +674,17 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .await
         .map_err(server_error)?;
     let entity_name = entity.map(|entity| entity.name);
+    let brand_name = store::brands::find_by_key(&application_store, &project.brand)
+        .await
+        .map_err(server_error)?
+        .map_or_else(|| project.brand.clone(), |brand| brand.name);
+    let jurisdiction = match project.jurisdiction_id {
+        Some(id) => store::jurisdictions::find_by_id(&application_store, id)
+            .await
+            .map_err(server_error)?
+            .map(|jurisdiction| jurisdiction.name),
+        None => None,
+    };
     let (repository_url, last_committed_at) = project_source(&application_store, &project).await;
     let onboarding_status =
         store::projects::onboarding_status(&application_store, id, &project.code)
@@ -1274,6 +1291,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         name: project.name,
         description: project.description,
         brand: project.brand,
+        brand_name,
+        jurisdiction,
         entity_name,
         opened_at: project.inserted_at,
         last_committed_at,

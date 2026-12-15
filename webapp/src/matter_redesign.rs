@@ -489,7 +489,6 @@ fn upcoming_card(view: &LawyerDetailView, today: NaiveDate) -> Element {
 }
 
 fn details_card(view: &LawyerDetailView) -> Element {
-    let brand = crate::brand_website::BrandWebsite::from_key(&view.brand).attached_line();
     let client = view.client_dris.join(", ");
     let resource = |kind: ResourceKind| {
         view.resources
@@ -506,12 +505,14 @@ fn details_card(view: &LawyerDetailView) -> Element {
             dl { class: "facts",
                 if !client.is_empty() { dt { "Client" } dd { "{client}" } }
                 if let Some(entity) = &view.entity_name { dt { "Entity" } dd { "{entity}" } }
-                dt { "Brand" } dd { "{brand}" }
+                dt { "Brand" } dd { "{view.brand_name}" }
+                dt { "Jurisdiction" }
+                dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
                 if !view.opened_at.is_empty() {
-                    dt { "Opened" } dd { crate::components::UtcTime { at: view.opened_at.clone() } }
+                    dt { "Opened" } dd { crate::components::LocalTime { at: view.opened_at.clone() } }
                 }
                 if let Some(at) = &view.last_committed_at {
-                    dt { "Last commit" } dd { crate::components::UtcTime { at: at.clone() } }
+                    dt { "Last commit" } dd { crate::components::LocalTime { at: at.clone() } }
                 }
                 if let Some(url) = calendar {
                     dt { "Calendar" } dd { a { class: "link", href: "{url}", target: "_blank", rel: "noopener", "{view.code}" } " " span { class: "muted", "(Google)" } }
@@ -1440,6 +1441,9 @@ mod tests {
             status: "pitch".into(),
             role: crate::people::ViewerRole::Lawyer,
             entity_name: Some("Cruller LLC".into()),
+            brand: "guieb-shook".into(),
+            brand_name: "Guieb Shook".into(),
+            jurisdiction: Some("Nevada".into()),
             description: Some("A dispute about donuts.".into()),
             client_dris: vec!["Casey Client".into()],
             opened_at: "2026-01-02T03:04:05Z".into(),
@@ -1512,6 +1516,9 @@ mod tests {
             "Hard",
             "A dispute about donuts.",
             "Cruller LLC",
+            "Guieb Shook",
+            "Nevada",
+            r#"datetime="2026-01-02T03:04:05Z" data-local"#,
             "Casey Client",
             "https://calendar.example.com/m",
             "Private channel",
@@ -1525,6 +1532,10 @@ mod tests {
         ] {
             assert!(html.contains(expected), "{expected}: {html}");
         }
+        assert!(
+            !html.contains("guiebshook.com"),
+            "the brand reads by name, not host: {html}"
+        );
         assert!(
             html.contains("Serve discovery responses") && html.contains('…'),
             "a long name is cut: {html}"
@@ -1542,6 +1553,10 @@ mod tests {
         let html = dioxus_ssr::render_element(overview(&empty, rsx! {}));
         assert!(
             html.contains("Nothing upcoming.") && html.contains("No one is on this matter yet."),
+            "{html}"
+        );
+        assert!(
+            html.contains("Jurisdiction") && html.contains("Not set"),
             "{html}"
         );
     }

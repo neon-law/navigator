@@ -1,10 +1,11 @@
-//! An instant as a `<time>` element, labelled in UTC ("Nov 6, 2026, 22:29
-//! UTC") with the machine-readable RFC 3339 value in `datetime`.
+//! An instant as a `<time data-local>` element. The server labels it in UTC
+//! ("Nov 6, 2026, 22:29 UTC"); `navigator-redesign.js` relabels it in the
+//! reader's own time zone, so a page without the script still reads true.
 
 use dioxus::prelude::*;
 
-/// An RFC 3339 instant as the label every firm surface shows, in UTC. A value
-/// that does not parse is shown as stored rather than dropped.
+/// An RFC 3339 instant labelled in UTC. A value that does not parse is shown
+/// as stored rather than dropped.
 #[must_use]
 pub fn utc_label(at: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(at).map_or_else(
@@ -17,12 +18,12 @@ pub fn utc_label(at: &str) -> String {
     )
 }
 
-/// `at` (RFC 3339) as `<time datetime="{at}">{utc_label(at)}</time>`.
+/// `at` (RFC 3339) as `<time datetime="{at}" data-local>`, shown in the reader's local time.
 #[component]
-pub fn UtcTime(at: String) -> Element {
+pub fn LocalTime(at: String) -> Element {
     let label = utc_label(&at);
     rsx! {
-        time { datetime: "{at}", "{label}" }
+        time { datetime: "{at}", "data-local": true, "{label}" }
     }
 }
 
@@ -31,7 +32,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn labels_an_offset_instant_in_utc() {
+    fn labels_an_offset_instant_in_utc_until_the_reader_relabels_it() {
         assert_eq!(
             utc_label("2026-11-06T14:29:11-08:00"),
             "Nov 6, 2026, 22:29 UTC"

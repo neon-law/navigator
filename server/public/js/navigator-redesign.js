@@ -245,6 +245,12 @@
     const name = h1.dataset.greetName;
     h1.textContent = name ? part + ", " + name : part;
   }
+  // Instants arrive labelled in UTC; show each in the reader's own time zone.
+  const local = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZoneName: "short" });
+  document.querySelectorAll("time[data-local]").forEach((t) => {
+    const at = new Date(t.getAttribute("datetime"));
+    if (!Number.isNaN(at.getTime())) t.textContent = local.format(at);
+  });
 
   // The deadline and task drawer (Waleed, 2026-12-05). A deadline or task clicked on Home, Calendar, Deadlines, Tasks or
   // a matter's tabs opens over the page, with its own ?item= address: Back closes it and a link opens it. The drawer is
