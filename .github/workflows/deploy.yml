@@ -674,24 +674,22 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "cache cargo"
-      # Read `integration`'s `gate-cli` entry: the debug `hudson` dependency
-      # build the stub step below needs, so it no longer compiles cold (eleven
-      # minutes in run 49397321228). Read-only, so it adds nothing to the shared
-      # quota. Rust-cache keys on every CARGO_*/RUST* variable, so this env
-      # mirrors `integration`'s job env exactly or the lookup misses.
+      # First-party `actions/cache`: it ships with the runner and needs no
+      # GitHub token, so nothing here reaches api.github.com with an
+      # enterprise-issued credential.
       - name: cache cargo
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_BUILD_JOBS: "2"
-          RUST_MIN_STACK: "33554432"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          shared-key: gate-cli
-          save-if: false
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
@@ -703,7 +701,7 @@ jobs:
       - name: stub public assets for KIND public-host images
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
-        # The profile `gate-cli` was built with, so its dependencies stay fresh.
+        # No debug info and no incremental state: this debug build runs once.
         env:
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_DEV_DEBUG: "0"
