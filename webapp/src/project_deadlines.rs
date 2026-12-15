@@ -607,6 +607,7 @@ mod tests {
                 updated_at: String::new(),
                 calendar_sequence: None,
                 calendar_review_pending: false,
+                satisfied_by_efiling_id: None,
                 filing: None,
             }
         }

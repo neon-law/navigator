@@ -55,6 +55,9 @@ pub struct Deadline {
     pub calendar_sequence: Option<i64>,
     #[serde(default)]
     pub calendar_review_pending: bool,
+    /// The accepted E-Filing Transaction that completed this filing Deadline.
+    #[serde(default)]
+    pub satisfied_by_efiling_id: Option<Uuid>,
 }
 
 /// One page of upcoming open Deadlines, the offset actually read, and the
@@ -1868,6 +1871,85 @@ pub async fn triage_overdue(
     .await
 }
 
+/// Complete an open court-filing Deadline with the accepted E-Filing Transaction that satisfied it, before, on or
+/// after its due date. The due date, court zone and authority stay as stored, and the completion time is recorded
+/// apart from the filing reference. A court-order, court-setting or contract Deadline still needs `confirmed`. Naming
+/// the same filing again returns the stored row.
+///
+/// # Errors
+/// [`DeadlineError::Invalid`] when the Deadline tracks no court filing, is not open, or the transaction is not an
+/// accepted lead or filing on this Project.
+pub async fn complete_with_filing(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    transaction_id: &str,
+    confirmed: bool,
+) -> Result<Deadline, DeadlineError> {
+    use crate::efiling_transactions::{self as efiling, EfilingError};
+    use crate::postgres::matter::MatterAuthorityError as PgError;
+    let invalid = |message: String| DeadlineError::Invalid(message);
+    let existing = find(application_store, project_id, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    let filing = efiling::find(application_store, project_id, transaction_id.trim())
+        .await
+        .map_err(|error| match error {
+            EfilingError::Postgres(error) => DeadlineError::Postgres(error),
+            other => invalid(other.to_string()),
+        })?
+        .filter(|row| row.status == efiling::STATUS_ACCEPTED && !row.is_envelope())
+        .ok_or_else(|| invalid("name an accepted e-filing recorded on this Project".into()))?;
+    if existing.status == STATUS_COMPLETE && existing.satisfied_by_efiling_id == Some(filing.id) {
+        return Ok(existing);
+    }
+    if existing.status != STATUS_OPEN {
+        return Err(invalid(format!(
+            "cannot complete a {} deadline with a filing",
+            existing.status
+        )));
+    }
+    if existing.filing.is_none() {
+        return Err(invalid(
+            "only a court-filing Deadline is completed by a filing".into(),
+        ));
+    }
+    if matches!(
+        existing.authority_kind.as_str(),
+        "court_order" | "court_setting" | "contract"
+    ) && !confirmed
+    {
+        return Err(invalid(
+            "confirm the court or contract Deadline before changing its status".into(),
+        ));
+    }
+    let normalized = deadline_schedule(&existing)?;
+    let stored = StoredDeadline {
+        normalized: &normalized,
+        source_document_id: existing.source_document_id,
+        owner_person_id: existing.owner_person_id,
+        expected_status: Some(&existing.status),
+        expected_updated_at: Some(&existing.updated_at),
+        status: STATUS_COMPLETE,
+        inserted_at: &existing.inserted_at,
+    };
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    let mut tx = pg.pool().begin().await.map_err(PgError::from)?;
+    crate::postgres::project_deadlines::persist_on(&mut tx, id, project_id, &stored, false).await?;
+    let row: serde_json::Value = sqlx::query_scalar(
+        "UPDATE project_deadlines d SET satisfied_by_efiling_id = $1 WHERE id = $2 AND project_id = $3
+         RETURNING to_jsonb(d)",
+    )
+    .bind(filing.id)
+    .bind(id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(PgError::from)?;
+    tx.commit().await.map_err(PgError::from)?;
+    Ok(serde_json::from_value(row).map_err(PgError::from)?)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum DeferralTarget {
     Date(chrono::NaiveDate),
@@ -2214,6 +2296,132 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(cleared.filing, None);
+        })
+        .await;
+    }
+
+    /// A synthetic Deadline due at `due_at`, owed as an eFileNV filing when `filing`.
+    fn filing_due(project: Uuid, due_at: &str, kind: &str, filing: bool) -> NewDeadline {
+        NewDeadline {
+            due_at: due_at.into(),
+            authority_kind: kind.into(),
+            filing: filing.then(|| FilingRecord {
+                efiling_system: "efilenv".into(),
+                filing_code: Some("RPLY".into()),
+                court_skill: Some("clark-county-nv-efiling".into()),
+            }),
+            ..sample(project)
+        }
+    }
+
+    /// A synthetic lead under envelope 4242.
+    fn envelope_lead(
+        project: Uuid,
+        filing: &str,
+        status: &str,
+    ) -> crate::efiling_transactions::EfilingReport {
+        crate::efiling_transactions::EfilingReport {
+            project_id: project,
+            transaction_id: crate::efiling_transactions::lead_transaction_id("4242", filing)
+                .unwrap(),
+            status: status.into(),
+            envelope: Some("4242".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_filing_completes_filing_deadlines_before_they_are_due() {
+        use crate::efiling_transactions as efiling;
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = pg_project(&db).await;
+            let due =
+                |due_at: &str, kind: &str, filing: bool| filing_due(project, due_at, kind, filing);
+            let future = "2030-06-03T17:00:00-07:00";
+            let opposition = pg_create(&db, &due(future, "statute", true)).await.unwrap();
+            let countermotion = pg_create(&db, &due(future, "court_order", true))
+                .await
+                .unwrap();
+            let overdue = pg_create(&db, &due("2026-11-02T17:00:00-08:00", "statute", true))
+                .await
+                .unwrap();
+            let unfiled = pg_create(&db, &due(future, "statute", false))
+                .await
+                .unwrap();
+            let lead = |filing: &str, status: &str| envelope_lead(project, filing, status);
+            let accepted = efiling::record(&db, &lead("F-1", "accepted"))
+                .await
+                .unwrap();
+            efiling::record(&db, &lead("F-2", "rejected"))
+                .await
+                .unwrap();
+            for (deadline, filing) in [
+                (opposition.id, "4242:F-2"),
+                (opposition.id, "4242"),
+                (unfiled.id, "4242:F-1"),
+            ] {
+                assert!(complete_with_filing(&db, project, deadline, filing, false)
+                    .await
+                    .is_err());
+            }
+
+            let done = complete_with_filing(&db, project, opposition.id, "4242:F-1", false)
+                .await
+                .unwrap();
+            assert_eq!(
+                (done.status.as_str(), done.satisfied_by_efiling_id),
+                (STATUS_COMPLETE, Some(accepted.id))
+            );
+            assert_eq!(
+                (
+                    &done.due_at,
+                    &done.due_on,
+                    &done.authority,
+                    &done.authority_kind
+                ),
+                (
+                    &opposition.due_at,
+                    &opposition.due_on,
+                    &opposition.authority,
+                    &opposition.authority_kind
+                )
+            );
+            let replay = complete_with_filing(&db, project, opposition.id, "4242:F-1", false)
+                .await
+                .unwrap();
+            assert_eq!(replay.updated_at, done.updated_at);
+
+            assert!(
+                complete_with_filing(&db, project, countermotion.id, "4242:F-1", false)
+                    .await
+                    .is_err()
+            );
+            let combined = complete_with_filing(&db, project, countermotion.id, "4242:F-1", true)
+                .await
+                .unwrap();
+            assert_eq!(combined.satisfied_by_efiling_id, Some(accepted.id));
+            let late = complete_with_filing(&db, project, overdue.id, "4242:F-1", false)
+                .await
+                .unwrap();
+            assert_eq!(late.status, STATUS_COMPLETE);
+
+            let pg = crate::postgres::matter::authority_for("project_deadlines")
+                .await
+                .unwrap();
+            let completed: bool = sqlx::query_scalar(
+                "SELECT completed_at IS NOT NULL FROM project_deadlines WHERE id = $1",
+            )
+            .bind(opposition.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert!(completed);
+            let reopened = undo_complete(&db, project, opposition.id).await.unwrap();
+            assert_eq!(
+                (reopened.status.as_str(), reopened.satisfied_by_efiling_id),
+                (STATUS_OPEN, None)
+            );
         })
         .await;
     }

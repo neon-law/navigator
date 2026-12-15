@@ -3110,6 +3110,10 @@ pub enum DeadlineCmd {
         /// Deadline IDs or unambiguous short IDs from deadline list.
         #[arg(required = true)]
         ids: Vec<String>,
+        /// The accepted e-filing transaction (or envelope lead) that satisfied a court-filing
+        /// Deadline; completes it before its due date and records the filing.
+        #[arg(long)]
+        filing: Option<String>,
         /// Show the changes for overdue rows without making them.
         #[arg(long)]
         dry_run: bool,
@@ -3242,9 +3246,10 @@ pub enum EfilingCmd {
     Pair {
         /// The court-stamped PDF the attorney downloaded.
         file: std::path::PathBuf,
-        /// The EFSP transaction id the stamped copy belongs to.
-        #[arg(long)]
-        transaction: String,
+        /// The EFSP transaction id the stamped copy belongs to. For one lead of
+        /// an envelope, pass --envelope and --lead instead.
+        #[arg(long, conflicts_with_all = ["envelope", "lead"])]
+        transaction: Option<String>,
         /// Date the clerk accepted the submission (YYYY-MM-DD).
         #[arg(long)]
         accepted_on: Option<String>,
@@ -3279,6 +3284,13 @@ pub struct EfilingDetails {
     /// The return is a judge-signed document's received copy; the entered order is still needed.
     #[arg(long)]
     pub judge_signed: bool,
+    /// The provider envelope the lead filing rode in.
+    #[arg(long)]
+    pub envelope: Option<String>,
+    /// The provider's id for the lead filing inside its envelope; never the envelope number
+    /// or the payment transaction id.
+    #[arg(long)]
+    pub lead: Option<String>,
 }
 
 impl EfilingDetails {
@@ -3291,6 +3303,8 @@ impl EfilingDetails {
             filed_on: self.filed_on,
             judge_signed: self.judge_signed,
             fee_receipt: None,
+            envelope: self.envelope,
+            lead: self.lead,
         }
     }
 }
@@ -4467,6 +4481,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 host,
                 project,
                 ids,
+                filing,
                 dry_run,
                 confirm,
             } => {
@@ -4476,7 +4491,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     &ids,
                     dry_run,
                     confirm,
-                    projects::deadline::triage::Action::Complete,
+                    projects::deadline::triage::Action::Complete(filing.as_deref()),
                 )
                 .await
             }
@@ -4578,7 +4593,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     host.host.as_deref(),
                     project.as_deref(),
                     &file,
-                    &transaction,
+                    transaction.as_deref(),
                     accepted_on,
                     details.into_overrides(),
                 )

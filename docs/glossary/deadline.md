@@ -45,6 +45,13 @@ for the paper, such as a motion code; and `court_skill`, the court-filing Agent 
 register an account on each. On the CLI, pass `--efiling-system`, `--filing-code`, and `--court-skill`; `--clear-filing`
 removes the record.
 
+**Completed by a filing.** An open Deadline with a `filing` record can be completed before, on or after its due date by
+naming the accepted [E-Filing Transaction](e-filing-transaction.md) that satisfied it: `navigator project deadline
+complete <id> --filing <transaction id>`. The due date, court zone and authority stay as stored; `completed_at` keeps
+the completion time and `satisfied_by_efiling_id` the filing. One accepted filing can complete several Deadlines, such
+as an opposition and its countermotion. A court-order, court-setting or contract Deadline still needs `--confirm`.
+Reopening clears both.
+
 **Visibility.** `--visibility internal|client` on the CLI expresses the existing client lead rule. Creation defaults to
 internal. Choosing `internal` clears the client lead. Choosing `client` requires an explicit client lead and its
 internal lead. Updates preserve visibility unless a new choice is supplied. No second visibility field is stored.

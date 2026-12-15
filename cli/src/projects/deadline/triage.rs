@@ -1,4 +1,6 @@
-//! Resolve overdue Deadlines across the caller's participating Projects.
+//! Resolve overdue Deadlines across the caller's participating Projects, and
+//! complete a court-filing Deadline early with the accepted filing that
+//! satisfied it.
 
 use std::{collections::HashSet, path::Path, process::ExitCode};
 
@@ -17,8 +19,9 @@ pub(super) fn short_id(id: Uuid) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Action {
-    Complete,
+pub(crate) enum Action<'a> {
+    /// Complete; naming an accepted e-filing lets a filing Deadline close before it is due.
+    Complete(Option<&'a str>),
     Cancel,
     Defer(DeferTarget),
 }
@@ -73,10 +76,10 @@ fn triage_url(base: &str, project: &Project, row: &Deadline) -> String {
     )
 }
 
-impl Action {
+impl Action<'_> {
     const fn verb(self) -> &'static str {
         match self {
-            Self::Complete => "complete",
+            Self::Complete(_) => "complete",
             Self::Cancel => "cancel",
             Self::Defer(_) => "defer",
         }
@@ -84,7 +87,7 @@ impl Action {
 
     const fn target(self) -> &'static str {
         match self {
-            Self::Complete => "complete",
+            Self::Complete(_) => "complete",
             Self::Cancel => "cancelled",
             Self::Defer(_) => "open",
         }
@@ -97,7 +100,7 @@ pub(crate) async fn run(
     ids: &[String],
     dry_run: bool,
     confirmed: bool,
-    action: Action,
+    action: Action<'_>,
 ) -> ExitCode {
     let local = manifest::read(Path::new("."));
     if let [id] = ids {
@@ -107,9 +110,9 @@ pub(crate) async fn run(
                 && (project.is_some() || local.as_ref().is_some_and(|row| row.project.is_some()))
             {
                 match action {
-                    Action::Complete => return super::complete(host, project, id).await,
+                    Action::Complete(None) => return super::complete(host, project, id).await,
                     Action::Cancel => return super::cancel(host, project, id).await,
-                    Action::Defer(_) => {}
+                    Action::Complete(Some(_)) | Action::Defer(_) => {}
                 }
             }
         }
@@ -145,7 +148,7 @@ async fn apply(
     ids: &[String],
     dry_run: bool,
     confirmed: bool,
-    action: Action,
+    action: Action<'_>,
 ) -> Result<Value> {
     let (base, token) = remote::resolve(host)?;
     let client = remote::authenticated_client_builder(&base)?.build()?;
@@ -183,11 +186,12 @@ async fn apply(
         let already = deferral
             .as_ref()
             .map_or(row.status == action.target(), |plan| plan.already_applied);
+        let filed = matches!(action, Action::Complete(Some(_)));
         ensure!(
             already
                 || (row.status == "open"
-                    && deadline_brief::due_utc(row).is_some_and(|due| due < now)),
-            "Deadline {} is not open and overdue",
+                    && (filed || deadline_brief::due_utc(row).is_some_and(|due| due < now))),
+            "Deadline {} is not open and overdue; complete a filing Deadline early with --filing",
             short_id(row.id),
         );
         let confirmation_needed = deferral.as_ref().map_or_else(
@@ -237,7 +241,7 @@ async fn apply_plan(
     plan: Planned<'_>,
     dry_run: bool,
     confirmed: bool,
-    action: Action,
+    action: Action<'_>,
 ) -> Value {
     let Planned {
         project,
@@ -261,6 +265,9 @@ async fn apply_plan(
         json!("planned")
     } else {
         let mut body = json!({"action": action.verb(), "confirmed": confirmed});
+        if let Action::Complete(Some(filing)) = action {
+            body["filing"] = json!(filing);
+        }
         if let Some(plan) = &deferral {
             body["expected_due_at"] = json!(row.due_at);
             body["target_due_on"] = json!(plan.target_due_on);
