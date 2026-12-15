@@ -418,6 +418,9 @@ pub struct ProjectDetailView {
     /// The client Timeline, read only when that tab is selected.
     #[serde(default)]
     pub timeline: Vec<crate::client_timeline::ClientTimelineRow>,
+    /// The viewer's own confirmed answers, read only on the Answers tab.
+    #[serde(default)]
+    pub answers: Vec<crate::intake_review::NotationAnswerRow>,
 }
 
 /// A signer refused the envelope.
@@ -793,6 +796,17 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     } else {
         Vec::new()
     };
+    let answers = match client_person {
+        Some(person) if selected_tab == MatterTab::Fields => {
+            store::answers::current_for_respondent(&application_store, id, person)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .map(crate::intake_review::NotationAnswerRow::from)
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let lawyers = store::projects::lawyer_dri_people(&application_store, project.id)
         .await
         .unwrap_or_default()
@@ -831,6 +845,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         document_folder: query.folder,
         error: query.error,
         timeline,
+        answers,
     })
 }
 
@@ -1191,6 +1206,35 @@ fn portal_head(view: &ProjectDetailView) -> Element {
     }
 }
 
+/// The viewer's own answers, by Notation, with the intake still to finish.
+/// Machine-extracted answers never show here until a person confirms them
+/// (`store::answers::current_for_respondent`).
+fn client_answers(view: &ProjectDetailView) -> Element {
+    rsx! {
+        section { class: "card",
+            h2 { "Answers" }
+            p { class: "nav-muted", "What you have told us" }
+            if let Some(notation_id) = view.pending_intake.as_ref() {
+                p { class: "portal-detail__actions",
+                    a {
+                        class: "nav-btn nav-btn--primary",
+                        href: "/portal/projects/{view.code}/intake/{notation_id}",
+                        role: "button",
+                        "Continue intake"
+                    }
+                }
+            }
+            if view.answers.is_empty() {
+                p { "No answers recorded yet." }
+            }
+            for group in view.answers.chunk_by(|a, b| a.notation_id == b.notation_id) {
+                h3 { "{group[0].notation}" }
+                {crate::intake_review::answer_table(group, &[])}
+            }
+        }
+    }
+}
+
 /// The documents the firm has shared, by folder, with the download-all action. The Documents tab shows it alone and
 /// the overview's side column carries it as a card.
 fn shared_documents(view: &ProjectDetailView) -> Element {
@@ -1348,6 +1392,8 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 {shared_documents(&view)}
             } else if view.selected_tab == MatterTab::Timeline {
                 crate::client_timeline::ClientTimeline { rows: view.timeline.clone() }
+            } else if view.selected_tab == MatterTab::Fields {
+                {client_answers(&view)}
             } else if testimonial_selected {
                 if let Some(error) = view.error.as_ref() {
                     p { class: "nav-form-error", role: "alert", "{error}" }
@@ -1768,6 +1814,45 @@ mod render_tests {
             nested.contains(r#"/download">complaint.pdf</a>"#),
             "{nested}"
         );
+    }
+
+    #[test]
+    fn the_answers_tab_shows_the_clients_answers_and_the_intake_to_finish() {
+        let answer =
+            |notation: &str, question: &str, value: &str| crate::intake_review::NotationAnswerRow {
+                notation_id: notation.into(),
+                notation: format!("{notation} questionnaire"),
+                question: question.into(),
+                value: value.into(),
+                source: "client".into(),
+                ..Default::default()
+            };
+        let html = render_page(ProjectDetailView {
+            code: "acme".into(),
+            selected_tab: MatterTab::Fields,
+            pending_intake: Some("n2".into()),
+            answers: vec![
+                answer("n1", "Your name", "first-answer"),
+                answer("n1", "Your phone", "555-0100"),
+                answer("n2", "Spouse", "second-answer"),
+            ],
+            ..ProjectDetailView::default()
+        });
+        assert!(html.contains("<h2>Answers</h2>"), "{html}");
+        assert!(
+            html.contains(r#"href="/portal/projects/acme/intake/n2""#),
+            "{html}"
+        );
+        assert_eq!(html.matches("<h3>").count(), 2, "one table per Notation");
+        assert!(html.contains("first-answer") && html.contains("second-answer"));
+        assert!(!html.contains("Shared with you"), "{html}");
+
+        let empty = render_page(ProjectDetailView {
+            selected_tab: MatterTab::Fields,
+            ..ProjectDetailView::default()
+        });
+        assert!(empty.contains("No answers recorded yet."), "{empty}");
+        assert!(!empty.contains("Continue intake"), "{empty}");
     }
 
     #[test]

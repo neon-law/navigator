@@ -301,11 +301,9 @@ async fn record_signature_draft(
     )
     .await?;
     crate::retainer_walk::require_matter_page_bindings(&template_body, &keys)?;
-    let unfinished = rules::final_document::scan(&crate::retainer_walk::substitute_template_body(
-        &template_body,
-        &keys,
-        &answer_ctx,
-    ));
+    let substituted =
+        crate::retainer_walk::substitute_template_body(&template_body, &keys, &answer_ctx);
+    let unfinished = rules::final_document::scan(&substituted);
     if !unfinished.is_empty() {
         return Err(WorkflowDriveError::Unfinished(
             unfinished.iter().map(ToString::to_string).collect(),
@@ -313,19 +311,14 @@ async fn record_signature_draft(
     }
 
     // Fire the signature seam. Recipients follow the template's declared
-    // signer set in order.
+    // signer set in order. The fields come from the same placeholder scan
+    // the render expanded; `prepare_envelope` refuses the send unless the
+    // stored PDF prints exactly these anchors.
     // The captive client's identity comes from the questionnaire answers
     // when present (the retainer asks `person__client`, exposing
     // `person__client.name`) and otherwise from the notation's bound
     // Person row — never hardcoded in the provider.
-    let (_typst_source, signature_fields) = crate::signature_render::expand_signatures(
-        &crate::retainer_walk::typst_body_from_template(
-            &template_body,
-            &keys,
-            &answer_ctx,
-            template_row.kind.as_deref(),
-        ),
-    );
+    let signature_fields = crate::signature_render::signature_fields(&substituted);
 
     let onboarding = template_row.kind.as_deref() == Some("onboarding");
     require_client_field(onboarding, &signature_fields)?;

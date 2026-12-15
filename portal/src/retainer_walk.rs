@@ -3623,8 +3623,9 @@ pub(crate) fn substitute_template_body(
     views::notation::fill_with_display(body, keys, labels)
 }
 
-/// Assemble a notation template with the default letterhead when the caller
+/// Assemble a notation template with the default letterhead when a test
 /// only needs the body and signature placeholders.
+#[cfg(test)]
 pub(crate) fn typst_body_from_template(
     body: &str,
     keys: &BTreeMap<String, String>,

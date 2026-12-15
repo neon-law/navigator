@@ -254,7 +254,20 @@ pub async fn current_for_project(
     _db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<Vec<MatterAnswer>, AnswerError> {
-    current_answers(project_id, None).await
+    current_answers(project_id, None, None).await
+}
+
+/// The current answers one client respondent sees on their own matter: only
+/// the steps they answer, and only those a person confirmed. A step whose
+/// current answer is [`SOURCE_EXTRACTED`] stays hidden until a lawyer or the
+/// client records over it, and no other respondent's answers or frozen
+/// signer rows are read.
+pub async fn current_for_respondent(
+    _db: &ApplicationStore,
+    project_id: Uuid,
+    person_id: Uuid,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    current_answers(project_id, None, Some(person_id)).await
 }
 
 /// Read the same current answers for one Notation belonging to this Project.
@@ -263,12 +276,13 @@ pub async fn current_for_notation(
     project_id: Uuid,
     notation_id: Uuid,
 ) -> Result<Vec<MatterAnswer>, AnswerError> {
-    current_answers(project_id, Some(notation_id)).await
+    current_answers(project_id, Some(notation_id), None).await
 }
 
 async fn current_answers(
     project_id: Uuid,
     notation_id: Option<Uuid>,
+    respondent: Option<Uuid>,
 ) -> Result<Vec<MatterAnswer>, AnswerError> {
     type Row = (
         Uuid,
@@ -300,6 +314,7 @@ async fn current_answers(
            FROM current_answers a JOIN scoped_notations n ON n.id = a.notation_id
            JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
            LEFT JOIN person author ON author.id = a.authored_by_person_id
+           WHERE $3::uuid IS NULL OR (a.person_id = $3 AND a.source <> 'extracted')
            UNION ALL
            SELECT n.id, n.title, p.name,
                   concat('Signer: ', signer->>'role', ' of ', signer->>'entity_name'),
@@ -310,6 +325,7 @@ async fn current_answers(
              CASE WHEN jsonb_typeof(n.questionnaire_snapshot->'entity_role_signers') = 'array'
                   THEN n.questionnaire_snapshot->'entity_role_signers' ELSE '[]'::jsonb END
            ) AS signer
+           WHERE $3::uuid IS NULL
          )
          SELECT notation_id, notation, respondent, question, step, value, source, author, recorded_at
          FROM review_rows
@@ -317,6 +333,7 @@ async fn current_answers(
     )
     .bind(project_id)
     .bind(notation_id)
+    .bind(respondent)
     .fetch_all(pg.pool())
     .await
     .map_err(matter::MatterAuthorityError::from)?;
@@ -978,6 +995,60 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_respondent_reads_only_their_own_confirmed_answers() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let name = a_question(&db, "client_name").await;
+            let phone = a_question(&db, "client_phone").await;
+            let spouse = a_question(&db, "spouse_name").await;
+            let client = a_person(&db).await;
+            let other = a_person(&db).await;
+            let lawyer = a_person(&db).await;
+            let notation = a_notation(&db, client).await;
+            let project = crate::notations::find_by_id(&db, notation)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let answers = [
+                NewAnswer::new(name, client, primitive("Libra"))
+                    .in_notation(notation, "name")
+                    .authored_by(SOURCE_CLIENT, Some(client)),
+                NewAnswer::new(phone, client, primitive("555-0100"))
+                    .in_notation(notation, "phone")
+                    .authored_by(SOURCE_LAWYER, Some(lawyer)),
+                // The current answer for `phone` is machine-proposed: hidden
+                // until a person confirms it, not replaced by the older one.
+                NewAnswer::new(phone, client, primitive("heard on the call"))
+                    .in_notation(notation, "phone")
+                    .authored_by(SOURCE_EXTRACTED, None),
+                NewAnswer::new(spouse, other, primitive("Another respondent"))
+                    .in_notation(notation, "spouse")
+                    .authored_by(SOURCE_CLIENT, Some(other)),
+            ];
+            for answer in &answers {
+                record(&db, answer).await.unwrap();
+            }
+
+            let own = super::current_for_respondent(&db, project, client)
+                .await
+                .unwrap();
+            assert_eq!(own.len(), 1, "{own:?}");
+            assert_eq!(own[0].value, "Libra");
+            assert_eq!(own[0].source, SOURCE_CLIENT);
+            assert_eq!(
+                super::current_for_project(&db, project)
+                    .await
+                    .unwrap()
+                    .len(),
+                3,
+                "the firm still reads every current answer"
+            );
         })
         .await;
     }

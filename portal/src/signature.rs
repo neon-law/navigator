@@ -193,6 +193,50 @@ impl SignatureFieldKind {
             SignatureFieldKind::Date => "dateSignedTabs",
         }
     }
+
+    /// The width of the signing line the renderer draws for this kind, as
+    /// a Typst length. The anchor text sits inside that line, so the tab
+    /// DocuSign drops at [`ANCHOR_Y_OFFSET_PX`] lands on it.
+    #[must_use]
+    pub fn line_width(self) -> &'static str {
+        match self {
+            SignatureFieldKind::Signature => "3in",
+            SignatureFieldKind::Initials => "1in",
+            SignatureFieldKind::Date => "2in",
+        }
+    }
+}
+
+/// How far DocuSign moves a tab from its anchor's baseline, in pixels.
+/// The anchor is 4pt white text inside a 1.4em signing line
+/// (`signature_render`); a negative offset lifts the tab onto that line.
+pub const ANCHOR_Y_OFFSET_PX: i32 = -6;
+
+/// One anchored DocuSign tab, in the eSignature REST shape. Whole-word
+/// matching keeps `…-1` from also placing a tab on `…-10`; a missing
+/// anchor fails the envelope rather than silently dropping the field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchorTab {
+    pub anchor_string: String,
+    pub anchor_units: String,
+    pub anchor_y_offset: String,
+    pub anchor_match_whole_word: String,
+    pub anchor_ignore_if_not_present: String,
+}
+
+impl AnchorTab {
+    /// The tab for one declared field's anchor.
+    #[must_use]
+    pub fn for_anchor(anchor: &str) -> Self {
+        Self {
+            anchor_string: anchor.to_owned(),
+            anchor_units: "pixels".to_owned(),
+            anchor_y_offset: ANCHOR_Y_OFFSET_PX.to_string(),
+            anchor_match_whole_word: "true".to_owned(),
+            anchor_ignore_if_not_present: "false".to_owned(),
+        }
+    }
 }
 
 /// One person who signs the document, with their routing position.
@@ -546,47 +590,56 @@ impl FakeEnvelope {
     }
 }
 
-/// Every declared field's anchor must appear in the prepared PDF's text.
-/// The renderer expands placeholders to invisible white `nlsig-…` text
-/// (`signature_render::anchor_string`), so an anchor absent from the
-/// document's text layer means the document went out without that field
-/// — a silently unsigned page. That is a hard error, before anything is
-/// sent or persisted.
+/// The prepared PDF's anchors must be exactly the declared fields' anchors,
+/// each once. The renderer expands placeholders to invisible white
+/// `nlsig-…` words (`signature_render::anchor_string`), so:
 ///
-/// The search goes through [`pdf::passage::occurrence_count`], which
-/// reads each font's `/ToUnicode` CMap — Typst's subset fonts carry
-/// glyph ids, so a naive content-stream extractor sees mojibake where
-/// the anchor lives.
+/// - a declared anchor absent from the text layer is a field no signer
+///   would see — a silently unsigned page;
+/// - an anchor printed twice gets two tabs;
+/// - an `nlsig-` word no field declares means the PDF was rendered from a
+///   different body than the manifest, so every tab position is suspect.
+///
+/// Each is a hard error, before anything is sent or persisted. Words are
+/// read whole through [`pdf::passage::tokens`], so `…-1` never counts
+/// inside `…-10`; it reads each font's `/ToUnicode` CMap, since Typst's
+/// subset fonts carry glyph ids a naive extractor sees as mojibake.
 ///
 /// # Errors
 ///
 /// [`SignatureError::AnchorValidation`] when the PDF's text layer
-/// cannot be read or any anchor is missing.
+/// cannot be read or the anchors differ from the declared fields.
 pub fn validate_anchors(pdf_bytes: &[u8], fields: &[SignatureField]) -> Result<(), SignatureError> {
-    let mut missing: Vec<String> = Vec::new();
+    // No declared field places no tab, so nothing on the page can be misplaced.
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let printed =
+        pdf::passage::tokens(pdf_bytes, word::paper::SIGNATURE_ANCHOR_PREFIX).map_err(|e| {
+            SignatureError::AnchorValidation(format!("reading the prepared PDF's text: {e}"))
+        })?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for token in &printed {
+        *counts.entry(token.text.as_str()).or_default() += 1;
+    }
+    let mut problems: Vec<String> = Vec::new();
     for field in fields {
-        match pdf::passage::occurrence_count(pdf_bytes, &field.anchor) {
-            // Ok(0) is the anchor-absent case, returned as a plain
-            // count; treat it as missing, same as QuoteNotFound.
-            Ok(0) => missing.push(format!("{} (found 0 occurrences)", field.anchor)),
-            Ok(_) => {}
-            Err(pdf::PassageError::QuoteNotFound { quote }) => {
-                missing.push(quote);
-            }
-            Err(e) => {
-                return Err(SignatureError::AnchorValidation(format!(
-                    "searching the prepared PDF's text for {}: {e}",
-                    field.anchor
-                )));
-            }
+        match counts.remove(field.anchor.as_str()).unwrap_or(0) {
+            1 => {}
+            n => problems.push(format!("{} (found {n} occurrences)", field.anchor)),
         }
     }
-    if missing.is_empty() {
+    problems.extend(
+        counts
+            .keys()
+            .map(|anchor| format!("{anchor} (printed but declared by no field)")),
+    );
+    if problems.is_empty() {
         return Ok(());
     }
     Err(SignatureError::AnchorValidation(format!(
-        "missing anchors (not present in the prepared PDF's text layer): {}",
-        missing.join(", ")
+        "the prepared PDF's anchors do not match the declared fields: {}",
+        problems.join(", ")
     )))
 }
 
@@ -686,14 +739,7 @@ fn tabs_object(role: &str, fields: &[SignatureField]) -> Option<serde_json::Valu
         let placed: Vec<serde_json::Value> = fields
             .iter()
             .filter(|f| f.recipient_role == role && f.kind == kind)
-            .map(|f| {
-                serde_json::json!({
-                    "anchorString": f.anchor,
-                    "anchorUnits": "pixels",
-                    "anchorYOffset": "-6",
-                    "anchorIgnoreIfNotPresent": "false",
-                })
-            })
+            .map(|f| serde_json::json!(AnchorTab::for_anchor(&f.anchor)))
             .collect();
         if !placed.is_empty() {
             tabs.insert(
@@ -1945,7 +1991,7 @@ impl DocuSignSignatureProvider {
             .map_err(|_| SignatureError::Provider("Invalid DocuSign envelope response".into()))
     }
 
-    pub(crate) async fn notation_tab_placements(
+    pub async fn notation_tab_placements(
         &self,
         request_id: &SignatureRequestId,
         roles: &std::collections::BTreeMap<u32, String>,
@@ -1989,7 +2035,9 @@ impl DocuSignSignatureProvider {
                             field: field.to_owned(),
                             anchor: tab["anchorString"]
                                 .as_str()
-                                .filter(|anchor| anchor.starts_with("nlsig-"))
+                                .filter(|anchor| {
+                                    anchor.starts_with(word::paper::SIGNATURE_ANCHOR_PREFIX)
+                                })
                                 .map(str::to_owned),
                             document_id: tab["documentId"].as_str().map(str::to_owned),
                             page: number(&tab["pageNumber"])
@@ -2881,11 +2929,12 @@ impl SignatureProvider for DocuSignSignatureProvider {
 #[cfg(test)]
 mod tests {
     use super::{
-        prepare_envelope, prepare_tabs, validate_anchors, CachedToken, DocuSignSignatureProvider,
-        EnvelopeStatus, FakeSignatureProvider, Fault, Faults, RecipientView, SendMode,
-        SignatureError, SignatureField, SignatureFieldKind, SignatureManifest, SignatureProvider,
-        SignatureProviderKind, SignatureProviderSelectionError, SignatureRecipient,
-        SignatureRequestId, WebhookTarget, SIGNATURE_PROVIDER_ENV,
+        prepare_envelope, prepare_tabs, tabs_object, validate_anchors, CachedToken,
+        DocuSignSignatureProvider, EnvelopeStatus, FakeSignatureProvider, Fault, Faults,
+        RecipientView, SendMode, SignatureError, SignatureField, SignatureFieldKind,
+        SignatureManifest, SignatureProvider, SignatureProviderKind,
+        SignatureProviderSelectionError, SignatureRecipient, SignatureRequestId, WebhookTarget,
+        SIGNATURE_PROVIDER_ENV,
     };
     use crate::docusign_auth::{test_priv_pem, DocuSignJwtAuth};
     use crate::signature_render::expand_signatures;
@@ -3401,6 +3450,63 @@ mod tests {
         // anchor is present in the rendered document's text layer.
         let pdf = rendered_anchor_pdf();
         validate_anchors(&pdf, &retainer_manifest().fields).expect("all anchors present");
+    }
+
+    #[test]
+    fn a_tenth_anchor_does_not_count_as_the_first() {
+        // Ten initials print `…-1` and `…-10`: a substring count reads `…-1`
+        // twice. Each is one whole word, so the PDF validates, and every tab
+        // asks DocuSign to match the whole word too.
+        let body = "{{client.initials}} ".repeat(10);
+        let (typst, fields) = expand_signatures(&body);
+        let pdf = pdf::render(&typst).expect("renders");
+        validate_anchors(&pdf, &fields).expect("each anchor is printed once");
+        let tabs = tabs_object("client", &fields).expect("the client initials");
+        let placed = tabs[SignatureFieldKind::Initials.tabs_key()]
+            .as_array()
+            .expect("initials tabs");
+        assert_eq!(placed.len(), 10);
+        assert_eq!(
+            placed[0],
+            serde_json::json!({
+                "anchorString": "nlsig-client-initials-1",
+                "anchorUnits": "pixels",
+                "anchorYOffset": "-6",
+                "anchorMatchWholeWord": "true",
+                "anchorIgnoreIfNotPresent": "false",
+            })
+        );
+    }
+
+    #[test]
+    fn a_pdf_printing_anchors_the_manifest_does_not_declare_is_refused() {
+        // Rendered from a body with a second client signature, but the
+        // manifest names one: the PDF and the manifest came from different
+        // bodies, so no tab position can be trusted.
+        let (typst, _) =
+            expand_signatures("{{client.signature}} {{client.signature}} {{client.date}}");
+        let pdf = pdf::render(&typst).expect("renders");
+        let (_, declared) = expand_signatures("{{client.signature}} {{client.date}}");
+        let err = validate_anchors(&pdf, &declared).expect_err("an undeclared anchor refuses");
+        let SignatureError::AnchorValidation(message) = err else {
+            panic!("expected AnchorValidation, got {err:?}")
+        };
+        assert!(
+            message.contains("nlsig-client-signature-2 (printed but declared by no field)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_anchor_printed_twice_is_refused() {
+        let (once, fields) = expand_signatures("{{client.signature}}");
+        let pdf = pdf::render(&format!("{once}\n\n{once}")).expect("renders");
+        let err = validate_anchors(&pdf, &fields).expect_err("a doubled anchor refuses");
+        assert!(
+            err.to_string()
+                .contains("nlsig-client-signature-1 (found 2 occurrences)"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

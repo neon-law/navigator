@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use portal::docusign_auth::DocuSignJwtAuth;
 use portal::signature::{
-    DocuSignSignatureProvider, RecipientView, SendMode, SignatureManifest, SignatureProvider,
-    SignatureRecipient,
+    DocuSignSignatureProvider, RecipientView, SendMode, SignatureFieldKind, SignatureManifest,
+    SignatureProvider, SignatureRecipient,
 };
 use portal::signature_render::expand_signatures;
 
@@ -81,6 +81,101 @@ async fn sandbox_reads_an_unregistered_draft_by_id() {
     let provider = demo_provider().expect("configure DocuSign demo JWT credentials");
     let id = prepare_and_read_draft(&provider).await;
     eprintln!("prepared DocuSign demo draft {id}");
+}
+
+/// OD-14 live: DocuSign places exactly one tab per anchor, on the page and at
+/// the position the anchor is printed. Ten initials put `…-1` beside `…-10`,
+/// which a substring match would double. Leaves nothing behind: the draft is
+/// deleted.
+#[tokio::test]
+#[ignore = "creates and deletes an unsent draft in DocuSign demo using explicit sandbox credentials"]
+async fn sandbox_places_one_tab_on_each_printed_anchor() {
+    let provider = demo_provider().expect("configure DocuSign demo JWT credentials");
+    let body = format!(
+        "Navigator sandbox placement check.\n\n{}\n\n\
+         {{{{client.signature}}}}\n\n{{{{client.date}}}}\n\n\
+         {{{{firm.signature}}}}\n\n{{{{firm.date}}}}\n",
+        "Initial: {{client.initials}} ".repeat(10)
+    );
+    let (typst, fields) = expand_signatures(&body);
+    assert_eq!(fields.len(), 14);
+    let pdf = pdf::render(&typst).expect("render the placement PDF");
+    let printed = pdf::passage::tokens(&pdf, "nlsig-").expect("read the printed anchors");
+    let recipients = [("client", 1), ("firm", 2)].map(|(role, routing_order)| SignatureRecipient {
+        role: role.into(),
+        email: format!("{role}@example.com"),
+        name: format!("Sandbox {role}"),
+        routing_order,
+        client_user_id: Some(role.into()),
+    });
+    let manifest = SignatureManifest {
+        recipients: recipients.to_vec(),
+        fields: fields.clone(),
+    };
+    let draft = provider
+        .send_for_signature(Uuid::new_v4(), &pdf, &manifest, SendMode::Prepare)
+        .await
+        .expect("prepare an unsent DocuSign demo envelope");
+    let roles = [(1, "client".to_string()), (2, "firm".to_string())].into();
+    let placed = provider.notation_tab_placements(&draft, &roles).await;
+    provider
+        .delete_draft(Uuid::parse_str(&draft.0).expect("an envelope UUID"))
+        .await
+        .expect("delete the placement draft");
+    let placed = placed.expect("read the placed tabs");
+
+    assert_eq!(placed.len(), fields.len(), "one tab per field: {placed:#?}");
+    for field in &fields {
+        let tabs: Vec<_> = placed
+            .iter()
+            .filter(|tab| tab.anchor.as_deref() == Some(field.anchor.as_str()))
+            .collect();
+        assert_eq!(tabs.len(), 1, "{}: {tabs:#?}", field.anchor);
+        let tab = tabs[0];
+        assert_eq!(tab.role.as_deref(), Some(field.recipient_role.as_str()));
+        let token = printed
+            .iter()
+            .find(|token| token.text == field.anchor)
+            .expect("the anchor is printed");
+        let rect = token.rect.expect("Typst fonts declare widths");
+        let (x, y) = (
+            tab.x.expect("DocuSign reports x"),
+            tab.y.expect("DocuSign reports y"),
+        );
+        eprintln!(
+            "{}: page {:?} tab ({x}, {y}) anchor ({:.1}, {:.1})",
+            field.anchor, tab.page, rect.x, rect.y
+        );
+        assert_eq!(
+            tab.page,
+            Some(u32::try_from(token.page_index + 1).unwrap()),
+            "{}",
+            field.anchor
+        );
+        // DocuSign reports positions in pixels at 72 dpi, the PDF's points.
+        #[allow(clippy::cast_precision_loss)]
+        let (dx, dy) = (x as f64 - rect.x, y as f64 - rect.y);
+        // DocuSign reports a tab's top-left corner, so a taller tab starts
+        // further above its anchor. Measured on demo 2026-12-14: every tab
+        // within 2.1pt of its anchor's x, and each kind's top a steady
+        // distance above it (signature 33.7–34.6, initials 38.7–39.6,
+        // date 11.6–12.5).
+        let top_above = match field.kind {
+            SignatureFieldKind::Signature => 34.0,
+            SignatureFieldKind::Initials => 39.0,
+            SignatureFieldKind::Date => 12.0,
+        };
+        assert!(
+            dx.abs() <= 3.0,
+            "{}: x is {dx:.1}pt off its anchor",
+            field.anchor
+        );
+        assert!(
+            (dy + top_above).abs() <= 2.0,
+            "{}: the tab's top is {dy:.1}pt from its anchor, not -{top_above}",
+            field.anchor
+        );
+    }
 }
 
 /// LAW-501/LAW-430 live: read by ID, void a sent envelope, delete a draft.

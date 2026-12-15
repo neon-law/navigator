@@ -77,7 +77,7 @@ pub struct DraftingDecision {
 }
 
 /// The latest Answer for one questionnaire step, shown with its provenance.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct NotationAnswerRow {
     pub notation_id: String,
     pub notation: String,

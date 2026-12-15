@@ -340,12 +340,14 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
             MatterTab::Timeline.page_tab(code),
             MatterTab::Documents.page_tab(code),
             MatterTab::Billing.page_tab(code),
+            MatterTab::Fields.page_tab(code),
             MatterTab::Testimonial.page_tab(code),
         ],
         MatterViewer::Client => vec![
             MatterTab::Timeline.page_tab(code),
             MatterTab::Documents.page_tab(code),
             MatterTab::Billing.page_tab(code),
+            MatterTab::Fields.page_tab(code),
         ],
     }
 }
@@ -1619,6 +1621,7 @@ mod tests {
                     "/portal/projects/m/matter-timeline",
                     "/portal/projects/m/documents",
                     "/portal/projects/m/billing",
+                    "/portal/projects/m/answers",
                     "/portal/projects/m/testimonial"
                 ]
             );
@@ -1629,7 +1632,8 @@ mod tests {
                     "/portal/projects/m/timeline",
                     "/portal/projects/m/matter-timeline",
                     "/portal/projects/m/documents",
-                    "/portal/projects/m/billing"
+                    "/portal/projects/m/billing",
+                    "/portal/projects/m/answers"
                 ]
             );
         }
