@@ -416,6 +416,7 @@ impl Delivery {
             )
             .await
             .map_err(|_| ReminderError::Delivery)?;
+            let linked = identity.is_some();
             let user_id = match identity {
                 Some(identity) => Some(identity.external_id),
                 None => slack
@@ -424,6 +425,21 @@ impl Delivery {
                     .map_err(|_| ReminderError::Delivery)?,
             };
             if let Some(id) = user_id.filter(|id| crate::firm_slack::is_slack_member_id(id)) {
+                // The reminder's Mark complete button resolves its clicker by
+                // this link, so the lawyer it addresses must be linked.
+                if !linked {
+                    if let Err(error) = store::external_identities::find_or_link(
+                        &self.store,
+                        person.id,
+                        store::external_identities::ExternalSystem::Slack,
+                        &id,
+                        None,
+                    )
+                    .await
+                    {
+                        tracing::warn!(person_id = %person.id, %error, "Slack member resolved by email could not be linked");
+                    }
+                }
                 ids.insert(id);
             }
         }
@@ -813,6 +829,46 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(slack.posted_messages(), posted);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn deadline_mentions_link_the_lawyer_slack_resolves_by_email() {
+        use crate::firm_slack::SharedSlackBot;
+        use store::external_identities::{self, ExternalSystem};
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Slack link fixture").await;
+            projects::designate_dri(&db, project.id, lawyer_id, projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            let lawyer = persons::find_by_id(&db, lawyer_id).await.unwrap().unwrap();
+            let mut deadline = deadline();
+            deadline.project_id = project.id;
+            deadline.owner_person_id = Some(lawyer_id);
+            let slack =
+                Arc::new(workflows::CapturingSlackBot::new().with_member(&lawyer.email, "UFOUND"));
+            let delivery = Delivery {
+                store: db.clone(),
+                bots: Arc::new(SharedSlackBot(slack.clone())),
+                portal_origin: None,
+            };
+
+            for _ in 0..2 {
+                assert_eq!(
+                    delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                    "<@UFOUND> "
+                );
+            }
+            let linked = external_identities::find_by_account(&db, ExternalSystem::Slack, "UFOUND")
+                .await
+                .unwrap()
+                .expect("the resolved Slack member is linked for the Mark complete button");
+            assert_eq!(linked.person_id, lawyer_id);
         })
         .await;
     }
