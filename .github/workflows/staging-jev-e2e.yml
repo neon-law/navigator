@@ -15,7 +15,8 @@
 #   5. closes the gate again and asserts it is closed,
 #   6. deletes the synthetic rows the doors allow and records what only a
 #      staging reset removes,
-#   7. uploads the run log, the decision dump, and the synthetic fixtures.
+#   7. stores trusted-run evidence privately and attaches ordinary synthetic
+#      run artifacts to the workflow.
 #
 # A 401/403 from the TypeSafe tenant inside this run is a finding, not a
 # masked failure — the run log carries it. Nothing here touches production:
@@ -65,7 +66,8 @@ jobs:
     environment: staging-deploy
     timeout-minutes: 60
     env:
-      NAMESPACE: ${{ vars.STAGING_NAMESPACE }}
+      PRIVATE_EVIDENCE: ${{ inputs['require-trusted-runner'] }}
+      NAMESPACE: ${{ !inputs['require-trusted-runner'] && vars.STAGING_NAMESPACE || '' }}
       WEB_DEPLOYMENT: navigator-web
       NAVIGATOR_HOST: https://staging.neonlaw.com
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -77,6 +79,11 @@ jobs:
       STAGING_SHIP_SERVICE_ACCOUNT: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: prepare the run evidence directory
+        run: |
+          umask 077
+          echo "OUT_DIR=$(mktemp -d "$RUNNER_TEMP/staging-jev-e2e.XXXXXX")" >> "$GITHUB_ENV"
 
       - name: require the secrets this run drives
         run: |
@@ -99,6 +106,17 @@ jobs:
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
         with:
           install_components: gke-gcloud-auth-plugin
+
+      - name: verify the private evidence sink before opening the gate
+        id: evidence-sink
+        if: inputs['require-trusted-runner']
+        env:
+          LOG_SINK: ${{ secrets.STAGING_SHIP_LOG_SINK }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'Trusted staging E2E evidence destination verified.' > "$OUT_DIR/sink-check.txt"
+          LOG_FILE="$OUT_DIR/sink-check.txt" bash scripts/publish-private-ship-evidence.sh \
+            staging-e2e "$RUN_ID-sink-check.txt" text/plain
 
       # The run mints its own staging session through the OIDC-bound E2E
       # door: the runner's Actions identity is exchanged for a short-lived
@@ -145,22 +163,38 @@ jobs:
           step: "resolve the staging cluster"
 
       - name: resolve the staging cluster
-        id: cluster
+        env:
+          STAGING_DEPLOYMENT: ${{ secrets.STAGING_DEPLOYMENT }}
         run: |
           set -euo pipefail
-          readarray -t rows < <(gcloud container clusters list --project "$STAGING_GCP_PROJECT_ID" --format='value(name,location)')
-          if [ "${#rows[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one cluster in the staging project, found ${#rows[@]}"
-            exit 1
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then
+            config=$(gcloud secrets versions access latest --project "$STAGING_GCP_PROJECT_ID" \
+              --secret "navigator-deployment-config-${STAGING_DEPLOYMENT:?}" 2>>"$OUT_DIR/cluster.log")
+            coordinates=$(jq -ce --arg row "$STAGING_DEPLOYMENT" --arg project "$STAGING_GCP_PROJECT_ID" '
+              .deployment | select(.name == $row and .provisioned)
+              | .coordinates | select(.NAVIGATOR_GCP_PROJECT_ID == $project and .NAVIGATOR_SIMULATED_MATTERS == "true")
+            ' <<< "$config" 2>>"$OUT_DIR/cluster.log")
+            name=$(jq -er --arg project "$STAGING_GCP_PROJECT_ID" '.NAVIGATOR_GKE_CLUSTER_NAME // $project' <<< "$coordinates")
+            location=$(jq -er '.NAVIGATOR_GCP_LOCATION' <<< "$coordinates")
+            NAMESPACE=$(jq -er --arg project "$STAGING_GCP_PROJECT_ID" '.NAVIGATOR_K8S_NAMESPACE // $project' <<< "$coordinates")
+            printf '::add-mask::%s\n' "$name" "$location" "$NAMESPACE"
+          else
+            readarray -t rows < <(gcloud container clusters list --project "$STAGING_GCP_PROJECT_ID" --format='value(name,location)')
+            if [ "${#rows[@]}" -ne 1 ]; then
+              echo "::error::expected exactly one cluster in the staging project, found ${#rows[@]}"
+              exit 1
+            fi
+            IFS=$'\t' read -r name location <<< "${rows[0]}"
           fi
-          name="${rows[0]%%	*}"
-          location="${rows[0]##*	}"
-          echo "name=${name}" >> "$GITHUB_OUTPUT"
-          echo "location=${location}" >> "$GITHUB_OUTPUT"
+          printf 'CLUSTER_NAME=%s\nCLUSTER_LOCATION=%s\nNAMESPACE=%s\n' \
+            "${name:?}" "${location:?}" "${NAMESPACE:?}" >> "$GITHUB_ENV"
 
       - name: fetch cluster credentials
         id: credentials
-        run: gcloud container clusters get-credentials "${{ steps.cluster.outputs.name }}" --region "${{ steps.cluster.outputs.location }}" --project "$STAGING_GCP_PROJECT_ID"
+        run: |
+          set -euo pipefail
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/cluster.log" 2>&1; fi
+          gcloud container clusters get-credentials "$CLUSTER_NAME" --region "$CLUSTER_LOCATION" --project "$STAGING_GCP_PROJECT_ID"
 
       - uses: ./.github/actions/slack-progress
         with:
@@ -171,6 +205,7 @@ jobs:
       - name: assert the gate starts closed
         run: |
           set -euo pipefail
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/gate-status.log" 2>&1; fi
           if kubectl get deploy "$WEB_DEPLOYMENT" -n "$NAMESPACE" -o json \
              | jq -e '.spec.template.spec.containers[0].env | map(select(.name == "NAVIGATOR_TYPESAFE_ZDR_CONFIRMED")) | length == 0' >/dev/null; then
             echo "gate closed: no operator flag on ${WEB_DEPLOYMENT}"
@@ -182,8 +217,7 @@ jobs:
       - name: run the harness precheck
         run: |
           set -euo pipefail
-          mkdir -p /tmp/e2e
-          export OUT_DIR=/tmp/e2e
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/precheck.log" 2>&1; fi
           scripts/staging-jev-e2e.sh precheck
 
       - uses: ./.github/actions/slack-progress
@@ -197,6 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "close-needed=true" >> "$GITHUB_OUTPUT"
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/gate-open.log" 2>&1; fi
           kubectl set env deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" NAVIGATOR_TYPESAFE_ZDR_CONFIRMED=true
           kubectl rollout status deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" --timeout=10m
           echo "GATE_OPEN_AT=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
@@ -212,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "cleanup-needed=true" >> "$GITHUB_OUTPUT"
-          export OUT_DIR=/tmp/e2e
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/harness.log" 2>&1; fi
           scripts/staging-jev-e2e.sh seed
           scripts/staging-jev-e2e.sh import-threads
           scripts/staging-jev-e2e.sh run-assignment
@@ -225,6 +260,7 @@ jobs:
       - name: capture server logs on harness failure
         if: failure() && steps.credentials.outcome == 'success'
         run: |
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/server.log" 2>&1; fi
           kubectl logs deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" --tail=300 || true
 
       - uses: ./.github/actions/slack-progress
@@ -240,10 +276,10 @@ jobs:
         if: always() && steps.harness.outputs.cleanup-needed == 'true'
         run: |
           set -euo pipefail
-          export OUT_DIR=/tmp/e2e
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/evidence.log" 2>&1; fi
           scripts/staging-jev-e2e.sh merge-evidence
           if [ -n "${GATE_OPEN_AT:-}" ]; then
-            echo "- Gate open at: ${GATE_OPEN_AT} UTC; closed by the step that follows" >> /tmp/e2e/run-log.md
+            echo "- Gate open at: ${GATE_OPEN_AT} UTC; closed by the step that follows" >> "$OUT_DIR/run-log.md"
           fi
 
       - uses: ./.github/actions/slack-progress
@@ -257,6 +293,7 @@ jobs:
         if: always() && steps.gate.outputs.close-needed == 'true'
         run: |
           set -euo pipefail
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/gate-close.log" 2>&1; fi
           kubectl set env deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" NAVIGATOR_TYPESAFE_ZDR_CONFIRMED-
           kubectl rollout status deploy/"$WEB_DEPLOYMENT" -n "$NAMESPACE" --timeout=10m
           echo "GATE_CLOSED_AT=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
@@ -279,33 +316,67 @@ jobs:
         if: always() && steps.harness.outputs.cleanup-needed == 'true'
         run: |
           set -euo pipefail
-          export OUT_DIR=/tmp/e2e
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then exec >>"$OUT_DIR/cleanup.log" 2>&1; fi
           scripts/staging-jev-e2e.sh cleanup
 
+      - name: refresh credentials for private evidence
+        id: evidence-auth
+        if: always() && steps.evidence-sink.outcome == 'success'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
+          service_account: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
+
+      - name: store trusted-run evidence privately
+        id: private-upload
+        if: always() && steps.evidence-auth.outcome == 'success'
+        env:
+          LOG_SINK: ${{ secrets.STAGING_SHIP_LOG_SINK }}
+        run: |
+          set -euo pipefail
+          umask 077
+          archive=$(mktemp "$RUNNER_TEMP/staging-jev-e2e.XXXXXX")
+          trap 'rm -f "$archive"' EXIT
+          tar -czf "$archive" -C "$OUT_DIR" .
+          LOG_FILE="$archive" bash scripts/publish-private-ship-evidence.sh \
+            staging-e2e "$RUN_ID.tar.gz" application/gzip
+
       - name: upload the run log and fixtures
-        if: always()
+        if: always() && !inputs['require-trusted-runner']
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staging-jev-e2e-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            /tmp/e2e/run-log.md
-            /tmp/e2e/run-log.json
-            /tmp/e2e/views.jsonl
-            /tmp/e2e/decisions.json
-            /tmp/e2e/state.json
-            /tmp/e2e/eml/
+            ${{ env.OUT_DIR }}/run-log.md
+            ${{ env.OUT_DIR }}/run-log.json
+            ${{ env.OUT_DIR }}/views.jsonl
+            ${{ env.OUT_DIR }}/decisions.json
+            ${{ env.OUT_DIR }}/state.json
+            ${{ env.OUT_DIR }}/eml/
           if-no-files-found: warn
 
       - name: write the step summary
         if: always()
+        env:
+          PRIVATE_UPLOAD_OUTCOME: ${{ steps.private-upload.outcome }}
         run: |
           set -euo pipefail
+          if [[ "$PRIVATE_EVIDENCE" == true ]]; then
+            printf 'Trusted staging E2E evidence upload: %s.\n' "$PRIVATE_UPLOAD_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
           {
             echo "Gate open at: ${GATE_OPEN_AT:-not recorded} · closed at: ${GATE_CLOSED_AT:-not recorded}"
             echo
-            if [ -f /tmp/e2e/run-log.md ]; then
-              cat /tmp/e2e/run-log.md
+            if [ -f "$OUT_DIR/run-log.md" ]; then
+              cat "$OUT_DIR/run-log.md"
             else
               echo "The run produced no run log — see the earlier failed step."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: remove local evidence from the runner
+        if: always() && env.OUT_DIR != ''
+        run: |
+          [[ "$OUT_DIR" == "$RUNNER_TEMP"/staging-jev-e2e.* ]]
+          rm -rf -- "$OUT_DIR"

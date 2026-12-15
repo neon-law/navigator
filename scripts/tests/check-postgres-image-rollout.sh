@@ -133,3 +133,7 @@ EXPECTED_OBJECT=ship%2Fpostgres-rollout%2F123-1-staging.log \
 EXPECTED_OBJECT=ship%2Fci%2Fpostgres-rollout%2F123-2-production.log \
   LOG_SINK=gs://example-logs/ci/ LOG_FILE="$scratch/result" GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 \
   bash scripts/postgres-image-rollout-evidence.sh production
+
+EXPECTED_OBJECT=ship%2Fstaging-e2e%2F123-1.tar.gz \
+  LOG_SINK=gs://example-logs LOG_FILE="$scratch/result" \
+  bash scripts/publish-private-ship-evidence.sh staging-e2e 123-1.tar.gz application/gzip

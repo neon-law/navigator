@@ -43,7 +43,8 @@ reissuing links. Require completion of the live inventory and reissues before at
   staging record, set `NAVIGATOR_E2E_EXPECTED_REPOSITORY` to the exact Actions repository and identify the synthetic
   Lawyer bot with `NAVIGATOR_E2E_BOT_PERSON_ID` or `NAVIGATOR_E2E_BOT_EMAIL`. Reconcile staging on the same tag with
   Armor unset, then dispatch `staging-jev-e2e.yml` on `main` with `require-trusted-runner=true` to exercise the E2E OIDC
-  exchange and staging API.
+  exchange and staging API. Trusted runs record raw evidence in the private staging ship log sink under
+  `ship/staging-e2e/` and show the upload outcome in the Actions summary.
 - **Hosted MCP**. Inventory active ChatGPT, Claude and Gemini registrations with the integration owners. Verify an
   approved private path for each required caller before enforcing. The MCP Ingress route carries the same Cloud Armor
   policy and MCP still validates its own credentials and Person access.
