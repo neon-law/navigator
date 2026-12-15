@@ -546,8 +546,8 @@ mod tests {
         assert!(html.contains(r#"data-href-person="""#));
         assert!(html.contains(r#"data-href-firm="""#));
         assert!(
-            html.contains("Loading graph…"),
-            "the no-JavaScript status line"
+            html.contains(r#"href="/app/api/graph/project/42?depth=2">View graph data (JSON)</a>"#),
+            "the graph data link works without JavaScript"
         );
         assert!(
             html.contains("graph-legend"),
@@ -665,7 +665,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("← Back to the matter"), "{html}");
-        assert!(html.contains("Loading graph…"), "{html}");
+        assert!(
+            html.contains(r#"class="muted graph-view__status" role="status" hidden"#),
+            "{html}"
+        );
         assert!(html.contains("graph-legend"), "{html}");
         assert!(html.contains("graph-depth"), "{html}");
     }
