@@ -140,6 +140,28 @@ pub fn staging_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, Socia
     }
 }
 
+/// Whether a Project on this deployment may reach the Firm's real Slack
+/// workspace or Google Workspace calendars.
+///
+/// Staging and simulated matters are demo data, so they never create, invite
+/// to, or post in a Project Slack channel, and never create or write a Project
+/// or attorney Google Calendar. `NAVIGATOR_STAGING=true`, an invalid staging
+/// flag, or `NAVIGATOR_SIMULATED_MATTERS=true` denies. Deployment-level ops
+/// notices resolve through the Firm and are not gated here.
+#[must_use]
+pub fn project_workspace_egress_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
+    if staging_from(&get).unwrap_or(true) {
+        return false;
+    }
+    get(NAVIGATOR_SIMULATED_MATTERS).as_deref() != Some("true")
+}
+
+/// [`project_workspace_egress_from`] against the process environment.
+#[must_use]
+pub fn project_workspace_egress() -> bool {
+    project_workspace_egress_from(|key| std::env::var(key).ok())
+}
+
 type SocialEgressCheck = dyn Fn() -> Result<(), SocialEgressDenied> + Send + Sync;
 
 /// The send-time [`social_egress_from`] decision.
@@ -212,6 +234,38 @@ impl DeploymentEnvironment {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn staging_and_simulated_projects_never_reach_slack_or_calendars() {
+        use super::{project_workspace_egress_from, NAVIGATOR_STAGING};
+        let lookup = |pairs: Vec<(&'static str, &'static str)>| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert!(project_workspace_egress_from(lookup(vec![])));
+        assert!(project_workspace_egress_from(lookup(vec![
+            (NAVIGATOR_ENVIRONMENT, "production"),
+            (NAVIGATOR_SIMULATED_MATTERS, "false"),
+            (NAVIGATOR_STAGING, "false"),
+        ])));
+        for denied in [
+            vec![(NAVIGATOR_STAGING, "true")],
+            vec![(NAVIGATOR_STAGING, "")],
+            vec![
+                (NAVIGATOR_ENVIRONMENT, "production"),
+                (NAVIGATOR_SIMULATED_MATTERS, "true"),
+            ],
+        ] {
+            assert!(
+                !project_workspace_egress_from(lookup(denied.clone())),
+                "{denied:?}"
+            );
+        }
+    }
+
     use super::{
         sample_matters_from, DeploymentEnvironment, DeploymentEnvironmentError, SampleMattersError,
         NAVIGATOR_ENVIRONMENT, NAVIGATOR_SIMULATED_MATTERS,

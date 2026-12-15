@@ -125,10 +125,13 @@ per row: `#messages` in production, `#staging-messages` in staging.
 Every hosted row uses `NAVIGATOR_ENVIRONMENT=production` and `NAVIGATOR_CREDENTIAL_ENVIRONMENT=production`.
 `<deployment>` remains the proving release ring through its config, namespace, data plane, and hostname—not through a
 weaker runtime profile. The same `NAVIGATOR_SIMULATED_MATTERS=true` coordinate that discloses the synthetic data plane
-also appends a final `from Staging` line to every Slack body that deployment posts (ops notices, Project-channel bot,
-and Firm-private notices). DBOS jobs preserve the simulated-matter labels. Local KIND is `NAVIGATOR_ENVIRONMENT=dev` and
-does not. Set `GOOGLE_OAUTH_REQUIRED_HD=<deployment>` on both rows. This value is the selected Workspace login domain,
-not necessarily the site's public hostname.
+also appends a final `from Staging` line to every Slack body that deployment posts (ops notices and Firm-private
+notices). Staging and simulated matters are demo data, so their Projects never reach the Firm's Slack workspace or
+Google Workspace calendars: `store::config::project_workspace_egress_from` refuses the Project Slack bot and the
+calendar owner when `NAVIGATOR_STAGING=true` or `NAVIGATOR_SIMULATED_MATTERS=true`. DBOS jobs preserve the
+simulated-matter labels. Local KIND is `NAVIGATOR_ENVIRONMENT=dev` and does not. Set
+`GOOGLE_OAUTH_REQUIRED_HD=<deployment>` on both rows. This value is the selected Workspace login domain, not necessarily
+the site's public hostname.
 
 The login domain names one Workspace tenant. An identity in another organization's Workspace holds none here, which is
 why the value is the selected login domain rather than the site's public hostname.

@@ -62,9 +62,9 @@ records aggregate counts in DBOS and worker logs. The Slack child posts directly
 The tag set is closed. Adding a tag is a glossary change in the same PR as the child DAG. The following responsibilities
 describe the children, including work not yet implemented.
 
-`membership` — create or adopt the **internal** Slack channel (`navigator-<code>`, or `staging-<code>` on a simulated
-deployment) with the owning Firm's Slack bot. Invite the Lawyer [DRI](directly-responsible-individual-dri.md) and the
-other Firm-side Project participants, and remove channel members the Project no longer names. Removal waits until every
+`membership` — create or adopt the **internal** Slack channel (`navigator-<code>`; a staging or simulated deployment has
+none) with the owning Firm's Slack bot. Invite the Lawyer [DRI](directly-responsible-individual-dri.md) and the other
+Firm-side Project participants, and remove channel members the Project no longer names. Removal waits until every
 assigned email resolves in Slack, so a lookup gap never empties a channel. Prefer recorded Slack identities. The
 reconciliation targets the internal channel.
 

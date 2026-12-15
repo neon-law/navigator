@@ -44,6 +44,17 @@ pub const CALENDAR_CONFIGURATION_KEYS: [&str; 2] = [
     crate::workspace::NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
 ];
 
+/// Mirrors `store::config::project_workspace_egress_from`, which `cloud`
+/// cannot depend on: `NAVIGATOR_STAGING=true`, an invalid staging flag, or
+/// `NAVIGATOR_SIMULATED_MATTERS=true` keeps every Google Calendar client closed.
+fn workspace_calendar_egress<F: Fn(&str) -> Option<String>>(get: &F) -> bool {
+    match get("NAVIGATOR_STAGING").as_deref() {
+        None | Some("false") => {}
+        Some(_) => return false,
+    }
+    get("NAVIGATOR_SIMULATED_MATTERS").as_deref() != Some("true")
+}
+
 /// A Project's calendar, by its Calendar API id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCalendar {
@@ -530,6 +541,11 @@ pub struct ProjectCalendarEventTime {
 pub enum CalendarError {
     #[error("missing required Calendar configuration: {0}")]
     MissingConfig(String),
+    /// Staging and simulated matters never open a real Google Workspace calendar.
+    #[error(
+        "this deployment holds simulated matters and never writes a real Google Workspace calendar"
+    )]
+    SimulatedDeployment,
     #[error("Calendar authentication failed")]
     Authentication,
     #[error("Calendar request failed while {action}")]
@@ -850,6 +866,9 @@ impl GoogleCalendar {
     where
         F: Fn(&str) -> Option<String>,
     {
+        if !workspace_calendar_egress(&get) {
+            return Err(CalendarError::SimulatedDeployment);
+        }
         let [owner_key, account_key] = CALENDAR_CONFIGURATION_KEYS;
         let value = |key| get(key).filter(|value| !value.trim().is_empty());
         let owner = value(owner_key);
@@ -4015,6 +4034,46 @@ fn overlaps(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn staging_and_simulated_deployments_never_open_a_workspace_calendar() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert!(super::workspace_calendar_egress(&env(&[])));
+        assert!(super::workspace_calendar_egress(&env(&[(
+            "NAVIGATOR_STAGING",
+            "false"
+        )])));
+        for denied in [
+            &[("NAVIGATOR_STAGING", "true")][..],
+            &[("NAVIGATOR_STAGING", "yes")][..],
+            &[("NAVIGATOR_SIMULATED_MATTERS", "true")][..],
+        ] {
+            assert!(
+                !super::workspace_calendar_egress(&env(denied)),
+                "{denied:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_staging_lookup_is_refused_before_any_google_request() {
+        let refused = super::GoogleCalendar::from_lookup(|key| match key {
+            "NAVIGATOR_SIMULATED_MATTERS" => Some("true".to_owned()),
+            _ => Some("configured@example.com".to_owned()),
+        })
+        .await;
+        assert!(matches!(
+            refused,
+            Err(super::CalendarError::SimulatedDeployment)
+        ));
+    }
     use chrono::DateTime;
     use std::collections::BTreeMap;
     use std::sync::Arc;

@@ -1419,6 +1419,7 @@ fn calendar_provider_failure(error: &cloud::CalendarError) -> (&'static str, Opt
     use cloud::CalendarError;
     match error {
         CalendarError::MissingConfig(_) => ("missing_configuration", None),
+        CalendarError::SimulatedDeployment => ("simulated_deployment", None),
         CalendarError::Authentication => ("authentication_failed", Some("authenticating")),
         CalendarError::Api { action, status } => (
             match status {

@@ -149,6 +149,10 @@ fn calendar_from_resolution(
         Err(cloud::CalendarError::MissingConfig(missing)) => {
             Err(IntegrationError::NotConfigured(calendar_gap(&missing)))
         }
+        Err(cloud::CalendarError::SimulatedDeployment) => Err(IntegrationError::NotConfigured(
+            "This deployment holds simulated matters, so it never writes a real Google Workspace calendar."
+                .into(),
+        )),
         Err(_) => Err(IntegrationError::CredentialUnusable),
     }
 }

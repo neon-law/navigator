@@ -79,18 +79,11 @@ start.
 [Deadlines](deadline.md), and the [Attorney Calendars](attorney-calendar.md) of its firm-side participants. The caller
 needs firm-side Project access and the Firm's calendar capability.
 
-### Verify a staging calendar
+### Staging calendars
 
-1. Run `navigator project calendar access --project <code> --host <staging-host>`. Read the recorded calendar ID and
-   confirm the person is a firm-side participant on the current Project roster. The Project's `readable` field reports
-   the deployment's access.
-2. Run `navigator project deadline sync --dry-run --project <code> --host <staging-host>`. A successful preview on a
-   recorded calendar verifies the delegated owner's access and the expected `staging-<code>` name. Repeat the access
-   read and compare the exact ID.
-3. In that participant's Google Calendar account, find the ID in their calendar list and read an event on
-   it, or confirm a successful empty event read for a bounded window. Record list visibility and event readability
-   separately. If events are readable by ID but the calendar is absent from the list, investigate the participant's
-   subscription and membership job. Keep the ID and the account details in the private administrative record.
+A staging or simulated-matters deployment never creates, shares, or writes a Google Workspace calendar. The Firm has no
+calendar owner there, and `cloud::GoogleCalendar` refuses to open with `SimulatedDeployment`, so demo Deadlines stay in
+Navigator.
 
 To diagnose one participant’s access, a Firm administrator can run the following command.
 
