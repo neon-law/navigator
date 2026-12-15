@@ -1981,7 +1981,7 @@ fn check_required_service_objects<'a>(
 ) -> Result<()> {
     let mut missing = Vec::new();
     for (kind, name) in required {
-        let output = retry_preflight_kubectl(|| get(kind, name))
+        let output = retry_kubectl(|| get(kind, name))
             .with_context(|| format!("check required {kind}/{name}"))?;
         if output.status.success() {
             continue;
@@ -3238,7 +3238,7 @@ fn access_review_with_retry(run: impl FnMut() -> Result<Output>) -> Result<bool>
         #[serde(default)]
         evaluation_error: String,
     }
-    let output = retry_preflight_kubectl(run)?;
+    let output = retry_kubectl(run)?;
     ensure!(
         output.status.success(),
         "SelfSubjectAccessReview request failed: {}",
@@ -3253,19 +3253,39 @@ fn access_review_with_retry(run: impl FnMut() -> Result<Output>) -> Result<bool>
     Ok(review.status.allowed)
 }
 
-/// Retry these read-only preflight requests on transient client transport errors.
-fn retry_preflight_kubectl(mut run: impl FnMut() -> Result<Output>) -> Result<Output> {
-    use std::time::Duration;
+/// Seconds between attempts of a `kubectl` call that never reached the API
+/// server. A GKE control plane can time out a TLS handshake on one call in
+/// dozens; a ship aborted after the rollout leaves cleanup and checks undone.
+const KUBECTL_RETRY_DELAYS_SECS: [u64; 3] = if cfg!(test) { [0; 3] } else { [2, 5, 10] };
 
-    for delay_ms in [200, 400] {
+/// Retry a `kubectl` call on transient client transport errors. A server's
+/// answer, success or refusal, returns at once.
+fn retry_kubectl(mut run: impl FnMut() -> Result<Output>) -> Result<Output> {
+    for delay in KUBECTL_RETRY_DELAYS_SECS {
         let output = run()?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success() || !kubectl_transport_error(&stderr) {
             return Ok(output);
         }
-        std::thread::sleep(Duration::from_millis(delay_ms));
+        eprintln!("==> kubectl could not reach the cluster; retrying in {delay}s");
+        std::thread::sleep(std::time::Duration::from_secs(delay));
     }
     run()
+}
+
+/// Run a cluster write through [`retry_kubectl`], echoing its stderr.
+fn exec_kubectl(run: impl FnMut() -> Result<Output>) -> Result<()> {
+    use std::io::Write as _;
+
+    let output = retry_kubectl(run)?;
+    std::io::stderr().write_all(&output.stderr).ok();
+    ensure!(
+        output.status.success(),
+        "command failed ({}): kubectl: {}",
+        output.status,
+        kubectl_failure(&output)
+    );
+    Ok(())
 }
 
 fn kubectl_transport_error(stderr: &str) -> bool {
@@ -5542,14 +5562,16 @@ pub(crate) fn kubectl_ctx(cfg: &ShipConfig) -> Command {
 
 /// `kubectl get <kind> <name> -o json`, parsed.
 pub(crate) fn kubectl_json(cfg: &ShipConfig, kind: &str, name: &str) -> Result<serde_json::Value> {
-    let out = kubectl(cfg)
-        .arg("get")
-        .arg(kind)
-        .arg(name)
-        .arg("-o")
-        .arg("json")
-        .output()
-        .with_context(|| format!("run kubectl get {kind} {name}"))?;
+    let out = retry_kubectl(|| {
+        kubectl(cfg)
+            .arg("get")
+            .arg(kind)
+            .arg(name)
+            .arg("-o")
+            .arg("json")
+            .output()
+            .with_context(|| format!("run kubectl get {kind} {name}"))
+    })?;
     if !out.status.success() {
         bail!(
             "kubectl get {kind} {name} failed: {}",
@@ -5563,13 +5585,15 @@ pub(crate) fn kubectl_json(cfg: &ShipConfig, kind: &str, name: &str) -> Result<s
 /// `kubectl get <kind> -o json` for a whole collection (no name), parsed.
 /// The result is a `List` whose `items` array the caller walks.
 fn kubectl_list_json(cfg: &ShipConfig, kind: &str) -> Result<serde_json::Value> {
-    let out = kubectl(cfg)
-        .arg("get")
-        .arg(kind)
-        .arg("-o")
-        .arg("json")
-        .output()
-        .with_context(|| format!("run kubectl get {kind}"))?;
+    let out = retry_kubectl(|| {
+        kubectl(cfg)
+            .arg("get")
+            .arg(kind)
+            .arg("-o")
+            .arg("json")
+            .output()
+            .with_context(|| format!("run kubectl get {kind}"))
+    })?;
     if !out.status.success() {
         bail!(
             "kubectl get {kind} failed: {}",
@@ -6182,6 +6206,14 @@ fn exec(dry_run: bool, cmd: &mut Command) -> Result<()> {
     if dry_run {
         eprintln!("DRY-RUN $ {}", render_cmd(cmd));
         Ok(())
+    } else if cmd.get_program() == "kubectl" {
+        use std::process::Stdio;
+        exec_kubectl(|| {
+            cmd.stdout(Stdio::inherit())
+                .stderr(Stdio::piped())
+                .output()
+                .context("spawn kubectl")
+        })
     } else {
         run(cmd)
     }
@@ -6371,8 +6403,36 @@ mod tests {
             ))
         })
         .unwrap_err();
-        assert_eq!(attempts, 3);
-        assert!(error.to_string().contains("i/o timeout (3)"));
+        assert_eq!(attempts, 4);
+        assert!(error.to_string().contains("i/o timeout (4)"));
+    }
+
+    #[test]
+    fn cluster_writes_retry_transport_errors_and_fail_on_server_answers() {
+        let mut results = [
+            kubectl_result(
+                1,
+                "",
+                "Unable to connect to the server: net/http: TLS handshake timeout",
+            ),
+            kubectl_result(0, "cronjob.batch \"example\" deleted\n", ""),
+        ]
+        .into_iter();
+        exec_kubectl(|| Ok(results.next().unwrap())).unwrap();
+        assert!(results.next().is_none());
+
+        let mut attempts = 0;
+        let error = exec_kubectl(|| {
+            attempts += 1;
+            Ok(kubectl_result(
+                1,
+                "",
+                "Error from server (Forbidden): access denied",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(error.to_string().contains("(Forbidden): access denied"));
     }
 
     #[test]
