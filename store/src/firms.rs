@@ -1307,6 +1307,44 @@ pub async fn move_brand(
     .await
 }
 
+/// Which Projects wearing a Brand go with it when its seat moves.
+#[derive(Debug, Clone, Copy)]
+pub enum CarriedProjects<'a> {
+    /// Every Project wearing the Brand.
+    Every,
+    /// Only the Projects with these codes; any other refuses the move.
+    Codes(&'a [&'a str]),
+}
+
+impl CarriedProjects<'_> {
+    /// Whether the Project coded `code` goes with the Brand.
+    #[must_use]
+    pub fn includes(self, code: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Codes(codes) => codes.contains(&code),
+        }
+    }
+}
+
+/// System-only: seat `brand_key` on `target_firm_id` and re-own the Projects
+/// `carried` names in one transaction, for the boot seed. Refuses with
+/// [`FirmError::BrandHasProjects`] while any other Project wears the Brand
+/// under another Firm, leaving every row where it was.
+pub(crate) async fn seat_brand_carrying(
+    _application_store: &ApplicationStore,
+    brand_key: &str,
+    target_firm_id: Uuid,
+    carried: CarriedProjects<'_>,
+) -> Result<(), FirmError> {
+    Box::pin(crate::postgres::tenancy::move_brand_carrying(
+        brand_key,
+        target_firm_id,
+        carried,
+    ))
+    .await
+}
+
 /// Assign each unowned Project to the Firm wearing its brand, or to the
 /// deployment's anchor Firm when no Firm wears that brand. Idempotent.
 pub async fn backfill_unowned_projects(

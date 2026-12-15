@@ -93,8 +93,9 @@ client configuration is runtime data supplied to a deployment, never a committed
 
 The profile controls the sample layer. An unset or empty `NAVIGATOR_ENVIRONMENT` resolves to `production`. A
 production-profile boot seeds no sample Project, Letter, Answer, Person, or repository row. The canonical seed registers
-a separate simulated Firm with no sample matters. Boot activates that Firm when the deployment declares both staging and
-simulated matters, and suspends it otherwise. Keep binary test fixtures beside the tests that use them.
+the Neon Law Firm, separate from the Firm anchor. When the deployment declares both staging and simulated matters, boot
+activates that Firm and moves the `neon` Brand onto it with every Project that wears it. Otherwise the Firm stays
+suspended and the practice keeps `neon`. Keep binary test fixtures beside the tests that use them.
 
 ### Public firm facts
 

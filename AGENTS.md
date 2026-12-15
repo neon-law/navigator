@@ -166,8 +166,9 @@ Pages:
 | `sample-estate` | *Estate of Bigfoot* | Vesta Estate Planning | `neon-law/sample-estate` |
 | `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce | `neon-law/sample-divorce` |
 
-Each GitHub repository is a public, read-only snapshot that local development seeds from, named for the Project code it
-mounts on. Staging's source of truth is its Forgejo installation, under the owning Firm's current `<firm-slug>/<code>`.
+On staging the Neon Law Firm owns the `neon` Brand and every matter that wears it. Each GitHub repository is a public,
+read-only snapshot that local development seeds from, named for the Project code it mounts on. Staging's source of truth
+is its Forgejo installation, under the owning Firm's current `<firm-slug>/<code>`.
 
 ## Use CLIs and MCPs over Computer Use
 

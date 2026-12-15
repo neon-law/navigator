@@ -819,6 +819,23 @@ pub async fn detach_brand(firm_id: Uuid, brand_key: &str) -> Result<(), firms::F
 /// with the `brand` row already naming it, is a no-op. Authorization
 /// happens in [`crate::firms::move_brand`] before this write runs.
 pub async fn move_brand(brand_key: &str, target_firm_id: Uuid) -> Result<(), firms::FirmError> {
+    move_brand_carrying(
+        brand_key,
+        target_firm_id,
+        firms::CarriedProjects::Codes(&[]),
+    )
+    .await
+}
+
+/// [`move_brand`], re-owning the Projects `carried` names in the same
+/// transaction. A Project wearing the Brand under another Firm that `carried`
+/// does not name refuses the move with [`firms::FirmError::BrandHasProjects`],
+/// as does a carried Project whose rows still bind it to its old Firm.
+pub async fn move_brand_carrying(
+    brand_key: &str,
+    target_firm_id: Uuid,
+    carried: firms::CarriedProjects<'_>,
+) -> Result<(), firms::FirmError> {
     let pg = db().await?;
     let mut tx = pg.pool().begin().await?;
     let brand_id: Option<Uuid> =
@@ -845,62 +862,69 @@ pub async fn move_brand(brand_key: &str, target_firm_id: Uuid) -> Result<(), fir
         .bind(brand_id)
         .fetch_one(&mut *tx)
         .await?;
-    if worn_by == Some(target_firm_id) && owned_by == Some(target_firm_id) {
-        return Ok(());
-    }
     // Historical Projects can predate the Firm/Brand foreign key and its registration.
-    let needs_reassignment: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM project WHERE brand=$1 AND firm_id IS DISTINCT FROM $2)",
+    let stranded: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,code FROM project WHERE brand=$1 AND firm_id IS DISTINCT FROM $2 FOR UPDATE",
     )
     .bind(brand_key)
     .bind(target_firm_id)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if needs_reassignment {
+    if worn_by == Some(target_firm_id) && owned_by == Some(target_firm_id) && stranded.is_empty() {
+        return Ok(());
+    }
+    if stranded.iter().any(|(_, code)| !carried.includes(code)) {
         return Err(firms::FirmError::BrandHasProjects);
     }
-    sqlx::query("DELETE FROM firm_brand WHERE brand_key=$1")
-        .bind(brand_key)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(sqlx::error::DatabaseError::constraint)
-                == Some("project_firm_brand_fk")
-            {
-                firms::FirmError::BrandHasProjects
-            } else {
-                firms::FirmError::PostgresSql(error)
-            }
-        })?;
-    sqlx::query("UPDATE brand SET firm_id=$2, updated_at=now() WHERE id=$1")
-        .bind(brand_id)
-        .bind(target_firm_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO firm_brand (id,firm_id,brand_key) VALUES ($1,$2,$3)")
-        .bind(Uuid::new_v4())
-        .bind(target_firm_id)
-        .bind(brand_key)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(sqlx::error::DatabaseError::constraint)
-                .is_some_and(|name| {
-                    matches!(
-                        name,
-                        "firm_brand_brand_key_key" | "firm_brand_firm_id_brand_key_key"
-                    )
-                })
-            {
-                firms::FirmError::DuplicateBrand
-            } else {
-                firms::FirmError::Postgres(TenancyError::Query(error))
-            }
-        })?;
+    let project_ids: Vec<Uuid> = stranded.into_iter().map(|(id, _)| id).collect();
+    if worn_by.is_none() {
+        sqlx::query("INSERT INTO firm_brand (id,firm_id,brand_key) VALUES ($1,$2,$3)")
+            .bind(Uuid::new_v4())
+            .bind(target_firm_id)
+            .bind(brand_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .and_then(sqlx::error::DatabaseError::constraint)
+                    .is_some_and(|name| {
+                        matches!(
+                            name,
+                            "firm_brand_brand_key_key" | "firm_brand_firm_id_brand_key_key"
+                        )
+                    })
+                {
+                    firms::FirmError::DuplicateBrand
+                } else {
+                    firms::FirmError::Postgres(TenancyError::Query(error))
+                }
+            })?;
+    }
+    // One statement, so every foreign-key check runs after the seat, the
+    // Brand row, and the carried Projects (cascading to their Matter Pages
+    // and caption) all name the target Firm.
+    sqlx::query(
+        "WITH seat AS (UPDATE firm_brand SET firm_id=$2, updated_at=now() WHERE brand_key=$1 \
+         RETURNING id), owner AS (UPDATE brand SET firm_id=$2, updated_at=now() WHERE id=$3 \
+         RETURNING id) UPDATE project SET firm_id=$2 WHERE id=ANY($4)",
+    )
+    .bind(brand_key)
+    .bind(target_firm_id)
+    .bind(brand_id)
+    .bind(&project_ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|db| db.code().as_deref() == Some("23503"))
+        {
+            firms::FirmError::BrandHasProjects
+        } else {
+            firms::FirmError::Postgres(TenancyError::Query(error))
+        }
+    })?;
     tx.commit().await?;
     Ok(())
 }

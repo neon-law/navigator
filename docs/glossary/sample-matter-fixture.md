@@ -9,6 +9,9 @@ and every matter ready for the firm, clerk, and client surfaces.
 
 They are deliberately different shapes of legal work, because one matter can only demonstrate one:
 
+On staging, where every matter is simulated, the Neon Law Firm owns the `neon` Brand and the matter that wears it;
+elsewhere Guieb & Shook P.C. owns all four.
+
 | Code | Matter | Brand | Practice | Client |
 | --- | --- | --- | --- | --- |
 | `sample-litigation` | *Cruller v. Prine* | Neon Law | trespass and rescission | a plaintiff |

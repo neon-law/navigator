@@ -29,8 +29,9 @@ pub enum DeploymentEnvironment {
 /// Whether this deployment announces that its matters are simulated.
 ///
 /// This selector displays the simulated-matter banner. Together with the
-/// explicit staging flag, it also enables the separate simulated Firm. The
-/// application profile still governs creation of sample Project records.
+/// explicit staging flag, it also activates the Neon Law Firm and moves the
+/// `neon` Brand onto it with every Project that wears it. The application
+/// profile still governs creation of sample Project records.
 pub const NAVIGATOR_SIMULATED_MATTERS: &str = "NAVIGATOR_SIMULATED_MATTERS";
 
 /// Explicit staging identity, independent of the simulated-matter disclosure.

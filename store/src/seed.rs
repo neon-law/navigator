@@ -128,9 +128,15 @@ pub const ENTITY_SEED_YAML: &str = canonical::ENTITY;
 /// The firm-anchor Entity shipped by the canonical seed.
 pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 
-const SIMULATED_FIRM_NAME: &str = "Neon Law";
+/// The Neon Law Firm: a Firm separate from the Firm anchor. On staging with
+/// simulated matters it is active and owns the [`NEON_LAW_BRAND`]; elsewhere
+/// it stays suspended and the canonical practice keeps that Brand.
+const NEON_LAW_FIRM_NAME: &str = "Neon Law";
 const SIMULATED_ENTITY_TYPE: &str = "Simulated Organization";
-const SIMULATED_FIRM_ENTITY_ID: Uuid = uuid::uuid!("e2926a11-65a6-4e94-802c-241df3f3d116");
+const NEON_LAW_FIRM_ENTITY_ID: Uuid = uuid::uuid!("e2926a11-65a6-4e94-802c-241df3f3d116");
+/// The Brand the Neon Law Firm owns on simulated staging (Nick, 2026-12-15).
+/// Every other compiled Brand belongs to the canonical practice.
+const NEON_LAW_BRAND: &str = "neon";
 
 /// The seeded practice's first Admin DRI (ENG-499). `User.yaml` carries the
 /// canonical `role: admin` assignment for this email; [`seed_practice`]
@@ -1846,8 +1852,9 @@ async fn seed_brand_blog_into(
 ///
 /// The profile is the whole predicate for layer 3, and
 /// [`crate::config::sample_matters`] is **not** consulted here.
-/// Staging with simulated matters activates the simulated Firm. The flags
-/// do not seed sample Projects on a production-profile deployment.
+/// Staging with simulated matters activates the Neon Law Firm and moves the
+/// `neon` Brand onto it with every Project that wears it. The flags do not
+/// seed sample Projects on a production-profile deployment.
 ///
 /// Every layer is idempotent, so a reset/recreate that runs this again
 /// restores the exact same baseline.
@@ -1901,15 +1908,9 @@ pub async fn seed_environment_with_stage(
     sample_stage: Option<&str>,
 ) -> anyhow::Result<SeedReport> {
     let mut r = SeedReport::default();
-    let simulated_firm_active = crate::config::staging_from(|key| std::env::var(key).ok())?
+    let simulated_staging = crate::config::staging_from(|key| std::env::var(key).ok())?
         && crate::config::sample_matters(environment)?;
-    seed_canonical_into(
-        application_store,
-        storage,
-        &mut r,
-        Some(simulated_firm_active),
-    )
-    .await?;
+    seed_canonical_into(application_store, storage, &mut r, Some(simulated_staging)).await?;
     seed_brand_into(application_store, brand, &mut r).await?;
     if environment != crate::DeploymentEnvironment::Production {
         seed_sample_portfolio_into(application_store, storage, &mut r, sample_stage).await?;
@@ -1938,7 +1939,7 @@ async fn seed_canonical_into(
     application_store: &ApplicationStore,
     storage: &std::sync::Arc<dyn cloud::StorageService>,
     r: &mut SeedReport,
-    simulated_firm_active: Option<bool>,
+    simulated_staging: Option<bool>,
 ) -> anyhow::Result<()> {
     seed_jurisdictions(application_store, r).await?;
     seed_entity_types(application_store, r).await?;
@@ -1955,8 +1956,8 @@ async fn seed_canonical_into(
     // against this table now, not the closed `CLOSED_BRAND_KEYS` array
     // (ENG-496), and every row it creates must already carry that Firm's id
     // (ENG-659).
-    seed_practice(application_store).await?;
-    seed_simulated_firm(application_store, r, simulated_firm_active).await?;
+    let neon_law = seed_neon_law_firm(application_store, r, simulated_staging).await?;
+    seed_practice(application_store, neon_law.id, simulated_staging).await?;
     seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
     seed_e2e_bot_intake_access(application_store).await?;
     seed_questions(application_store, r).await?;
@@ -3388,7 +3389,7 @@ pub fn compiled_brand_name(key: &str) -> Option<&'static str> {
 /// having already run, and only its name, typeface and colour are refreshed.
 async fn seed_brands(
     application_store: &ApplicationStore,
-    firm: &crate::firms::Firm,
+    owner_of: impl Fn(&str) -> Uuid,
 ) -> anyhow::Result<()> {
     for brand in COMPILED_BRANDS {
         crate::brands::seed_upsert(
@@ -3396,7 +3397,7 @@ async fn seed_brands(
             &crate::brands::NewBrand {
                 name: brand.name.to_string(),
                 key: brand.key.to_string(),
-                firm_id: Some(firm.id),
+                firm_id: Some(owner_of(brand.key)),
                 typeface: Some(brand.typeface.to_string()),
                 primary_color: Some(brand.primary_hex.to_string()),
                 ..crate::brands::NewBrand::default()
@@ -3408,15 +3409,17 @@ async fn seed_brands(
     Ok(())
 }
 
-/// Seed the simulated practice under a stable Entity ID so concurrent boots
-/// cannot create two Entities or transfer the deployment's single Firm anchor.
-async fn seed_simulated_firm(
+/// Seed the Neon Law Firm under a stable Entity ID so concurrent boots cannot
+/// create two Entities or transfer the deployment's single Firm anchor. It is
+/// active only on simulated staging, where it owns the `neon` Brand; `None`
+/// keeps the status it has.
+async fn seed_neon_law_firm(
     application_store: &ApplicationStore,
     report: &mut SeedReport,
-    active: Option<bool>,
-) -> anyhow::Result<()> {
+    simulated_staging: Option<bool>,
+) -> anyhow::Result<crate::firms::Firm> {
     let entity = if let Some(entity) =
-        crate::entities::find_by_id(application_store, SIMULATED_FIRM_ENTITY_ID).await?
+        crate::entities::find_by_id(application_store, NEON_LAW_FIRM_ENTITY_ID).await?
     {
         entity
     } else {
@@ -3431,37 +3434,37 @@ async fn seed_simulated_firm(
             .ok_or_else(|| anyhow::anyhow!("canonical seed is missing the Global Jurisdiction"))?;
         let entity = crate::entities::upsert_with_id(
             application_store,
-            SIMULATED_FIRM_ENTITY_ID,
-            &new_entity(SIMULATED_FIRM_NAME, entity_type.id, jurisdiction.id),
+            NEON_LAW_FIRM_ENTITY_ID,
+            &new_entity(NEON_LAW_FIRM_NAME, entity_type.id, jurisdiction.id),
         )
         .await?;
         report.entities_inserted += 1;
         entity
     };
     anyhow::ensure!(
-        entity.name == SIMULATED_FIRM_NAME && entity.firm_anchor_key.is_none(),
-        "seeded simulated Firm Entity must remain separate from the Firm anchor"
+        entity.name == NEON_LAW_FIRM_NAME && entity.firm_anchor_key.is_none(),
+        "seeded Neon Law Firm Entity must remain separate from the Firm anchor"
     );
-    let status = if active == Some(true) {
+    let status = if simulated_staging == Some(true) {
         "active"
     } else {
         "suspended"
     };
     let firm = ensure_seeded_firm(application_store, &entity, status).await?;
-    if active.is_some() && firm.status != status {
-        crate::firms::update(
-            application_store,
-            crate::persons::Role::Owner,
-            None,
-            firm.id,
-            &crate::firms::FirmEdit {
-                status: Some(status.to_string()),
-                ..Default::default()
-            },
-        )
-        .await?;
+    if simulated_staging.is_none() || firm.status == status {
+        return Ok(firm);
     }
-    Ok(())
+    Ok(crate::firms::update(
+        application_store,
+        crate::persons::Role::Owner,
+        None,
+        firm.id,
+        &crate::firms::FirmEdit {
+            status: Some(status.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?)
 }
 
 /// Find or create the canonical practice Firm with its initial Admin DRI.
@@ -3511,8 +3514,14 @@ async fn ensure_seeded_firm(
     }
 }
 
-/// Seed the canonical Firm, its Brands, and its portal theme.
-async fn seed_practice(application_store: &ApplicationStore) -> anyhow::Result<()> {
+/// Seed the canonical Firm, its Brands, and its portal theme. On simulated
+/// staging the `neon` Brand goes to the Neon Law Firm instead, with every
+/// Project that wears it: each one there is synthetic.
+async fn seed_practice(
+    application_store: &ApplicationStore,
+    neon_law_firm_id: Uuid,
+    simulated_staging: Option<bool>,
+) -> anyhow::Result<()> {
     let firm = ensure_practice_firm(application_store).await?;
     if firm.name == "Shook Law PLLC" {
         crate::firms::update(
@@ -3527,9 +3536,22 @@ async fn seed_practice(application_store: &ApplicationStore) -> anyhow::Result<(
         )
         .await?;
     }
-    seed_brands(application_store, &firm).await?;
+    let (neon_target, carried) = if simulated_staging == Some(true) {
+        (neon_law_firm_id, crate::firms::CarriedProjects::Every)
+    } else {
+        (firm.id, crate::firms::CarriedProjects::Codes(&[]))
+    };
+    let neon_owner = seat_neon_brand(application_store, neon_target, carried).await?;
+    let owner_of = |key: &str| {
+        if key == NEON_LAW_BRAND {
+            neon_owner
+        } else {
+            firm.id
+        }
+    };
+    seed_brands(application_store, owner_of).await?;
     for key in crate::firms::CLOSED_BRAND_KEYS.iter().copied() {
-        match crate::firms::ensure_brand(application_store, firm.id, key).await {
+        match crate::firms::ensure_brand(application_store, owner_of(key), key).await {
             Ok(()) | Err(crate::firms::FirmError::DuplicateBrand) => {}
             Err(error) => return Err(error.into()),
         }
@@ -3539,12 +3561,47 @@ async fn seed_practice(application_store: &ApplicationStore) -> anyhow::Result<(
     Ok(())
 }
 
-/// Return each compiled Brand to the canonical Firm on boot.
+/// Seat the `neon` Brand on `target`, carrying the Projects `carried` names,
+/// and return the Firm that holds it afterwards. Converges a deployment where
+/// another Firm still wears the Brand. The move is one transaction, so when it
+/// is refused — a Project `carried` does not name still wears the Brand under
+/// another Firm (re-owning a real matter is a lawyer's decision), or a carried
+/// Project's rows bind it to its old Firm — the Brand stays where it is, the
+/// refusal is logged, and boot goes on.
+async fn seat_neon_brand(
+    application_store: &ApplicationStore,
+    target: Uuid,
+    carried: crate::firms::CarriedProjects<'_>,
+) -> anyhow::Result<Uuid> {
+    match crate::firms::seat_brand_carrying(application_store, NEON_LAW_BRAND, target, carried)
+        .await
+    {
+        Ok(()) | Err(crate::firms::FirmError::UnknownBrand(_)) => Ok(target),
+        Err(error) => {
+            let holder = crate::firms::firm_id_for_brand_key(application_store, NEON_LAW_BRAND)
+                .await?
+                .unwrap_or(target);
+            tracing::warn!(
+                brand = NEON_LAW_BRAND,
+                target = %target,
+                holder = %holder,
+                %error,
+                "seed left the Brand on its current Firm"
+            );
+            Ok(holder)
+        }
+    }
+}
+
+/// Return each compiled Brand but `neon` to the canonical Firm on boot.
 async fn align_canonical_brand_seats(
     application_store: &ApplicationStore,
     firm_id: Uuid,
 ) -> anyhow::Result<()> {
     for &key in crate::firms::CLOSED_BRAND_KEYS {
+        if key == NEON_LAW_BRAND {
+            continue;
+        }
         let Some(current) = crate::firms::firm_id_for_brand_key(application_store, key).await?
         else {
             continue;
@@ -7729,7 +7786,7 @@ records:
     }
 
     #[tokio::test]
-    async fn canonical_seed_keeps_the_simulated_practice_separate_from_the_active_anchor() {
+    async fn canonical_seed_keeps_the_neon_law_firm_suspended_and_apart_from_the_anchor() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
 
@@ -7751,11 +7808,11 @@ records:
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>();
-            expected.push(super::SIMULATED_FIRM_NAME.to_string());
+            expected.push(super::NEON_LAW_FIRM_NAME.to_string());
             expected.sort();
             assert_eq!(names, expected);
             let simulated =
-                crate::entities::find_by_name(&application_store, super::SIMULATED_FIRM_NAME)
+                crate::entities::find_by_name(&application_store, super::NEON_LAW_FIRM_NAME)
                     .await
                     .unwrap()
                     .unwrap();
@@ -7772,7 +7829,7 @@ records:
                 (Some(true), "active"),
                 (Some(false), "suspended"),
             ] {
-                super::seed_simulated_firm(&application_store, &mut report, active)
+                super::seed_neon_law_firm(&application_store, &mut report, active)
                     .await
                     .unwrap();
                 let firm = crate::firms::find_by_entity_id(&application_store, simulated.id)
@@ -7786,7 +7843,8 @@ records:
                 crate::firms::brand_keys_for_firm(&application_store, simulated_firm.id)
                     .await
                     .unwrap()
-                    .is_empty()
+                    .is_empty(),
+                "outside simulated staging the practice keeps `neon`"
             );
             let firm = crate::entities::find_by_name(&application_store, super::FIRM_ENTITY_NAME)
                 .await
@@ -8775,6 +8833,130 @@ records:
         );
         assert!(require_firm_domain("aries@mail.example.org", Role::Admin).is_err());
     }
+    /// Which Firm wears `neon`, which owns each of `projects`, and the Neon Law
+    /// Firm's status.
+    async fn neon_seat_owners_and_status(
+        db: &crate::application_store::ApplicationStore,
+        neon_law: uuid::Uuid,
+        projects: [uuid::Uuid; 2],
+    ) -> (Option<uuid::Uuid>, Vec<Option<uuid::Uuid>>, String) {
+        let seat = crate::firms::firm_id_for_brand_key(db, "neon")
+            .await
+            .unwrap();
+        let mut owners = Vec::new();
+        for id in projects {
+            let project = crate::projects::find_by_id(db, id).await.unwrap().unwrap();
+            owners.push(project.firm_id);
+        }
+        let firm = crate::firms::find_by_id(db, neon_law)
+            .await
+            .unwrap()
+            .unwrap();
+        (seat, owners, firm.status)
+    }
+
+    /// Staging holds `neon` on the canonical practice, with Projects wearing
+    /// it. A boot that is not simulated staging leaves it there. Simulated
+    /// staging moves it onto the Neon Law Firm with every one of them (and
+    /// their captions), activates that Firm, and stays put on the next boot;
+    /// a later non-staging boot cannot pull it back past those Projects and
+    /// still boots.
+    #[tokio::test]
+    async fn simulated_staging_moves_neon_onto_the_neon_law_firm_with_every_project() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let storage = fs_storage().await;
+            super::seed_canonical(&db, &storage).await.unwrap();
+            let practice = crate::firms::firm_id_for_brand_key(&db, "neon")
+                .await
+                .unwrap()
+                .unwrap();
+            let neon_law = crate::firms::find_by_entity_id(&db, super::NEON_LAW_FIRM_ENTITY_ID)
+                .await
+                .unwrap()
+                .unwrap()
+                .id;
+            assert_ne!(neon_law, practice);
+            let entity_id = crate::test_support::seed_entity(&db).await;
+            let wear_neon = |code: &'static str| crate::projects::NewProject {
+                code: code.into(),
+                name: code.into(),
+                status: "open".into(),
+                brand: "neon".into(),
+                entity_id,
+                firm_id: Some(practice),
+                ..Default::default()
+            };
+            let litigation =
+                crate::projects::create(&db, &wear_neon(super::SAMPLE_LITIGATION_CODE))
+                    .await
+                    .unwrap();
+            let synthetic = crate::projects::create(&db, &wear_neon("synthetic-neon-matter"))
+                .await
+                .unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO matter_caption (id,project_id,firm_id,court,case_number,\
+                 judicial_officer,department,filed_on,parties,counsel,synced_at) VALUES \
+                 ($1,$2,$3,ARRAY['Court'],'A-1','Judge','1','2026-01-01','[]','{}',now())",
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(litigation.id)
+            .bind(practice)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let projects = [litigation.id, synthetic.id];
+            let state = || neon_seat_owners_and_status(&db, neon_law, projects);
+            let mut report = super::SeedReport::default();
+
+            super::seed_canonical_into(&db, &storage, &mut report, Some(false))
+                .await
+                .unwrap();
+            let held = (
+                Some(practice),
+                vec![Some(practice); 2],
+                "suspended".to_string(),
+            );
+            assert_eq!(state().await, held, "only simulated staging moves `neon`");
+
+            let moved = (
+                Some(neon_law),
+                vec![Some(neon_law); 2],
+                "active".to_string(),
+            );
+            for _ in 0..2 {
+                super::seed_canonical_into(&db, &storage, &mut report, Some(true))
+                    .await
+                    .unwrap();
+                assert_eq!(state().await, moved);
+            }
+            let caption_firm: uuid::Uuid =
+                sqlx::query_scalar("SELECT firm_id FROM matter_caption WHERE project_id=$1")
+                    .bind(litigation.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(caption_firm, neon_law);
+            let practice_keys = crate::firms::brand_keys_for_firm(&db, practice)
+                .await
+                .unwrap();
+            assert!(!practice_keys.contains(&"neon".to_string()));
+            assert!(practice_keys.contains(&"guieb-shook".to_string()));
+
+            super::seed_canonical_into(&db, &storage, &mut report, Some(false))
+                .await
+                .unwrap();
+            let (seat, owners, _) = state().await;
+            assert_eq!(
+                (seat, owners),
+                (Some(neon_law), vec![Some(neon_law); 2]),
+                "a non-staging boot leaves Projects where they are and still boots"
+            );
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn full_canonical_reseeds_return_brands_to_the_canonical_firm() {
         crate::test_support::with_postgres(async {
