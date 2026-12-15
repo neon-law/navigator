@@ -140,26 +140,21 @@ pub fn staging_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, Socia
     }
 }
 
-/// Whether a Project on this deployment may reach the Firm's real Slack
-/// workspace or Google Workspace calendars.
+/// Whether a Project's calendar events may name the Firm's people as guests.
 ///
-/// Staging and simulated matters are demo data, so they never create, invite
-/// to, or post in a Project Slack channel, and never create or write a Project
-/// or attorney Google Calendar. `NAVIGATOR_STAGING=true`, an invalid staging
-/// flag, or `NAVIGATOR_SIMULATED_MATTERS=true` denies. Deployment-level ops
-/// notices resolve through the Firm and are not gated here.
+/// Simulated matters are demo data. Their Project Calendars and Slack channels
+/// still work, but no attorney or staff member is ever invited to one of their
+/// events, so a demo never lands on a real person's own calendar.
+/// `NAVIGATOR_SIMULATED_MATTERS=true`, or any value the parser refuses, denies.
 #[must_use]
-pub fn project_workspace_egress_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
-    if staging_from(&get).unwrap_or(true) {
-        return false;
-    }
-    get(NAVIGATOR_SIMULATED_MATTERS).as_deref() != Some("true")
+pub fn project_calendar_guests_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
+    sample_matters_from(DeploymentEnvironment::Production, get) == Ok(false)
 }
 
-/// [`project_workspace_egress_from`] against the process environment.
+/// [`project_calendar_guests_from`] against the process environment.
 #[must_use]
-pub fn project_workspace_egress() -> bool {
-    project_workspace_egress_from(|key| std::env::var(key).ok())
+pub fn project_calendar_guests() -> bool {
+    project_calendar_guests_from(|key| std::env::var(key).ok())
 }
 
 type SocialEgressCheck = dyn Fn() -> Result<(), SocialEgressDenied> + Send + Sync;
@@ -234,42 +229,28 @@ impl DeploymentEnvironment {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn staging_and_simulated_projects_never_reach_slack_or_calendars() {
-        use super::{project_workspace_egress_from, NAVIGATOR_STAGING};
-        let lookup = |pairs: Vec<(&'static str, &'static str)>| {
-            move |key: &str| {
-                pairs
-                    .iter()
-                    .find(|(name, _)| *name == key)
-                    .map(|(_, value)| (*value).to_owned())
-            }
-        };
-        assert!(project_workspace_egress_from(lookup(vec![])));
-        assert!(project_workspace_egress_from(lookup(vec![
-            (NAVIGATOR_ENVIRONMENT, "production"),
-            (NAVIGATOR_SIMULATED_MATTERS, "false"),
-            (NAVIGATOR_STAGING, "false"),
-        ])));
-        for denied in [
-            vec![(NAVIGATOR_STAGING, "true")],
-            vec![(NAVIGATOR_STAGING, "")],
-            vec![
-                (NAVIGATOR_ENVIRONMENT, "production"),
-                (NAVIGATOR_SIMULATED_MATTERS, "true"),
-            ],
-        ] {
-            assert!(
-                !project_workspace_egress_from(lookup(denied.clone())),
-                "{denied:?}"
-            );
-        }
-    }
-
     use super::{
         sample_matters_from, DeploymentEnvironment, DeploymentEnvironmentError, SampleMattersError,
         NAVIGATOR_ENVIRONMENT, NAVIGATOR_SIMULATED_MATTERS,
     };
+
+    #[test]
+    fn simulated_matters_invite_no_one_to_project_calendar_events() {
+        use super::project_calendar_guests_from;
+        let with = |value: Option<&'static str>| {
+            move |key: &str| {
+                (key == NAVIGATOR_SIMULATED_MATTERS)
+                    .then_some(value)
+                    .flatten()
+                    .map(str::to_owned)
+            }
+        };
+        assert!(project_calendar_guests_from(with(None)));
+        assert!(project_calendar_guests_from(with(Some(""))));
+        assert!(project_calendar_guests_from(with(Some("false"))));
+        assert!(!project_calendar_guests_from(with(Some("true"))));
+        assert!(!project_calendar_guests_from(with(Some("yes"))));
+    }
 
     #[test]
     fn explicit_staging_denies_social_writes_without_changing_sample_matters() {

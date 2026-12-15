@@ -7,10 +7,15 @@ use cloud::calendar::ProjectGuestPolicy;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// The Project's guest policy. A simulated-matters deployment invites no one, so the next reconcile also removes
+/// any guest Navigator invited earlier.
 pub async fn invitation_policy(
     db: &PostgresDb,
     project: &Project,
 ) -> Result<ProjectGuestPolicy, ProjectCalendarError> {
+    if !crate::config::project_calendar_guests() {
+        return Ok(ProjectGuestPolicy::default());
+    }
     let invite_participants =
         sqlx::query_scalar("SELECT calendar_invite_participants FROM project WHERE id = $1")
             .bind(project.id)

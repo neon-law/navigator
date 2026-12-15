@@ -75,11 +75,10 @@ history is part of the matter's record, and a reopened Project's channel is unar
 /app/api/projects/{id}/lifecycle` does it right after the status changes, `POST /app/api/integrations/slack/lifecycle`
 does it for one Project or for every Project the caller may use (`all`), with `dry_run` to list what it would change,
 and the Nightly Project Update repeats it as the backstop. Each change is logged against the Project. The channel is
-named `navigator-<code>` from the Project code, and a channel found under its recorded id but another name is renamed
-back. Opening a Project in a Firm that has connected Slack needs no further Slack step; a Project whose Firm has not
-stored the token reports `credential_missing`, and the worker refuses to post rather than borrowing another token. A
-staging or simulated-matters deployment reports the same refusal for every Project, so demo Projects never create,
-invite to, or post in a channel.
+named from the Project code by environment — `navigator-<code>` in production, `staging-<code>` on a simulated-matters
+deployment — and a channel found under its recorded id but another name is renamed back. Opening a Project in a Firm
+that has connected Slack needs no further Slack step; a Project whose Firm has not stored the token reports
+`credential_missing`, and the worker refuses to post rather than borrowing another token.
 
 ### Scheduled Slack notifications
 
@@ -236,9 +235,9 @@ will not turn a participation row or an email address into an invite, so the Fir
 joins. The setup command retries each resource independently and exits nonzero for any required failure.
 
 The persistent staging deployment (`NAVIGATOR_ENVIRONMENT=production` and `NAVIGATOR_SIMULATED_MATTERS=true`) appends a
-final `from Staging` line to every outbound Slack body: ops notices and Firm-private `chat.postMessage` calls. It has no
-per-Project bot. Production omits the staging label. Local KIND is `dev` and does not. GitHub Actions deploy narration
-is a workflow secret, not this runtime path.
+final `from Staging` line to every outbound Slack body: ops notices, the per-Project bot, and Firm-private
+`chat.postMessage` calls. Production omits the staging label. Local KIND is `dev` and does not. GitHub Actions deploy
+narration is a workflow secret, not this runtime path.
 
 Inbound summary matching reads `NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS` from the deployment config (comma-separated SMTP
 envelope recipients). Set it to the final recipient SendGrid receives after any Google Workspace routing rewrite

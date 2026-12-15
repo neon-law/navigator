@@ -4,13 +4,7 @@ use super::FirmError;
 use uuid::Uuid;
 
 /// Resolve the Firm's saved Google Workspace Calendar owner or its eligible bootstrap mailbox.
-///
-/// Staging and simulated deployments have no owner, so their Projects never
-/// create, share, or write a real Google Workspace calendar.
 pub async fn calendar_owner(firm_id: Uuid) -> Result<Option<String>, FirmError> {
-    if !crate::config::project_workspace_egress() {
-        return Ok(None);
-    }
     let db = crate::postgres::PostgresDb::application()
         .await
         .map_err(|_| FirmError::CalendarSettingsUnavailable)?;

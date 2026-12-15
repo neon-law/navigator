@@ -890,12 +890,6 @@ pub async fn resolve_project_credential_on(
     kms: &dyn RuntimeKms,
 ) -> Result<ResolvedCredential, SecretStoreError> {
     validate_kind(provider, kind)?;
-    // Staging and simulated Projects never reach the real Slack workspace: every
-    // Project channel, invite, and post resolves its bot here. Refuse as an
-    // unconnected Firm, so each lane takes its existing "posts nothing" path.
-    if provider == IntegrationProvider::Slack && !crate::config::project_workspace_egress() {
-        return Err(not_configured(provider, kind));
-    }
     pg.require_application_history()
         .await
         .map_err(|_| SecretStoreError::Postgres)?;
