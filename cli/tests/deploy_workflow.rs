@@ -1638,6 +1638,28 @@ fn every_standalone_signature_retries_through_the_wrapper() {
     assert!(alias.contains("scripts/cosign-sign.sh \"${registry}/${{ matrix.alias }}@"));
 }
 
+/// Release 26.12.15 failed its alias check: the tested image is pushed from the
+/// local Docker store as a single manifest, and `imagetools create` wrapped it
+/// in a new index, so `navigator-web` never matched `neon-server` byte for
+/// byte. The alias copies the pushed manifest unchanged.
+#[test]
+fn the_alias_copies_the_pushed_manifest_without_a_new_index() {
+    let workflow = deploy_workflow();
+    let publish = job_text(&workflow, "publish-service");
+    let alias = publish
+        .split("- name: publish the alias tag")
+        .nth(1)
+        .expect("publish-service publishes the alias tag");
+    let create = alias
+        .lines()
+        .find(|line| line.contains("docker buildx imagetools create"))
+        .expect("the alias is an imagetools copy");
+    assert!(
+        create.contains("--prefer-index=false"),
+        "the alias must keep the pushed manifest's digest: {create}"
+    );
+}
+
 const DIGEST_REF: &str =
     "registry.example/navigator-billing-digest-trigger@sha256:8475ff4278c29e70c1f1db536a2a4399c2e7910c680d506bdd8f0c8df7790e18";
 

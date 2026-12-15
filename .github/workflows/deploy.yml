@@ -1408,9 +1408,11 @@ jobs:
       # than compiling the same Containerfile a second time under a second
       # name. `imagetools create` copies the existing manifest between
       # repositories registry-side — no runner build, no pull, no push of
-      # layers — so the alias is the same digest by construction. Both tags
-      # this leg published (`latest` and the release tag) are re-pointed, which
-      # is what a consumer of `navigator-web` reads.
+      # layers. `--prefer-index=false` keeps the pushed single manifest as it
+      # is; without it `imagetools create` wraps that manifest in a new index
+      # with its own digest. Both tags this leg published (`latest` and the
+      # release tag) are re-pointed, which is what a consumer of
+      # `navigator-web` reads.
       #
       # This runs only on the leg that declares an alias; every other leg
       # skips it.
@@ -1421,7 +1423,7 @@ jobs:
           set -euo pipefail
           registry="${NAVIGATOR_IMAGE_REGISTRY}"
           for tag in latest "${{ needs.release-version.outputs.tag }}"; do
-              docker buildx imagetools create \
+              docker buildx imagetools create --prefer-index=false \
                   --tag "${registry}/${{ matrix.alias }}:${tag}" \
                   "${registry}/${{ matrix.image }}:${tag}"
           done
