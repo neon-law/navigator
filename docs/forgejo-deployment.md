@@ -441,8 +441,8 @@ any missing release pinned by a waiting job before starting its runner.
 for a person. It runs as one Deployment in the application namespace
 ([`runner-controller.yaml`](../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml)), with a
 dedicated service account. Kubernetes projects a ten-minute token into the controller. The controller opens the token
-file on each request. The staging overlay also projects a separate ten-minute release publisher grant. A missing or
-expired credential stops the corresponding authenticated operation. Every 20 seconds the controller:
+file on each request. The controller also receives a separate ten-minute release publisher grant. A missing or expired
+credential stops the corresponding authenticated operation. Every 20 seconds the controller:
 
 1. **Prepares the deployed release.** The publisher mirrors the archive and checksum pinned by the deployment. It
    verifies an existing mirror against the published checksum and retries a failed publication on its next tick.
@@ -473,11 +473,11 @@ so a new Project repository is served with no allowlist edit. Every waiting job 
 on the organization's repositories.
 
 To enable the standing controller, set `NAVIGATOR_FORGEJO_RUNNER_OWNER`, `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE` and
-`NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE` in the staging deployment configuration. Limit the dedicated publisher
-account to package-write access in the public release organization. Provision the public release organization before
-enabling the controller. Hudson reconciles the controller and the runner namespace with the reviewed release manifests.
-The fleet release command reports an exact-head review held for a waiting runner and whether the pinned package is
-readable. Controller events report publication failures, including an unavailable or refused publisher.
+`NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE` in the deployment configuration. Limit the dedicated publisher account to
+package-write access in the public release organization. Provision the public release organization before enabling the
+controller. Hudson reconciles the controller and the runner namespace with the reviewed release manifests. The fleet
+release command reports an exact-head review held for a waiting runner and whether the pinned package is readable.
+Controller events report publication failures, including an unavailable or refused publisher.
 
 `--repository <owner/repository>` instead narrows the controller to one private repository, such as the synthetic
 canary. The controller verifies the exact private repository and retains its numeric identity. It uses that repository’s

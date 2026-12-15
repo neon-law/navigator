@@ -82,10 +82,10 @@ impl Context {
 }
 
 fn enabled(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<bool> {
-    Ok(
-        super::flag_enabled(ENABLED_ENV, lookup(ENABLED_ENV).as_deref())?
-            && store::config::staging_from(&lookup)?,
-    )
+    Ok(super::flag_enabled(
+        ENABLED_ENV,
+        lookup(ENABLED_ENV).as_deref(),
+    )?)
 }
 
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
@@ -943,12 +943,20 @@ mod tests {
     }
 
     #[test]
-    fn production_never_admits_the_backup_schedule() {
-        let lookup = |key: &str| match key {
-            ENABLED_ENV => Some("true".to_owned()),
-            _ => None,
-        };
-        assert!(!enabled(lookup).unwrap());
+    fn the_switch_alone_admits_the_backup_schedule() {
+        for (staging, value, expected) in [
+            ("false", Some("true"), true),
+            ("true", Some("true"), true),
+            ("false", None, false),
+            ("true", Some("false"), false),
+        ] {
+            let lookup = |key: &str| match key {
+                ENABLED_ENV => value.map(str::to_owned),
+                "NAVIGATOR_STAGING" => Some(staging.to_owned()),
+                _ => None,
+            };
+            assert_eq!(enabled(lookup).unwrap(), expected, "{staging} {value:?}");
+        }
     }
 
     #[test]
