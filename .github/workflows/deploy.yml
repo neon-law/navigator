@@ -701,6 +701,10 @@ jobs:
       - name: stub public assets for KIND public-host images
         timeout-minutes: 90
         if: matrix.image == 'neon-server'
+        # No debug info and no incremental state: this debug build runs once.
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           set -euo pipefail
           cargo run -p hudson --quiet -- ops assets stub-referenced --out server/public
@@ -715,8 +719,7 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "build and load (ephemeral CI tag)"
-      # The serialized native release compile can take about 85 minutes
-      # before the web bundle starts. Budget for both in the Docker step.
+      # The native release compile and the web bundle both run in this step.
       - name: build and load (ephemeral CI tag)
         timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -844,7 +847,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -904,6 +906,12 @@ jobs:
           stage: "integration"
           step: "build current operator"
       - name: build current operator
+        # The job env keeps `CARGO_BUILD_JOBS: "2"` because rust-cache keys on it
+        # and every `gate-cli` reader matches it. Compiles take all four vCPUs here,
+        # with `portal` and the binary link alone under the heavy-crate lock.
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
         run: |
           df -h / /var/lib/docker
           cargo build --locked -p hudson --bin hudson --quiet
@@ -937,6 +945,9 @@ jobs:
           stage: "integration"
           step: "native KIND browser and exact image gate"
       - name: native KIND browser and exact image gate
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
         run: bash .github/scripts/native-browser-integration.sh
       - name: upload E2E JUnit + diagnostics
         if: always()
@@ -1667,7 +1678,6 @@ jobs:
             build-args: |
               CRATE=hudson
               BIN=hudson
-              CARGO_BUILD_JOBS=1
           - image: navigator-nightly-project-update-trigger
             dockerfile: images/Containerfile.trigger
             runner: blacksmith-4vcpu-ubuntu-2404
@@ -2624,8 +2634,8 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
-      # Match the Linux Hudson container build to limit peak compiler memory.
-      CARGO_BUILD_JOBS: "1"
+      # Full parallelism; `portal` and the binary link compile alone.
+      RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     permissions:

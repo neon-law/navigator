@@ -1166,7 +1166,7 @@ fn neon_caches_native_dependencies_before_copying_the_workspace() {
         dependency_copies,
         ["COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json"]
     );
-    assert!(dependencies.contains("cargo chef cook --locked --release --jobs 1 --target"));
+    assert!(dependencies.contains("cargo chef cook --locked --release --target"));
     assert!(build.starts_with("COPY --from=workspace /src/ /src/\n"));
     assert!(build.contains("cargo build --locked --release --target"));
 }
