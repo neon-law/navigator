@@ -706,6 +706,14 @@ where
             "            - name: {iceberg_key}\n              value: \"{enabled}\""
         )?;
     }
+    let import_key = workflows::dbos_engine::source_imports::ENABLED_ENV;
+    if let Some(value) = get(import_key) {
+        let enabled = workflows::flags::flag_enabled(import_key, Some(&value))?;
+        writeln!(
+            env,
+            "            - name: {import_key}\n              value: \"{enabled}\""
+        )?;
+    }
     if let Some(channel) = non_empty_env(LINEAR_BACKLOG_CHANNEL, get) {
         let quoted = serde_json::to_string(&channel)?;
         writeln!(
@@ -8300,6 +8308,34 @@ mod tests {
             assert_eq!(web_env_value(&web, ENABLED_ENV).as_deref(), flag);
             assert_eq!(web_env_value(&web, OPS_CHANNEL_ENV).as_deref(), channel);
         }
+    }
+
+    #[test]
+    fn source_import_switch_renders_in_web_and_rejects_a_typo() {
+        use workflows::dbos_engine::source_imports::ENABLED_ENV;
+
+        for (flag, rendered) in [
+            (None, None),
+            (Some("false"), Some("false")),
+            (Some("true"), Some("true")),
+        ] {
+            let manifests = rendered_manifests(|key| match key {
+                ENABLED_ENV => flag.map(str::to_owned),
+                _ => env_getter(FULL_ENV)(key),
+            });
+            let web = manifest_doc(&manifests, "Deployment", WEB_DEPLOYMENT);
+            assert_eq!(web_env_value(&web, ENABLED_ENV).as_deref(), rendered);
+        }
+        let error = resolve_substitutions_for_deployment(
+            "synthetic-deployment",
+            "26.9.16",
+            |key| match key {
+                ENABLED_ENV => Some("yes".to_owned()),
+                _ => env_getter(FULL_ENV)(key),
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(ENABLED_ENV), "{error}");
     }
 
     #[test]
