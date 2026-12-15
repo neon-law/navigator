@@ -41,15 +41,15 @@ use crate::components::{
     DataTable, Empty, ExternalLink, FactCard, FactGrid, Feed, FeedAccent, FeedPost, FeedSource,
     Field, FooterAttorney, FooterBarLicense, FooterMembership, FooterNavLink, FooterOffice,
     FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign, HeroLevel, Honeypot, Icon, IconName,
-    LawyerPortalBreadcrumb, LegalBlueprintDisclaimer, NavigatorDestination, NavigatorFooter,
-    NavigatorFooterLink, NavigatorNavbar, NavigatorShell, NotationDocument, NotationDocumentData,
-    OpenTermLink, Pagination, Panel, PeopleListInputs, PersonChoice, PersonPicker, PricingCard,
-    PricingSection, Progress, PublicShell, QuestionStage, RowActions, RunParagraph,
-    SampleMattersBanner, SealRole, SealSigner, SealState, Separator, SeparatorOrientation,
-    SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader, SiteNavLink, SocialMeta,
-    SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid, StatusCell, StatusStrip,
-    StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard, TestimonialCards,
-    TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
+    LawyerPortalBreadcrumb, LegalBlueprintDisclaimer, LocalTime, NavigatorDestination,
+    NavigatorFooter, NavigatorFooterLink, NavigatorNavbar, NavigatorShell, NotationDocument,
+    NotationDocumentData, OpenTermLink, Pagination, Panel, PeopleListInputs, PersonChoice,
+    PersonPicker, PricingCard, PricingSection, Progress, PublicShell, QuestionStage, RowActions,
+    RunParagraph, SampleMattersBanner, SealRole, SealSigner, SealState, Separator,
+    SeparatorOrientation, SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader,
+    SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid,
+    StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard,
+    TestimonialCards, TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption,
     THEME_STYLESHEET_HREF,
 };
 // The vendor marks come from their own module rather than the theme root: they
@@ -2031,7 +2031,7 @@ fn MatterPrimitivesShowcase() -> Element {
                     ],
                 }
                 Feed { aria_label: "Matter history".to_string(), posts: feed_posts }
-                p { "Opened: " UtcTime { at: "2026-11-06T14:29:11-08:00".to_string() } }
+                p { "Opened: " LocalTime { at: "2026-11-06T14:29:11-08:00".to_string() } }
             }
             div { class: "nav-panel__actions",
                 span { "Toolbar" }
