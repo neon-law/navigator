@@ -155,7 +155,8 @@ mod tests {
     use super::*;
     use serde::Deserialize as _;
 
-    const POOL: &str = "projects/123456789/locations/global/workloadIdentityPools/archive/providers";
+    const POOL: &str =
+        "projects/123456789/locations/global/workloadIdentityPools/archive/providers";
 
     fn opted_in() -> BTreeMap<String, String> {
         BTreeMap::from([
