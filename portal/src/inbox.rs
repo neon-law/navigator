@@ -1954,6 +1954,154 @@ mod tests {
         });
     }
 
+    async fn firm_lawyer(
+        db: &store::application_store::ApplicationStore,
+        name: &str,
+        firm_id: Uuid,
+    ) -> store::persons::Person {
+        let person = store::persons::create(
+            db,
+            &store::persons::NewPerson::with_role(
+                name,
+                format!(
+                    "{}-{}@example.com",
+                    name.to_ascii_lowercase(),
+                    Uuid::now_v7()
+                ),
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::firms::add_membership(
+            db,
+            &store::firms::NewPersonFirmRole {
+                person_id: person.id,
+                firm_id,
+                membership: store::firms::FirmMembership::Lawyer,
+                is_dri: false,
+            },
+        )
+        .await
+        .unwrap();
+        person
+    }
+
+    /// The attachment status each person's signed-in request receives.
+    async fn statuses(
+        state: &crate::admin::AdminState,
+        ids: (Uuid, Uuid, Uuid),
+        people: &[&store::persons::Person],
+    ) -> Vec<StatusCode> {
+        let mut statuses = Vec::new();
+        for person in people {
+            let session = session(&person.email, person.role, person.id);
+            let response = attachment_get(
+                State(state.clone()),
+                Some(axum::Extension(session)),
+                Path(ids),
+            )
+            .await;
+            statuses.push(response.status());
+        }
+        statuses
+    }
+
+    /// Two teammates in one Firm and a lawyer in another: a personal
+    /// mailbox's attachment streams to its owner and to a live grant only,
+    /// and every revoked or outside request with the known IDs is not-found.
+    #[tokio::test]
+    async fn a_personal_mailbox_attachment_streams_only_to_its_owner_and_live_grants() {
+        #[rustfmt::skip]
+        with_native_inbox_test!(db, {
+        use store::inbox::mailboxes::set_mailbox_grant;
+        let (_owner, _admin, firm, _project) = inbox_matter(&db).await;
+        let other_admin = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Other Admin",
+                format!("other-admin-{}@example.com", Uuid::now_v7()),
+                store::persons::Role::Admin,
+            ),
+        )
+        .await
+        .unwrap();
+        let other_firm = store::firms::create(
+            &db,
+            &store::firms::NewFirm {
+                name: format!("Other Firm {}", other_admin.id),
+                status: "active".into(),
+                entity_id: store::test_support::seed_entity(&db).await,
+                admin_dri_person_id: other_admin.id,
+            },
+        )
+        .await
+        .unwrap();
+        let mailbox_owner = firm_lawyer(&db, "Owner", firm.id).await;
+        let teammate = firm_lawyer(&db, "Teammate", firm.id).await;
+        let outsider = firm_lawyer(&db, "Outsider", other_firm.id).await;
+        store::persons::set_email_confirmed(&db, mailbox_owner.id, true)
+            .await
+            .unwrap();
+        let mailbox = store::inbox::mailboxes::ensure_personal_mailbox(
+            &db,
+            mailbox_owner.id,
+            firm.id,
+            &mailbox_owner.email,
+        )
+        .await
+        .unwrap();
+        let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+        let attachment = store::inbox::ingest_attachment(
+            &db,
+            &state.storage,
+            firm.id,
+            None,
+            "statement.pdf",
+            "application/pdf",
+            b"synthetic statement bytes",
+        )
+        .await
+        .unwrap();
+        let mut email = inbound(
+            firm.id,
+            store::inbox::channel::EMAIL,
+            &mailbox_owner.email,
+            "personal-attachment",
+            "sender@example.com",
+        );
+        email.attachments = vec![attachment.clone()];
+        let ingested = store::inbox::ingest_mailbox(&db, &email, mailbox.id, None, &[])
+            .await
+            .unwrap();
+        let ids = (
+            ingested.conversation_id,
+            ingested.message_id,
+            attachment.asset_id,
+        );
+        let people = [&mailbox_owner, &teammate, &outsider, &other_admin];
+        let reach = || statuses(&state, ids, &people);
+        let (ok, missing) = (StatusCode::OK, StatusCode::NOT_FOUND);
+        assert_eq!(reach().await, [ok, missing, missing, missing]);
+
+        let grant = |conversation, enabled| {
+            set_mailbox_grant(mailbox_owner.id, mailbox.id, teammate.id, conversation, enabled)
+        };
+        grant(Some(ingested.conversation_id), true).await.unwrap();
+        assert!(set_mailbox_grant(mailbox_owner.id, mailbox.id, outsider.id, None, true)
+            .await
+            .is_err());
+        assert_eq!(reach().await, [ok, ok, missing, missing]);
+        grant(Some(ingested.conversation_id), false).await.unwrap();
+        assert_eq!(reach().await, [ok, missing, missing, missing]);
+
+        grant(None, true).await.unwrap();
+        assert_eq!(reach().await, [ok, ok, missing, missing]);
+        grant(None, false).await.unwrap();
+        assert_eq!(reach().await, [ok, missing, missing, missing]);
+        });
+    }
+
     #[tokio::test]
     async fn trash_and_restore_return_to_the_inbox_and_refuse_an_admin() {
         #[rustfmt::skip]
