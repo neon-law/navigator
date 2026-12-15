@@ -52,8 +52,7 @@ const NEON_GATEWAY_ESTATE_PLANNING_YAML: &str =
 /// `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
 /// Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_DIVORCE_YAML: &str = include_str!("../locales/en/neon/gateway-divorce.yaml");
-/// The firm's individual services as records. Only Neon publishes one; the
-/// other house brands render `/services` without an individual-services band.
+/// Neon's individual service records supply the public start routes.
 const NEON_SERVICES_CATALOG_YAML: &str = include_str!("../locales/en/neon/services-catalog.yaml");
 const DELETE_YOUR_DATA_HOME_YAML: &str = include_str!("../locales/en/delete-your-data/home.yaml");
 const VESTA_HOME_YAML: &str = include_str!("../locales/en/vesta/home.yaml");
@@ -107,9 +106,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::DeleteYourDebt, "home") => Some(DELETE_YOUR_DEBT_HOME_YAML),
         (BrandKey::DeleteYourDebt, "services") => Some(DELETE_YOUR_DEBT_SERVICES_YAML),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
-        (BrandKey::GuiebShook, "services") => {
-            Some(include_str!("../locales/en/guieb-shook/services.yaml"))
-        }
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
         (BrandKey::Daybridge, "home") => Some(DAYBRIDGE_HOME_YAML),
         (BrandKey::Daybridge, "services") => Some(DAYBRIDGE_SERVICES_YAML),
@@ -1070,6 +1066,15 @@ pub fn home_for_host(
     webapp::home::HomeContent {
         path: String::new(),
         marketing_page: None,
+        service_bands: if matches!(
+            branding.brand_key,
+            BrandKey::Abhaya | BrandKey::DeleteYourDebt
+        ) {
+            legal_services(branding).bands
+        } else {
+            Vec::new()
+        },
+        service_query: String::new(),
         head_title: copy.head_title,
         meta_description: copy.meta_description,
         og_description: copy.og_description,
@@ -1236,7 +1241,7 @@ pub fn lawyers(branding: &views::brand::Branding) -> PageContent {
     marketing_page(load_page(branding, "lawyers"), None, branding)
 }
 
-/// `/services`, from this brand's `services.yaml`.
+/// The practice homepage's service bands from the catalog.
 pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
     marketing_page(
         load_page(branding, "services"),
@@ -1669,7 +1674,7 @@ mod tests {
         assert!(follows("judgment", "settle"));
     }
 
-    /// Abhaya's `/services` renders its filings directory from the catalog
+    /// Abhaya's homepage renders its filings directory from the catalog
     /// with quotes on the separate eligibility flowchart.
     #[test]
     fn abhaya_keeps_the_filings_directory_available_beside_the_flowchart() {
@@ -1681,7 +1686,7 @@ mod tests {
             .bands
             .iter()
             .find_map(RenderedBand::services)
-            .expect("the Abhaya services page renders its services band");
+            .expect("the Abhaya homepage renders its services band");
         assert_eq!(band.services.len(), catalog.services.len());
         assert!(band.services.iter().all(|service| service.fee.is_none()));
 
@@ -1923,8 +1928,7 @@ mod tests {
     /// Every word one of these pages renders, flattened, so a claim placed in
     /// any field — a lead, a card body, a step, a chip — is visible to a
     /// guard here. Scoped to this test module rather than reused from
-    /// `firm_copy::firm_copy_tests`, whose `band_text` guards the firm's own
-    /// `/lawyers` and `/services` pages, not a house brand's.
+    /// `firm_copy::firm_copy_tests`, whose `band_text` guards Neon's public pages.
     fn dyd_page_text(content: &PageContent) -> String {
         fn paragraphs(body: &[Vec<Run>]) -> String {
             body.iter()

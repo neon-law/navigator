@@ -987,7 +987,7 @@ async fn prepared_practice_brands_pass_axe_in_light_and_dark_schemes() {
                     let Some(c) = session_in_scheme(scheme, origin).await else {
                         return;
                     };
-                    for path in ["/", "/services", "/ppp", "/contact"] {
+                    for path in ["/", "/ppp", "/contact"] {
                         assert_route_passes_axe_at(&c, origin, path, DOCUMENT_AXE_SCOPE, scheme)
                             .await;
                     }

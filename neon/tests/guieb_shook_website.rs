@@ -237,7 +237,22 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
         404
     );
 
-    let abhaya = get("www.abhayaimmigration.com", "/services").await.unwrap();
+    for (host, destination) in [
+        ("www.neonlaw.com", "/"),
+        ("www.guiebshook.com", "/#practice"),
+        ("www.abhayaimmigration.com", "/"),
+        ("www.deleteyourdebt.com", "/"),
+    ] {
+        let response = get(host, "/services").await.unwrap();
+        assert_eq!(response.status(), 301, "{host}");
+        assert_eq!(response.headers()["location"], destination);
+    }
+    let search = get("www.abhayaimmigration.com", "/services?q=employment")
+        .await
+        .unwrap();
+    assert_eq!(search.status(), 301);
+    assert_eq!(search.headers()["location"], "/?q=employment");
+    let abhaya = get("www.abhayaimmigration.com", "/").await.unwrap();
     assert_eq!(abhaya.status(), 200);
     let bytes = axum::body::to_bytes(abhaya.into_body(), 600_000)
         .await

@@ -531,7 +531,7 @@ pub async fn marketing_page_view() -> Result<MarketingPageView, ServerFnError> {
 /// applied here, at the edge, so no unbounded needle reaches the matcher — see
 /// [`crate::services_search::MAX_QUERY_LEN`].
 #[cfg(feature = "server")]
-async fn search_query() -> String {
+pub(crate) async fn search_query() -> String {
     dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<MarketingQuery>, _>()
         .await
         .map(|axum::extract::Query(query)| crate::services_search::clamp_query(&query.q))
@@ -1027,7 +1027,6 @@ pub(crate) fn Bands(
                                 if !tabs.is_empty() {
                                     StepTabs { anchor: anchor.clone(), label: heading.clone(), tabs: tabs.clone() }
                                 } else if has_graph {
-                                    document::Script { src: "/public/js/services-stages.js", defer: true }
                                     div { class: "fm-stages", "aria-live": "polite",
                                         div { class: "fm-stages__graph",
                                             p { class: "fm-stages__hint", "Select a stage to see its price and what it covers." }
@@ -1052,7 +1051,6 @@ pub(crate) fn Bands(
                                                         a {
                                                             class: "fm-chip",
                                                             href: "#{card_id(anchor, items, index)}",
-                                                            "data-stage": "{card_id(anchor, items, index)}",
                                                             "{step.title}"
                                                             if let Some(price) = step.price.as_ref() {
                                                                 " · "
@@ -1073,7 +1071,6 @@ pub(crate) fn Bands(
                                                         a {
                                                             class: "fm-stage-card__close",
                                                             href: "#{anchor}",
-                                                            "data-stage-close": "true",
                                                             "aria-label": "Close",
                                                             "×"
                                                         }
@@ -1106,7 +1103,6 @@ pub(crate) fn Bands(
                                                             for next in nexts {
                                                                 a {
                                                                     href: "#{card_id(anchor, items, next)}",
-                                                                    "data-stage": "{card_id(anchor, items, next)}",
                                                                     "{items[next].title}"
                                                                 }
                                                             }
@@ -1124,7 +1120,6 @@ pub(crate) fn Bands(
                                                             a {
                                                                 class: "fm-chip",
                                                                 href: "#{card_id(anchor, items, index)}",
-                                                                "data-stage": "{card_id(anchor, items, index)}",
                                                                 "{step.title}"
                                                                 if let Some(price) = step.price.as_ref() {
                                                                     " · "
@@ -2324,7 +2319,6 @@ mod tests {
             out.contains("Add a plugin") && out.contains("Add a connector"),
             "{out}"
         );
-        assert!(!out.contains("services-stages.js"), "no script: {out}");
     }
 
     #[test]
@@ -2391,7 +2385,7 @@ mod tests {
             "detail: {out}"
         );
         assert!(
-            out.contains(r#"data-stage="prices-judgment""#),
+            out.contains(r##"href="#prices-judgment""##),
             "next stage: {out}"
         );
         assert!(

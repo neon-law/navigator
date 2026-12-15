@@ -38,19 +38,19 @@ practices:
     body: >-
       Start a conversation about working with PandA Law on debt relief in
       Nevada or Washington.
-    href: /services#states
+    href: /#states
   - mark: scales
     heading: New York & California
     body: >-
       Explore debt relief with our team in New York or California, with
       representation agreed in writing.
-    href: /services#states
+    href: /#states
   - mark: gavel
     heading: Across the country. Together.
     body: >-
       Our team works across the country. Remote conversations keep you
       connected; in-person meetings are available in Brooklyn.
-    href: /services#meet
+    href: /#meet
 
 photo:
   src: img/architecture/library-tower.jpg

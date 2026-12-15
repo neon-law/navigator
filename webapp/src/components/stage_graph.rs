@@ -196,7 +196,6 @@ pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
                         a {
                             class: "stage-graph__link",
                             href: "#{id_prefix}-{node.id}",
-                            "data-stage": "{id_prefix}-{node.id}",
                             rect {
                                 x: "{x}",
                                 y: "{y}",

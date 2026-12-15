@@ -22,11 +22,6 @@ pub fn lawyers(branding: &views::brand::Branding) -> PageContent {
     locales::lawyers(branding)
 }
 
-/// `/services` — the published schedule. See this brand's `services.yaml`.
-pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
-    locales::legal_services(branding)
-}
-
 /// `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
 /// practice. See `locales/en/neon/gateway-delete-your-debt.yaml`.
 pub fn delete_your_debt_gateway(
@@ -64,10 +59,6 @@ pub fn divorce_gateway(
 }
 
 /// The regulated claims on the firm's public pages.
-///
-/// `/services` is the firm's, so the copy and the guards that
-/// hold its claims in place live in the binary that publishes them rather than
-/// in the application underneath.
 #[cfg(test)]
 mod firm_copy_tests {
     use webapp::marketing_page::{Band, Paragraph};
@@ -642,10 +633,6 @@ mod firm_copy_tests {
         let host = None;
         assert_catalog(super::legal_aid(neon), "Legal Aid");
         assert_catalog(super::lawyers(neon), "Navigator for lawyers");
-        assert_catalog(
-            super::legal_services(&views::brand::GUIEB_SHOOK_BRANDING),
-            "Legal Services",
-        );
         assert_catalog(
             super::delete_your_debt_gateway(neon, host),
             "Debt relief with PandA Law",

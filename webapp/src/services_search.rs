@@ -1,25 +1,7 @@
-//! `/services`' individual-services band, and the search over it.
+//! Search and render the individual services on the practice homepage.
 //!
-//! This is the public site's first hydrated surface. Everything else a visitor
-//! reads is static markup; this band filters on every keystroke once the
-//! WebAssembly bundle has hydrated it.
-//!
-//! **The GET is the mechanism; the keystroke is the enhancement.** The form is
-//! a real `GET /services`, the example chips are real links carrying `?q=`, and
-//! the server render filters on the `?q=` it was given. A reader with no
-//! JavaScript types, presses Enter, and gets a filtered list back. That is not
-//! a courtesy: `portal::dioxus_app::router` mounts the client bundle only when
-//! `DIOXUS_PUBLIC_PATH` names a built directory, so a deployment that has not
-//! built the bundle serves this page with no hydration at all and the no-JS
-//! path is the *normal* path there.
-//!
-//! Because the URL is written by real navigation rather than by the History
-//! API, there is no inline script and nothing to widen the route's CSP for —
-//! see the CSP notes in `portal::dioxus_app`. The signal's job is only to
-//! narrow the already-rendered list between navigations.
-//!
-//! The server and the browser apply one matching rule, so both agree on what
-//! a search finds. See [`search_terms`].
+//! Form submissions filter on the server. A hydrated browser can also filter
+//! the already-rendered list as the visitor types.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -257,7 +239,7 @@ impl ServicesBand {
 
 /// Where the form submits and the chips link. The band is a section of one
 /// page, so this is that page rather than a route of its own.
-const SERVICES_PATH: &str = "/services";
+const SERVICES_PATH: &str = "/";
 
 /// The individual-services band.
 ///
@@ -675,19 +657,19 @@ mod tests {
             "the empty state offers a way back: {out}"
         );
         assert!(
-            out.contains(r#"href="/services#fees""#),
+            out.contains(r#"href="/#fees""#),
             "and that way back is a real link: {out}"
         );
         assert!(!out.contains("fm-services__service"), "{out}");
     }
 
-    /// The form is a real `GET /services`, so a reader with no JavaScript
+    /// The form submits a `GET /`, so a reader with no JavaScript
     /// submits it and gets a filtered page back.
     #[test]
-    fn the_form_is_a_get_to_the_services_page() {
+    fn the_form_submits_to_the_homepage() {
         let out = render_with("");
         assert!(out.contains(r#"method="get""#), "{out}");
-        assert!(out.contains(r#"action="/services""#), "{out}");
+        assert!(out.contains(r#"action="/""#), "{out}");
         // The landmark belongs on the form — it labels a region of the page,
         // not a control — and the input is what carries the parameter name.
         assert!(out.contains(r#"role="search""#), "{out}");
@@ -703,7 +685,7 @@ mod tests {
     #[test]
     fn the_example_chips_are_links_carrying_a_query() {
         let out = render_with("");
-        assert!(out.contains(r#"href="/services?q=business#fees""#), "{out}");
+        assert!(out.contains(r#"href="/?q=business#fees""#), "{out}");
         assert!(out.contains("My business"), "{out}");
     }
 
@@ -765,14 +747,14 @@ mod tests {
     #[test]
     fn the_band_href_carries_the_needle_and_the_anchor() {
         let band = band();
-        assert_eq!(band.href(""), "/services#fees");
-        assert_eq!(band.href("llc"), "/services?q=llc#fees");
+        assert_eq!(band.href(""), "/#fees");
+        assert_eq!(band.href("llc"), "/?q=llc#fees");
         assert_eq!(
             band.href("my business & me"),
-            "/services?q=my%20business%20%26%20me#fees"
+            "/?q=my%20business%20%26%20me#fees"
         );
         let unanchored = ServicesBand::default();
-        assert_eq!(unanchored.href(""), "/services");
-        assert_eq!(unanchored.href("llc"), "/services?q=llc");
+        assert_eq!(unanchored.href(""), "/");
+        assert_eq!(unanchored.href("llc"), "/?q=llc");
     }
 }
