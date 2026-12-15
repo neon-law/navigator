@@ -2477,8 +2477,8 @@ mod tests {
 
     // The deploy workflow's "stub public assets" step generates
     // the placeholder `/public/img/...` and `/public/fonts/...` bytes the KIND
-    // `assets verify` gate requires and removes the matching `.dockerignore`
-    // rules so the baked image actually carries them. That step MUST run for whichever
+    // `assets verify` gate requires, which the next step layers onto the release
+    // image so the KIND image actually carries them. That step MUST run for whichever
     // image the KIND web pod runs — and since ENG-142 that is the single
     // distroless `navigator-web` (`k8s/base/web/web.yaml`), which no KIND
     // overlay patch overrides any more. Gating the stub step on the wrong

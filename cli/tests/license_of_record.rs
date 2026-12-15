@@ -326,20 +326,20 @@ fn the_image_push_is_unconditional_and_scoped_to_the_publish_jobs() {
         "the registry push carries no toggle; `GHCR_PUBLISH` must not return in any form"
     );
 
-    // The image list must be composed unconditionally. An `if` inside the
-    // heredoc is how a toggle would be spelled, and the heredoc decides what
-    // `metadata-action` is handed.
-    let composed = workflow
-        .split("- name: compose registry list")
+    // The push targets one image name, unconditionally. An `if` inside the push
+    // script is how a toggle would be spelled, and it decides what reaches the
+    // registry.
+    let pushed = workflow
+        .split("- name: push the tested image")
         .nth(1)
-        .expect("deploy.yml must keep its `compose registry list` step")
-        .split("- name: image metadata")
+        .expect("deploy.yml must keep its `push the tested image` step")
+        .split("- uses: ")
         .next()
-        .expect("the composed list is followed by the metadata step");
+        .expect("the push is followed by another step");
     assert!(
-        !composed.contains("if ["),
-        "the registry list must be composed unconditionally; a conditional branch here is how \
-         a publish is silently narrowed to nothing"
+        !pushed.contains("if [") && !pushed.contains("\n        if:"),
+        "the image push must be unconditional; a conditional branch here is how a publish is \
+         silently narrowed to nothing"
     );
 
     // The scope must be granted, and granted narrowly. A `permissions:` block
@@ -364,14 +364,12 @@ fn the_image_push_is_unconditional_and_scoped_to_the_publish_jobs() {
         );
     }
 
-    // One build, every tag. `metadata-action` fans the tags across every image
-    // it is given, so the push step must read the composed list rather than a
-    // single name — a second push step would mean a second full compile of
-    // identical layers.
+    // One build, every tag. The site image is pushed under the release tag and
+    // `latest` from the single image KIND tested — a second push of a separate
+    // image would mean a second full compile of identical layers.
     assert!(
-        workflow.contains("images: ${{ steps.imgs.outputs.list }}"),
-        "the publish job's metadata step must read the composed registry list, so one build \
-         serves every tag it publishes"
+        pushed.contains(r#"for tag in "${RELEASE_TAG}" latest; do"#),
+        "the publish job must push every tag from the one tested image"
     );
 }
 
