@@ -10,8 +10,11 @@ metadata:
 # File in a Nevada district court
 
 This is the Nevada district-court filing agent. It covers Carson City and all 16 counties, the eleven judicial
-districts, the clerk who takes the paper, and whether a remote appearance is allowed. Clark, Washoe, and Nye already
-have procedure skills. Douglas justice-court DUI work stays in `douglas-county-nv-filing`.
+districts, the clerk who takes the paper, and whether a remote appearance is allowed.
+
+Route a filing to the county's own skill, named on its card below: Clark is `clark-county-nv-efiling` (Odyssey eFileNV),
+Washoe is `washoe-county-nv-efiling`, and Nye is `nye-county-nv-filing`. Douglas justice-court DUI work stays in
+`douglas-county-nv-filing`. Finding or reading a case is a separate job: `nevada-court-records`.
 
 Civil service follows NRCP 5 and the Nevada Electronic Filing and Conversion Rules when the court uses electronic
 filing. Confirm the receipt names each required party. Serve anyone it omits.
@@ -22,7 +25,8 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 The hearing notice or an approval order is what allows a remote appearance. Read the department's current page before
 using a video link.
 
-File the stamped copy from the matter repository:
+Where the county skill covers the stamped copy and its Deadline (Clark's eFileNV leads do), follow it. Otherwise file
+the stamped copy from the matter repository:
 
 ```bash
 navigator site document upload --host <host> --project <code> --kind filing --folder "Docket Filings" \
@@ -89,7 +93,7 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 - Court site: <https://www.clarkcountycourts.us/>
 - Odyssey eFileNV. Attorneys must e-file. Portal: <https://nevada.tylertech.cloud/OfsWeb>
 - Justice courts are a different filing path: `nevada-justice-court-filing`.
-- Shared filing steps: `nevada-court-filing`. Docket reading: `nevada-court-records`.
+- Filing steps: `clark-county-nv-efiling`. Docket reading: `nevada-court-records`.
 
 Clark's remote-hearings page tells a filer to submit an audiovisual request under filing code ATEAR or a telephonic
 request under filing code NOTH, then wait for the department's invitation. The page still describes pandemic courtroom
@@ -275,7 +279,7 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 - The clerk's filing FAQ directs civil papers to the counter or to mail. There is no e-filing
   account for that route. Follow `nye-county-nv-filing`.
 - Justice courts are a different filing path: `nevada-justice-court-filing`.
-- Shared filing steps: `nevada-court-filing`. Docket reading: `nevada-court-records`.
+- Filing steps: `nye-county-nv-filing`. Docket reading: `nevada-court-records`.
 
 The hearing notice or an approval order is what allows a remote appearance. Read the department's current page before
 using a video link.
@@ -329,7 +333,7 @@ lawyer the case, the document, the fee, and the service list, then stop on the r
 - eFlex at <https://wceflex.washoecourts.com>. Mandatory for criminal, civil, probate, juvenile, adult
   guardianship, and family cases. Follow `washoe-county-nv-efiling`.
 - Justice courts are a different filing path: `nevada-justice-court-filing`.
-- Shared filing steps: `nevada-court-filing`. Docket reading: `nevada-court-records`.
+- Filing steps: `washoe-county-nv-efiling`. Docket reading: `nevada-court-records`.
 
 The hearing notice or an approval order is what allows a remote appearance. Read the department's current page before
 using a video link.
